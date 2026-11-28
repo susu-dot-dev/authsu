@@ -79,6 +79,7 @@ const (
 	codeInvalidInvitation = "invalid_invitation"
 	codeInvalidName       = "invalid_name"
 	codeInvalidEmail      = "invalid_email"
+	codeInvalidOrgName    = "invalid_org_name"
 	codeInvalidCredential = "invalid_credential" //nolint:gosec // an error code, not a credential
 	codeInvalidChallenge  = "invalid_challenge"
 	codeInternal          = "internal"
@@ -92,6 +93,8 @@ const (
 	msgInvalidName       = "name must be 1 to 128 bytes of normalised text without control or formatting characters"
 	msgInvalidEmail      = "email must be an address of the form local@domain, 5 to 200 bytes, " +
 		"in ASCII, with a dotted domain name"
+	msgInvalidOrgName = "organization name must be 1 to 256 characters of normalised text " +
+		"without control characters or hidden formatting"
 	msgNotRedeemable     = "invitation token is not valid"
 	msgNotConfigured     = "the service is not configured"
 	msgUnavailable       = "registration is temporarily unavailable"
@@ -168,13 +171,19 @@ func wantRedeemWith(token, firstRun string, now time.Time) redeemCall {
 type fakeStore struct {
 	// invitations maps the token of each redeemable invitation to its type.
 	invitations map[string]string
-	// redeemErr, when set, is returned by every RedeemableInvitationType.
+	// organizations maps the token of an invitation that names an organization to
+	// the organization's name and the role in it. An invitation not in it names
+	// none.
+	organizations map[string]invitedOrg
+	// redeemErr, when set, is returned by every RedeemableInvitationType and
+	// InvitationOffer.
 	redeemErr error
 	// createErrs are the outcomes of successive CreateAccount calls; a call
 	// past the end succeeds.
 	createErrs []error
 
 	redeemed []redeemCall
+	offered  []redeemCall
 	created  []store.NewAccount
 }
 
@@ -195,6 +204,37 @@ func (f *fakeStore) RedeemableInvitationType(
 	invitationType, ok := f.invitations[token.String()]
 
 	return invitationType, ok, nil
+}
+
+// invitedOrg is the organization an invitation names, as the store reads it.
+type invitedOrg struct{ name, role string }
+
+func (f *fakeStore) InvitationOffer(
+	_ context.Context, token input.InvitationToken, firstRunToken *input.InvitationToken, now time.Time,
+) (store.InvitationOffer, bool, error) {
+	call := redeemCall{token: token.String(), hash: [sha256.Size]byte(token.Hash()), now: now}
+	if firstRunToken != nil {
+		call.firstRun = firstRunToken.String()
+	}
+
+	f.offered = append(f.offered, call)
+
+	if f.redeemErr != nil {
+		return store.InvitationOffer{}, false, f.redeemErr
+	}
+
+	invitationType, ok := f.invitations[token.String()]
+	if !ok {
+		return store.InvitationOffer{}, false, nil
+	}
+
+	offer := store.InvitationOffer{Type: invitationType, OrgName: nil, OrgRole: nil}
+
+	if org, named := f.organizations[token.String()]; named {
+		offer.OrgName, offer.OrgRole = &org.name, &org.role
+	}
+
+	return offer, true, nil
 }
 
 func (f *fakeStore) CreateAccount(_ context.Context, account store.NewAccount) error {
@@ -254,8 +294,9 @@ func newRig(t *testing.T) *rig {
 	return &rig{
 		t: t,
 		store: &fakeStore{
-			invitations: map[string]string{testCode: firstRun, otherCode: firstRun},
-			redeemErr:   nil, createErrs: nil, redeemed: nil, created: nil,
+			invitations:   map[string]string{testCode: firstRun, otherCode: firstRun},
+			organizations: nil,
+			redeemErr:     nil, createErrs: nil, redeemed: nil, offered: nil, created: nil,
 		},
 		env: map[string]string{
 			config.SecretHMAC: testSecret, config.VarAPIOrigin: testAPI, config.VarUIOrigin: testUI,
@@ -366,7 +407,56 @@ func beginJSON(code, name string) string {
 
 // beginJSONWithEmail is beginJSON with an email address of the test's choosing.
 func beginJSONWithEmail(code, name, email string) string {
-	return mustJSON(jsonBody{"invitationCode": code, "name": name, "email": email})
+	return mustJSON(jsonBody{memberCode: code, memberName: name, memberEmail: email})
+}
+
+// beginJSONWithOrg is beginJSON with an organization name in the body. A nil
+// orgName is sent as null.
+func beginJSONWithOrg(name string, orgName any) string {
+	return mustJSON(jsonBody{memberCode: testCode, memberName: name, memberEmail: testEmail, "orgName": orgName})
+}
+
+// orgNameCase is an organization name a registrant may send, and what the
+// organization is named when they do.
+type orgNameCase struct {
+	name string
+	// sent is the orgName member: nil is null, "" is empty.
+	sent any
+	// want is the organization's name at the store.
+	want string
+}
+
+const (
+	roleAdmin      = "admin"
+	roleMember     = "member"
+	caseAtLimit    = "at the limit"
+	caseOverLimit  = "one byte over"
+	memberCode     = "invitationCode"
+	memberName     = "name"
+	memberEmail    = "email"
+	acmeName       = "Acme"
+	paddedAcmeName = "  Acme  "
+)
+
+// orgNameCases are the organization names a registration may carry. A name that
+// is not chosen (null or empty) is the default after the account.
+func orgNameCases() []orgNameCase {
+	longest := strings.Repeat("\U0001F600", input.MaxOrgNameRunes)
+	escaped := strings.Repeat("<", input.MaxOrgNameRunes)
+	standard := testName + "'s org"
+
+	return []orgNameCase{
+		{"null", nil, standard},
+		{"empty", "", standard},
+		{"a name", acmeName, acmeName},
+		{"the default's own spelling", standard, standard},
+		{"another account's default", "Bob's org", "Bob's org"},
+		{"a single character", "A", "A"},
+		{"padded text is kept as sent", paddedAcmeName, paddedAcmeName},
+		{"the longest name in bytes", longest, longest},
+		{"the most escaped name", escaped, escaped},
+		{"a joiner", "\u0645\u200d", "\u0645\u200d"},
+	}
 }
 
 // begin runs a begin and returns the response.
@@ -374,6 +464,26 @@ func (r *rig) begin(name string) *httptest.ResponseRecorder {
 	r.t.Helper()
 
 	return r.post(registration.PathBegin, beginJSON(testCode, name))
+}
+
+// beginWithOrg runs a begin that carries orgName (nil leaves the member out, and
+// is how a client that never heard of the member begins) and must succeed.
+func (r *rig) beginWithOrg(orgName any) creationOptions {
+	r.t.Helper()
+
+	rec := r.post(registration.PathBegin, beginJSONWithOrg(testName, orgName))
+	if rec.Code != http.StatusOK {
+		r.t.Fatalf("begin = %d %s, want 200", rec.Code, rec.Body)
+	}
+
+	var options creationOptions
+
+	err := json.Unmarshal(rec.Body.Bytes(), &options)
+	if err != nil {
+		r.t.Fatalf("begin body: %v", err)
+	}
+
+	return options
 }
 
 // creationOptions is the part of the begin response a browser uses.
@@ -600,9 +710,9 @@ func (a authenticator) respond(t *testing.T, options creationOptions) jsonBody {
 	id := b64(a.credID)
 
 	return jsonBody{
-		"invitationCode": testCode,
-		"name":           testName,
-		"email":          testEmail,
+		memberCode:  testCode,
+		"name":      testName,
+		memberEmail: testEmail,
 		"credential": jsonBody{
 			"id": id, "rawId": id, "type": "public-key",
 			"response": jsonBody{
@@ -643,8 +753,14 @@ func forgeChallenge(t *testing.T, key []byte, expires time.Time, ad ...[]byte) [
 }
 
 // registrationAD is the associated data a registration challenge is bound to.
+// The organization name is the empty string when none was chosen.
 func registrationAD(code, name, email string) [][]byte {
-	return [][]byte{[]byte(code), []byte(name), []byte(email)}
+	return registrationADWithOrg(code, name, email, "")
+}
+
+// registrationADWithOrg is registrationAD for a chosen organization name.
+func registrationADWithOrg(code, name, email, orgName string) [][]byte {
+	return [][]byte{[]byte(code), []byte(name), []byte(email), []byte(orgName)}
 }
 
 // wantFailure checks the status and the exact body of a failure response, and

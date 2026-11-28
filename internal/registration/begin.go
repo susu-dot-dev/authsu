@@ -18,7 +18,7 @@ import (
 // Error codes the handlers produce. Each failing step has its own, so a log
 // line or an alert names the step. They are stable: clients and dashboards may
 // match on them. The codes of malformed input are input's (invalid_invitation,
-// invalid_name, invalid_email), those of a missing configuration are auth's (not_configured)
+// invalid_name, invalid_email, invalid_org_name), those of a missing configuration are auth's (not_configured)
 // and those of the database are the store's.
 const (
 	// CodeInvalidInvitation is also input.CodeInvalidInvitation: a token that
@@ -44,23 +44,32 @@ type beginBody struct {
 	// creation options. begin also refuses a malformed one before the user's
 	// biometric prompt, and binds it so finish cannot be given another.
 	Email string `json:"email"`
+	// OrgName is the optional name of the organization created for the account.
+	// Missing, null and empty all mean the default name, and it is unused when
+	// the invitation names an organization to join.
+	OrgName string `json:"orgName"`
 }
 
 // ceremony is what begin and finish both bind a challenge to: the invitation
-// being redeemed and the name and email address the account is to have.
+// being redeemed, the name and email address the account is to have, and the
+// name chosen for the account's organization, if any.
 type ceremony struct {
-	token input.InvitationToken
-	name  input.AccountName
-	email input.Email
+	token   input.InvitationToken
+	name    input.AccountName
+	email   input.Email
+	orgName input.OrgNameChoice
 }
 
 // associatedData is what the challenge's tag commits to besides its own bytes.
+// No organization name binds as the empty string, which a chosen name never is.
 func (c ceremony) associatedData() [][]byte {
-	return [][]byte{[]byte(c.token.String()), []byte(c.name.String()), []byte(c.email.String())}
+	return [][]byte{
+		[]byte(c.token.String()), []byte(c.name.String()), []byte(c.email.String()), []byte(c.orgName.String()),
+	}
 }
 
-// parseCeremony parses the three strings every request carries.
-func parseCeremony(rawToken, rawName, rawEmail string) (ceremony, error) {
+// parseCeremony parses the strings every request carries.
+func parseCeremony(rawToken, rawName, rawEmail, rawOrgName string) (ceremony, error) {
 	token, err := input.ParseInvitationToken(rawToken)
 	if err != nil {
 		return ceremony{}, err //nolint:wrapcheck // the parser's error is already the classified client error
@@ -72,13 +81,18 @@ func parseCeremony(rawToken, rawName, rawEmail string) (ceremony, error) {
 	}
 
 	email, err := input.ParseEmail(rawEmail)
+	if err != nil {
+		return ceremony{}, err //nolint:wrapcheck // the parser's error is already the classified client error
+	}
+
+	orgName, err := input.ParseOrgNameChoice(rawOrgName)
 
 	//nolint:wrapcheck // the parser's error is already the classified client error
-	return ceremony{token: token, name: name, email: email}, err
+	return ceremony{token: token, name: name, email: email, orgName: orgName}, err
 }
 
 func parseBegin(body beginBody) (ceremony, error) {
-	return parseCeremony(body.InvitationToken, body.Name, body.Email)
+	return parseCeremony(body.InvitationToken, body.Name, body.Email, body.OrgName)
 }
 
 // creationOptions is PublicKeyCredentialCreationOptionsJSON, trimmed to what
@@ -146,18 +160,29 @@ func (h *handlers) begin(call *auth.Call) result.Result[httpapi.Response] {
 // a client could otherwise tell apart (unknown, exhausted, revoked, expired) are
 // deliberately one answer. A failing lookup is the store's classified error.
 func (h *handlers) checkInvitation(call *auth.Call, token input.InvitationToken, now time.Time) error {
-	firstRun := input.FirstRunSecret(call.Getenv)
+	_, err := h.redeemableType(call, token, now)
 
-	_, redeemable, err := h.store.RedeemableInvitationType(call.Request.Context, token, firstRun, now)
-	if err != nil {
-		return err //nolint:wrapcheck // the store classifies its own failures
+	return err
+}
+
+// redeemableType is the type of the invitation the token names, or
+// errNotRedeemable.
+func (h *handlers) redeemableType(call *auth.Call, token input.InvitationToken, now time.Time) (string, error) {
+	return redeemable(h.store.RedeemableInvitationType(
+		call.Request.Context, token, input.FirstRunSecret(call.Getenv), now))
+}
+
+// redeemable turns a store lookup of a redeemable invitation, which reports
+// whether the invitation was found as well as any failure, into a value and an
+// error. begin, finish and pre-register all read an invitation this way, so they
+// cannot disagree about what is the one answer to a token that cannot be redeemed.
+// A failing lookup is the store's classified error.
+func redeemable[T any](value T, found bool, err error) (T, error) {
+	if err == nil && !found {
+		err = errNotRedeemable()
 	}
 
-	if !redeemable {
-		return errNotRedeemable()
-	}
-
-	return nil
+	return value, err
 }
 
 // errNotRedeemable is the one answer to a token that cannot be redeemed.

@@ -82,6 +82,73 @@ func TestParseOrgName(t *testing.T) {
 	runStringTable(t, textCases(orgNameSpec()), parseOrgName, input.CodeInvalidOrgName)
 }
 
+func parseOrgNameChoice(raw string) (string, error) {
+	return strAdapter(input.ParseOrgNameChoice, input.OrgNameChoice.String)(raw)
+}
+
+// TestParseOrgNameChoice: the choice is an organization name, or nothing. The
+// empty string is the one extra value it accepts (it chooses no name), and every
+// other value is held to exactly the rules of the organization name.
+func TestParseOrgNameChoice(t *testing.T) {
+	t.Parallel()
+
+	spec := orgNameSpec()
+	spec.allowEmpty = true
+
+	runStringTable(t, textCases(spec), parseOrgNameChoice, input.CodeInvalidOrgName)
+}
+
+// TestOrgNameChoiceFallsBackToTheDefault: a chosen name is the organization's
+// name as it was sent, none (the zero value too) is the default after the
+// account's name.
+func TestOrgNameChoiceFallsBackToTheDefault(t *testing.T) {
+	t.Parallel()
+
+	account, err := input.ParseAccountName("Ann")
+	if err != nil {
+		t.Fatalf("account name: %v", err)
+	}
+
+	chosen, err := input.ParseOrgNameChoice("Acme")
+	if err != nil {
+		t.Fatalf("choice: %v", err)
+	}
+
+	none, err := input.ParseOrgNameChoice("")
+	if err != nil {
+		t.Fatalf("no choice: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		choice input.OrgNameChoice
+		want   string
+	}{
+		"a chosen name":         {chosen, "Acme"},
+		"no choice":             {none, "Ann's org"},
+		"the zero value":        {input.OrgNameChoice{}, "Ann's org"},
+		"a name is not trimmed": {mustChoice(t, " Acme "), " Acme "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := tc.choice.OrNameOf(account).String(); got != tc.want {
+				t.Errorf("OrNameOf = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func mustChoice(t *testing.T, raw string) input.OrgNameChoice {
+	t.Helper()
+
+	choice, err := input.ParseOrgNameChoice(raw)
+	if err != nil {
+		t.Fatalf("choice %q: %v", raw, err)
+	}
+
+	return choice
+}
+
 func TestParseInvitationLabel(t *testing.T) {
 	t.Parallel()
 	runStringTable(t, textCases(labelSpec()), parseLabel, input.CodeInvalidLabel)

@@ -112,6 +112,36 @@ func redeemFragments() []string {
 func TestRedeemableInvitationTypeStatement(t *testing.T) {
 	t.Parallel()
 
+	lookup := func(s *store.Store, token input.InvitationToken, first *input.InvitationToken) error {
+		return lastErr2(s.RedeemableInvitationType(context.Background(), token, first, now))
+	}
+
+	runLookupStatement(t, redeemFragments(), lookup)
+}
+
+// TestInvitationOfferStatement pins the same conditions and arguments for the
+// offer lookup, whose statement differs only in the columns it returns and the
+// organization it joins on.
+func TestInvitationOfferStatement(t *testing.T) {
+	t.Parallel()
+
+	lookup := func(s *store.Store, token input.InvitationToken, first *input.InvitationToken) error {
+		return lastErr2(s.InvitationOffer(context.Background(), token, first, now))
+	}
+
+	runLookupStatement(t, offerFragments(), lookup)
+}
+
+// lookupFunc is a lookup by invitation token and the configured first-run token.
+type lookupFunc func(*store.Store, input.InvitationToken, *input.InvitationToken) error
+
+// runLookupStatement runs a lookup that takes an invitation token and the
+// configured first-run token, for a deployment with a first-run secret and for
+// one without, and holds the statement it sent: its fragments, and its
+// arguments in placeholder order.
+func runLookupStatement(t *testing.T, fragments []string, lookup lookupFunc) {
+	t.Helper()
+
 	token := mustInvitationToken(t, 1)
 	configured := mustInvitationToken(t, 2)
 
@@ -130,11 +160,10 @@ func TestRedeemableInvitationTypeStatement(t *testing.T) {
 
 			fake := newFake(returning())
 
-			_, _, err := fake.store().RedeemableInvitationType(context.Background(), token, test.firstRun, now)
-			checkErr(t, err, nil)
+			checkErr(t, lookup(fake.store(), token, test.firstRun), nil)
 
 			checkStatements(t, fake, wantStatement{
-				fragments: redeemFragments(),
+				fragments: fragments,
 				args: []any{
 					token.Hash(), store.KindInvitation, now.Unix(), now.Unix(), store.InvitationFirstRun,
 					store.InvitationFirstRun, token.Hash(), test.want,
@@ -151,6 +180,111 @@ func TestRedeemableInvitationTypeFailures(t *testing.T) {
 	runFailures(t, 1, store.CodeInvitationCheckFailed, store.CodeInvitationCheckRejected, registrationDescription,
 		func(s *store.Store) error {
 			return lastErr2(s.RedeemableInvitationType(context.Background(), mustInvitationToken(t, 1), nil, now))
+		})
+}
+
+// TestInvitationOffer holds how the offer is read: the type, and the
+// organization and role when the invitation names one, nothing otherwise.
+func TestInvitationOffer(t *testing.T) {
+	t.Parallel()
+
+	acme, member := "Acme", "member"
+
+	tests := []struct {
+		name  string
+		rows  [][]any
+		want  store.InvitationOffer
+		found bool
+	}{
+		{name: "an invitation that names an organization", rows: [][]any{row("member", acme, member)},
+			want: store.InvitationOffer{Type: "member", OrgName: &acme, OrgRole: &member}, found: true},
+		{name: "an invitation that names none", rows: [][]any{row("admin", nil, nil)},
+			want: store.InvitationOffer{Type: "admin", OrgName: nil, OrgRole: nil}, found: true},
+		{name: "the first-run invitation", rows: [][]any{row(store.InvitationFirstRun, nil, nil)},
+			want: store.InvitationOffer{Type: store.InvitationFirstRun, OrgName: nil, OrgRole: nil}, found: true},
+		{name: "unknown, spent, revoked or expired", rows: nil},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFake(returning(test.rows...))
+
+			got, found, err := fake.store().InvitationOffer(context.Background(), mustInvitationToken(t, 1), nil, now)
+
+			checkErr(t, err, nil)
+
+			if !reflect.DeepEqual(got, test.want) || found != test.found {
+				t.Errorf("got %+v, %v; want %+v, %v", got, found, test.want, test.found)
+			}
+		})
+	}
+}
+
+// TestInvitationOfferDefects holds that a result that is not one row of a text
+// type and two optional text columns is a defect and never an offer.
+func TestInvitationOfferDefects(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		rows [][]any
+	}{
+		{name: "two rows", rows: [][]any{row("a", nil, nil), row("b", nil, nil)}},
+		{name: "type is NULL", rows: [][]any{row(nil, nil, nil)}},
+		{name: "type is a blob", rows: [][]any{row([]byte("member"), nil, nil)}},
+		{name: "organization name is an integer", rows: [][]any{row("member", int64(1), "member")}},
+		{name: "role is a blob", rows: [][]any{row("member", "Acme", []byte("member"))}},
+		{name: "a column too few", rows: [][]any{row("member", "Acme")}},
+		{name: "a column too many", rows: [][]any{row("member", "Acme", "member", "extra")}},
+		{name: "an empty row", rows: [][]any{row()}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFake(returning(test.rows...))
+
+			got, found, err := fake.store().InvitationOffer(context.Background(), mustInvitationToken(t, 1), nil, now)
+
+			checkErr(t, err, defectOf(store.CodeInvitationCheckRejected))
+
+			if !reflect.DeepEqual(got, store.InvitationOffer{}) || found {
+				t.Errorf("a defective row returned %+v, %v", got, found)
+			}
+		})
+	}
+}
+
+// offerFragments are the conditions of the offer lookup: the redeemable
+// conditions of redeemFragments, with the invitation's organization and role
+// joined on.
+func offerFragments() []string {
+	return []string{
+		"SELECT type, org_name, org_role FROM (",
+		"SELECT i.type AS type, g.name AS org_name, o.role AS org_role FROM secrets s",
+		"JOIN invitations i ON i.id = s.id AND i.kind = s.kind",
+		"LEFT JOIN invitation_orgs o ON o.invitation_id = i.id",
+		"LEFT JOIN orgs g ON g.id = o.org_id AND g.kind = o.kind",
+		"WHERE s.hash = ?",
+		"AND s.kind = ?",
+		"AND " + activeFragment,
+		"AND (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) < i.num_invites",
+		"AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))",
+		"UNION ALL SELECT ? AS type, NULL AS org_name, NULL AS org_role WHERE ? = ?",
+		"AND NOT EXISTS (SELECT 1 FROM invitations) AND NOT EXISTS (SELECT 1 FROM users)",
+	}
+}
+
+// TestInvitationOfferFailures holds how a failed batch is reported.
+func TestInvitationOfferFailures(t *testing.T) {
+	t.Parallel()
+
+	runFailures(t, 1, store.CodeInvitationCheckFailed, store.CodeInvitationCheckRejected, registrationDescription,
+		func(s *store.Store) error {
+			return lastErr2(s.InvitationOffer(context.Background(), mustInvitationToken(t, 1), nil, now))
 		})
 }
 

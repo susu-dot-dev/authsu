@@ -19,6 +19,10 @@ const (
 	CodeCredentialLookupRejected   = "login_credential_lookup_rejected" //nolint:gosec // an error code, not a credential
 )
 
+// descRegistrationUnavailable is what a client is told when a registration
+// lookup or write cannot be made.
+const descRegistrationUnavailable = "registration is temporarily unavailable"
+
 // invitationQuery looks up an invitation for begin and finish. It is a plain
 // read: begin uses it as an advisory check, and finish uses it to learn the
 // invitation's type so Go can choose the role. Neither relies on it for
@@ -72,7 +76,7 @@ func (s *Store) RedeemableInvitationType(
 	ctx context.Context, token input.InvitationToken, firstRun *input.InvitationToken, now time.Time,
 ) (string, bool, error) {
 	o := op{failed: CodeInvitationCheckFailed, rejected: CodeInvitationCheckRejected,
-		description: "registration is temporarily unavailable"}
+		description: descRegistrationUnavailable}
 
 	unix := now.Unix()
 
@@ -92,6 +96,72 @@ func configuredHash(firstRun *input.InvitationToken) any {
 	}
 
 	return firstRun.Hash()
+}
+
+// preRegisterQuery is invitationQuery with what the invitation offers the person
+// it admits: the standard organization it names and the role in it, both NULL
+// for an invitation that names none (an account of it is given an organization of
+// its own) and for the first-run invitation that is not stored yet. It finds an
+// invitation exactly as invitationQuery does, with the same conditions, and
+// differs only in what it returns, so the two cannot disagree about which token
+// is redeemable. The organization is joined through invitation_orgs and orgs on
+// (id, kind), as the schema's key is; every invitation names at most one, so the
+// join never makes a second row.
+//
+// Arguments, in order: hash, kind, now, now (unix seconds), first-run type,
+// first-run type, hash, configured first-run hash.
+const preRegisterQuery = `
+SELECT type, org_name, org_role FROM (
+  SELECT i.type AS type, g.name AS org_name, o.role AS org_role
+  FROM secrets s
+  JOIN invitations i ON i.id = s.id AND i.kind = s.kind
+  LEFT JOIN invitation_orgs o ON o.invitation_id = i.id
+  LEFT JOIN orgs g ON g.id = o.org_id AND g.kind = o.kind
+  WHERE s.hash = ?
+    AND s.kind = ?
+    AND ` + activeSecretPredicate + `
+    AND (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) < i.num_invites
+    AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))
+  UNION ALL
+  SELECT ? AS type, NULL AS org_name, NULL AS org_role
+  WHERE ? = ?
+    AND NOT EXISTS (SELECT 1 FROM invitations)
+    AND NOT EXISTS (SELECT 1 FROM users)
+)`
+
+// InvitationOffer is what a redeemable invitation offers the person who
+// registers with it.
+type InvitationOffer struct {
+	// Type is the invitation's type.
+	Type string
+
+	// OrgName and OrgRole are the organization the invitation names and the role
+	// in it, or nil for both when it names none: the account is then given an
+	// organization of its own.
+	OrgName *string
+	OrgRole *string
+}
+
+// InvitationOffer returns what the invitation the token names offers, when it is
+// redeemable at now by the conditions of RedeemableInvitationType, and false when
+// it is not. firstRun is as it is there. It is advisory: CreateAccount decides.
+func (s *Store) InvitationOffer(
+	ctx context.Context, token input.InvitationToken, firstRun *input.InvitationToken, now time.Time,
+) (InvitationOffer, bool, error) {
+	o := op{failed: CodeInvitationCheckFailed, rejected: CodeInvitationCheckRejected,
+		description: descRegistrationUnavailable}
+
+	unix := now.Unix()
+
+	return find(ctx, s, o,
+		Statement{Query: preRegisterQuery, Args: []any{
+			token.Hash(), KindInvitation, unix, unix, InvitationFirstRun,
+			InvitationFirstRun, token.Hash(), configuredHash(firstRun),
+		}},
+		func(r *row) InvitationOffer {
+			// Struct fields are evaluated in order, which is the column order.
+			return InvitationOffer{Type: r.text(), OrgName: r.optText(), OrgRole: r.optText()}
+		})
 }
 
 // insertFirstRunSecretQuery is the first statement of CreateAccount's batch: it
@@ -330,7 +400,7 @@ type NewAccount struct {
 // handle, credential or public key) was already submitted.
 func (s *Store) CreateAccount(ctx context.Context, account NewAccount) error {
 	o := op{failed: CodeRegistrationAcceptFailed, rejected: CodeRegistrationAcceptRejected,
-		description: "registration is temporarily unavailable"}
+		description: descRegistrationUnavailable}
 
 	// The store owns these columns, so it owns their JSON. A nil transport list
 	// is written as [] so the column always holds an array.

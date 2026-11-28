@@ -45,6 +45,7 @@ import (
 const (
 	pathHealth        = "/healthz"
 	pathFirstRun      = "/api/first-run"
+	pathPreRegister   = "/api/pre-register"
 	pathRegisterBegin = "/api/register/begin"
 	pathRegisterEnd   = "/api/register/finish"
 	pathLoginBegin    = "/api/login/begin"
@@ -84,6 +85,7 @@ const (
 	memberInvitationCode = "invitationCode"
 	memberName           = "name"
 	memberEmail          = "email"
+	memberOrgName        = "orgName"
 	memberClientData     = "clientDataJSON"
 	memberAttStmt        = "attStmt"
 	memberFmt            = "fmt"
@@ -457,6 +459,16 @@ func (a authenticator) finishBody(t *testing.T, options creationOptions, code, n
 func (a authenticator) finishBodyFor(t *testing.T, options creationOptions, code, name, email string) []byte {
 	t.Helper()
 
+	return a.finishBodyForOrg(t, options, code, name, email, "")
+}
+
+// finishBodyForOrg is finishBodyFor for an organization name of the test's
+// choosing, which is left out when it is "".
+func (a authenticator) finishBodyForOrg(
+	t *testing.T, options creationOptions, code, name, email, orgName string,
+) []byte {
+	t.Helper()
+
 	clientData := mustJSON(t, map[string]any{
 		memberType: typeCreate, memberChallenge: options.PublicKey.Challenge,
 		memberOrigin: a.origin, memberCrossOrigin: false,
@@ -467,7 +479,7 @@ func (a authenticator) finishBodyFor(t *testing.T, options creationOptions, code
 
 	id := b64(a.credID)
 
-	return mustJSON(t, map[string]any{
+	body := map[string]any{
 		memberInvitationCode: code,
 		memberName:           name,
 		memberEmail:          email,
@@ -479,7 +491,13 @@ func (a authenticator) finishBodyFor(t *testing.T, options creationOptions, code
 				"transports":        a.transports,
 			},
 		},
-	})
+	}
+
+	if orgName != "" {
+		body[memberOrgName] = orgName
+	}
+
+	return mustJSON(t, body)
 }
 
 // attestationObject is a "none" attestation over the authenticator's key.
@@ -533,9 +551,20 @@ func beginRegistration(t *testing.T, code, name string) reply {
 func beginRegistrationFor(t *testing.T, code, name, email string) reply {
 	t.Helper()
 
-	return post(t, pathRegisterBegin, mustJSON(t, map[string]string{
-		memberInvitationCode: code, memberName: name, memberEmail: email,
-	}), "")
+	return beginRegistrationForOrg(t, code, name, email, "")
+}
+
+// beginRegistrationForOrg is beginRegistrationFor for an organization name of
+// the test's choosing, which is left out when it is "".
+func beginRegistrationForOrg(t *testing.T, code, name, email, orgName string) reply {
+	t.Helper()
+
+	body := map[string]string{memberInvitationCode: code, memberName: name, memberEmail: email}
+	if orgName != "" {
+		body[memberOrgName] = orgName
+	}
+
+	return post(t, pathRegisterBegin, mustJSON(t, body), "")
 }
 
 // mustBeginRegistration begins a registration and decodes the options.
@@ -550,7 +579,15 @@ func mustBeginRegistration(t *testing.T, code, name string) creationOptions {
 func mustBeginRegistrationFor(t *testing.T, code, name, email string) creationOptions {
 	t.Helper()
 
-	got := beginRegistrationFor(t, code, name, email)
+	return mustBeginRegistrationForOrg(t, code, name, email, "")
+}
+
+// mustBeginRegistrationForOrg is mustBeginRegistrationFor for an organization
+// name of the test's choosing, which is left out when it is "".
+func mustBeginRegistrationForOrg(t *testing.T, code, name, email, orgName string) creationOptions {
+	t.Helper()
+
+	got := beginRegistrationForOrg(t, code, name, email, orgName)
 	if got.status != http.StatusOK {
 		t.Fatalf("register begin = %d %s, want 200", got.status, got.body)
 	}
@@ -584,11 +621,19 @@ func registerWith(t *testing.T, name string) passkey {
 func registerWithCode(t *testing.T, code, name string) passkey {
 	t.Helper()
 
-	options := mustBeginRegistration(t, code, name)
+	return registerWithOrgName(t, code, name, "")
+}
+
+// registerWithOrgName is registerWithCode for an organization name of the
+// test's choosing, which is left out when it is "".
+func registerWithOrgName(t *testing.T, code, name, orgName string) passkey {
+	t.Helper()
+
+	options := mustBeginRegistrationForOrg(t, code, name, testEmail, orgName)
 	auth := newAuthenticator()
 	auth.priv = newKey(t)
 
-	got := post(t, pathRegisterEnd, auth.finishBody(t, options, code, name), "")
+	got := post(t, pathRegisterEnd, auth.finishBodyForOrg(t, options, code, name, testEmail, orgName), "")
 	if got.status != http.StatusCreated {
 		t.Fatalf("register finish = %d %s, want 201", got.status, got.body)
 	}

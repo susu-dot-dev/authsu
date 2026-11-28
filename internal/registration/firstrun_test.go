@@ -218,7 +218,7 @@ func TestFirstRunTypeHasTheAdminRole(t *testing.T) {
 	}
 
 	got := r.store.created[0]
-	if got.InvitationType != store.InvitationFirstRun || got.Role != "admin" {
+	if got.InvitationType != store.InvitationFirstRun || got.Role != roleAdmin {
 		t.Errorf("account written with type %q and role %q, want %q and admin",
 			got.InvitationType, got.Role, store.InvitationFirstRun)
 	}

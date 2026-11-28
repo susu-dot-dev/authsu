@@ -589,6 +589,124 @@ func TestRegistrationWithoutAnOrgCreatesOne(t *testing.T) {
 	}
 }
 
+// TestRegistrationNamesTheOrgAsChosen: the optional orgName of a registration is
+// the name of the organization created for the account, exactly as sent, and
+// the default (after the account) when it is left out. It is unused when the
+// invitation names an organization to join: the account joins it, no
+// organization is created and the organization keeps its name. A name that
+// begin and finish disagree on, or that is not a name, creates nothing.
+//
+//nolint:paralleltest // shares one database
+func TestRegistrationNamesTheOrgAsChosen(t *testing.T) {
+	token := invOrgWorld(t)
+	created := invOrgCreate(t, token, "member", 3, "", "")
+
+	chosen := registerWithOrgName(t, created.Code, "Ann", "  Acme \u65e5\U0001F600 <&>  ")
+	expectCount(t, "orgs WHERE id = ? AND name = ? AND created_by = ? AND kind = 'standard'",
+		"1", invOrgMember(t, chosen.userID), "  Acme \u65e5\U0001F600 <&>  ", chosen.userID)
+
+	unnamed := registerWithOrgName(t, created.Code, "Bea", "")
+	expectCount(t, "orgs WHERE id = ? AND name = 'Bea''s org' AND created_by = ?",
+		"1", invOrgMember(t, unnamed.userID), unnamed.userID)
+
+	// A name that finish was not begun with is refused as any other change.
+	options := mustBeginRegistrationForOrg(t, created.Code, "Cy", testEmail, "Begun")
+	post(t, pathRegisterEnd, newAuthenticator().finishBodyForOrg(t, options, created.Code, "Cy", testEmail, "Finished"), "").
+		expect(t, "finish with another organization name", http.StatusBadRequest, "invalid_challenge")
+
+	// A name that is not one is refused at begin, before anything is written.
+	beginRegistrationForOrg(t, created.Code, "Cy", testEmail, strings.Repeat("o", 257)).
+		expect(t, "begin with a name too long", http.StatusBadRequest, "invalid_org_name")
+	beginRegistrationForOrg(t, created.Code, "Cy", testEmail, " ").
+		expect(t, "begin with a blank name", http.StatusBadRequest, "invalid_org_name")
+
+	// None of those created an account or an organization.
+	expectCount(t, "users WHERE invitation_id = ?", "2", created.ID)
+
+	// The name is unused when the invitation names an organization.
+	org := idN(famInvOrg, 3)
+	seedOrg(t, org)
+
+	named := invOrgCreate(t, token, "member", 1, org, "member")
+	joined := registerWithOrgName(t, named.Code, "Di", "Ignored")
+
+	if got := invOrgMember(t, joined.userID); got != org {
+		t.Errorf("account joined %q, want the named organization %q", got, org)
+	}
+
+	expectCount(t, "orgs WHERE name = 'Ignored' OR created_by = ?", "0", joined.userID)
+	invOrgExpectConsistent(t)
+}
+
+// TestPreRegisterTellsWhatTheInvitationOffers: the route answers, from the real
+// database, the organization an invitation names by name and role and never by
+// id, and null for one that names none; an invitation that cannot be redeemed
+// (unknown, revoked, used up) is the one 403 begin gives; and it writes nothing.
+// What it says is what registration then does.
+//
+//nolint:paralleltest // shares one database
+func TestPreRegisterTellsWhatTheInvitationOffers(t *testing.T) {
+	token := invOrgWorld(t)
+	org := idN(famInvOrg, 4)
+
+	seedOrg(t, org)
+
+	orgName := scalar(t, "SELECT name FROM orgs WHERE id = ?", org)
+
+	named := invOrgCreate(t, token, "member", 1, org, "admin")
+	none := invOrgCreate(t, token, "member", 1, "", "")
+	revoked := invOrgCreate(t, token, "member", 1, org, "member")
+
+	del(t, pathInvitation+"/"+revoked.ID, token).expect(t, "revoke", http.StatusOK, "")
+
+	ask := func(code string) reply {
+		return post(t, pathPreRegister, mustJSON(t, map[string]string{memberInvitationCode: code}), "")
+	}
+
+	users, orgs := count(t, "users"), count(t, "orgs")
+
+	got := ask(named.Code)
+	got.expect(t, "pre-register naming an organization", http.StatusOK, "")
+
+	if want := fmt.Sprintf(`{"org":{"name":%q,"role":"admin"}}`, orgName) + "\n"; got.body != want {
+		t.Errorf("pre-register naming an organization = %q, want %q", got.body, want)
+	}
+
+	if strings.Contains(got.body, org) {
+		t.Errorf("pre-register shows the organization's id: %s", got.body)
+	}
+
+	got = ask(none.Code)
+	got.expect(t, "pre-register naming none", http.StatusOK, "")
+
+	if got.body != `{"org":null}`+"\n" {
+		t.Errorf("pre-register naming none = %q, want null", got.body)
+	}
+
+	unknown := "susu_inv_" + strings.Repeat("A", 43)
+	for what, code := range map[string]string{"revoked": revoked.Code, "unknown": unknown} {
+		ask(code).expect(t, "pre-register of an invitation that is "+what, http.StatusForbidden, "invalid_invitation")
+	}
+
+	ask("not a token").expect(t, "pre-register of a malformed token", http.StatusBadRequest, "invalid_invitation")
+
+	// Asking is a read: it used nothing up and created nothing.
+	if count(t, "users") != users || count(t, "orgs") != orgs {
+		t.Errorf("pre-register changed the database: %s users and %s organizations, want %s and %s",
+			count(t, "users"), count(t, "orgs"), users, orgs)
+	}
+
+	// What it said is what registration does.
+	joined := registerWithOrgName(t, named.Code, "Eve", "Ignored")
+	if got := invOrgMember(t, joined.userID); got != org {
+		t.Errorf("account joined %q, want the organization pre-register named, %q", got, org)
+	}
+
+	// It is used up now, so there is nothing to offer.
+	ask(named.Code).expect(t, "pre-register of a used-up invitation", http.StatusForbidden, "invalid_invitation")
+	invOrgExpectConsistent(t)
+}
+
 // TestRegistrationFailureRollsBackEverything: a failure at any statement of the
 // account's write leaves nothing behind. A trigger refuses the insert of one
 // table (as a concurrent write that broke a constraint would), and the response

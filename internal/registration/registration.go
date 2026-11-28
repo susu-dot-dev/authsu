@@ -6,7 +6,8 @@
 // Begin writes nothing. It checks the invitation as a courtesy (so a wrong token
 // fails before the user's biometric prompt) and returns the WebAuthn creation
 // options, with a challenge that is signed rather than stored: the invitation
-// token and the account name are bound into it, and its nonce is the user
+// token, the account name, the email address and the optional organization name
+// are bound into it, and its nonce is the user
 // handle. Finish is the one point of acceptance: it verifies the passkey and
 // the challenge, then creates the account and credential in one store
 // operation whose conditions enforce the invitation.
@@ -23,13 +24,26 @@
 // the store's write that creates the account also settles the organization. When
 // the invitation names one, the account joins it, as an administrator too when
 // the invitation says so; when it names none, the write creates a new
-// organization for the account, named "<name>'s org" after it (input.OrgNameOf), and the
-// account administers it. Finish only supplies the id and the name the second
-// case needs. The organization is never a condition of registration, so the
-// response is the same either way, and the invitation's organization is not
-// consumed: it applies to every account the invitation admits.
+// organization for the account, which administers it. It is named as the
+// registrant chose (the optional orgName of begin and finish, bound into the
+// challenge) and by default "<name>'s org" after the account (input.OrgNameOf).
+// Finish only supplies the id and the name the second case needs; an orgName is
+// parsed either way and unused when the invitation names an organization. The
+// organization is never a condition of registration, so the response is the
+// same either way, and the invitation's organization is not consumed: it
+// applies to every account the invitation admits.
 //
-// Both routes are open (auth.None): the caller has no session yet.
+// POST /api/pre-register tells a client what an invitation offers before the
+// person fills in the form: the name of the organization it names and the role in
+// it, or null when it names none, in which case the client may offer the field
+// for naming the organization that is created. It is a read and only advisory,
+// as begin's check is: finish decides, and an orgName sent for an invitation that
+// names an organization is ignored. It is a POST so the token is in the body and
+// never in a URL, as in begin. It answers a token that cannot be redeemed as
+// begin does, with one answer however it fails. Like begin, it needs rate
+// limiting (docs/registration_design.md, open questions).
+//
+// All three routes are open (auth.None): the caller has no session yet.
 package registration
 
 import (
@@ -61,18 +75,20 @@ const (
 	// is recognisable in an invitation list.
 	FirstRunLabel = "First run: initial administrator"
 
-	// MaxBeginBody caps the begin request, which is three short strings (a real
+	// MaxBeginBody caps the begin request, which is four short strings (a real
 	// one is about 150 bytes). Each is escaped in JSON, at worst six bytes per
-	// byte, so this leaves room for the longest valid one.
-	MaxBeginBody = 4 << 10
+	// byte, so this leaves room for the longest valid one, whose organization
+	// name may be 1024 bytes (input.MaxOrgNameRunes runes of four bytes).
+	MaxBeginBody = 16 << 10
 
 	// MaxFinishBody caps the finish request, so the server never parses more
 	// than a legitimate one could hold (a real one is under 1 KiB). It is the
 	// sum of what the members may legally be, with room for JSON syntax and
 	// escaping: id and rawId (1023 bytes each, base64url), clientDataJSON
 	// (2048) and attestationObject (4096) as base64url, the name, email and
-	// invitation token, and the transports. Anything larger fails a member's
-	// own bound anyway, so refusing it here costs no honest client.
+	// invitation token, the organization name, and the transports. Anything
+	// larger fails a member's own bound anyway, so refusing it here costs no
+	// honest client.
 	MaxFinishBody = 32 << 10
 )
 
@@ -92,6 +108,14 @@ type Store interface {
 	// first-run secret and the database is empty. It reports store.ErrConflict
 	// when the registration cannot stand.
 	CreateAccount(ctx context.Context, account store.NewAccount) error
+
+	// InvitationOffer returns what the invitation the token names offers (the
+	// organization it names and the role in it), when it is redeemable at now by
+	// the same conditions as RedeemableInvitationType, and false when it is not.
+	// It is advisory: CreateAccount decides.
+	InvitationOffer(
+		ctx context.Context, token input.InvitationToken, firstRun *input.InvitationToken, now time.Time,
+	) (store.InvitationOffer, bool, error)
 }
 
 // Deps are the collaborators of the routes. All are required. Time,
@@ -134,6 +158,10 @@ func Routes(deps Deps) []auth.Route {
 	handle := &handlers{store: deps.Store, now: deps.Now, entropy: deps.Entropy, newID: deps.NewID}
 
 	return []auth.Route{
+		{
+			Method: http.MethodPost, Path: PathPreRegister, MaxBody: MaxPreRegisterBody,
+			Credential: auth.None, Handle: handle.preRegister,
+		},
 		{
 			Method: http.MethodPost, Path: PathBegin, MaxBody: MaxBeginBody,
 			Credential: auth.None, Handle: handle.begin,

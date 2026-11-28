@@ -247,7 +247,7 @@ func TestQueriesAreFound(t *testing.T) {
 	for _, name := range []string{
 		"insertSecretQuery", "resolveSessionQuery", "resolveAPIKeyQuery", "revokeSecretQuery",
 		"updateFlagsQuery", "insertSessionQuery",
-		"invitationQuery", "insertUserQuery", "insertCredentialQuery", "credentialQuery",
+		"invitationQuery", "preRegisterQuery", "insertUserQuery", "insertCredentialQuery", "credentialQuery",
 		"firstRunStateQuery", "insertFirstRunSecretQuery", "insertFirstRunInvitationQuery",
 		"listInvitationsQuery", "readInvitationQuery", "insertInvitationQuery", "updateNumInvitesQuery",
 		"revokeInvitationSecretQuery", "insertInvitationOrgQuery", "insertPersonalOrgQuery",
@@ -791,6 +791,9 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 		"RevokeSecret": func(s *store.Store) { _, _ = s.RevokeSecret(ctx, "user", "id", farthest) },
 		"RedeemableInvitationType": func(s *store.Store) {
 			_, _, _ = s.RedeemableInvitationType(ctx, mustInvitationToken(t, 3), nil, farthest)
+		},
+		"InvitationOffer": func(s *store.Store) {
+			_, _, _ = s.InvitationOffer(ctx, mustInvitationToken(t, 3), nil, farthest)
 		},
 		"CreateAccount": func(s *store.Store) {
 			_ = s.CreateAccount(ctx, newAccount(t, func(a *store.NewAccount) {

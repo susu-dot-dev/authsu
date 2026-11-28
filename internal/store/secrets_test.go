@@ -276,7 +276,9 @@ func TestResolveQueriesShareTheActivePredicate(t *testing.T) {
 
 	queries := packageQueries(t)
 
-	for _, name := range []string{"resolveSessionQuery", "resolveAPIKeyQuery", "invitationQuery", "insertUserQuery"} {
+	for _, name := range []string{
+		"resolveSessionQuery", "resolveAPIKeyQuery", "invitationQuery", "preRegisterQuery", "insertUserQuery",
+	} {
 		if !strings.Contains(squash(queries[name]), activeFragment) {
 			t.Errorf("%s does not use the active predicate %q:\n%s", name, activeFragment, queries[name])
 		}

@@ -19,12 +19,14 @@ import (
 )
 
 // finishBody is the body of POST /api/register/finish, as the client sent it.
-// The invitation token (member invitationCode), the name and the email address
-// are sent again because the challenge is bound to them.
+// The invitation token (member invitationCode), the name, the email address and
+// the optional organization name are sent again because the challenge is bound
+// to them.
 type finishBody struct {
 	InvitationToken string         `json:"invitationCode"`
 	Name            string         `json:"name"`
 	Email           string         `json:"email"`
+	OrgName         string         `json:"orgName"`
 	Credential      credentialBody `json:"credential"`
 }
 
@@ -78,7 +80,7 @@ type finishCommand struct {
 }
 
 func parseFinish(body finishBody) (finishCommand, error) {
-	c, err := parseCeremony(body.InvitationToken, body.Name, body.Email)
+	c, err := parseCeremony(body.InvitationToken, body.Name, body.Email, body.OrgName)
 
 	return finishCommand{ceremony: c, credential: body.Credential}, err
 }
@@ -189,14 +191,9 @@ func invalidCredential(cause error) error {
 // condition, so a request that went stale since this read gets a clean 403
 // here and the race this read cannot close gets a 409 there.
 func (h *handlers) authorize(call *auth.Call, cmd finishCommand, ok verified, now time.Time) (authorized, error) {
-	invitationType, redeemable, err := h.store.RedeemableInvitationType(
-		call.Request.Context, cmd.token, input.FirstRunSecret(call.Getenv), now)
+	invitationType, err := h.redeemableType(call, cmd.token, now)
 	if err != nil {
-		return authorized{}, err //nolint:wrapcheck // the store classifies its own failures
-	}
-
-	if !redeemable {
-		return authorized{}, errNotRedeemable()
+		return authorized{}, err
 	}
 
 	role, known := auth.RoleForInvitation(invitationType)
@@ -219,7 +216,7 @@ func (h *handlers) createAccount(
 		UserID:         userID,
 		UserHandle:     ok.handle,
 		Role:           ok.role,
-		OrgName:        input.OrgNameOf(cmd.name),
+		OrgName:        cmd.orgName.OrNameOf(cmd.name),
 		Name:           cmd.name,
 		Email:          cmd.email,
 		Token:          cmd.token,

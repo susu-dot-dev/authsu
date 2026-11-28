@@ -24,6 +24,16 @@ So there is a two-step protocol and a requirement that step one has no side effe
 
 The cost of a stateless `begin` is that whatever must stay consistent between the two calls has to travel through the client, which cannot be trusted. Working out what must be carried, and protecting it, is the core of the design.
 
+## Telling the client what an invitation offers
+
+The registration form depends on the invitation: an invitation that names an organization admits its holder to it, so the form should say which, and an invitation that names none creates one, so the form can offer to name it. The client holds only the token, so a route answers that before the form is shown: `POST /api/pre-register` takes the invitation code and returns the name of the organization it names and the role in it, or null when it names none.
+
+- **It is advisory, as `begin`'s check is.** It decides nothing and writes nothing. `finish` still settles the organization in its write, so an organization name sent for an invitation that names one is ignored, whatever this route said.
+- **It is not an admin route.** The invitation routes are the administrators' and name an invitation by its id. This one is for someone who holds only a token, so it is its own route, outside them.
+- **The token is in the body.** It is a read, but a POST keeps the token out of URLs, access logs and browser history, as `begin` does.
+- **It shows what the token's holder needs and no more.** The name and the role, never the organization's id. Holding a redeemable token is what entitles a caller to know where it leads.
+- **An unusable token is the one answer `begin` gives.** It reads the invitation by the same conditions as `begin`, so the two never disagree about which token is redeemable, and it is no better an oracle for invitations than `begin` is. Like `begin` it needs no configuration beyond the first-run secret, since it issues no challenge.
+
 ## Which identifiers exist
 
 - **The user id** is the server's permanent identifier for an account.
@@ -60,13 +70,13 @@ The challenge is the only field we control, so anything `begin` wants back at `f
 
 ```
 state     = version || expires_at || nonce              -- the nonce is the user handle
-signature = HMAC(K, state || H(invitation_code) || H(name) || H(email))
+signature = HMAC(K, state || H(invitation_code) || H(name) || H(email) || H(org_name))
 challenge = state || signature
 ```
 
-The invitation code is **an input to the signature but not part of the blob.** Its hash is mixed into the HMAC and never transmitted. The account name is bound the same way, because `begin` returns it in the creation options and a client could otherwise begin with one name and finish with another. The email address is bound too, so that what `begin` checked before the biometric prompt is exactly what `finish` stores in the profile. This is the "associated data" idea from authenticated encryption: the signature commits to it, and the verifier supplies it independently. At `finish` the client sends the code, the name and the email again, and the server recomputes the signature from the state it got back and the hashes of what it just received. A mismatch means the challenge was forged, altered, or created for a different code, name or email.
+The invitation code is **an input to the signature but not part of the blob.** Its hash is mixed into the HMAC and never transmitted. The account name is bound the same way, because `begin` returns it in the creation options and a client could otherwise begin with one name and finish with another. The email address is bound too, so that what `begin` checked before the biometric prompt is exactly what `finish` stores in the profile. So is the optional name of the organization to create: it is known at `begin` (an invitation that names no organization is the case where one is created, and the registrant may name it), and binding it means `finish` cannot be given another. Leaving it out and sending it empty are the same, and bind as the empty string. This is the "associated data" idea from authenticated encryption: the signature commits to it, and the verifier supplies it independently. At `finish` the client sends the code, the name, the email and the organization name again, and the server recomputes the signature from the state it got back and the hashes of what it just received. A mismatch means the challenge was forged, altered, or created for a different code, name, email or organization name.
 
-Only after the signature verifies does the server read the expiry, so a client-chosen expiry is never acted on. It also refuses an expiry further ahead than the ceremony timeout, which is what limits a leaked key. Hashing the code, name and email to a fixed width first means two different tuples can never produce the same bytes.
+Only after the signature verifies does the server read the expiry, so a client-chosen expiry is never acted on. It also refuses an expiry further ahead than the ceremony timeout, which is what limits a leaked key. Hashing the code, name, email and organization name to a fixed width first means two different tuples can never produce the same bytes.
 
 Consequences of this shape:
 
@@ -118,7 +128,7 @@ The account and its first passkey are created together, because an account with 
 
 The new account's role is copied from the invitation in the same write. The client has no say in it, and this is how the first-run invitation produces the first admin with no admin-specific logic in registration.
 
-The account's organization is settled in that write too: the one the invitation names, or a new one the account administers. It is never a reason for registration to fail ([orgs_design.md](orgs_design.md)).
+The account's organization is settled in that write too: the one the invitation names, or a new one the account administers, named as the registrant chose or after the account by default. It is never a reason for registration to fail ([orgs_design.md](orgs_design.md)), so a name chosen for an organization that is not created is parsed and then unused.
 
 The first-run invitation is the one invitation that need not exist when `finish` runs: it is created by the same batch, ahead of the account, when the presented token is the configured first-run secret and the database has no invitation and no account ([first_run_design.md](first_run_design.md#the-invitation-is-created-by-the-registration-that-redeems-it)). Registration holds no first-run logic of its own for this. It passes the configured token to the store along with the registration, `begin`'s advisory check accepts it in the same case, and the conditions are statements of the write. Because it is one batch, a registration that is refused leaves no invitation behind.
 
@@ -131,7 +141,7 @@ What `finish` accepts is deliberately narrow, and everything outside it fails cl
 - **One spelling for everything.** CBOR, base64url and the client data are each accepted only in their single canonical form. Anything a lenient decoder would quietly accept (duplicates, case variants, padding, trailing bytes) is refused, so a document cannot mean one thing to the browser and another to us.
 - **Authenticator data** must match our relying party, have user presence and user verification, carry the new credential, and contain nothing we did not ask for.
 - **Transports are a hint.** They are stored as reported rather than verified, and an oversized list is the only thing refused.
-- **The account name, the email address and the invitation code are parsed once, and refused rather than corrected.** The name is strict printable text, because it is what an administrator recognises an account by. The email is a deliberately narrow ASCII subset of an address, kept in the spelling it was sent in, and it is only stored: nothing verifies it or contacts it. The code is an invitation token in its exact shape ([secrets_design.md](secrets_design.md)).
+- **The account name, the email address, the optional organization name and the invitation code are parsed once, and refused rather than corrected.** The name is strict printable text, because it is what an administrator recognises an account by. The email is a deliberately narrow ASCII subset of an address, kept in the spelling it was sent in, and it is only stored: nothing verifies it or contacts it. The code is an invitation token in its exact shape ([secrets_design.md](secrets_design.md)).
 
 The signature counter is not stored: synced passkeys always report zero. The parsers are fuzzed, with the property that anything accepted is a bounded credential id and a key that round-trips byte for byte.
 
@@ -139,12 +149,12 @@ The signature counter is not stored: synced passkeys always report zero. The par
 
 - **`begin` writes nothing; `finish` is the single point of acceptance**, with every authorization check inside its write.
 - **The user handle is random and decoupled from the user id**, which exists only once the account does.
-- **State travels in a signed challenge**, with the invitation code, the name and the email bound in as associated data.
+- **State travels in a signed challenge**, with the invitation code, the name, the email and the organization name bound in as associated data.
 - **A code that is not well formed and a code that is not redeemable are different statuses**, but why a code is not redeemable (unknown, used up, revoked, expired) is never revealed.
 - **The role comes from the invitation**, never the client.
 - **`finish` issues no session.** Registering a passkey is the whole job; signing in is [login](login_design.md).
 
 ## Open questions
 
-- Whether `begin` needs rate limiting. That depends on whether low-entropy invitation codes are ever allowed.
+- Whether `begin` needs rate limiting. That depends on whether low-entropy invitation codes are ever allowed. `POST /api/pre-register` is open and reads the same way, so whatever gates `begin` has to gate it too.
 - Which further attestation formats, if any, to accept.

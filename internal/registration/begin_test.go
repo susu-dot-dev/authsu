@@ -129,6 +129,68 @@ func TestBeginEchoesTheName(t *testing.T) {
 	}
 }
 
+// TestBeginAcceptsEveryFormOfOrgName: the organization name is optional, so a
+// begin with it null and with it empty are accepted and are the same request
+// (the challenge they bind is the one with no organization name), and a chosen
+// name is bound into the challenge exactly as it was sent, at the longest the
+// parser allows in each script.
+func TestBeginAcceptsEveryFormOfOrgName(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range orgNameCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			bound, _ := tc.sent.(string)
+
+			r := newRig(t)
+			issued := unb64(t, r.beginWithOrg(tc.sent).PublicKey.Challenge)
+
+			_, err := challenge.Open(r.config().RegistrationKey, issued, r.now, ttl,
+				registrationADWithOrg(testCode, testName, testEmail, bound)...)
+			if err != nil {
+				t.Errorf("challenge does not open for organization name %q: %v", bound, err)
+			}
+
+			if bound == "" {
+				return
+			}
+
+			_, err = challenge.Open(r.config().RegistrationKey, issued, r.now, ttl,
+				registrationADWithOrg(testCode, testName, testEmail, "")...)
+			if err == nil {
+				t.Error("challenge opens without the organization name it was begun with")
+			}
+		})
+	}
+}
+
+// TestBeginLeavingOutTheOrgName: a client that never heard of the member
+// begins as one that sends it empty.
+func TestBeginLeavingOutTheOrgName(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+
+	rec := r.begin(testName) // beginJSON has no orgName member
+	if rec.Code != http.StatusOK {
+		t.Fatalf("begin = %d %s, want 200", rec.Code, rec.Body)
+	}
+
+	var options creationOptions
+
+	err := json.Unmarshal(rec.Body.Bytes(), &options)
+	if err != nil {
+		t.Fatalf("begin body: %v", err)
+	}
+
+	_, err = challenge.Open(r.config().RegistrationKey, unb64(t, options.PublicKey.Challenge), r.now, ttl,
+		registrationAD(testCode, testName, testEmail)...)
+	if err != nil {
+		t.Errorf("challenge does not open for no organization name: %v", err)
+	}
+}
+
 // TestBeginChallengesAreUnique: WebAuthn needs fresh entropy per challenge, and
 // the nonce (the user handle) is all the entropy a registration challenge has.
 // Many begins for the same token and name, at the same instant, never repeat a
@@ -206,6 +268,10 @@ func TestBeginChallengeIsBoundAndExpires(t *testing.T) {
 		{"token and name swapped", cfg.RegistrationKey, registrationAD(testName, testCode, testEmail), 0, false},
 		{"name and email swapped", cfg.RegistrationKey, registrationAD(testCode, testEmail, testName), 0, false},
 		{"no email", cfg.RegistrationKey, [][]byte{[]byte(testCode), []byte(testName)}, 0, false},
+		{"no organization name member", cfg.RegistrationKey,
+			[][]byte{[]byte(testCode), []byte(testName), []byte(testEmail)}, 0, false},
+		{"a chosen organization name", cfg.RegistrationKey,
+			registrationADWithOrg(testCode, testName, testEmail, acmeName), 0, false},
 		{"no associated data", cfg.RegistrationKey, nil, 0, false},
 		{"the login key", cfg.LoginKey, this, 0, false},
 	}
@@ -310,7 +376,42 @@ func refusedRequests() []beginFailure {
 		malformedTokens[i] = badCode("invalid token: "+bad.name, beginJSON(bad.value, testName))
 	}
 
-	return slices.Concat(cases, malformedTokens, refusedEmailMembers())
+	return slices.Concat(cases, malformedTokens, refusedEmailMembers(), refusedOrgNames())
+}
+
+// refusedOrgNames are the begins whose organization name is not one.
+func refusedOrgNames() []beginFailure {
+	bad := func(name string, sent any) beginFailure {
+		return malformed(name, beginJSONWithOrg(testName, sent), codeInvalidOrgName, msgInvalidOrgName)
+	}
+
+	typed := func(name string, sent any) beginFailure {
+		return malformed(name, beginJSONWithOrg(testName, sent), "invalid_field_type", "a field has the wrong type")
+	}
+
+	const member = `{"invitationCode":"` + testCode + `","name":"` + testName + `","email":"` + testEmail + `",`
+
+	return []beginFailure{
+		bad("organization name that is only whitespace", " "),
+		bad("organization name with a control character", "Ac\nme"),
+		bad("organization name with a bidirectional override", "Ac\u202eme"),
+		bad("organization name that is not normalised", "e\u0301"),
+		bad("organization name with a NUL", "\x00"),
+		bad("organization name one rune over the limit", strings.Repeat("o", input.MaxOrgNameRunes+1)),
+		bad("organization name one rune over the limit in four-byte runes",
+			strings.Repeat("\U0001F600", input.MaxOrgNameRunes+1)),
+		typed("organization name as a number", 5),
+		typed("organization name as an object", map[string]any{}),
+		typed("organization name as an array", []string{acmeName}),
+		malformed("organization name repeated", member+`"orgName":"A","orgName":"B"}`,
+			"duplicate_field", "request body repeats a field"),
+		malformed("organization name in another case", member+`"OrgName":"A"}`,
+			"unknown_field", "request body has an unknown field"),
+		malformed("organization name is not UTF-8", member+`"orgName":"a`+"\xff"+`"}`,
+			"invalid_text", "request body has text that is not valid UTF-8"),
+		malformed("a bad name is reported before a bad organization name", beginJSONWithOrg("", " "),
+			codeInvalidName, msgInvalidName),
+	}
 }
 
 // refusedEmailMembers are the begins whose email member is of the wrong JSON
@@ -440,8 +541,8 @@ func TestBeginBodyLimitIsExact(t *testing.T) {
 		body   string
 		status int
 	}{
-		{"at the limit", padded(registration.MaxBeginBody), http.StatusOK},
-		{"one byte over", padded(registration.MaxBeginBody + 1), http.StatusRequestEntityTooLarge},
+		{caseAtLimit, padded(registration.MaxBeginBody), http.StatusOK},
+		{caseOverLimit, padded(registration.MaxBeginBody + 1), http.StatusRequestEntityTooLarge},
 	}
 
 	for _, tc := range cases {

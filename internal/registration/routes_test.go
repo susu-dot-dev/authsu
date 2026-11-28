@@ -23,7 +23,8 @@ func TestRoutesDeclarations(t *testing.T) {
 		maxBody    int64
 		credential auth.Credential
 	}{
-		{"begin", http.MethodPost, "/api/register/begin", 4 << 10, auth.None},
+		{"pre-register", http.MethodPost, "/api/pre-register", 1 << 10, auth.None},
+		{"begin", http.MethodPost, "/api/register/begin", 16 << 10, auth.None},
 		{"finish", http.MethodPost, "/api/register/finish", 32 << 10, auth.None},
 	}
 

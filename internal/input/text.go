@@ -143,6 +143,40 @@ const personalOrgSuffix = "'s org"
 // organization's name.
 func OrgNameOf(n AccountName) OrgName { return OrgName{v: n.v + personalOrgSuffix} }
 
+// OrgNameChoice is the optional name a registrant gives the organization that is
+// created for their account. The zero OrgNameChoice chooses none, which means
+// the default name (OrgNameOf).
+type OrgNameChoice struct{ v string }
+
+// ParseOrgNameChoice reads the organization name a registration may carry. The
+// empty string (which is also what a missing or null member decodes to) chooses
+// none, and is not an error: there is no distinction between leaving the field
+// out and sending it empty. Anything else must be an OrgName, and is refused
+// otherwise, never corrected.
+func ParseOrgNameChoice(raw string) (OrgNameChoice, error) {
+	if raw == "" {
+		return OrgNameChoice{}, nil
+	}
+
+	name, err := ParseOrgName(raw)
+
+	return OrgNameChoice(name), err
+}
+
+// String returns the choice exactly as it was parsed: empty when none was made.
+// It is what a challenge is bound to.
+func (c OrgNameChoice) String() string { return c.v }
+
+// OrNameOf is the name the organization is given: the registrant's choice when
+// they made one, and otherwise the default after the account's name (OrgNameOf).
+func (c OrgNameChoice) OrNameOf(n AccountName) OrgName {
+	if c.v == "" {
+		return OrgNameOf(n)
+	}
+
+	return OrgName(c)
+}
+
 // InvitationLabel is the note an administrator attaches to an invitation. It
 // may be empty.
 type InvitationLabel struct{ v string }

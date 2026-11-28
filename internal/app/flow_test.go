@@ -88,6 +88,7 @@ const (
 	pathLogout         = "/api/logout"
 
 	readInvitation = "SELECT type FROM ("
+	readOffer      = "SELECT type, org_name, org_role FROM ("
 	readCredential = "FROM credentials c"
 	// writeAccount is the first statement of the account batch, which is
 	// the one a step matches: the first-run invitation's secret insert.

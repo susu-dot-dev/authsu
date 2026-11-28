@@ -32,6 +32,14 @@ const (
 	// shape there is: the prefix and the body.
 	maxInvitationTokenBytes = len("susu_inv_") + secret.BodyLen
 
+	// maxOrgNameBytes is the longest organization name a request may carry.
+	maxOrgNameBytes = input.MaxOrgNameRunes * 4
+
+	// beginMembers is the most bytes the strings of a begin request may hold
+	// before JSON escaping: the name, the email address, the token and the
+	// organization name, each at its own limit.
+	beginMembers = input.MaxAccountNameBytes + input.MaxEmailBytes + maxInvitationTokenBytes + maxOrgNameBytes
+
 	userID1 = "00000000-0000-7000-8000-000000000001"
 	rowID2  = "00000000-0000-7000-8000-000000000002"
 	// firstRunID3 is the id offered for the first-run invitation: the third id
@@ -68,6 +76,16 @@ func madeFor(expires time.Duration, code, name, email string) func(*testing.T, *
 		t.Helper()
 
 		return forgeChallenge(t, r.config().RegistrationKey, r.now.Add(expires), registrationAD(code, name, email)...)
+	}
+}
+
+// madeForOrg is madeFor for a challenge that also binds an organization name.
+func madeForOrg(expires time.Duration, code, name, email, orgName string) func(*testing.T, *rig, []byte) []byte {
+	return func(t *testing.T, r *rig, _ []byte) []byte {
+		t.Helper()
+
+		return forgeChallenge(t, r.config().RegistrationKey, r.now.Add(expires),
+			registrationADWithOrg(code, name, email, orgName)...)
 	}
 }
 
@@ -355,6 +373,10 @@ func challengeFailures() []finishCase {
 			editing(func(b jsonBody) { b.set("name", "Bob") }),
 		badChallenge("finished with another email than it began with").
 			editing(func(b jsonBody) { b.set("email", "bob@example.com") }),
+		badChallenge("finished with an organization name it did not begin with").
+			editing(func(b jsonBody) { b.set("orgName", "Acme") }),
+		badChallenge("made for an organization name that finish leaves out").
+			echoing(madeForOrg(ttl, testCode, testName, testEmail, "Acme")),
 		badChallenge("the secret changed since begin").
 			afterBegin(func(r *rig) { r.with(map[string]string{config.SecretHMAC: strings.Repeat("z", 40)}) }),
 		badChallenge("expired exactly at its expiry").afterBegin(func(r *rig) { r.now = r.now.Add(ttl) }),
@@ -621,7 +643,7 @@ func TestFinishSucceeds(t *testing.T) {
 			wantAccount := store.NewAccount{
 				UserID:          userID1,
 				UserHandle:      unb64(t, options.PublicKey.User.ID),
-				Role:            "admin",
+				Role:            roleAdmin,
 				OrgID:           orgID4,
 				OrgName:         mustOrgName(t, testName+"'s org"),
 				Name:            mustName(t, testName),
@@ -648,6 +670,78 @@ func TestFinishSucceeds(t *testing.T) {
 			}
 
 			checkTokenHash(t, r)
+		})
+	}
+}
+
+// TestFinishNamesTheOrganizationAsChosen: the organization created for the
+// account is named as the registrant chose at begin, or after the account when
+// they chose none (null and empty are the same), and a chosen name reaches the
+// store exactly as it was sent, whatever it is, so that the organization name's
+// column bound is the parser's and nothing else.
+func TestFinishNamesTheOrganizationAsChosen(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range orgNameCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			body := newAuthenticator(t).respond(t, r.beginWithOrg(tc.sent))
+			body["orgName"] = tc.sent
+
+			rec := r.finish(body)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("finish = %d %s, want 201", rec.Code, rec.Body)
+			}
+
+			if len(r.store.created) != 1 {
+				t.Fatalf("accounts written = %d, want 1", len(r.store.created))
+			}
+
+			if got := r.store.created[0]; got.OrgName.String() != tc.want || got.Name.String() != testName {
+				t.Errorf("organization named %q for the account %q, want %q", got.OrgName.String(), got.Name.String(), tc.want)
+			}
+		})
+	}
+}
+
+// TestFinishRefusesABadOrgName: the organization name is parsed at finish as at
+// begin, before anything is verified or read, so a bad one is refused with its
+// own code and nothing is written.
+func TestFinishRefusesABadOrgName(t *testing.T) {
+	t.Parallel()
+
+	for name, orgName := range map[string]any{
+		"whitespace only":    " ",
+		"a control":          "Ac\nme",
+		"a bidi override":    "Ac\u202eme",
+		"over the limit":     strings.Repeat("o", input.MaxOrgNameRunes+1),
+		"not normalised":     "e\u0301",
+		"a number":           5,
+		"an array of names":  []string{acmeName},
+		"the null character": "\x00",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			body := newAuthenticator(t).respond(t, r.beginOK())
+			body["orgName"] = orgName
+
+			lookups := len(r.store.redeemed) // the begin's own
+			rec := r.finish(body)
+
+			wantCode, wantMsg, wantStatus := codeInvalidOrgName, msgInvalidOrgName, http.StatusBadRequest
+			if _, typed := orgName.(string); !typed {
+				wantCode, wantMsg = "invalid_field_type", "a field has the wrong type"
+			}
+
+			wantFailure(t, r, rec, wantStatus, errorBody(wantCode, wantMsg), wantCode)
+
+			if len(r.store.redeemed) != lookups || len(r.store.created) != 0 {
+				t.Errorf("a refused finish read %d and wrote %d", len(r.store.redeemed)-lookups, len(r.store.created))
+			}
 		})
 	}
 }
@@ -849,8 +943,8 @@ func TestFinishBodyLimitIsExact(t *testing.T) {
 		// status is the answer: 201 when the whole body was read.
 		status int
 	}{
-		{"at the limit", registration.MaxFinishBody, http.StatusCreated},
-		{"one byte over", registration.MaxFinishBody + 1, http.StatusRequestEntityTooLarge},
+		{caseAtLimit, registration.MaxFinishBody, http.StatusCreated},
+		{caseOverLimit, registration.MaxFinishBody + 1, http.StatusRequestEntityTooLarge},
 	}
 
 	for _, tc := range cases {
@@ -890,7 +984,7 @@ func TestFinishBodyCapFitsEveryLegitimateRequest(t *testing.T) {
 		b64Len(webauthn.MaxClientDataJSON) +
 		b64Len(webauthn.MaxAttestationObject) +
 		b64Len(webauthn.MaxAttestationObject) + // the authenticatorData and publicKey copies
-		(input.MaxAccountNameBytes+input.MaxEmailBytes+maxInvitationTokenBytes)*6 +
+		beginMembers*6 +
 		webauthn.MaxTransports*(32+3) +
 		1024 // member names, braces, quotes, commas
 
@@ -902,7 +996,7 @@ func TestFinishBodyCapFitsEveryLegitimateRequest(t *testing.T) {
 		t.Errorf("MaxFinishBody = %d is not far below the default cap %d", registration.MaxFinishBody, httpapi.DefaultMaxBody)
 	}
 
-	if registration.MaxBeginBody <= (input.MaxAccountNameBytes+input.MaxEmailBytes+maxInvitationTokenBytes)*6 {
+	if registration.MaxBeginBody <= beginMembers*6 {
 		t.Errorf("MaxBeginBody = %d cannot hold a maximal begin request", registration.MaxBeginBody)
 	}
 }
