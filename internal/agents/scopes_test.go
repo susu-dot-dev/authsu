@@ -169,7 +169,7 @@ func badScopeLists() map[string]string {
 	return map[string]string{
 		"an unknown scope":              `["agent:reed"]`,
 		"an unknown resource":           `["nope:read"]`,
-		"an unknown bundle":             `["default:admin"]`,
+		"an unknown bundle":             `["default:nope"]`,
 		"all is not a name":             `["all"]`,
 		"a wildcard":                    `["*"]`,
 		"an empty name":                 `[""]`,

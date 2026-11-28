@@ -21,13 +21,13 @@ func actions() []string { return []string{"read", "create", "update", "revoke"} 
 func TestEveryNameHasTheScopeGrammar(t *testing.T) {
 	t.Parallel()
 
-	names := make([]string, 0, len(scope.Scopes())+3)
+	names := make([]string, 0, len(scope.Scopes())+4)
 
 	for _, s := range scope.Scopes() {
 		names = append(names, string(s))
 	}
 
-	names = append(names, scope.DefaultSession, scope.DefaultUser, scope.DefaultAgent)
+	names = append(names, scope.DefaultSession, scope.DefaultAdmin, scope.DefaultUser, scope.DefaultAgent)
 
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
@@ -73,7 +73,7 @@ func TestScopesAreUniqueAndBundlesDoNotShareTheirNames(t *testing.T) {
 		seen[string(s)] = true
 	}
 
-	for _, name := range []string{scope.DefaultSession, scope.DefaultUser, scope.DefaultAgent} {
+	for _, name := range []string{scope.DefaultSession, scope.DefaultAdmin, scope.DefaultUser, scope.DefaultAgent} {
 		if seen[name] {
 			t.Errorf("bundle %s is also a scope", name)
 		}
@@ -97,7 +97,7 @@ func TestBundlesAreComplete(t *testing.T) {
 
 	// nonAdmin is what default:user holds: every scope that is not an admin scope,
 	// except the one that revokes other people's accounts, which a key must be
-	// given by naming it (default:session holds it).
+	// given by naming it (default:session and default:admin hold it).
 	var nonAdmin []scope.Scope
 
 	for _, s := range all {
@@ -111,6 +111,7 @@ func TestBundlesAreComplete(t *testing.T) {
 		want   []scope.Scope
 	}{
 		{scope.DefaultSession, all},
+		{scope.DefaultAdmin, all},
 		{scope.DefaultUser, nonAdmin},
 	}
 
@@ -156,6 +157,7 @@ func TestGrantScopesAreForPeopleNotAgents(t *testing.T) {
 	for _, grant := range []scope.Scope{scope.GrantRead, scope.GrantRevoke} {
 		for bundle, want := range map[string]bool{
 			scope.DefaultSession: true,
+			scope.DefaultAdmin:   true,
 			scope.DefaultUser:    true,
 			scope.DefaultAgent:   false,
 		} {
@@ -203,7 +205,7 @@ func TestOrganizationScopes(t *testing.T) {
 			}
 
 			for bundle, want := range map[string]bool{
-				scope.DefaultSession: true, scope.DefaultUser: tt.user, scope.DefaultAgent: false,
+				scope.DefaultSession: true, scope.DefaultAdmin: true, scope.DefaultUser: tt.user, scope.DefaultAgent: false,
 			} {
 				members, _ := scope.Bundle(bundle)
 
@@ -239,7 +241,8 @@ func TestRevokingOtherAccountsNeedsNaming(t *testing.T) {
 			t.Parallel()
 
 			for bundle, want := range map[string]bool{
-				scope.DefaultSession: tt.session, scope.DefaultUser: tt.user, scope.DefaultAgent: tt.agents,
+				scope.DefaultSession: tt.session, scope.DefaultAdmin: tt.session, scope.DefaultUser: tt.user,
+				scope.DefaultAgent: tt.agents,
 			} {
 				members, _ := scope.Bundle(bundle)
 
@@ -264,7 +267,7 @@ func TestRevokingOtherAccountsNeedsNaming(t *testing.T) {
 func TestBundlesDoNotContainBundles(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{scope.DefaultSession, scope.DefaultUser, scope.DefaultAgent} {
+	for _, name := range []string{scope.DefaultSession, scope.DefaultAdmin, scope.DefaultUser, scope.DefaultAgent} {
 		members, _ := scope.Bundle(name)
 
 		for _, s := range members {
@@ -339,6 +342,7 @@ func TestKnown(t *testing.T) {
 		{"orgs:read", false},
 		{"default:user", true},
 		{"default:session", true},
+		{"default:admin", true},
 		{"default:agent", true},
 		{"", false},
 		{"all", false},
@@ -349,7 +353,9 @@ func TestKnown(t *testing.T) {
 		{"agent:read ", false},
 		{" agent:read", false},
 		{"agent:delete", false},
-		{"default:admin", false},
+		{"default:administrator", false},
+		{"default:Admin", false},
+		{"default:admin ", false},
 		{"default:nope", false},
 		{"agent:read\x00", false},
 	}
@@ -604,6 +610,85 @@ func TestSessionBundleExpandsToEveryScope(t *testing.T) {
 	}
 }
 
+// TestAdminBundleExpandsToEveryScope: default:admin covers everything a platform
+// administrator may do. Today that is every scope, admin scopes included.
+func TestAdminBundleExpandsToEveryScope(t *testing.T) {
+	t.Parallel()
+
+	set := scope.List{scope.DefaultAdmin}.Expand()
+
+	for _, s := range scope.Scopes() {
+		if !set.Has(s) {
+			t.Errorf("default:admin does not grant %s", s)
+		}
+	}
+
+	if set.Len() != len(scope.Scopes()) {
+		t.Errorf("default:admin grants %d scopes, there are %d", set.Len(), len(scope.Scopes()))
+	}
+}
+
+// TestAdminBundleIsItsOwnName: default:admin is an alias of default:session's
+// scopes today and not the same bundle. Each is a distinct, separately stored
+// list, so changing one later never changes the other, and a list written with
+// one is not read as the other.
+func TestAdminBundleIsItsOwnName(t *testing.T) {
+	t.Parallel()
+
+	admin, ok := scope.Bundle(scope.DefaultAdmin)
+	if !ok {
+		t.Fatal("default:admin is not a bundle")
+	}
+
+	session, _ := scope.Bundle(scope.DefaultSession)
+
+	sortScopes(admin)
+	sortScopes(session)
+
+	if !slices.Equal(admin, session) {
+		t.Errorf("default:admin = %v, want the same scopes as default:session %v", admin, session)
+	}
+
+	if scope.DefaultAdmin == scope.DefaultSession {
+		t.Error("default:admin and default:session are the same name")
+	}
+
+	// Mutating one returned bundle reaches neither the other nor a later call.
+	admin[0] = "tampered:read"
+	again, _ := scope.Bundle(scope.DefaultAdmin)
+	other, _ := scope.Bundle(scope.DefaultSession)
+
+	if slices.Contains(again, "tampered:read") || slices.Contains(other, "tampered:read") {
+		t.Error("default:admin shares storage with another bundle")
+	}
+
+	// A list is compared as written, so the two names are not interchangeable
+	// when one credential creates another.
+	if (scope.List{scope.DefaultAdmin}).SubsetOf(scope.List{scope.DefaultSession}) ||
+		(scope.List{scope.DefaultSession}).SubsetOf(scope.List{scope.DefaultAdmin}) {
+		t.Error("default:admin and default:session are subsets of one another as written")
+	}
+}
+
+// TestAdminBundleHoldsTheAdminScopes: default:admin holds every admin scope, so
+// it is what an administrator's key names to use them. It is still not an admin
+// scope itself: the role gate refuses the scopes it holds to anyone else.
+func TestAdminBundleHoldsTheAdminScopes(t *testing.T) {
+	t.Parallel()
+
+	members, _ := scope.Bundle(scope.DefaultAdmin)
+
+	for _, s := range scope.Scopes() {
+		if scope.IsAdmin(s) && !slices.Contains(members, s) {
+			t.Errorf("default:admin does not hold the admin scope %s", s)
+		}
+	}
+
+	if scope.IsAdmin(scope.DefaultAdmin) {
+		t.Error("the bundle default:admin is an admin scope")
+	}
+}
+
 func TestSetIntersect(t *testing.T) {
 	t.Parallel()
 
@@ -703,7 +788,8 @@ func TestSubsetImpliesExpansionSubset(t *testing.T) {
 	t.Parallel()
 
 	pool := []string{
-		"default:agent", "default:user", "default:session", "agent:read", "key:read", "user:read", "nope:read",
+		"default:agent", "default:user", "default:session", "default:admin", "agent:read", "key:read", "user:read",
+		"nope:read",
 	}
 
 	for mask := range 1 << len(pool) {

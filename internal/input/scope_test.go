@@ -31,13 +31,16 @@ func scopeListCases() []scopeListCase {
 		{"one scope", []string{"agent:read"}, true},
 		{"one bundle", []string{"default:agent"}, true},
 		{"session bundle", []string{"default:session"}, true},
+		{"admin bundle", []string{"default:admin"}, true},
 		{"bundle and scope", []string{"default:agent", "agent:create"}, true},
 		{"every scope", scopeNames(), true},
 		{"admin scope is accepted (the role gates it)", []string{"invitation:create"}, true},
 		{"order is kept", []string{"user:read", "agent:read"}, true},
 		{"unknown scope", []string{"agent:reed"}, false},
 		{"unknown resource", []string{"nope:read"}, false},
-		{"unknown bundle", []string{"default:admin"}, false},
+		{"unknown bundle", []string{"default:nope"}, false},
+		{"admin bundle, upper case", []string{"DEFAULT:ADMIN"}, false},
+		{"admin bundle, padded", []string{"default:admin "}, false},
 		{"all is not a name", []string{"all"}, false},
 		{"star", []string{"*"}, false},
 		{"empty name", []string{""}, false},
@@ -167,7 +170,7 @@ func TestScopeListBoundsFitTheSchema(t *testing.T) {
 func TestLongestAcceptedListFitsItsBound(t *testing.T) {
 	t.Parallel()
 
-	all := append(scopeNames(), scope.DefaultSession, scope.DefaultUser, scope.DefaultAgent)
+	all := append(scopeNames(), scope.DefaultSession, scope.DefaultAdmin, scope.DefaultUser, scope.DefaultAgent)
 
 	parsed, err := input.ParseScopeList(all)
 	if err != nil {

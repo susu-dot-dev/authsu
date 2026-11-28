@@ -219,6 +219,49 @@ func TestKeyIssuingNeedsASession(t *testing.T) {
 	expectCount(t, "api_keys", withAgent)
 }
 
+// TestAdminBundleKeyIsGatedByTheRole: a key of the default:admin bundle is
+// accepted at create and stored as written, and it only ever stands in for the
+// administrator's authority. An administrator's key reaches the admin routes
+// (accounts and invitations); a member's key naming the same bundle is refused
+// them by role, whatever the key holds, and the default user bundle does not
+// reach them at all.
+//
+//nolint:paralleltest // shares one database
+func TestAdminBundleKeyIsGatedByTheRole(t *testing.T) {
+	world := agNewPair(t, roleMember)
+
+	adminKey := kMustCreate(t, world.tokenA, `{"name":"admin","scopes":["default:admin"]}`)
+	memberKey := kMustCreate(t, world.tokenB, `{"name":"member","scopes":["default:admin"]}`)
+	userKey := kMustCreate(t, world.tokenA, `{"name":"plain"}`)
+
+	if !slices.Equal(adminKey.Scopes, []string{"default:admin"}) {
+		t.Errorf("the admin key came back with scopes %v", adminKey.Scopes)
+	}
+
+	if got := kRow(t, adminKey.ID); !strings.Contains(got, `|["default:admin"]|`) {
+		t.Errorf("the admin key row = %s, want its list stored as written", got)
+	}
+
+	for _, route := range []struct{ label, path string }{
+		{"the account list", pathUser}, {"the invitation list", pathInvitation},
+	} {
+		send(t, request{method: http.MethodGet, path: route.path, bearer: adminKey.Token}).
+			expect(t, "an administrator's admin key at "+route.label, http.StatusOK, "")
+		send(t, request{method: http.MethodGet, path: route.path, bearer: memberKey.Token}).
+			expect(t, "a member's admin key at "+route.label, http.StatusForbidden, codeForbidden)
+		send(t, request{method: http.MethodGet, path: route.path, bearer: userKey.Token}).
+			expect(t, "an administrator's default key at "+route.label, http.StatusForbidden, "insufficient_scope")
+	}
+
+	// The bundle is its own name: an unknown spelling of it is still refused.
+	for _, list := range []string{`["default:Admin"]`, `["default:admin "]`, `["DEFAULT:ADMIN"]`} {
+		got := kCreate(t, world.tokenA, `{"name":"x","scopes":`+list+`}`)
+		if got.status != http.StatusBadRequest {
+			t.Errorf("scopes %s = %d %s, want 400", list, got.status, got.body)
+		}
+	}
+}
+
 // ---- create ----------------------------------------------------------------
 
 // TestKeyCreateStoresExactlyWhatItReturns: the exact response, the secret and
@@ -358,7 +401,7 @@ func TestKeyCreateRefusesBadScopes(t *testing.T) {
 	before := count(t, "api_keys")
 
 	for _, list := range []string{
-		`["agent:reed"]`, `["nope:read"]`, `["default:admin"]`, `["all"]`, `["*"]`, `[""]`,
+		`["agent:reed"]`, `["nope:read"]`, `["default:nope"]`, `["all"]`, `["*"]`, `[""]`,
 		`["agent:read","agent:read"]`, `["agent:read agent:create"]`, `["AGENT:READ"]`, `[" agent:read"]`,
 		`["agent:read\u0000"]`, `[1]`, `[null]`, `"agent:read"`, `{}`,
 	} {

@@ -118,6 +118,18 @@ func permitCases() []permitCase {
 			"admin scope: an admin on default:session",
 			asKey(admin, scope.DefaultSession), scope.InvitationCreate, auth.Permitted,
 		},
+		{
+			"admin scope: an admin on default:admin",
+			asKey(admin, scope.DefaultAdmin), scope.InvitationCreate, auth.Permitted,
+		},
+		{
+			"admin scope: a member on default:admin is still not an admin",
+			asKey(member, scope.DefaultAdmin), scope.UserRevoke, auth.NeedsAdmin,
+		},
+		{
+			"user key: default:admin holds every non-admin scope too",
+			asKey(member, scope.DefaultAdmin), scope.SandboxRevoke, auth.Permitted,
+		},
 
 		// An agent: the key's list narrowed by the agent's.
 		{

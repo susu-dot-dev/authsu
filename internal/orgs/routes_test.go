@@ -388,6 +388,7 @@ func TestBundlesAtTheCatalog(t *testing.T) {
 		{name: "a key naming only member:revoke", keyList: scopes(scope.MemberRevoke),
 			holds: []scope.Scope{scope.MemberRevoke}},
 		{name: "a default:session key", keyList: scopes(scope.DefaultSession), holds: every},
+		{name: "a default:admin key", keyList: scopes(scope.DefaultAdmin), holds: every},
 		{name: "an agent holding everything", agent: true, keyList: scopes(scope.DefaultSession),
 			agentList: scopes(scope.DefaultSession), holds: every},
 		{name: "an agent of the default:user bundle", agent: true, keyList: scopes(scope.DefaultSession),

@@ -36,10 +36,13 @@ A **bundle** is a named set of scopes defined in code. Bundles do not contain ot
 | Bundle | Holds | Used for |
 |---|---|---|
 | `default:session` | every scope | every session |
+| `default:admin` | every scope (today the same list as `default:session`) | a key that stands in for a platform administrator |
 | `default:user` | every scope that is not an admin scope, except `member:revoke` | a user's own API keys |
 | `default:agent` | `agent:read` | an agent and its keys |
 
-Tests require `default:session` to hold every scope and `default:user` every non-admin one but `member:revoke`, so a new scope cannot be left out of them silently.
+Tests require `default:session` and `default:admin` to hold every scope and `default:user` every non-admin one but `member:revoke`, so a new scope cannot be left out of them silently.
+
+`default:admin` is everything a platform administrator may do, for an API key. A platform administrator's authority is the whole scope set, admin scopes included, so today it is an alias of `default:session`'s list. It is a name of its own so the two can diverge (a session could hold less than an administrator's key, or the reverse) without either silently following the other; the code defines both from one internal list until then. Like every bundle it grants nothing by itself: the role gate still refuses its admin scopes to anyone who is not an administrator, so naming it on a member's key is harmless, and latent if the member is later promoted. Lists are compared as written, so `default:admin` and `default:session` are not interchangeable when an agent creates an agent.
 
 A scope list can name individual scopes, bundles, or both. Bundles are **expanded when a request is checked**, not when a list is written, so adding a scope to a bundle reaches every agent and credential that names it. Listing scopes individually is how to opt out: an explicit list never changes.
 

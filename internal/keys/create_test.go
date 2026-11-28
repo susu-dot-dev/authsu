@@ -255,6 +255,11 @@ func TestCreateScopes(t *testing.T) {
 			[]string{"default:agent", "key:create"},
 		},
 		{"the session bundle", `{"name":"a","scopes":["default:session"]}`, []string{"default:session"}},
+		{"the admin bundle", `{"name":"a","scopes":["default:admin"]}`, []string{"default:admin"}},
+		{
+			"the admin bundle with a scope", `{"name":"a","scopes":["default:admin","user:read"]}`,
+			[]string{"default:admin", "user:read"},
+		},
 		{
 			"admin scopes are accepted: the role gates them", `{"name":"a","scopes":["user:read"]}`,
 			[]string{"user:read"},
@@ -298,7 +303,7 @@ func badScopeLists() map[string]string {
 	return map[string]string{
 		"an unknown scope":              `["agent:reed"]`,
 		"an unknown resource":           `["nope:read"]`,
-		"an unknown bundle":             `["default:admin"]`,
+		"an unknown bundle":             `["default:nope"]`,
 		"all is not a name":             `["all"]`,
 		"a wildcard":                    `["*"]`,
 		"an empty name":                 `[""]`,

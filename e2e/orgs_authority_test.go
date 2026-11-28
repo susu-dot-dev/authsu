@@ -668,7 +668,7 @@ func orgScopeNames() []string {
 		"member:read", "member:update", "member:revoke",
 		"invitation:read", "invitation:create", "invitation:update", "invitation:revoke",
 		"user:read", "user:revoke",
-		"default:session", "default:user", "default:agent",
+		"default:session", "default:admin", "default:user", "default:agent",
 	}
 }
 
@@ -780,6 +780,8 @@ func TestOrgKeysRevokePeopleOnlyWhenTheyNameIt(t *testing.T) {
 			revokeMember, http.StatusOK, "", true},
 		{"an administrator's key of the session bundle revokes a member", "admin", orgScopeList("default:session"), revokeMember,
 			http.StatusOK, "", true},
+		{"an administrator's key of the admin bundle revokes a member", "admin", orgScopeList("default:admin"), revokeMember,
+			http.StatusOK, "", true},
 		{"an administrator's default key promotes a member", "admin", orgScopeList("default:user"), promote,
 			http.StatusOK, "", false},
 		{"an administrator's key without member:update does not promote", "admin", orgScopeList("member:revoke", "member:read"), promote,
@@ -803,6 +805,8 @@ func TestOrgKeysRevokePeopleOnlyWhenTheyNameIt(t *testing.T) {
 		{"a platform administrator's key naming user:revoke does not revoke a member", "platform", orgScopeList("user:revoke"), revokeMember,
 			http.StatusForbidden, "insufficient_scope", false},
 		{"a platform administrator's key of the session bundle revokes an account", "platform", orgScopeList("default:session"), revokeUser,
+			http.StatusOK, "", true},
+		{"a platform administrator's key of the admin bundle revokes an account", "platform", orgScopeList("default:admin"), revokeUser,
 			http.StatusOK, "", true},
 		{"a platform administrator's default key promotes a member", "platform", orgScopeList("default:user"), promote,
 			http.StatusOK, "", false},

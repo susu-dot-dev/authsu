@@ -213,6 +213,7 @@ func scopeCases() []scopeCase {
 		{"an authsu scope", string(scope.UserRead), true, false, "", false},
 		{"an authsu scope with a resource one", "mcp:read " + string(scope.KeyCreate), true, false, "", false},
 		{"an authsu bundle", scope.DefaultSession, true, false, "", false},
+		{"the admin bundle", scope.DefaultAdmin, true, false, "", false},
 		{"a resource URL", resource.ProductionURL, true, false, "", false},
 
 		// Duplicates.
@@ -594,6 +595,7 @@ func firstPartyScopeCases() []scopeCase {
 		{"an authsu scope the login does not define", string(scope.KeyCreate), true, false, "", false},
 		{"an authsu bundle", scope.DefaultUser, true, false, "", false},
 		{"an authsu bundle with profile", "profile " + scope.DefaultSession, true, false, "", false},
+		{"the admin bundle with profile", "profile " + scope.DefaultAdmin, true, false, "", false},
 		{"an authsu scope, which the login defines", "agent:create", true, true, "agent:create", false},
 		{"profile and an authsu scope", "profile agent:create", true, true, "profile agent:create", false},
 		{"email and an authsu scope: email is the profile, not the first scope",

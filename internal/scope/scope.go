@@ -17,7 +17,9 @@
 // contain other bundles: each lists its scopes, so reading its definition says
 // everything it grants. Every name, scope or bundle, has the one "a:b" shape.
 // DefaultSession lists every scope there is, and is what a login session is
-// created with.
+// created with. DefaultAdmin is what a platform administrator may do, for an API
+// key that stands in for an administrator; it is the same list today and a
+// separate name so it can change on its own.
 //
 // # Lists
 //
@@ -124,6 +126,15 @@ const (
 	// DefaultSession is every scope. A login session has it: a session is the
 	// user acting in person, so it is limited only by the user's role.
 	DefaultSession = "default:session"
+	// DefaultAdmin is everything a platform administrator may do: the scopes
+	// of an API key that stands in for an administrator's session. Today that is
+	// every scope, so it is an internal alias of DefaultSession's scopes
+	// (allScopes), but it is its own name so the two can diverge: a session may
+	// come to hold less than an administrator's key, or the reverse, without
+	// either list silently following the other. Like every bundle it grants
+	// nothing by itself: the route boundary still requires the administrator
+	// role for the admin scopes it holds.
+	DefaultAdmin = "default:admin"
 	// DefaultUser is every scope that is not an admin scope, except the ones that
 	// revoke other people's accounts (member:revoke): the default for a user's own
 	// API keys. A key can still be given those by naming them.
@@ -152,18 +163,27 @@ func definitions() []definition {
 	}
 }
 
-// bundles are the named groups of scopes, each listing its scopes explicitly.
-// A test requires DefaultSession to hold every scope and DefaultUser every
-// scope that is not an admin scope, except member:revoke, so a new scope cannot be
-// left out of them.
+// allScopes is every scope, listed explicitly. DefaultSession and DefaultAdmin
+// are both defined as it today; each call returns a fresh slice, so the two
+// bundles never share storage and can be changed apart.
+func allScopes() []Scope {
+	return []Scope{
+		AgentRead, AgentCreate, AgentUpdate, AgentRevoke, KeyRead, KeyCreate, KeyUpdate, KeyRevoke,
+		GrantRead, GrantRevoke,
+		OrgRead, SandboxCreate, OrgUpdate, SandboxRevoke, MemberRead, MemberUpdate, MemberRevoke,
+		InvitationRead, InvitationCreate, InvitationUpdate, InvitationRevoke, UserRead, UserRevoke,
+	}
+}
+
+// bundles are the named groups of scopes, each listing its scopes explicitly
+// (DefaultSession and DefaultAdmin through allScopes, until they diverge).
+// A test requires DefaultSession and DefaultAdmin to hold every scope and
+// DefaultUser every scope that is not an admin scope, except member:revoke, so a
+// new scope cannot be left out of them.
 func bundles() map[string][]Scope {
 	return map[string][]Scope{
-		DefaultSession: {
-			AgentRead, AgentCreate, AgentUpdate, AgentRevoke, KeyRead, KeyCreate, KeyUpdate, KeyRevoke,
-			GrantRead, GrantRevoke,
-			OrgRead, SandboxCreate, OrgUpdate, SandboxRevoke, MemberRead, MemberUpdate, MemberRevoke,
-			InvitationRead, InvitationCreate, InvitationUpdate, InvitationRevoke, UserRead, UserRevoke,
-		},
+		DefaultSession: allScopes(),
+		DefaultAdmin:   allScopes(),
 		DefaultUser: {
 			AgentRead, AgentCreate, AgentUpdate, AgentRevoke, KeyRead, KeyCreate, KeyUpdate, KeyRevoke,
 			GrantRead, GrantRevoke,
