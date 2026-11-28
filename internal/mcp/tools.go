@@ -121,11 +121,13 @@ func invitationTools() []tool {
 		},
 		{
 			name: "create_invitation", title: "Create an invitation",
-			description: "Create an invitation. The invitation code is never returned in the clear: it comes back " +
-				"sealed (the sealed field) to the public key you pass, and only the holder of that key's private " +
-				"half can open it. An invitation with no orgId gives each person who registers with it an " +
-				"organization of their own, which they name and administer. Type admin makes platform " +
-				"administrators, so use the smallest numInvites and a short expiresAt.",
+			description: "Invite users to create an account with an invitation id. The invitation is " +
+				"sealed in-transit to avoid leaking to the LLM and inference logs. Perform these steps: " +
+				"1. run `susu keygen` to generate a fresh publicKey. 2. Call create_invitation with the key " +
+				"and receive the sealed response. 3. Run `susu save <publicKey> <sealed>` to store the result." +
+				"4. Tell the user to run susu decrypt <blob id>` to view the invitation. " +
+				"NEVER attempt to view the plaintext invitation yourself, as it would compromise the secret",
+
 			schema: json.RawMessage(`{"type":"object","properties":{` +
 				`"type":{"type":"string","enum":["member","admin"],` +
 				`"description":"member creates a regular account; admin creates a platform administrator."},` +
@@ -138,8 +140,7 @@ func invitationTools() []tool {
 				`"description":"A standard organization to join instead of getting one; needs orgRole."},` +
 				`"orgRole":{"type":"string","enum":["member","admin"],"description":"The role in orgId; needs orgId."},` +
 				`"publicKey":{"type":"string",` +
-				`"description":"The recipient of the sealed code: 44 base64url characters, ` +
-				`the suite byte 1 followed by a 32-byte X25519 public key."}` +
+				`"description":"The output of susu keygen: 44 base64url characters. Fresh for each call."}` +
 				`},"required":["type","numInvites","publicKey"],"additionalProperties":false}`),
 			method: http.MethodPost, path: "/api/invitation", args: bodyArguments,
 			readOnly: false, destructive: false, repeatable: false,

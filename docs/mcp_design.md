@@ -36,7 +36,7 @@ A static key in a harness's config or environment is not ideal. The planned answ
 
 ## Secrets pass through a model
 
-A tool result is read by a model, so whatever provider hosts it keeps the result. An invitation code in a result would be in those logs, so the create tool never returns one in the clear: the route answers an API key only with the code sealed to the public key the call carries ([secrets_design.md](secrets_design.md)), and the tool forwards `publicKey` as an argument and returns the route's answer. The model cannot make a key pair, so the key comes from the person, and opening the result is a client's job. Until a client tool exists for it, the person generates the key pair and opens the result themselves.
+A tool result is read by a model, so whatever provider hosts it keeps the result. An invitation code in a result would be in those logs, so the create tool never returns one in the clear: the route answers an API key only with the code sealed to the public key the call carries ([secrets_design.md](secrets_design.md)), and the tool forwards `publicKey` as an argument and returns the route's answer. The model cannot make a key pair itself, but it can run the `susu` CLI: to generate the public key and safely handle the sealed blob
 
 ## The surface, and why it stops where it does
 
