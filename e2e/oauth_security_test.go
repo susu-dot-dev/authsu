@@ -25,7 +25,7 @@ type oaIssued struct {
 
 // oaIssue approves a request for the session (choosing agent) and exchanges the
 // code.
-func oaIssue(t *testing.T, session string, agent map[string]string) oaIssued {
+func oaIssue(t *testing.T, session string, agent map[string]any) oaIssued {
 	t.Helper()
 
 	client := newOAuthClient(t)

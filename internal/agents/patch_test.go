@@ -402,7 +402,8 @@ func TestPatchNothingToChangeMessage(t *testing.T) {
 	rec := rg.as(rg.signIn(userA, roleMember), http.MethodPatch, itemPrefix+agentA1, `{}`)
 
 	wantFailure(t, rg, rec, http.StatusBadRequest,
-		errorBody(codeNothingToChange, "a name, labels to add or labels to remove is required"), codeNothingToChange)
+		errorBody(codeNothingToChange, "a name, a profile, labels to add or labels to remove is required"),
+		codeNothingToChange)
 }
 
 // TestPatchAcceptsNamesAtTheLimit: the bounds are those of a create, in

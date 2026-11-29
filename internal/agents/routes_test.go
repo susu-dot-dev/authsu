@@ -106,6 +106,8 @@ func TestRoutesPanicOnAMissingDependency(t *testing.T) {
 		{name: "ids", without: func(d *agents.Deps) { d.NewID = nil }, mention: "NewID"},
 		{name: "entropy", without: func(d *agents.Deps) { d.Entropy = nil }, mention: "Entropy"},
 		{name: "key issuing", without: func(d *agents.Deps) { d.IssueAPIKey = nil }, mention: "IssueAPIKey"},
+		{name: "sealing", without: func(d *agents.Deps) { d.Seal = nil }, mention: "Seal"},
+		{name: "log", without: func(d *agents.Deps) { d.Log = nil }, mention: "Log"},
 	}
 
 	for _, tt := range tests {

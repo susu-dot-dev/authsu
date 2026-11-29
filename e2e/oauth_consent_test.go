@@ -130,7 +130,7 @@ func TestOAuthConsentRefusals(t *testing.T) {
 		for _, tt := range []struct {
 			name    string
 			session string
-			agent   map[string]string
+			agent   map[string]any
 		}{
 			{"the same answer again", holder.session, newAgentChoice("once")},
 			{"another new agent", holder.session, newAgentChoice("twice")},
@@ -206,23 +206,27 @@ func TestOAuthConsentRefusals(t *testing.T) {
 			status int
 			code   string
 		}{
-			{"no approve", `{"request":` + quoted + `,"agent":{"new":"a"}}`, 400, codeInvalidConsent},
-			{"approve as a string", `{"request":` + quoted + `,"approve":"true","agent":{"new":"a"}}`, 400, ""},
+			{"no approve", `{"request":` + quoted + `,"agent":{"new":{"name":"a"}}}`, 400, codeInvalidConsent},
+			{"approve as a string", `{"request":` + quoted + `,"approve":"true","agent":{"new":{"name":"a"}}}`, 400, ""},
 			{"an approval with no agent", `{"request":` + quoted + `,"approve":true}`, 400, codeInvalidConsent},
 			{"an approval with an empty agent", `{"request":` + quoted + `,"approve":true,"agent":{}}`, 400, codeInvalidConsent},
-			{"both a new agent and an id", `{"request":` + quoted + `,"approve":true,"agent":{"new":"a","id":"` + idAgentA + `"}}`, 400, codeInvalidConsent},
-			{"a refusal that names an agent", `{"request":` + quoted + `,"approve":false,"agent":{"new":"a"}}`, 400, codeInvalidConsent},
+			{"both a new agent and an id", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"a"},"id":"` + idAgentA + `"}}`, 400, codeInvalidConsent},
+			{"a refusal that names an agent", `{"request":` + quoted + `,"approve":false,"agent":{"new":{"name":"a"}}}`, 400, codeInvalidConsent},
 			{"an agent id that is not an id", `{"request":` + quoted + `,"approve":true,"agent":{"id":"x"}}`, 400, "invalid_id"},
-			{"an empty agent name", `{"request":` + quoted + `,"approve":true,"agent":{"new":""}}`, 400, "invalid_agent_name"},
-			{"an agent name of 257 characters", `{"request":` + quoted + `,"approve":true,"agent":{"new":"` + strings.Repeat("a", 257) + `"}}`, 400, "invalid_agent_name"},
-			{"an unknown member", `{"request":` + quoted + `,"approve":true,"agent":{"new":"a"},"scope":"x"}`, 400, codeUnknownField},
-			{"no request", `{"approve":true,"agent":{"new":"a"}}`, 400, codeInvalidPending},
-			{"an empty request", `{"request":"","approve":true,"agent":{"new":"a"}}`, 400, codeInvalidPending},
-			{"a request that is not one", `{"request":"x","approve":true,"agent":{"new":"a"}}`, 400, codeInvalidPending},
-			{"a request with a changed byte", `{"request":"` + oaFlip(pending, len(pending)/2) + `","approve":true,"agent":{"new":"a"}}`, 400, codeInvalidPending},
-			{"a request with a changed signature", `{"request":"` + oaFlip(pending, len(pending)-1) + `","approve":true,"agent":{"new":"a"}}`, 400, codeInvalidPending},
-			{"a truncated request", `{"request":"` + pending[:len(pending)-1] + `","approve":true,"agent":{"new":"a"}}`, 400, codeInvalidPending},
-			{"a request with a byte added", `{"request":"` + pending + `A","approve":true,"agent":{"new":"a"}}`, 400, codeInvalidPending},
+			{"an empty agent name", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":""}}}`, 400, "invalid_agent_name"},
+			{"a new agent with no name", `{"request":` + quoted + `,"approve":true,"agent":{"new":{}}}`, 400, codeInvalidConsent},
+			{"a new agent that is a string", `{"request":` + quoted + `,"approve":true,"agent":{"new":"a"}}`, 400, "invalid_field_type"},
+			{"a bad sprite", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"a","profile":{"sprite":"Cat"}}}}`, 400, "invalid_agent_profile"},
+			{"an unknown scope", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"a","scopes":["nope"]}}}`, 400, "invalid_scopes"},
+			{"an agent name of 257 characters", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"` + strings.Repeat("a", 257) + `"}}}`, 400, "invalid_agent_name"},
+			{"an unknown member", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"a"}},"scope":"x"}`, 400, codeUnknownField},
+			{"no request", `{"approve":true,"agent":{"new":{"name":"a"}}}`, 400, codeInvalidPending},
+			{"an empty request", `{"request":"","approve":true,"agent":{"new":{"name":"a"}}}`, 400, codeInvalidPending},
+			{"a request that is not one", `{"request":"x","approve":true,"agent":{"new":{"name":"a"}}}`, 400, codeInvalidPending},
+			{"a request with a changed byte", `{"request":"` + oaFlip(pending, len(pending)/2) + `","approve":true,"agent":{"new":{"name":"a"}}}`, 400, codeInvalidPending},
+			{"a request with a changed signature", `{"request":"` + oaFlip(pending, len(pending)-1) + `","approve":true,"agent":{"new":{"name":"a"}}}`, 400, codeInvalidPending},
+			{"a truncated request", `{"request":"` + pending[:len(pending)-1] + `","approve":true,"agent":{"new":{"name":"a"}}}`, 400, codeInvalidPending},
+			{"a request with a byte added", `{"request":"` + pending + `A","approve":true,"agent":{"new":{"name":"a"}}}`, 400, codeInvalidPending},
 			{"not JSON", `request=x`, 400, ""},
 		} {
 			got := post(t, pathOAuthConsent, []byte(tt.body), holder.session)
@@ -273,6 +277,36 @@ func oaFlip(s string, i int) string {
 	return s[:i] + replacement + s[i+1:]
 }
 
+// TestOAuthConsentNewAgentChoices: the name, profile and scopes the user chose for
+// the agent a consent creates are what the real D1 stores, written with the
+// grant; a choice that names neither profile nor scopes stores the empty ones.
+//
+//nolint:paralleltest // shares one database
+func TestOAuthConsentNewAgentChoices(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		choice map[string]any
+		want   string
+	}{
+		{"a profile and scopes", newAgentChoiceWith("chosen", "courier", []string{"agent:read", "org:read"}),
+			`chosen|["agent:read","org:read"]|{"sprite":"courier"}`},
+		{"only a name", newAgentChoice("plain"), `plain|[]|{}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			holder := newOAuthHolder(t)
+			_, pending := oaPending(t)
+
+			consent(t, holder.session, pending, true, tt.choice).expect(t, tt.name, http.StatusOK, "")
+
+			if got := scalar(t, "SELECT name||'|'||scopes||'|'||profile FROM agents WHERE user_id = ?", holder.userID); got != tt.want {
+				t.Errorf("stored agent = %s, want %s", got, tt.want)
+			}
+
+			expectCount(t, tableOAuthGrants, "1")
+		})
+	}
+}
+
 // TestOAuthConsentRacingAChange: a state change that lands between the moment
 // consent was authenticated and the moment it is written. Seeds cannot be timed
 // into that gap from outside, so a trigger does it at the one point inside the
@@ -288,7 +322,7 @@ func TestOAuthConsentRacingAChange(t *testing.T) {
 	cases := []struct {
 		name    string
 		trigger string
-		agent   func(holder oauthHolder) map[string]string
+		agent   func(holder oauthHolder) map[string]any
 		status  int
 		code    string
 		// retry is whether the same request can be approved again afterwards.
@@ -297,37 +331,37 @@ func TestOAuthConsentRacingAChange(t *testing.T) {
 		{
 			name:    "the session ends, creating an agent",
 			trigger: "UPDATE secrets SET revoked_at = strftime('%s','now') - 100 WHERE kind = 'session';",
-			agent:   func(oauthHolder) map[string]string { return newAgentChoice("gap") },
+			agent:   func(oauthHolder) map[string]any { return newAgentChoice("gap") },
 			status:  http.StatusUnauthorized, code: codeUnauthenticated,
 		},
 		{
 			name:    "the session ends, picking an agent",
 			trigger: "UPDATE secrets SET revoked_at = strftime('%s','now') - 100 WHERE kind = 'session';",
-			agent:   func(oauthHolder) map[string]string { return agentChoiceID(idAgentA) },
+			agent:   func(oauthHolder) map[string]any { return agentChoiceID(idAgentA) },
 			status:  http.StatusUnauthorized, code: codeUnauthenticated,
 		},
 		{
 			name:    "the account is revoked, creating an agent",
 			trigger: "UPDATE users SET revoked_at = strftime('%s','now');",
-			agent:   func(oauthHolder) map[string]string { return newAgentChoice("gap") },
+			agent:   func(oauthHolder) map[string]any { return newAgentChoice("gap") },
 			status:  http.StatusUnauthorized, code: codeUnauthenticated,
 		},
 		{
 			name:    "the account is revoked, picking an agent",
 			trigger: "UPDATE users SET revoked_at = strftime('%s','now');",
-			agent:   func(oauthHolder) map[string]string { return agentChoiceID(idAgentA) },
+			agent:   func(oauthHolder) map[string]any { return agentChoiceID(idAgentA) },
 			status:  http.StatusUnauthorized, code: codeUnauthenticated,
 		},
 		{
 			name:    "the chosen agent is revoked",
 			trigger: "UPDATE agents SET revoked_at = strftime('%s','now');",
-			agent:   func(oauthHolder) map[string]string { return agentChoiceID(idAgentA) },
+			agent:   func(oauthHolder) map[string]any { return agentChoiceID(idAgentA) },
 			status:  http.StatusNotFound, code: codeAgentNotFound, retry: true,
 		},
 		{
 			name:    "the chosen agent is deleted",
 			trigger: "DELETE FROM agents;",
-			agent:   func(oauthHolder) map[string]string { return agentChoiceID(idAgentA) },
+			agent:   func(oauthHolder) map[string]any { return agentChoiceID(idAgentA) },
 			status:  http.StatusNotFound, code: codeAgentNotFound, retry: true,
 		},
 	}

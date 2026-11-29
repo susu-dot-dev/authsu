@@ -12,6 +12,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/result"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -32,8 +33,29 @@ type consentBody struct {
 // agentChoice is the agent an approval gives the grant to: exactly one of a
 // new agent, which is created with the grant, and an existing one.
 type agentChoice struct {
-	New *string `json:"new"`
-	ID  *string `json:"id"`
+	New *newAgentBody `json:"new"`
+	ID  *string       `json:"id"`
+}
+
+// newAgentBody is the agent to create with the grant, as the user chose it. Only
+// the name is required: an absent profile is the empty one, and absent scopes
+// are none, so what the agent may do is never more than the user named.
+type newAgentBody struct {
+	Name *string `json:"name"`
+
+	// Profile is the agent's profile, with the members of input.AgentProfile.
+	Profile *profileBody `json:"profile"`
+
+	// Scopes is the agent's scope list. The array carries a maxitems tag, so the
+	// decoder refuses an oversized one before it has allocated it;
+	// input.ParseScopeList checks the bound again.
+	Scopes *[]string `json:"scopes" maxitems:"32"`
+}
+
+// profileBody is the profile member of a new agent. A member that is present but
+// null is absent.
+type profileBody struct {
+	Sprite *string `json:"sprite"`
 }
 
 // ConsentResponse is the body of POST /api/oauth/consent. The UI navigates the
@@ -50,17 +72,25 @@ type ConsentResponse struct {
 type answer struct {
 	approve bool
 
-	// newAgent is the name of the agent to create, or nil; agentID is the id of
+	// newAgent is the agent to create, or nil; agentID is the id of
 	// the agent to attach to, or nil. An approval has exactly one of the two, and
 	// a refusal neither, and neither does the approval of a first-party login:
 	// authsu keeps the agent for that.
-	newAgent *input.AgentName
+	newAgent *chosenAgent
 	agentID  *input.ID
+}
+
+// chosenAgent is a new agent as the user chose it, parsed.
+type chosenAgent struct {
+	name    input.AgentName
+	profile input.AgentProfile
+	scopes  scope.List
 }
 
 // errBadAnswer is why a consent body was refused, for the log.
 var (
 	errNoApprove       = errors.New("approve is missing")
+	errNoAgentName     = errors.New("a new agent has no name")
 	errRefusalAgent    = errors.New("a refusal names an agent")
 	errNoAgentChoice   = errors.New("an approval names neither a new agent nor an existing one")
 	errBothAgentChoice = errors.New("an approval names both a new agent and an existing one")
@@ -83,7 +113,9 @@ func invalidConsent(cause error) *apierr.Error {
 //   - a refusal must not name an agent, because there is nothing for an agent to
 //     hold, and a client that sends one has misunderstood the call;
 //   - an approval that names an agent must name exactly one of agent.new (a
-//     name) and agent.id (an id), parsed as an agent's name and as an id. An
+//     object with a required name, and an optional profile and scopes) and agent.id
+//     (an id), each parsed as its input type: a new agent's scopes are never
+//     defaulted, so a new agent given none holds none. An
 //     approval that names none is parsed as such, and is only acceptable for a
 //     first-party login: which kind it is belongs to the pending request, so it
 //     is decided by chooseAgent once the request is open.
@@ -130,12 +162,59 @@ func chooseAgent(chosen answer, firstParty bool) error {
 // parseAgent parses the one agent an approval chose.
 func parseAgent(choice agentChoice) result.Result[answer] {
 	if choice.New != nil {
-		return result.Of(input.ParseAgentName(*choice.New)).
-			Map(func(name input.AgentName) answer { return answer{approve: true, newAgent: &name} })
+		return parseNewAgent(*choice.New).
+			Map(func(agent chosenAgent) answer { return answer{approve: true, newAgent: &agent} })
 	}
 
 	return result.Of(input.ParseID(*choice.ID)).
 		Map(func(id input.ID) answer { return answer{approve: true, agentID: &id} })
+}
+
+// parseNewAgent parses the agent an approval creates. The name is required; an
+// absent profile is the empty one and absent scopes are the empty list.
+func parseNewAgent(body newAgentBody) result.Result[chosenAgent] {
+	if body.Name == nil {
+		return result.Fail[chosenAgent](invalidConsent(errNoAgentName))
+	}
+
+	return result.Of(input.ParseAgentName(*body.Name)).
+		Map(func(name input.AgentName) chosenAgent { return chosenAgent{name: name} }).
+		Then(func(agent chosenAgent) (chosenAgent, error) {
+			profile, err := parseProfile(body.Profile)
+			agent.profile = profile
+
+			return agent, err
+		}).
+		Then(func(agent chosenAgent) (chosenAgent, error) {
+			scopes, err := parseAgentScopes(body.Scopes)
+			agent.scopes = scopes
+
+			return agent, err
+		})
+}
+
+// parseProfile parses a profile that may be absent, or have no sprite.
+func parseProfile(body *profileBody) (input.AgentProfile, error) {
+	var sprite *string
+	if body != nil {
+		sprite = body.Sprite
+	}
+
+	//nolint:wrapcheck // the parser's error is already the classified client error
+	return input.ParseAgentProfile(sprite)
+}
+
+// parseAgentScopes parses scopes that may be absent, which are none: a new agent is
+// never given a default list.
+func parseAgentScopes(raw *[]string) (scope.List, error) {
+	var names []string
+	if raw != nil {
+		names = *raw
+	}
+
+	parsed, err := input.ParseScopeList(names)
+
+	return parsed.List(), err
 }
 
 // consent answers POST /api/oauth/consent: the user's answer to a pending
@@ -266,7 +345,10 @@ func (d Deps) newGrant(
 		grant.FirstPartyMaxActive = d.MaxAgents
 	case chosen.newAgent != nil:
 		grant.AgentID = d.NewID()
-		grant.NewAgent = &store.GrantAgent{Name: *chosen.newAgent, MaxActive: d.MaxAgents}
+		grant.NewAgent = &store.GrantAgent{
+			Name: chosen.newAgent.name, Scopes: chosen.newAgent.scopes, Profile: chosen.newAgent.profile,
+			MaxActive: d.MaxAgents,
+		}
 	default:
 		grant.AgentID = chosen.agentID.String()
 	}

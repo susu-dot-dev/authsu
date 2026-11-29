@@ -46,6 +46,7 @@ A profile is stored as text the database does not constrain, so before it is sen
 
 ## What is not here
 
+- **No profile editing.** A user's profile is written once, at registration, and no route changes it, so there is no PATCH whose semantics could differ from an agent's. When one is added it should be a JSON merge patch done by `json_patch` inside the `UPDATE`, as an agent's profile is ([agents_design.md](agents_design.md#how-an-agent-presents-itself)), parsed into a patch type in `internal/input` that refuses unknown members.
 - **No changes to the platform role.** When there are, they need the same last-administrator guard, and no credential invalidation, because the role is read live.
 - **No filtering of the list.** It is paged, newest first, by the account's id (a UUIDv7, so its order is creation order and it is its own cursor), as organizations and members are. Add filters when there are enough accounts to need them.
 - **No per-session management.** Ending one user's sessions without revoking the account, and users listing their own sessions, are open questions in [login_design.md](login_design.md).

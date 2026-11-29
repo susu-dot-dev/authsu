@@ -338,7 +338,7 @@ func TestAgentCreateStoresExactlyWhatItReturns(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 
-	wantAgentKeys := []string{"createdAt", "id", "labels", "name", "scopes", "status"}
+	wantAgentKeys := []string{"createdAt", "id", "labels", "name", "profile", "scopes", "status"}
 	wantKeyKeys := []string{"expiresAt", "id", "scopes", "token"}
 
 	if slices.Sorted(mapKeys(generic["agent"])) == nil || !slices.Equal(slices.Sorted(mapKeys(generic["agent"])), wantAgentKeys) {

@@ -328,7 +328,7 @@ func TestAgentJSONShowsItsSandbox(t *testing.T) {
 	withSandboxJSON := func(id, name string, createdAt int64, sandbox string) string {
 		plain := agentJSON(id, name, createdAt, nil)
 
-		return strings.TrimSuffix(plain, "}") + `,"sandboxId":"` + sandbox + `"}`
+		return strings.TrimSuffix(plain, `,"profile":{}}`) + `,"sandboxId":"` + sandbox + `","profile":{}}`
 	}
 
 	tests := []struct {

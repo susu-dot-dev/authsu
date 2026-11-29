@@ -437,11 +437,11 @@ func TestFirstPartyConsentAnswers(t *testing.T) {
 
 	tests := map[string]consentAnswer{
 		"an approval with no agent":            {approve: true},
-		"an approval naming a new agent":       {approve: true, agent: map[string]any{"new": "x"}, wantCode: codeInvalidConsent},
+		"an approval naming a new agent":       {approve: true, agent: newAgent("x"), wantCode: codeInvalidConsent},
 		"an approval naming an existing agent": {approve: true, agent: map[string]any{"id": agentA1}, wantCode: codeInvalidConsent},
 		"an approval naming an empty agent":    {approve: true, agent: map[string]any{}, wantCode: codeInvalidConsent},
 		"a refusal":                            {approve: false},
-		"a refusal naming an agent":            {approve: false, agent: map[string]any{"new": "x"}, wantCode: codeInvalidConsent},
+		"a refusal naming an agent":            {approve: false, agent: newAgent("x"), wantCode: codeInvalidConsent},
 	}
 
 	for name, tt := range tests {

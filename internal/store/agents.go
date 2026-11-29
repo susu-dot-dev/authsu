@@ -60,6 +60,11 @@ type Agent struct {
 	// FirstParty is whether authsu created the agent for a trusted app's sign-in
 	// and not the user. It says nothing about what the agent may do.
 	FirstParty bool
+
+	// Profile is agents.profile as stored: JSON text of an object, such as the
+	// sprite its user chose. The database only checks that it is valid JSON of
+	// bounded size, so a caller that sends it on checks it is an object.
+	Profile string
 }
 
 // AgentReach is which of a user's agents a request may reach. Every agent read
@@ -146,7 +151,7 @@ func (r AgentReach) args() (string, int64, any) {
 
 // readAgent reads one agent row, in the column order every agent statement
 // selects or returns: id, name, scopes, revoked_at, created_at, labels,
-// sandbox_id, first_party.
+// sandbox_id, first_party, profile.
 //
 // labels is the agent's labels as the text of a JSON array, sorted, and "[]" for
 // none. Every statement computes it with a subselect over agent_labels, and not
@@ -159,12 +164,13 @@ func readAgent(r *row) Agent {
 	// Struct fields are evaluated in order, which is the column order.
 	agent := Agent{
 		ID: r.text(), Name: r.text(), Scopes: r.text(),
-		RevokedAt: r.optInteger(), CreatedAt: r.integer(), Labels: nil, SandboxID: nil,
+		RevokedAt: r.optInteger(), CreatedAt: r.integer(), Labels: nil, SandboxID: nil, FirstParty: false, Profile: "",
 	}
 
 	agent.Labels = r.labels()
 	agent.SandboxID = r.optText()
 	agent.FirstParty = r.boolean()
+	agent.Profile = r.text()
 
 	return agent
 }
@@ -227,7 +233,7 @@ const agentListQuery = `
 SELECT id, name, scopes, revoked_at, created_at,
   (SELECT json_group_array(label)
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, first_party
+  sandbox_id, first_party, profile
 FROM agents
 WHERE user_id = ?1 AND id < ?2
   AND (?4 IS NULL OR EXISTS (SELECT 1 FROM agent_labels f WHERE f.agent_id = agents.id AND f.label = ?4))
@@ -321,7 +327,7 @@ const agentGetQuery = `
 SELECT id, name, scopes, revoked_at, created_at,
   (SELECT json_group_array(label)
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, first_party
+  sandbox_id, first_party, profile
 FROM agents
 WHERE id = ?1 AND user_id = ?2 AND ` + agentGetReach
 
@@ -376,10 +382,10 @@ const ownerHasRoomForAgent = `(SELECT count(*) FROM agents a WHERE a.user_id = u
 //
 // Arguments, by number: ?1 id, ?2 name, ?3 scopes, ?4 created_at, ?5 user id,
 // ?6 the maximum active agents a user may have, ?7 the sandbox or NULL for an
-// ordinary agent, ?8 the kind of a sandbox.
+// ordinary agent, ?8 the kind of a sandbox, ?9 the profile (JSON text).
 const insertAgentQuery = `
-INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id)
-SELECT ?1, u.id, ?2, ?3, ?4, ?7
+INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile)
+SELECT ?1, u.id, ?2, ?3, ?4, ?7, ?9
 FROM users u
 WHERE u.id = ?5
   AND u.revoked_at IS NULL
@@ -431,11 +437,15 @@ const agentSandboxGuardColumn = "org_admins.org_id"
 // are the creating agent's as the write read them: the only place they are
 // known, since they are not arguments.
 //
+// The profile is the request's (?7), as the name is, and is not copied from the
+// creating agent: like labels it is presentation and carries no authority.
+//
 // Arguments, by number: ?1 id, ?2 name, ?3 the creating agent's id, ?4
-// created_at, ?5 user id, ?6 the maximum active agents a user may have.
+// created_at, ?5 user id, ?6 the maximum active agents a user may have, ?7 the
+// profile (JSON text).
 const insertAgentByAgentQuery = `
-INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id)
-SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id
+INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile)
+SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7
 FROM users u
 JOIN agents c ON c.user_id = u.id AND c.id = ?3 AND c.revoked_at IS NULL
 WHERE u.id = ?5
@@ -524,6 +534,10 @@ type NewAgent struct {
 	// read in the write, and ignores this.
 	Sandbox input.SandboxID
 
+	// Profile is the new agent's profile, the empty one when the request set
+	// none. It is written as it is, for a user's create and an agent's alike.
+	Profile input.AgentProfile
+
 	// Labels are the labels the new agent starts with, possibly none. They are
 	// written in the same batch as the agent, so an agent is never seen
 	// without them and a create that cannot give them creates nothing.
@@ -581,16 +595,19 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 
 	var guard []Statement
 
-	insert := agentInsert(agent.ID, agent.Name.String(), agent.Scopes, created, agent.Owner, agent.MaxActive, "")
+	profile := agent.Profile.JSON()
+
+	insert := agentInsert(agent.ID, agent.Name.String(), agent.Scopes, created, agent.Owner, agent.MaxActive, "", profile)
 
 	switch {
 	case agent.CreatedBy != "":
 		insert = Statement{Query: insertAgentByAgentQuery, Args: []any{
-			agent.ID, agent.Name.String(), agent.CreatedBy, created, agent.Owner, int64(agent.MaxActive),
+			agent.ID, agent.Name.String(), agent.CreatedBy, created, agent.Owner, int64(agent.MaxActive), profile,
 		}}
 	case agent.Sandbox.String() != "":
 		insert = agentInsert(
-			agent.ID, agent.Name.String(), agent.Scopes, created, agent.Owner, agent.MaxActive, agent.Sandbox.String())
+			agent.ID, agent.Name.String(), agent.Scopes, created, agent.Owner, agent.MaxActive, agent.Sandbox.String(),
+			profile)
 		guard = []Statement{{Query: agentSandboxGuardQuery, Args: []any{
 			agent.Sandbox.String(), agent.Owner, created, OrgKindSandbox,
 		}}}
@@ -628,16 +645,17 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 var ErrSandboxUnavailable = errors.New("the sandbox is not an unexpired sandbox of the user")
 
 // agentInsert is the insert of an agent a user creates, with the sandbox it is to
-// be in, or "" for none. Creating it in a consent (oauth_grants.go) is the same
-// statement and never names a sandbox.
-func agentInsert(id, name, scopes string, created int64, owner string, maxActive int, sandbox string) Statement {
+// be in, or "" for none, and its profile as JSON text.
+func agentInsert(
+	id, name, scopes string, created int64, owner string, maxActive int, sandbox, profile string,
+) Statement {
 	var inSandbox any
 	if sandbox != "" {
 		inSandbox = sandbox
 	}
 
 	return Statement{Query: insertAgentQuery, Args: []any{
-		id, name, scopes, created, owner, int64(maxActive), inSandbox, OrgKindSandbox,
+		id, name, scopes, created, owner, int64(maxActive), inSandbox, OrgKindSandbox, profile,
 	}}
 }
 
@@ -686,7 +704,7 @@ const agentPatchReadQuery = `
 SELECT id, name, scopes, revoked_at, created_at,
   (SELECT json_group_array(label)
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, first_party
+  sandbox_id, first_party, profile
 FROM agents
 WHERE id = ?1 AND user_id = ?2`
 
@@ -749,12 +767,36 @@ UPDATE agents
 SET name = ?1
 WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL`
 
-// AgentPatch is a change to one agent: a new name, and labels to add and remove.
-// Each part is optional. The labels are applied removals first, then additions,
-// so a patch at the label limit may swap one label for another.
+// agentPatchProfileQuery merge-patches an agent's profile as part of a patch,
+// unless the agent is revoked, for the reason agentPatchRenameQuery gives. It
+// has no RETURNING, for the same reason.
+//
+// json_patch is RFC 7396 inside the UPDATE, so the merge reads the stored
+// profile and writes the result as one statement: a member in the patch
+// overwrites, a member that is null is removed, and one that is absent is kept.
+// No read comes before it, so two patches of different members cannot undo each
+// other. A stored profile that is not an object is replaced by the patch, as the
+// RFC says of a target that is not an object. The merged text must still pass
+// the CHECK on agents.profile: input.AgentProfilePatch is bounded so that it
+// does, and a profile that somehow would not fails the batch as a rejected
+// write (a defect), changing nothing.
+//
+// Arguments, by number: ?1 the merge patch (JSON text), ?2 id, ?3 user id.
+const agentPatchProfileQuery = `
+UPDATE agents
+SET profile = json_patch(profile, ?1)
+WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL`
+
+// AgentPatch is a change to one agent: a new name, a merge patch of its profile,
+// and labels to add and remove. Each part is optional. The labels are applied removals first,
+// then additions, so a patch at the label limit may swap one label for another.
 type AgentPatch struct {
 	// Name is the new name, or nil to keep it.
 	Name *input.AgentName
+
+	// Profile is the merge patch of the profile (RFC 7396), or nil to leave it
+	// alone. The empty patch changes nothing.
+	Profile *input.AgentProfilePatch
 
 	// Labels are the labels to add and remove.
 	Labels input.LabelPatch
@@ -765,9 +807,9 @@ type AgentPatch struct {
 }
 
 // PatchAgent applies a patch to one of the user's agents as one batch: the new
-// name, the removed labels, then the added labels, then a read of the agent. Either
-// every part takes effect or none does, so a patch that would exceed MaxLabels
-// changes nothing, not even the name.
+// name, the profile patch, the removed labels, then the added labels, then a read
+// of the agent. Either every part takes effect or none does, so a patch that
+// would exceed MaxLabels changes nothing, not even the name.
 //
 // It returns the agent as the batch left it. A revoked agent is returned
 // unchanged, for the caller to refuse: every write skips a revoked agent, so the
@@ -783,11 +825,16 @@ type AgentPatch struct {
 func (s *Store) PatchAgent(ctx context.Context, owner string, id input.ID, patch AgentPatch) (Agent, error) {
 	o := op{failed: CodeAgentUpdateFailed, rejected: CodeAgentUpdateRejected, description: agentsDescription}
 
-	statements := make([]Statement, 0, 1+len(patch.Labels.Remove())+len(patch.Labels.Add())+1)
+	statements := make([]Statement, 0, 2+len(patch.Labels.Remove())+len(patch.Labels.Add())+1)
 
 	if patch.Name != nil {
 		statements = append(statements,
 			Statement{Query: agentPatchRenameQuery, Args: []any{patch.Name.String(), id.String(), owner}})
+	}
+
+	if patch.Profile != nil {
+		statements = append(statements,
+			Statement{Query: agentPatchProfileQuery, Args: []any{patch.Profile.JSON(), id.String(), owner}})
 	}
 
 	for _, label := range patch.Labels.Remove() {
@@ -828,7 +875,7 @@ WHERE id = ?2 AND user_id = ?3
 RETURNING id, name, scopes, revoked_at, created_at,
   (SELECT json_group_array(label)
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, first_party`
+  sandbox_id, first_party, profile`
 
 // agentRevokeKeysQuery revokes the secret of every key of an agent, and of every
 // OAuth grant it holds with the grant's access token, in the same batch as

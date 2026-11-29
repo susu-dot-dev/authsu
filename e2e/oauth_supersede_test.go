@@ -22,7 +22,7 @@ const supersedeNull = "NULL"
 
 // consentFor approves a request of the client for the session, and returns it
 // ready to be exchanged. Consents made one after another get increasing ids.
-func consentFor(t *testing.T, client *oauthClient, session string, agent map[string]string) approved {
+func consentFor(t *testing.T, client *oauthClient, session string, agent map[string]any) approved {
 	t.Helper()
 
 	return approve(t, client, session, agent)

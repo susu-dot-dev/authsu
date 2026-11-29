@@ -17,6 +17,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/resource"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -585,7 +586,9 @@ func createGrantCases(t *testing.T) []createGrantCase {
 
 	withAgent := typical
 	withAgent.ID, withAgent.AgentID = grantIDAt(7), grantNewAgent
-	withAgent.NewAgent = &store.GrantAgent{Name: agentName, MaxActive: 25}
+	withAgent.NewAgent = &store.GrantAgent{
+		Name: agentName, MaxActive: 25, Scopes: scope.List{"agent:read", "org:read"}, Profile: mustAgentProfile(t, "courier"),
+	}
 	withAgent.Nonce = &nonce
 	withAgent.ClientName = "デプロイ 🔑"
 	withAgent.Scope = mustOAuthScopes(t, "mcp:write")
@@ -716,17 +719,20 @@ func createGrantWant(grant store.NewGrant, newAgent, firstParty bool) []wantStat
 	if newAgent {
 		want = append(want, wantStatement{
 			fragments: []string{
-				"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id)",
+				"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile)",
 				// The owner is read from users and must be active, and the limit
 				// counts the owner's active agents in the write.
 				"WHERE u.id = ?5 AND u.revoked_at IS NULL",
 				"AND (SELECT count(*) FROM agents a WHERE a.user_id = u.id AND a.revoked_at IS NULL",
 				"AND (a.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g WHERE g.id = a.sandbox_id AND g.expires_at > ?4))) < ?6",
 			},
-			// A consent never puts the agent it creates in a sandbox: ?7 is NULL.
+			// A consent never puts the agent it creates in a sandbox: ?7 is NULL. The
+			// scopes (?3) and profile (?9) are the ones the user chose, and never the
+			// grant's own names.
 			args: []any{
-				grant.AgentID, grant.NewAgent.Name.String(), jsonList(authsuNamesOf(grant)),
+				grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(),
 				grant.CreatedAt.Unix(), grant.Owner, int64(grant.NewAgent.MaxActive), nil, store.OrgKindSandbox,
+				grant.NewAgent.Profile.JSON(),
 			},
 		})
 	}
@@ -1272,11 +1278,12 @@ func grantScopeCases() []grantScopeCase {
 }
 
 // TestCreateGrantWritesTheNamesTheGrantAsksFor holds what the consent binds as
-// the list of the agent it creates, for each of the two kinds authsu creates: the
+// the list of the agent it creates. A first-party login's agent gets the
 // requested names that the allowlist holds, in its order, with the allowlist
-// itself as the pruning set. Nothing the request names that is not in the
+// itself as the pruning set; nothing the request names that is not in the
 // allowlist is written, whatever it is: the profile, openid, a bundle's or an
-// admin scope's name, or a third-party resource's.
+// admin scope's name, or a third-party resource's. A new agent the user creates
+// gets exactly the list they chose, which the grant's scope never changes.
 func TestCreateGrantWritesTheNamesTheGrantAsksFor(t *testing.T) {
 	t.Parallel()
 
@@ -1302,8 +1309,10 @@ func TestCreateGrantWritesTheNamesTheGrantAsksFor(t *testing.T) {
 				batch := fake.calls[0]
 
 				if kind == "a new agent" {
-					if got := batch[0].Args[2]; got != jsonList(test.want) {
-						t.Errorf("the new agent is inserted with %v, want %s", got, jsonList(test.want))
+					// The list the user chose, whatever the grant's scope and the allowlist
+					// hold: it is never derived from them.
+					if got := batch[0].Args[2]; got != grant.NewAgent.Scopes.JSON() {
+						t.Errorf("the new agent is inserted with %v, want the chosen %s", got, grant.NewAgent.Scopes.JSON())
 					}
 
 					return

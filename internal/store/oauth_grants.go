@@ -37,14 +37,12 @@ const grantsFirstPage = "g"
 // secret, the grant and, for a first-party login, the update of its agent's list.
 const maxGrantStatements = 4
 
-// GrantAgentScopes is the scope list an agent that authsu creates for a grant is
-// inserted with when the grant has no authsu names to add: empty. It is what a
-// third-party client's grant gets, because the names of such a resource are never
-// authsu's (the agent's list stays empty, and the grant can do nothing at authsu's
-// API). A grant that has authsu names (a first-party login's) is given them by the
-// write: a new consent agent is inserted with them, and a first-party login's
-// agent, which may already exist, is brought to the union by
-// grantFirstPartyScopesQuery. An agent the user chose to attach is never written.
+// GrantAgentScopes is the scope list the agent of a first-party login is
+// inserted with: empty. A grant that has authsu names is given them by the write:
+// the first-party login's agent, which may already exist, is brought to the union
+// by grantFirstPartyScopesQuery. An agent the user chose to create at consent is
+// inserted with the list they chose (GrantAgent.Scopes), and one they chose to
+// attach is never written.
 const GrantAgentScopes = "[]"
 
 // The refusals of CreateGrant. Each is the consent write's own reason for
@@ -83,10 +81,20 @@ var (
 // (grantFirstPartyScopesQuery) sets the list the grant's scopes make.
 const FirstPartyAgentScopes = GrantAgentScopes
 
-// GrantAgent is an agent that consent creates for a grant.
+// GrantAgent is an agent that consent creates for a grant: what the user chose
+// for it, written in the same batch as the grant and its code.
 type GrantAgent struct {
 	// Name is the label the user gave it.
 	Name input.AgentName
+
+	// Scopes is the agent's scope list as the user chose it, empty when they
+	// chose none (never widened to a default). It is written as it is: like an
+	// agent a user creates, its authority is bounded live by the user's role, so
+	// naming an admin scope grants a member nothing.
+	Scopes scope.List
+
+	// Profile is the agent's profile, the empty one when the user chose none.
+	Profile input.AgentProfile
 
 	// MaxActive is how many active agents a user may have: the create is
 	// refused when the owner already has that many.
@@ -106,8 +114,7 @@ type NewGrant struct {
 	// AgentID is the agent that holds the grant. With NewAgent nil it is an
 	// existing agent of the owner, which must be active; with NewAgent set it is
 	// the id of the agent to create, a fresh UUIDv7, which is inserted with the
-	// grant's authsu names pruned to the allowlist (none for a grant of a
-	// third-party resource, whose names are never authsu's). An existing agent is
+	// scopes and profile the user chose (GrantAgent). An existing agent is
 	// never written: its list stays as it was, and the grant, which carries its own
 	// claim, cannot widen it.
 	AgentID  string
@@ -309,7 +316,7 @@ const grantScopesExpr = `(SELECT coalesce(json_group_array(al.value ORDER BY al.
 // permission set of everything it holds (docs/permissions_design.md), so the
 // statement is built to be unable to touch any agent but the one authsu keeps for
 // the client. (A new agent of a third-party consent needs no update: it is
-// inserted with the grant's names, and an INSERT can write no row but its own.)
+// inserted with the scopes the user chose, and an INSERT can write no row but its own.)
 //
 //   - the agent is found as the grant row finds it: the owner's (?3), not
 //     revoked, in no sandbox, flagged first_party and kept for this client
@@ -391,13 +398,13 @@ func (s *Store) CreateGrant(ctx context.Context, grant NewGrant) error {
 				names, allowlist, grant.Owner, grant.ClientID.String(),
 			}})
 	case grant.NewAgent != nil:
-		// A new agent is created with its list: an INSERT cannot touch any row but
-		// the one it creates, which is the proof that no agent the user attached is
-		// written (an UPDATE could only guess, from the row's own columns, which
-		// agents this batch made).
+		// A new agent is created with the list and profile the user chose: an INSERT
+		// cannot touch any row but the one it creates, which is the proof that no
+		// agent the user attached is written (an UPDATE could only guess, from the
+		// row's own columns, which agents this batch made).
 		statements = append(statements,
-			agentInsert(grant.AgentID, grant.NewAgent.Name.String(), names, created, grant.Owner,
-				grant.NewAgent.MaxActive, ""))
+			agentInsert(grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(), created, grant.Owner,
+				grant.NewAgent.MaxActive, "", grant.NewAgent.Profile.JSON()))
 	}
 
 	firstParty := int64(0)

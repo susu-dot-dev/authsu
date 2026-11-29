@@ -47,16 +47,16 @@ func agentIDAt(n int) string { return fmt.Sprintf("01900000-0000-7000-8000-%012d
 
 // agentRowAt is a returned agent row: id, name, scopes, revoked_at, created_at,
 // labels (the JSON text of an array, as json_group_array returns it),
-// sandbox_id (NULL for an ordinary agent) and first_party (0 for one a user
-// made).
+// sandbox_id (NULL for an ordinary agent), first_party (0 for one a user
+// made) and profile (the JSON text of an object).
 func agentRowAt(n int) []any {
 	return row(agentIDAt(n), "agent "+strconv.Itoa(n), `["default:agent"]`, nil, int64(1_700_000_000+n), "[]", nil,
-		int64(0))
+		int64(0), "{}")
 }
 
 // agentRow is the row of the agent agentTarget.
 func agentRow() []any {
-	return row(agentTarget, "build bot", `["default:agent"]`, nil, int64(1_700_000_000), "[]", nil, int64(0))
+	return row(agentTarget, "build bot", `["default:agent"]`, nil, int64(1_700_000_000), "[]", nil, int64(0), "{}")
 }
 
 // agentRevokedRow is agentRow once it is revoked.
@@ -71,6 +71,30 @@ func mustAgentName(tb testing.TB, raw string) input.AgentName {
 	}
 
 	return name
+}
+
+// mustAgentProfile is the profile with the sprite, which is not "" here.
+func mustAgentProfile(tb testing.TB, sprite string) input.AgentProfile {
+	tb.Helper()
+
+	profile, err := input.ParseAgentProfile(&sprite)
+	if err != nil {
+		tb.Fatalf("parse sprite %q: %v", sprite, err)
+	}
+
+	return profile
+}
+
+// mustAgentProfilePatch is the profile patch with these members.
+func mustAgentProfilePatch(tb testing.TB, members map[string]*string) input.AgentProfilePatch {
+	tb.Helper()
+
+	patch, err := input.ParseAgentProfilePatch(members)
+	if err != nil {
+		tb.Fatalf("parse profile patch %v: %v", members, err)
+	}
+
+	return patch
 }
 
 func mustAgentSandboxID(tb testing.TB, raw string) input.SandboxID {
@@ -260,45 +284,74 @@ type agentDecodingCase struct {
 
 // agentDecodingCases are the rows TestAgentDecoding reads.
 func agentDecodingCases() []agentDecodingCase {
+	return slices.Concat(agentDecodingBaseCases(), agentDecodingProfileCases())
+}
+
+// agentDecodingProfileCases are the rows whose profile is not the empty one.
+func agentDecodingProfileCases() []agentDecodingCase {
+	return []agentDecodingCase{
+		{name: "a profile is kept as the text the database gave", row: with(agentRow(), 8, `{"sprite":"cat"}`),
+			want: store.Agent{
+				ID: agentTarget, Profile: `{"sprite":"cat"}`, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil,
+				CreatedAt: 1_700_000_000, Labels: []string{},
+			}},
+		{name: "a profile that is not an object is not judged here", row: with(agentRow(), 8, `[1]`),
+			want: store.Agent{
+				ID: agentTarget, Profile: `[1]`, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil,
+				CreatedAt: 1_700_000_000, Labels: []string{},
+			}},
+	}
+}
+
+func agentDecodingBaseCases() []agentDecodingCase {
 	revokedAt := int64(1_700_000_100)
 
 	return []agentDecodingCase{
 		{name: "an active agent", row: agentRow(), want: store.Agent{
-			ID: agentTarget, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
+			ID: agentTarget, Profile: "{}",
+			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{},
 		}},
 		{name: "a revoked agent", row: agentRevokedRow(), want: store.Agent{
-			ID: agentTarget, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
+			ID: agentTarget, Profile: "{}",
+			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
 			Labels: []string{},
 		}},
 		{name: "a multibyte name is kept as is", row: with(agentRow(), 1, "ビルド・ボット 🤖"), want: store.Agent{
-			ID: agentTarget, Name: "ビルド・ボット 🤖", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
+			ID: agentTarget, Profile: "{}",
+			Name: "ビルド・ボット 🤖", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{},
 		}},
 		{name: "one label", row: with(agentRow(), 5, `["prod"]`), want: store.Agent{
-			ID: agentTarget, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
+			ID: agentTarget, Profile: "{}",
+			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{"prod"},
 		}},
 		{name: "labels are kept in the order the database gave them",
 			row: with(agentRow(), 5, `["a","b.c","d-e","f_g","0"]`), want: store.Agent{
-				ID: agentTarget, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
+				ID: agentTarget, Profile: "{}",
+				Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 				Labels: []string{"a", "b.c", "d-e", "f_g", "0"},
 			}},
 		{name: "labels with whitespace in the JSON", row: with(agentRow(), 5, ` [ "a" , "b" ] `), want: store.Agent{
-			ID: agentTarget, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
+			ID: agentTarget, Profile: "{}",
+			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{"a", "b"},
 		}},
 		{name: "an agent in a sandbox", row: with(agentRow(), 6, agentSandbox), want: store.Agent{
-			ID: agentTarget, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
+			ID: agentTarget, Profile: "{}",
+			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{}, SandboxID: new(agentSandbox),
 		}},
 		{name: "an agent authsu created for a first-party login", row: with(agentRow(), 7, int64(1)), want: store.Agent{
-			ID: agentTarget, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
+			ID: agentTarget, Profile: "{}",
+			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{}, FirstParty: true,
 		}},
 		{name: "a revoked agent in a sandbox, with labels",
 			row: with(with(agentRevokedRow(), 6, agentSandbox), 5, `["a"]`), want: store.Agent{
-				ID: agentTarget, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
+				ID: agentTarget, Profile: "{}",
+				Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
 				Labels: []string{"a"}, SandboxID: new(agentSandbox),
 			}},
 	}
@@ -367,6 +420,10 @@ func agentDefectCases() []agentDefectCase {
 		{name: "first_party is NULL", row: with(agentRow(), 7, nil)},
 		{name: "first_party is text", row: with(agentRow(), 7, "1")},
 		{name: "first_party is missing", row: agentRow()[:7]},
+		{name: "profile is NULL", row: with(agentRow(), 8, nil)},
+		{name: "profile is an integer", row: with(agentRow(), 8, int64(1))},
+		{name: "profile is a blob", row: with(agentRow(), 8, []byte("{}"))},
+		{name: "profile is missing", row: agentRow()[:8]},
 		{name: "id is an integer", row: with(agentRow(), 0, int64(1))},
 		{name: "id is NULL", row: with(agentRow(), 0, nil)},
 		{name: "name is NULL", row: with(agentRow(), 1, nil)},
@@ -693,7 +750,7 @@ func TestGetAgentStatement(t *testing.T) {
 			checkBatch(t, fake, wantStatement{
 				fragments: []string{
 					"SELECT id, name, scopes, revoked_at, created_at,",
-					"sandbox_id, first_party FROM agents",
+					"sandbox_id, first_party, profile FROM agents",
 					"WHERE id = ?1 AND user_id = ?2 AND " + reachSQL("?3", "?4", "?5"),
 				},
 				args: []any{agentTarget, agentOwner, test.mode, test.confinedTo, store.OrgKindSandbox},
@@ -782,6 +839,11 @@ func createAgentCases(t *testing.T) []createAgentCase {
 				KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 				KeyExpiresAt: expires, CreatedAt: now, Labels: mustAgentLabelSet(t, "zeta", "alpha", "mid"),
 			}},
+		{name: "with a profile", agent: store.NewAgent{
+			ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
+			KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
+			KeyExpiresAt: expires, CreatedAt: now, Profile: mustAgentProfile(t, "pixel-cat_2"),
+		}},
 		{name: "in a sandbox", agent: store.NewAgent{
 			ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
 			KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
@@ -841,8 +903,8 @@ func createLabelStatement(agent, label string) wantStatement {
 // that creates an agent.
 func agentInsertFragments() []string {
 	return []string{
-		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id)",
-		"SELECT ?1, u.id, ?2, ?3, ?4, ?7 FROM users u",
+		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile)",
+		"SELECT ?1, u.id, ?2, ?3, ?4, ?7, ?9 FROM users u",
 		// The owner must be active, read from users, and under the limit:
 		// the count is part of the write.
 		"WHERE u.id = ?5 AND u.revoked_at IS NULL",
@@ -888,7 +950,7 @@ func createAgentWant(test createAgentCase) []wantStatement {
 			fragments: agentInsertFragments(),
 			args: []any{
 				agent.ID, agent.Name.String(), agent.Scopes, agent.CreatedAt.Unix(),
-				agent.Owner, int64(agent.MaxActive), sandbox, store.OrgKindSandbox,
+				agent.Owner, int64(agent.MaxActive), sandbox, store.OrgKindSandbox, agent.Profile.JSON(),
 			},
 		},
 		{
@@ -1092,9 +1154,10 @@ func TestCreateAgentWithLabelsFailures(t *testing.T) {
 // another agent creates.
 func agentByAgentInsertFragments() []string {
 	return []string{
-		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id)",
-		// Scopes and sandbox come from the creating agent's row.
-		"SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id FROM users u",
+		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile)",
+		// Scopes and sandbox come from the creating agent's row, and the profile
+		// from the request.
+		"SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7 FROM users u",
 		// It must be the owner's and not revoked.
 		"JOIN agents c ON c.user_id = u.id AND c.id = ?3 AND c.revoked_at IS NULL",
 		"WHERE u.id = ?5 AND u.revoked_at IS NULL",
@@ -1123,7 +1186,9 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 		// A request's idea of the scopes and of the sandbox must never reach the
 		// write.
 		Scopes: `["user:read"]`, KeyScope: `["default:agent"]`, CreatedBy: agentCursorID,
-		Sandbox:   mustAgentSandboxID(t, agentOtherSandbox),
+		Sandbox: mustAgentSandboxID(t, agentOtherSandbox),
+		// The profile is the request's, as the name is.
+		Profile:   mustAgentProfile(t, "pixel-cat"),
 		MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1), KeyExpiresAt: expires, CreatedAt: now,
 	}
 
@@ -1145,6 +1210,7 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 			fragments: agentByAgentInsertFragments(),
 			args: []any{
 				agent.ID, agent.Name.String(), agent.CreatedBy, agent.CreatedAt.Unix(), agent.Owner, int64(agent.MaxActive),
+				agent.Profile.JSON(),
 			},
 		},
 		wantStatement{
@@ -1370,15 +1436,18 @@ func TestPatchAgentOutcomes(t *testing.T) {
 		err  error
 	}{
 		{name: "patched, no labels", rows: [][]any{with(agentRow(), 1, "renamed")}, want: store.Agent{
-			ID: agentTarget, Name: "renamed", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
+			ID: agentTarget, Profile: "{}",
+			Name: "renamed", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{},
 		}},
 		{name: "patched, with labels", rows: [][]any{with(agentRow(), 5, labelsJSON("a", "b"))}, want: store.Agent{
-			ID: agentTarget, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
+			ID: agentTarget, Profile: "{}",
+			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{"a", "b"},
 		}},
 		{name: "revoked comes back as it is and says so", rows: [][]any{agentRevokedRow()}, want: store.Agent{
-			ID: agentTarget, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
+			ID: agentTarget, Profile: "{}",
+			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
 			Labels: []string{},
 		}},
 		{name: "no such agent", rows: nil, err: store.ErrNotFound},
@@ -1418,13 +1487,27 @@ func patchRename(name input.AgentName) wantStatement {
 	}
 }
 
+// patchProfile is the statement a patch's profile merge must be.
+func patchProfile(profile input.AgentProfilePatch) wantStatement {
+	return wantStatement{
+		fragments: []string{
+			"UPDATE agents",
+			// RFC 7396 inside the UPDATE: no read comes before the merge.
+			"SET profile = json_patch(profile, ?1)",
+			// A revoked agent is final.
+			"WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
+		},
+		args: []any{profile.JSON(), agentTarget, agentOwner},
+	}
+}
+
 // patchReadStatement is the closing read of every patch.
 func patchReadStatement() wantStatement {
 	return wantStatement{
 		fragments: []string{
 			"SELECT id, name, scopes, revoked_at, created_at,",
 			agentLabelsColumn,
-			"FROM agents WHERE id = ?1 AND user_id = ?2",
+			"sandbox_id, first_party, profile FROM agents WHERE id = ?1 AND user_id = ?2",
 		},
 		args: []any{agentTarget, agentOwner},
 	}
@@ -1461,7 +1544,7 @@ func patchAddition(label string, limit int64) wantStatement {
 }
 
 // TestPatchAgentStatements pins the batch a patch writes, in order: the rename,
-// each removal, each addition, then the read. Every write names the owner and
+// the profile, each removal, each addition, then the read. Every write names the owner and
 // skips a revoked agent in its own text, and the arguments are in placeholder
 // order.
 func TestPatchAgentStatements(t *testing.T) {
@@ -1470,6 +1553,7 @@ func TestPatchAgentStatements(t *testing.T) {
 	name := mustAgentName(t, "ボット 🤖")
 	none := mustAgentLabelPatch(t, nil, nil)
 	read := patchReadStatement()
+	sprite := mustAgentProfilePatch(t, map[string]*string{"sprite": new("pixel-cat")})
 
 	tests := []struct {
 		name  string
@@ -1497,12 +1581,13 @@ func TestPatchAgentStatements(t *testing.T) {
 			want:  []wantStatement{patchRemoval("a"), read},
 		},
 		{
-			name: "everything: rename, removals in order, additions in order, read",
+			name: "everything: rename, profile, removals in order, additions in order, read",
 			patch: store.AgentPatch{
-				Name: &name, Labels: mustAgentLabelPatch(t, []string{"z", "b"}, []string{"y", "c"}), MaxLabels: 7,
+				Name: &name, Profile: &sprite, Labels: mustAgentLabelPatch(t, []string{"z", "b"}, []string{"y", "c"}),
+				MaxLabels: 7,
 			},
 			want: []wantStatement{
-				patchRename(name), patchRemoval("y"), patchRemoval("c"),
+				patchRename(name), patchProfile(sprite), patchRemoval("y"), patchRemoval("c"),
 				patchAddition("z", 7), patchAddition("b", 7), read,
 			},
 		},
@@ -1518,6 +1603,32 @@ func TestPatchAgentStatements(t *testing.T) {
 			checkErr(t, err, nil)
 
 			checkBatch(t, fake, test.want...)
+		})
+	}
+}
+
+// TestPatchAgentProfileStatement: a profile patch that is given is one merge of
+// the patch's JSON into the stored profile, with an explicit null for a removal.
+// An empty patch is a write too, which changes nothing.
+func TestPatchAgentProfileStatement(t *testing.T) {
+	t.Parallel()
+
+	for name, profile := range map[string]input.AgentProfilePatch{
+		"a sprite":                  mustAgentProfilePatch(t, map[string]*string{"sprite": new("pixel-cat")}),
+		"a null sprite removes it":  mustAgentProfilePatch(t, map[string]*string{"sprite": nil}),
+		"an empty patch is a no-op": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFake(patchRead(1, agentRow()))
+
+			_, err := fake.store().PatchAgent(context.Background(), agentOwner, mustAgentID(t), store.AgentPatch{
+				Name: nil, Profile: &profile, Labels: mustAgentLabelPatch(t, nil, nil), MaxLabels: 20,
+			})
+			checkErr(t, err, nil)
+
+			checkBatch(t, fake, patchProfile(profile), patchReadStatement())
 		})
 	}
 }
@@ -1653,7 +1764,8 @@ func TestRevokeAgent(t *testing.T) {
 
 	revokedAt := int64(1_700_000_100)
 	revoked := store.Agent{
-		ID: agentTarget, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
+		ID: agentTarget, Profile: "{}",
+		Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
 		Labels: []string{},
 	}
 

@@ -81,7 +81,10 @@ func oauthWorstGrant(t *testing.T, farthest time.Time) store.NewGrant {
 
 	return store.NewGrant{
 		ID: "id", Owner: grantOwner, AgentID: "agent",
-		NewAgent: &store.GrantAgent{Name: agentWorstName(t), MaxActive: 1 << 30},
+		NewAgent: &store.GrantAgent{
+			Name: agentWorstName(t), MaxActive: 1 << 30,
+			Profile: mustAgentProfile(t, strings.Repeat("a", input.MaxSpriteBytes)),
+		},
 		ClientID: oauthWorstClientID(t), ClientName: oauthWorstClientName(t), RedirectURI: oauthWorstRedirectURI(t),
 		Resource: mustResourceID(t), Scope: oauthWorstScope(t),
 		CodeChallenge: mustVerifier(t, strings.Repeat("a", input.MaxCodeVerifierLen)).Challenge(), Nonce: &nonce,

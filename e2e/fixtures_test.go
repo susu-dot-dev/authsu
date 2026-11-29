@@ -84,6 +84,9 @@ const (
 	memberChallenge      = "challenge"
 	memberInvitationCode = "invitationCode"
 	memberName           = "name"
+	memberProfile        = "profile"
+	memberNew            = "new"
+	memberScopes         = "scopes"
 	memberEmail          = "email"
 	memberOrgName        = "orgName"
 	memberClientData     = "clientDataJSON"
@@ -1410,7 +1413,7 @@ func pendingOf(t *testing.T, got reply) string {
 
 // consentBody is the body of a consent that approves with the agent choice, or
 // refuses when agent is nil and approve false.
-func consentBody(t *testing.T, pending string, approve bool, agent map[string]string) []byte {
+func consentBody(t *testing.T, pending string, approve bool, agent map[string]any) []byte {
 	t.Helper()
 
 	body := map[string]any{"request": pending, "approve": approve}
@@ -1422,15 +1425,25 @@ func consentBody(t *testing.T, pending string, approve bool, agent map[string]st
 }
 
 // consent posts the user's answer to a pending request.
-func consent(t *testing.T, token, pending string, approve bool, agent map[string]string) reply {
+func consent(t *testing.T, token, pending string, approve bool, agent map[string]any) reply {
 	t.Helper()
 
 	return post(t, pathOAuthConsent, consentBody(t, pending, approve, agent), token)
 }
 
 // newAgentChoice and agentChoiceID are the two ways an approval chooses its agent.
-func newAgentChoice(name string) map[string]string { return map[string]string{"new": name} }
-func agentChoiceID(id string) map[string]string    { return map[string]string{"id": id} }
+func newAgentChoice(name string) map[string]any {
+	return map[string]any{memberNew: map[string]any{memberName: name}}
+}
+
+// newAgentChoiceWith is newAgentChoice with a profile and scopes chosen too.
+func newAgentChoiceWith(name, sprite string, scopes []string) map[string]any {
+	return map[string]any{memberNew: map[string]any{
+		memberName: name, memberProfile: map[string]any{"sprite": sprite}, memberScopes: scopes,
+	}}
+}
+
+func agentChoiceID(id string) map[string]any { return map[string]any{"id": id} }
 
 // consentRedirect returns the URL an approving consent sends the browser to.
 func consentRedirect(t *testing.T, got reply) *url.URL {
@@ -1464,7 +1477,7 @@ type approved struct {
 
 // approve runs the authorization request and an approval by the session for the
 // agent choice, and returns the code the client would receive.
-func approve(t *testing.T, c *oauthClient, session string, agent map[string]string) approved {
+func approve(t *testing.T, c *oauthClient, session string, agent map[string]any) approved {
 	t.Helper()
 
 	return approveWith(t, c, session, agent, nil)
@@ -1472,7 +1485,7 @@ func approve(t *testing.T, c *oauthClient, session string, agent map[string]stri
 
 // approveWith is approve for a request that mutate has changed.
 func approveWith(
-	t *testing.T, c *oauthClient, session string, agent map[string]string, mutate func(url.Values),
+	t *testing.T, c *oauthClient, session string, agent map[string]any, mutate func(url.Values),
 ) approved {
 	t.Helper()
 

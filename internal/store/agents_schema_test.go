@@ -68,6 +68,13 @@ func agentSchemaBounds(t *testing.T) []bound {
 		{name: "api_keys.scope bytes",
 			pattern: column("scope") + `length\(cast\(scope AS BLOB\)\) BETWEEN (\d+) AND (\d+)\), FOREIGN KEY`,
 			lowest:  len("[]"), highest: input.MaxScopeListJSONBytes, exact: false},
+		// agents.profile is added by its own migration. The largest profile Go
+		// writes is the longest sprite (input.AgentProfile), and the smallest is
+		// "{}".
+		{name: "agents.profile characters",
+			pattern: `ALTER TABLE agents ADD COLUMN profile TEXT NOT NULL DEFAULT '\{\}' ` +
+				`CHECK \(typeof\(profile\) = 'text' AND json_valid\(profile\) AND length\(profile\) <= (\d+)\)`,
+			lowest: len("{}"), highest: input.MaxAgentProfileBytes, exact: false},
 		// The longest label is exactly the CHECK's upper bound, and the
 		// shortest its lower: a label's alphabet is ASCII, so bytes are
 		// characters.

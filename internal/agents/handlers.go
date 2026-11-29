@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,8 +29,12 @@ const (
 	// CodeKeyFailed is the issue of an agent's key failing, before anything
 	// was written.
 	CodeKeyFailed = "agent_key_failed"
-	// CodeNothingToChange is a PATCH that names nothing to change: no name, and
-	// no label to add or remove.
+	// CodeProfileInvalid means a stored profile is not a JSON object. The
+	// request still succeeds: the failure is logged with this code, naming the
+	// agent, and the agent is served with an empty profile.
+	CodeProfileInvalid = "agent_profile_invalid"
+	// CodeNothingToChange is a PATCH that names nothing to change: no name, no
+	// profile, and no label to add or remove.
 	CodeNothingToChange = "missing_agent_change"
 	// CodeRevoked is a change to an agent that is revoked.
 	CodeRevoked = "agent_revoked"
@@ -100,7 +105,7 @@ func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{
 		"Store": deps.Store == nil, "Now": deps.Now == nil, "NewID": deps.NewID == nil, "Entropy": deps.Entropy == nil,
 		"IssueAPIKey": deps.IssueAPIKey == nil,
-		"Seal":        deps.Seal == nil,
+		"Seal":        deps.Seal == nil, "Log": deps.Log == nil,
 	} {
 		if missing {
 			panic("agents: Deps." + name + " is required")
@@ -200,7 +205,7 @@ func (d Deps) list(call *auth.Call) result.Result[httpapi.Response] {
 			out := ListResponse{Agents: make([]Agent, 0, len(stored.Agents)), Next: stored.Next}
 
 			for _, agent := range stored.Agents {
-				out.Agents = append(out.Agents, present(agent))
+				out.Agents = append(out.Agents, d.present(call.Request, agent))
 			}
 
 			return out
@@ -211,7 +216,7 @@ func (d Deps) list(call *auth.Call) result.Result[httpapi.Response] {
 func (d Deps) get(call *auth.Call) result.Result[httpapi.Response] {
 	return result.Of(d.Store.GetAgent(call.Request.Context, reach(call.Principal), call.ID())).
 		MapErr(notFound).
-		Map(present).
+		Map(func(stored store.Agent) Agent { return d.present(call.Request, stored) }).
 		Map(func(out Agent) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })
 }
 
@@ -252,6 +257,10 @@ type createBody struct {
 	Scopes    *[]string `json:"scopes"`
 	KeyScopes *[]string `json:"keyScopes"`
 
+	// Profile is the new agent's profile. Absent and null mean none (an empty
+	// profile). Any user or agent may set it: it is presentation, not authority.
+	Profile *profileBody `json:"profile"`
+
 	// SandboxID is the sandbox to create the agent in. Absent and null mean an
 	// ordinary agent for a user. A user must administer the sandbox, and it must
 	// not have expired. An agent may not choose: its new agent is in its own
@@ -263,6 +272,27 @@ type createBody struct {
 	// omit it and be sent the token as it is; any other credential must send
 	// it (auth.Recipient).
 	PublicKey *string `json:"publicKey"`
+}
+
+// profileBody is the profile member of a create body. Its members are those of
+// input.AgentProfile, and the body decoder refuses any other. A member that is
+// present but null is absent. (A PATCH takes a merge patch, not this: see
+// patchBody.)
+type profileBody struct {
+	// Sprite is the agent's sprite: 1 to input.MaxSpriteBytes bytes of
+	// [a-z0-9_-].
+	Sprite *string `json:"sprite"`
+}
+
+// parseProfile parses the profile of a create, which may be absent (nil: the
+// empty profile).
+func parseProfile(body *profileBody) (input.AgentProfile, error) {
+	if body == nil {
+		return input.AgentProfile{}, nil
+	}
+
+	//nolint:wrapcheck // the parser's error is already the classified client error
+	return input.ParseAgentProfile(body.Sprite)
 }
 
 // CreateResponse is the body of a created agent. Key is the only time the
@@ -299,6 +329,7 @@ type Key struct {
 type request struct {
 	name      input.AgentName
 	labels    input.LabelSet
+	profile   input.AgentProfile
 	scopes    scope.List
 	keyScopes scope.List
 	sandbox   input.SandboxID
@@ -320,6 +351,11 @@ func parseCreate(body createBody) result.Result[request] {
 		Then(func(req request) (request, error) {
 			return result.Of(input.ParseLabelSet(deref(body.Labels))).
 				Map(func(labels input.LabelSet) request { req.labels = labels; return req }).
+				Get()
+		}).
+		Then(func(req request) (request, error) {
+			return result.Of(parseProfile(body.Profile)).
+				Map(func(profile input.AgentProfile) request { req.profile = profile; return req }).
 				Get()
 		}).
 		Then(func(req request) (request, error) {
@@ -649,8 +685,9 @@ func (d Deps) plan(call *auth.Call, req request) result.Result[creation] {
 	return result.Ok(creation{
 		agent: store.NewAgent{
 			ID: id, Owner: owner, Name: req.name, Scopes: req.scopes.JSON(), KeyScope: req.keyScopes.JSON(),
-			Labels: req.labels, CreatedBy: creator(call.Principal), Sandbox: req.sandbox, MaxActive: MaxAgentsPerUser,
-			KeyID: issued.ID, KeyHash: issued.Hash, KeyExpiresAt: issued.ExpiresAt, CreatedAt: now,
+			Labels: req.labels, Profile: req.profile, CreatedBy: creator(call.Principal), Sandbox: req.sandbox,
+			MaxActive: MaxAgentsPerUser,
+			KeyID:     issued.ID, KeyHash: issued.Hash, KeyExpiresAt: issued.ExpiresAt, CreatedAt: now,
 		},
 		token:     token,
 		sealed:    sealed,
@@ -689,6 +726,7 @@ func respondCreated(plan creation) CreateResponse {
 		Agent: Agent{
 			ID: agent.ID, Name: agent.Name.String(), Scopes: plan.scopes.Claim(), Status: StatusActive,
 			RevokedAt: nil, CreatedAt: agent.CreatedAt.Unix(), Labels: sortedLabels(agent.Labels), SandboxID: sandbox,
+			Profile: json.RawMessage(agent.Profile.JSON()),
 		},
 		Key: Key{
 			ID: agent.KeyID, Token: plan.token, Sealed: plan.sealed, Scopes: plan.keyScopes.Claim(),
@@ -715,6 +753,14 @@ func sortedLabels(set input.LabelSet) []string {
 // patchBody is the body of PATCH /api/agent/{id}. Every member is optional, but
 // at least one must be present.
 //
+// A profile is a JSON merge patch (RFC 7396) of the stored one, which the
+// database applies in the UPDATE itself: a member that is sent overwrites, one
+// sent as null is removed, and one left out is kept. {"profile":{"sprite":null}}
+// clears the sprite, and {"profile":{}} changes nothing. The map holds the
+// members as sent, with a nil value for a null, which a struct of pointers could
+// not tell from a member left out; input.ParseAgentProfilePatch refuses the
+// members that are not known. A null profile is absent.
+//
 // Labels are changed by adding and removing members and never by sending the
 // whole set, so two requests that change different labels cannot undo each
 // other: sending the set would turn every edit into a read-modify-write that
@@ -724,15 +770,17 @@ func sortedLabels(set input.LabelSet) []string {
 // The arrays carry maxitems tags, so the decoder refuses an oversized one before
 // it has allocated it; input.ParseLabelPatch checks the bound again.
 type patchBody struct {
-	Name         *string   `json:"name"`
-	AddLabels    *[]string `json:"addLabels"    maxitems:"20"`
-	RemoveLabels *[]string `json:"removeLabels" maxitems:"20"`
+	Name         *string            `json:"name"`
+	Profile      map[string]*string `json:"profile"`
+	AddLabels    *[]string          `json:"addLabels"    maxitems:"20"`
+	RemoveLabels *[]string          `json:"removeLabels" maxitems:"20"`
 }
 
 // change is a parsed PATCH: what to write.
 type change struct {
-	name   *input.AgentName
-	labels input.LabelPatch
+	name    *input.AgentName
+	profile *input.AgentProfilePatch
+	labels  input.LabelPatch
 }
 
 func (d Deps) patch(call *auth.Call) result.Result[httpapi.Response] {
@@ -740,7 +788,7 @@ func (d Deps) patch(call *auth.Call) result.Result[httpapi.Response] {
 		Then(parsePatch).
 		Then(func(c change) (store.Agent, error) {
 			return d.Store.PatchAgent(call.Request.Context, call.Principal.UserID, call.ID(), store.AgentPatch{
-				Name: c.name, Labels: c.labels, MaxLabels: input.MaxLabelsPerAgent,
+				Name: c.name, Profile: c.profile, Labels: c.labels, MaxLabels: input.MaxLabelsPerAgent,
 			})
 		}).
 		MapErr(patchFailed).
@@ -754,7 +802,7 @@ func (d Deps) patch(call *auth.Call) result.Result[httpapi.Response] {
 
 			return nil
 		}).
-		Map(present).
+		Map(func(stored store.Agent) Agent { return d.present(call.Request, stored) }).
 		Map(func(out Agent) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })
 }
 
@@ -773,21 +821,33 @@ func parsePatch(body patchBody) (change, error) {
 		name = &parsed
 	}
 
+	var profile *input.AgentProfilePatch
+
+	if body.Profile != nil {
+		parsed, err := input.ParseAgentProfilePatch(body.Profile)
+		if err != nil {
+			return change{}, err //nolint:wrapcheck // the parser's error is already the classified client error
+		}
+
+		profile = &parsed
+	}
+
 	labels, err := input.ParseLabelPatch(deref(body.AddLabels), deref(body.RemoveLabels))
 	if err != nil {
 		return change{}, err //nolint:wrapcheck // the parser's error is already the classified client error
 	}
 
-	if name == nil && labels.Empty() {
+	if name == nil && profile == nil && labels.Empty() {
 		return change{}, nothingToChange()
 	}
 
-	return change{name: name, labels: labels}, nil
+	return change{name: name, profile: profile, labels: labels}, nil
 }
 
 // nothingToChange is the client's 400 for a PATCH that names nothing to change.
 func nothingToChange() *apierr.Error {
-	return apierr.New(apierr.BadRequest, CodeNothingToChange, "a name, labels to add or labels to remove is required")
+	return apierr.New(apierr.BadRequest, CodeNothingToChange,
+		"a name, a profile, labels to add or labels to remove is required")
 }
 
 // deref returns the list a pointer holds, or none.
@@ -827,6 +887,6 @@ func labelLimit(cause error) *apierr.Error {
 func (d Deps) revoke(call *auth.Call) result.Result[httpapi.Response] {
 	return result.Of(d.Store.RevokeAgent(call.Request.Context, call.Principal.UserID, call.ID(), d.Now())).
 		MapErr(notFound).
-		Map(present).
+		Map(func(stored store.Agent) Agent { return d.present(call.Request, stored) }).
 		Map(func(out Agent) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })
 }

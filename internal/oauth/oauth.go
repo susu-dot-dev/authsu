@@ -147,8 +147,10 @@ const (
 	MaxQuery = 8 << 10
 
 	// MaxConsentBody caps the consent body: the sealed value, as much as 5.6 KiB,
-	// and an agent name of at most 256 characters, as much as 3 KiB with every
-	// one escaped, and the framing.
+	// a new agent's name of at most 256 characters, as much as 3 KiB with every
+	// one escaped, its sprite (63 bytes) and its scopes (every known name once,
+	// well under 1 KiB), and the framing: about 9.5 KiB at the widest
+	// (TestConsentBodyBound).
 	MaxConsentBody = 12 << 10
 
 	// MaxTokenBody caps the token request. Its values are bounded by input

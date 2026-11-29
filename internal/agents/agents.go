@@ -6,9 +6,10 @@
 //	                         ?label=x keeps only those that have the label x,
 //	                         ?sandbox=id only those in that sandbox
 //	POST   /api/agent        create an agent, its first API key and its labels, if any,
-//	                         optionally in a sandbox (sandboxId)
+//	                         optionally in a sandbox (sandboxId) and with a profile
 //	GET    /api/agent/{id}   one of the caller's agents
-//	PATCH  /api/agent/{id}   rename it, and add and remove labels, atomically
+//	PATCH  /api/agent/{id}   rename it, merge-patch its profile, and add and
+//	                         remove labels, atomically
 //	DELETE /api/agent/{id}   revoke it and its keys
 //
 // An agent is not an account. It is something a user has, so every route acts
@@ -51,6 +52,15 @@
 // agent's list, as written (the agent's is the primary permission set and the
 // token's only narrows it).
 //
+// An agent has a profile, a small JSON object of how it presents itself (today
+// its sprite, input.AgentProfile), chosen by the user in a create or a PATCH. A
+// PATCH is a JSON merge patch (RFC 7396) of it: a member sent overwrites, one
+// sent as null is removed and one left out is kept, applied by the database in
+// the UPDATE itself (input.AgentProfilePatch). Like labels it is
+// presentation and carries no authority, so an agent creating an agent chooses
+// its profile freely and it is never copied from the creating agent. A stored
+// profile is checked on the way out, as for users.
+//
 // A create may give the new agent labels, whoever is creating. They are written
 // in the same batch as the agent and its key, so a create gives the agent all of
 // them or creates nothing, and the agent is never seen without them. Labels are
@@ -61,14 +71,25 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/auth"
+	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
+
+// errProfile is the cause, in the log, of a stored profile that is not a JSON
+// object.
+var errProfile = errors.New("profile is not a JSON object")
 
 // MaxAgentsPerUser is how many agents one user may have, revoked ones
 // excluded. docs/agents_design.md calls for a per-user limit and leaves its
@@ -134,6 +155,11 @@ type Deps struct {
 	// Seal seals the first key's token to the caller's public key (seal.Seal in
 	// production). It is a dependency so a test can make it fail.
 	Seal auth.Sealer
+
+	// Log records an agent whose stored profile is not a JSON object. The
+	// request still succeeds, with an empty profile for that agent, so the entry
+	// is the only sign that the stored data is wrong.
+	Log httpapi.Logger
 }
 
 // Status is where an agent stands. It is derived from the row, never stored.
@@ -172,6 +198,12 @@ type Agent struct {
 	// ordinary agent.
 	SandboxID *string `json:"sandboxId,omitempty"`
 
+	// Profile is how the agent presents itself: a JSON object, `{}` when none is
+	// set, otherwise the members the user gave (input.AgentProfile). An agent
+	// whose stored profile is not an object is served `{}`. It carries no
+	// authority.
+	Profile json.RawMessage `json:"profile"`
+
 	// FirstParty is true for an agent authsu created for a first-party app's
 	// sign-in, and not the user (docs/agents_design.md). It is for a UI to group
 	// or hide such agents, and it is absent (false) for every other, so an
@@ -181,16 +213,42 @@ type Agent struct {
 }
 
 // present is the client's view of a stored agent. Any revoked_at at all
-// revokes, as for users.
-func present(stored store.Agent) Agent {
+// revokes, as for users. The profile is sent as stored, which json would
+// otherwise refuse only when marshalling the response, as an anonymous
+// "marshal_failed" with nothing to say which row it was. A profile that is not a
+// JSON object is logged, naming the agent, and replaced by an empty object: the
+// agent is still listed and a revocation that was applied is still reported as
+// done (docs/users_design.md, "Stored data is checked on the way out").
+func (d Deps) present(req httpapi.Request, stored store.Agent) Agent {
 	status := StatusActive
 	if stored.RevokedAt != nil {
 		status = StatusRevoked
 	}
 
+	profile := json.RawMessage(stored.Profile)
+
+	if !isObject(stored.Profile) {
+		d.Log(req, apierr.New(apierr.Internal, CodeProfileInvalid, "stored profile is not a JSON object").
+			WithCause(fmt.Errorf("%w: agent %s", errProfile, stored.ID)))
+
+		profile = json.RawMessage(emptyProfile)
+	}
+
 	return Agent{
 		ID: stored.ID, Name: stored.Name, Scopes: scope.Read(stored.Scopes).Claim(), Status: status,
 		RevokedAt: stored.RevokedAt, CreatedAt: stored.CreatedAt, Labels: stored.Labels, SandboxID: stored.SandboxID,
-		FirstParty: stored.FirstParty,
+		Profile: profile, FirstParty: stored.FirstParty,
 	}
+}
+
+// emptyProfile is what an agent whose stored profile is unusable is served with.
+const emptyProfile = `{}`
+
+// isObject reports whether text is one valid JSON object in valid UTF-8, which
+// is what makes it safe to write into a response as it is: json.Valid alone
+// accepts invalid UTF-8 inside a string.
+func isObject(text string) bool {
+	return utf8.ValidString(text) &&
+		strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), "{") &&
+		json.Valid([]byte(text))
 }

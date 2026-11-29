@@ -36,6 +36,7 @@ package e2e_test
 // wanted).
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -78,6 +79,8 @@ type sbView struct {
 	CreatedAt int64    `json:"createdAt"`
 	Labels    []string `json:"labels"`
 	SandboxID *string  `json:"sandboxId"`
+	// Profile is always present: `{}` for an agent with none.
+	Profile json.RawMessage `json:"profile"`
 	// FirstParty is set, and only then present, on a first-party app's agent.
 	FirstParty bool `json:"firstParty"`
 }

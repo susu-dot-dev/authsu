@@ -168,7 +168,7 @@ func checkToken(t *testing.T, key agents.Key, written store.NewAgent) {
 func createdAgent(id, name string, createdAt int64) agents.Agent {
 	return agents.Agent{
 		ID: id, Name: name, Scopes: []string{scope.DefaultAgent}, Status: agents.StatusActive, RevokedAt: nil,
-		CreatedAt: createdAt, Labels: []string{},
+		CreatedAt: createdAt, Labels: []string{}, Profile: json.RawMessage(`{}`),
 	}
 }
 
@@ -361,7 +361,7 @@ func TestCreateRefusesBodiesThatAreNotARequest(t *testing.T) {
 		{name: "an object for the name", body: `{"name":{}}`, code: codeFieldType},
 		{name: "no name", body: `{}`, code: codeInvalidName},
 		{name: "a null name", body: `{"name":null}`, code: codeInvalidName},
-		{name: "a null body", body: `null`, code: codeInvalidName},
+		{name: "a null body", body: jsonNull, code: codeInvalidName},
 		{name: "a member in another case", body: `{"Name":"a"}`, code: codeUnknownField},
 		{name: "an unknown member", body: `{"name":"a","extra":1}`, code: codeUnknownField},
 		{name: "a repeated name", body: `{"name":"a","name":"b"}`, code: codeDuplicate},

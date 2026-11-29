@@ -278,7 +278,7 @@ func (f *fakeStore) CreateAgent(_ context.Context, agent store.NewAgent) (store.
 
 	f.rows = append(f.rows, ownedAgent{owner: agent.Owner, agent: store.Agent{
 		ID: agent.ID, Name: agent.Name.String(), Scopes: scopes, RevokedAt: nil, CreatedAt: agent.CreatedAt.Unix(),
-		Labels: labels, SandboxID: sandbox,
+		Labels: labels, SandboxID: sandbox, Profile: agent.Profile.JSON(),
 	}})
 
 	// The contract: what the row holds is what is returned.
@@ -336,9 +336,47 @@ func (f *fakeStore) PatchAgent(
 		updated.Name = patch.Name.String()
 	}
 
+	// The contract: a profile patch is merged into the stored profile (RFC 7396).
+	if patch.Profile != nil {
+		updated.Profile = mergeProfile(updated.Profile, patch.Profile.JSON())
+	}
+
 	f.rows[at].agent = updated
 
 	return normalised(updated), nil
+}
+
+// mergeProfile is a reference JSON merge patch (RFC 7396) of an object by an
+// object, which is what the real store leaves to SQLite's json_patch: a member
+// of the patch overwrites, a null one removes, and an absent one is kept. A
+// target that is not an object is replaced by the patch.
+func mergeProfile(stored, patch string) string {
+	target := map[string]any{}
+
+	if json.Unmarshal([]byte(stored), &target) != nil || target == nil {
+		target = map[string]any{}
+	}
+
+	members := map[string]any{}
+	err := json.Unmarshal([]byte(patch), &members)
+	if err != nil {
+		panic("the patch is not a JSON object: " + err.Error())
+	}
+
+	for name, value := range members {
+		if value == nil {
+			delete(target, name)
+		} else {
+			target[name] = value
+		}
+	}
+
+	merged, err := json.Marshal(target)
+	if err != nil {
+		panic(err)
+	}
+
+	return string(merged)
 }
 
 // RevokeAgent is the contract of store.RevokeAgent: an agent already revoked
@@ -475,7 +513,7 @@ func (f *fakeStore) agent(t *testing.T, id string) store.Agent {
 func stored(id, name string, createdAt int64, revokedAt *int64) store.Agent {
 	return store.Agent{
 		ID: id, Name: name, Scopes: agents.DefaultScopes().JSON(), RevokedAt: revokedAt, CreatedAt: createdAt,
-		Labels: []string{},
+		Labels: []string{}, Profile: "{}",
 	}
 }
 
@@ -640,6 +678,7 @@ func (r *rig) deps() agents.Deps {
 		Entropy:     readerFunc(func(p []byte) (int, error) { return r.entropy.Read(p) }),
 		IssueAPIKey: r.issueAPIKey,
 		Seal:        r.seal,
+		Log:         func(_ httpapi.Request, failure *apierr.Error) { r.logged = append(r.logged, failure) },
 	}
 }
 
@@ -862,12 +901,13 @@ func agentJSON(id, name string, createdAt int64, revokedAt *int64) string {
 // agentJSONWith is agentJSON with the JSON text of the labels, such as `["a","b"]`.
 func agentJSONWith(id, name string, createdAt int64, revokedAt *int64, labels string) string {
 	if revokedAt != nil {
-		return fmt.Sprintf(
-			`{"id":%q,"name":%q,"scopes":["default:agent"],"status":"revoked","revokedAt":%d,"createdAt":%d,"labels":%s}`,
+		return fmt.Sprintf(`{"id":%q,"name":%q,"scopes":["default:agent"],"status":"revoked","revokedAt":%d,`+
+			`"createdAt":%d,"labels":%s,"profile":{}}`,
 			id, name, *revokedAt, createdAt, labels)
 	}
 
-	return fmt.Sprintf(`{"id":%q,"name":%q,"scopes":["default:agent"],"status":"active","createdAt":%d,"labels":%s}`,
+	return fmt.Sprintf(`{"id":%q,"name":%q,"scopes":["default:agent"],"status":"active",`+
+		`"createdAt":%d,"labels":%s,"profile":{}}`,
 		id, name, createdAt, labels)
 }
 

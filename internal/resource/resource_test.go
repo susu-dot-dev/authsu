@@ -27,22 +27,15 @@ func TestSelect(t *testing.T) {
 				t.Fatalf("Development = %v, want %v", table.Development(), tt.wantDevelopment)
 			}
 
-			wantURL, wantLogin := resource.ProductionURL, resource.ProductionLoginURL
-			if tt.wantDevelopment {
-				wantURL, wantLogin = resource.DevelopmentURL, resource.DevelopmentLoginURL
-			}
+			wantURLs, others := tableURLs(tt.wantDevelopment)
 
 			entries := table.Entries()
-			if len(entries) != 2 || entries[0].URL != wantURL || entries[1].URL != wantLogin {
-				t.Errorf("entries = %+v, want the resource at %q then the login resource at %q", entries, wantURL, wantLogin)
+			if got := entryURLs(entries); !slices.Equal(got, wantURLs) {
+				t.Errorf("entries = %+v, want the resource, the login resource, then the Pages resource at %q",
+					entries, wantURLs)
 			}
 
 			// A table never lists the other table's resources.
-			others := []string{resource.DevelopmentURL, resource.DevelopmentLoginURL}
-			if tt.wantDevelopment {
-				others = []string{resource.ProductionURL, resource.ProductionLoginURL}
-			}
-
 			for _, other := range others {
 				if _, found := table.Lookup(other); found {
 					t.Errorf("the table also knows %q", other)
@@ -50,6 +43,29 @@ func TestSelect(t *testing.T) {
 			}
 		})
 	}
+}
+
+// tableURLs are the URLs of a table in its order (the MCP resource, the login
+// resource, the Pages MCP resource), and those of the other table.
+func tableURLs(development bool) ([]string, []string) {
+	production := []string{resource.ProductionURL, resource.ProductionLoginURL, resource.ProductionPagesURL}
+	local := []string{resource.DevelopmentURL, resource.DevelopmentLoginURL, resource.DevelopmentPagesURL}
+
+	if development {
+		return local, production
+	}
+
+	return production, local
+}
+
+// entryURLs are the URLs of entries, in order.
+func entryURLs(entries []resource.Entry) []string {
+	urls := make([]string, 0, len(entries))
+	for _, e := range entries {
+		urls = append(urls, e.URL)
+	}
+
+	return urls
 }
 
 // TestTablesAreWellFormed: in both tables every URL parses as an absolute URL
@@ -102,14 +118,16 @@ func TestTheTablesAreTheSameResource(t *testing.T) {
 	prod := resource.Select(originProd).Entries()
 	dev := resource.Select(originLocal).Entries()
 
-	if len(prod) != 2 || len(dev) != 2 {
+	if len(prod) != 3 || len(dev) != 3 {
 		t.Fatalf("prod %d entries, dev %d", len(prod), len(dev))
 	}
 
 	wantURLs := []string{
 		"https://auth.susu.dev/mcp", "http://localhost:8788/mcp", "https://app.susu.dev", "http://localhost:9894",
+		"https://app.susu.dev/mcp", "http://localhost:9894/mcp",
 	}
-	if got := []string{prod[0].URL, dev[0].URL, prod[1].URL, dev[1].URL}; !slices.Equal(got, wantURLs) {
+	if got := []string{prod[0].URL, dev[0].URL, prod[1].URL, dev[1].URL, prod[2].URL, dev[2].URL}; !slices.Equal(
+		got, wantURLs) {
 		t.Errorf("urls = %q, want %q", got, wantURLs)
 	}
 
@@ -125,9 +143,11 @@ func TestTheTablesAreTheSameResource(t *testing.T) {
 	}
 }
 
-// TestTheTwoResources: the MCP resource defines the two mcp scopes for anyone, and
-// the login resource is first-party and defines only profile.
-func TestTheTwoResources(t *testing.T) {
+// TestTheThreeResources: the MCP resource defines the two mcp scopes for anyone,
+// the login resource is first-party and defines only profile and authsu's names,
+// and the Pages MCP resource is a third-party resource with the two mcp scopes
+// (so its consent names an agent).
+func TestTheThreeResources(t *testing.T) {
 	t.Parallel()
 
 	entries := resource.Select(originProd).Entries()
@@ -140,6 +160,14 @@ func TestTheTwoResources(t *testing.T) {
 	if !login.FirstParty || !slices.Equal(login.Scopes, wantLoginScopes()) ||
 		!slices.Equal(login.Defaults, []string{resource.ScopeProfile}) || login.HasScope(scopeRead) {
 		t.Errorf("the login resource = %+v", login)
+	}
+
+	want := resource.Entry{
+		Name: "Susu Pages MCP", URL: resource.ProductionPagesURL, Scopes: []string{scopeRead, scopeWrite},
+		Defaults: []string{scopeRead, scopeWrite}, FirstParty: false,
+	}
+	if pages := entries[2]; !sameEntry(pages, want) {
+		t.Errorf("the Pages MCP resource = %+v, want %+v", pages, want)
 	}
 }
 

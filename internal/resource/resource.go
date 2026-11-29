@@ -17,7 +17,7 @@
 //   - production in every other case, including a value that is not an origin
 //     at all, so a mistake can only ever select the stricter table.
 //
-// Each table has two entries. The first is the MCP resource, the MCP endpoint
+// Each table has three entries. The first is the MCP resource, the MCP endpoint
 // this service itself serves at /mcp (internal/mcp): production's is
 // https://auth.susu.dev/mcp, and development's is the same entry at
 // http://localhost:8788/mcp. 8788 is fixed the way the dev UI's port
@@ -32,6 +32,12 @@
 // resource whose access tokens authsu's own API accepts (internal/auth): its
 // scope list is the allowlist of what such a grant can ever do there. It is
 // marked FirstParty, which means only a trusted client may ask for it (below).
+//
+// The third is the Pages MCP resource, the MCP endpoint the Pages app serves at
+// /mcp on its own origin (https://app.susu.dev/mcp, development
+// http://localhost:9894/mcp), with the same scopes as the first. It is not
+// FirstParty, so any client may ask for it and its consent names an agent as for
+// every third-party resource.
 //
 // # Trusted clients
 //
@@ -109,6 +115,15 @@ const (
 	ScopeRead  = "mcp:read"
 	ScopeWrite = "mcp:write"
 
+	// PagesName is shown at consent for the Pages app's MCP resource.
+	PagesName = "Susu Pages MCP"
+	// ProductionPagesURL and DevelopmentPagesURL are the Pages MCP resource in
+	// each table: the /mcp endpoint of the Pages app's origin. It defines the
+	// scopes ScopeRead and ScopeWrite, and is not first-party, so a client of any
+	// kind asks for it at the consent screen.
+	ProductionPagesURL  = "https://app.susu.dev/mcp"
+	DevelopmentPagesURL = "http://localhost:9894/mcp"
+
 	// LoginName is shown for the first-party login resource.
 	LoginName = "Susu"
 	// ProductionLoginURL and DevelopmentLoginURL are the first-party login
@@ -164,18 +179,23 @@ func Select(apiOrigin string) Table {
 	origin, err := config.ParseOrigin(apiOrigin)
 	if err == nil && origin.Local() {
 		return Table{
-			development: true, entries: []Entry{entry(DevelopmentURL), login(DevelopmentLoginURL)},
+			development: true, entries: []Entry{
+				entry(Name, DevelopmentURL), login(DevelopmentLoginURL), entry(PagesName, DevelopmentPagesURL),
+			},
 			trusted: []string{DevelopmentClientID},
 		}
 	}
 
-	return Table{entries: []Entry{entry(ProductionURL), login(ProductionLoginURL)}, trusted: []string{ProductionClientID}}
+	return Table{
+		entries: []Entry{entry(Name, ProductionURL), login(ProductionLoginURL), entry(PagesName, ProductionPagesURL)},
+		trusted: []string{ProductionClientID},
+	}
 }
 
-// entry is the one resource at a URL.
-func entry(resourceURL string) Entry {
+// entry is an MCP resource at a URL, with the name shown for it.
+func entry(name, resourceURL string) Entry {
 	return Entry{
-		Name:     Name,
+		Name:     name,
 		URL:      resourceURL,
 		Scopes:   []string{ScopeRead, ScopeWrite},
 		Defaults: []string{ScopeRead, ScopeWrite},

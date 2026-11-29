@@ -482,7 +482,7 @@ func TestFirstPartyRefusals(t *testing.T) {
 
 		pending := loginPage(t, authorize(t, loginQuery(trusted, newPKCE())))
 
-		for _, choice := range []map[string]string{newAgentChoice("x"), agentChoiceID(idAgentA)} {
+		for _, choice := range []map[string]any{newAgentChoice("x"), agentChoiceID(idAgentA)} {
 			consent(t, holder.session, pending, true, choice).expect(t, "a login naming an agent", http.StatusBadRequest, codeInvalidConsent)
 		}
 

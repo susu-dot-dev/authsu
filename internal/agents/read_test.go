@@ -102,7 +102,7 @@ func TestAnIdThatIsNotAnAgentIdNeverReachesTheStore(t *testing.T) {
 }
 
 // firstPartyJSON is agentJSON for an agent authsu created for a first-party
-// login: the body is the same with firstParty true after the labels.
+// login: the body is the same with firstParty true after the profile.
 func firstPartyJSON(id, name string, createdAt int64) string {
 	body := agentJSON(id, name, createdAt, nil)
 

@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
@@ -73,7 +74,13 @@ func (d Deps) document(cfg config.Config) metadataDocument {
 	scopes := []string{input.OpenIDScope}
 
 	for _, entry := range d.table(cfg).Entries() {
-		scopes = append(scopes, entry.Scopes...)
+		// Two resources may define a scope of the same name (the MCP resources
+		// both have mcp:read and mcp:write): it is listed once.
+		for _, name := range entry.Scopes {
+			if !slices.Contains(scopes, name) {
+				scopes = append(scopes, name)
+			}
+		}
 
 		// A first-party login also accepts the two OpenID Connect names a
 		// standard client sends (input.ParseFirstPartyScopes), so the document
