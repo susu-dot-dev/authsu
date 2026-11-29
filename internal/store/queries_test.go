@@ -899,6 +899,13 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 			_, _ = s.RenameOrg(ctx, agentID, orgWorstName(t), "owner", "role", farthest)
 		},
 		"DeleteSandbox": func(s *store.Store) { _, _ = s.DeleteSandbox(ctx, agentID, "owner", "role") },
+		"Directory": func(s *store.Store) {
+			pick, err := input.ParseDirectoryLookup(strings.Repeat("x", input.MaxAccountNameBytes), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = s.Directory(ctx, agentID, "owner", pick)
+		},
 		"ListMembers": func(s *store.Store) {
 			_, _ = s.ListMembers(ctx, agentID, "owner", "role", orgCursorOf(t, agentIDAt(1)), orgLimitOf(t, "100"))
 		},

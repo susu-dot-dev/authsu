@@ -181,6 +181,9 @@ type OrgStore interface {
 
 // MemberStore is the part of Store that is about the members of an organization.
 type MemberStore interface {
+	Directory(
+		ctx context.Context, org input.ID, caller string, pick input.DirectoryLookup,
+	) ([]store.DirectoryMember, error)
 	// ListMembers returns a page of a standard organization's members, or
 	// store.ErrNotFound or store.ErrNotStandard.
 	ListMembers(

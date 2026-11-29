@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -352,5 +353,20 @@ func TestRevokeMember(t *testing.T) {
 				t.Errorf("args = %#v, want %v first", statement.Args, want)
 			}
 		}
+	})
+}
+
+func TestDirectoryRow(t *testing.T) {
+	t.Parallel()
+	pick, err := input.ParseDirectoryLookup("Pe", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []opCase[[]store.DirectoryMember]{{
+		name: "one public entry", out: batchOf(1, map[int][][]any{0: {row(targetID, "Person")}}),
+		want: []store.DirectoryMember{{ID: targetID, Name: "Person"}},
+	}}
+	runOpCases(t, cases, store.CodeMemberListRejected, func(s *store.Store) ([]store.DirectoryMember, error) {
+		return s.Directory(context.Background(), mustUserID(t, orgTestID), callerID, pick)
 	})
 }

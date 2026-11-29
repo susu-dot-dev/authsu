@@ -100,6 +100,9 @@ const (
 	// SandboxRevoke deletes a sandbox.
 	SandboxRevoke Scope = "sandbox:revoke"
 
+	// DirectoryRead finds active people in the caller's own organization.
+	DirectoryRead Scope = "directory:read"
+
 	// MemberRead lists the members of an organization.
 	MemberRead Scope = "member:read"
 	// MemberUpdate promotes or demotes a member as an administrator.
@@ -157,7 +160,7 @@ func definitions() []definition {
 		{KeyRead, false}, {KeyCreate, false}, {KeyUpdate, false}, {KeyRevoke, false},
 		{GrantRead, false}, {GrantRevoke, false},
 		{OrgRead, false}, {SandboxCreate, false}, {OrgUpdate, false}, {SandboxRevoke, false},
-		{MemberRead, false}, {MemberUpdate, false}, {MemberRevoke, false},
+		{DirectoryRead, false}, {MemberRead, false}, {MemberUpdate, false}, {MemberRevoke, false},
 		{InvitationRead, true}, {InvitationCreate, true}, {InvitationUpdate, true}, {InvitationRevoke, true},
 		{UserRead, true}, {UserRevoke, true},
 	}
@@ -170,7 +173,7 @@ func allScopes() []Scope {
 	return []Scope{
 		AgentRead, AgentCreate, AgentUpdate, AgentRevoke, KeyRead, KeyCreate, KeyUpdate, KeyRevoke,
 		GrantRead, GrantRevoke,
-		OrgRead, SandboxCreate, OrgUpdate, SandboxRevoke, MemberRead, MemberUpdate, MemberRevoke,
+		OrgRead, SandboxCreate, OrgUpdate, SandboxRevoke, DirectoryRead, MemberRead, MemberUpdate, MemberRevoke,
 		InvitationRead, InvitationCreate, InvitationUpdate, InvitationRevoke, UserRead, UserRevoke,
 	}
 }
@@ -187,7 +190,7 @@ func bundles() map[string][]Scope {
 		DefaultUser: {
 			AgentRead, AgentCreate, AgentUpdate, AgentRevoke, KeyRead, KeyCreate, KeyUpdate, KeyRevoke,
 			GrantRead, GrantRevoke,
-			OrgRead, SandboxCreate, OrgUpdate, SandboxRevoke, MemberRead, MemberUpdate,
+			OrgRead, SandboxCreate, OrgUpdate, SandboxRevoke, DirectoryRead, MemberRead, MemberUpdate,
 		},
 		DefaultAgent: {AgentRead},
 	}

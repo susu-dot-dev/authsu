@@ -168,6 +168,13 @@ func (f *fakeStore) DeleteSandbox(_ context.Context, id input.ID, caller, adminR
 	return f.remove.value, f.remove.err
 }
 
+func (f *fakeStore) Directory(
+	_ context.Context, org input.ID, caller string, pick input.DirectoryLookup,
+) ([]store.DirectoryMember, error) {
+	f.recordf("Directory org=%s caller=%s query=%s member=%s", org, caller, pick.Query(), pick.MemberID())
+	return []store.DirectoryMember{{ID: otherID, Name: "Person"}}, nil
+}
+
 func (f *fakeStore) ListMembers(
 	_ context.Context, id input.ID, caller, adminRole string, cursor input.Cursor, limit input.PageLimit,
 ) (store.MemberPage, error) {

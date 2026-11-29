@@ -95,7 +95,7 @@ import (
 func LoginAuthsuScopes() []string {
 	return []string{
 		string(scope.SandboxCreate), string(scope.SandboxRevoke), string(scope.OrgRead),
-		string(scope.AgentCreate), string(scope.AgentRead),
+		string(scope.AgentCreate), string(scope.AgentRead), string(scope.DirectoryRead),
 	}
 }
 

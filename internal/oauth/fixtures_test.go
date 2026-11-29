@@ -901,6 +901,7 @@ func grantProbeRoutes() []auth.Route {
 		probe("/probe/"+string(scope.OrgRead), auth.Needs(scope.OrgRead).FromGrants()),
 		probe("/probe/"+string(scope.AgentCreate), auth.Needs(scope.AgentCreate).FromGrants()),
 		probe("/probe/"+string(scope.AgentRead), auth.Needs(scope.AgentRead).FromGrants()),
+		probe("/probe/"+string(scope.DirectoryRead), auth.Needs(scope.DirectoryRead).FromGrants()),
 	}
 }
 

@@ -91,7 +91,7 @@ func TestDiscoveryDocuments(t *testing.T) {
 	// resource reads, and offline_access, which every resource tolerates.
 	scopes := []string{
 		"openid", "mcp:read", "mcp:write", "profile",
-		"sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read",
+		"sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read", "directory:read",
 		"email", "offline_access",
 	}
 

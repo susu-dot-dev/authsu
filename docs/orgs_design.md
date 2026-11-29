@@ -66,3 +66,9 @@ Anyone can create sandboxes, so one user must not be able to fill the service wi
 - **Binding agents to a standard organization**, for the reason in principle 2.
 - **Scheduled deletion of expired sandboxes.** The boundary does not need it, because an expired sandbox is inert when read.
 - **Enforcing a sandbox's boundary on resources.** None exist yet to enforce it on, and a path with nothing to enforce it on could not be tested.
+
+### Looking up a colleague
+
+A first-party app can request `directory:read` at login. With that access token, post to `/api/org/{id}/directory` with `{"query":"River"}` to search, or `{"memberId":"<account UUID>"}` to confirm a selection. The response has a `members` array of at most ten `{id,name}` entries. Search matches a literal substring, with SQLite's ASCII case folding. An exact lookup returns zero or one entry.
+
+Both operations read the caller's active account and active colleagues in the same organization. Platform administrators have the same visibility as other callers here. The caller, pending invitations, revoked accounts, and accounts without a shareable display name are omitted. The stable ID is the OIDC subject and distinguishes people using the same name. Applications should ask again by ID when granting access.

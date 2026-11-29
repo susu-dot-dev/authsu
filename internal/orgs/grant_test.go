@@ -14,16 +14,16 @@ import (
 
 // This file is the OAuth grant's half of the organization routes
 // (docs/oauth_design.md): the first-party app's access token reads organizations
-// and creates and deletes sandboxes, and reaches nothing else here. It drives the
+// and the member directory, and creates and deletes sandboxes. It drives the
 // real boundary over the real route declarations.
 
 // everyLoginScope is the token text of a login grant that holds every authsu
 // scope the login resource defines.
-const everyLoginScope = "profile sandbox:create sandbox:revoke org:read agent:create agent:read"
+const everyLoginScope = "profile sandbox:create sandbox:revoke org:read agent:create agent:read directory:read"
 
 // loginAgent is the first-party agent's list: every scope a login can hold.
 func loginAgent() scope.List {
-	return scopes(scope.SandboxCreate, scope.SandboxRevoke, scope.OrgRead, scope.AgentCreate, scope.AgentRead)
+	return scopes(scope.SandboxCreate, scope.SandboxRevoke, scope.OrgRead, scope.AgentCreate, scope.AgentRead, scope.DirectoryRead)
 }
 
 // grantCase is one grant presented to one route and what the boundary answers.
@@ -38,7 +38,7 @@ type grantCase struct {
 	code   string
 }
 
-// grantCases: the four routes a grant may use are permitted when the token and
+// grantCases: the routes a grant may use are permitted when the token and
 // its agent both hold the scope, and lack it when either does not; every other
 // route is refused with the grant's own code, however much the grant holds.
 func grantCases() []grantCase {

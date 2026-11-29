@@ -223,7 +223,7 @@ func scopeNameOK(e resource.Entry, name string, grammar *regexp.Regexp) bool {
 // allowlist is a change to this test too.
 func wantLoginScopes() []string {
 	return []string{
-		resource.ScopeProfile, "sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read",
+		resource.ScopeProfile, "sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read", "directory:read",
 	}
 }
 

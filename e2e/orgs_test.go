@@ -1727,3 +1727,50 @@ func orgExpectSandboxGone(t *testing.T, gone, kept []string) {
 	expectCount(t, "oauth_access_tokens WHERE id NOT IN (SELECT id FROM secrets)", "0")
 	expectCount(t, "agent_labels WHERE agent_id NOT IN (SELECT id FROM agents)", "0")
 }
+
+//nolint:paralleltest // shares one database
+func TestDirectoryLooksUpActiveColleagues(t *testing.T) {
+	w := orgNewWorld(t)
+	seed(t, "UPDATE users SET profile = ? WHERE org_id IN (?, ?)", `{"name":"River Park","email":"private@example.test"}`, w.org, w.outsiderOrg)
+	type entry struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	lookup := func(token, org, body string, ids ...string) {
+		t.Helper()
+		reply := post(t, orgItem(org)+"/directory", []byte(body), token)
+		reply.expect(t, "directory", http.StatusOK, "")
+		result := orgDecode[struct {
+			Members []entry `json:"members"`
+		}](t, reply)
+		if result.Members == nil || len(result.Members) != len(ids) {
+			t.Fatalf("body = %s, want ids %q", reply.body, ids)
+		}
+		for i, id := range ids {
+			if result.Members[i] != (entry{ID: id, Name: "River Park"}) {
+				t.Fatalf("member = %+v, want %s", result.Members[i], id)
+			}
+		}
+	}
+	search := `{"query":"pArK"}`
+	exact := `{"memberId":"` + w.second + `"}`
+	lookup(w.memberToken, w.org, search, w.admin, w.second)
+	lookup(w.memberToken, w.org, exact, w.second)
+	client := firstPartyClient(t)
+	grant := grantToken(t, client, w.memberToken, "openid profile directory:read")
+	got := asGrant(t, grant, http.MethodPost, orgItem(w.org)+"/directory", []byte(exact))
+	got.expect(t, "scoped login finds a colleague", http.StatusOK, "")
+	if !strings.Contains(got.body, w.second) {
+		t.Fatalf("scoped directory lookup = %s", got.body)
+	}
+	asGrant(t, grant, http.MethodGet, orgItem(w.org)+"/member", nil).expect(t, "directory grant cannot read the roster", http.StatusForbidden, codeGrantRefused)
+
+	lookup(w.memberToken, w.org, `{"query":"_%"}`)
+	lookup(w.memberToken, w.org, `{"memberId":"`+w.outsider+`"}`)
+	lookup(w.platformToken, w.org, search)
+	lookup(w.outsiderToken, w.org, exact)
+	seed(t, "UPDATE users SET revoked_at = 1 WHERE id = ?", w.second)
+	lookup(w.memberToken, w.org, exact)
+	seed(t, "UPDATE users SET profile = ? WHERE id = ?", `{"name":"river@example.test"}`, w.admin)
+	lookup(w.memberToken, w.org, `{"query":"river"}`)
+}

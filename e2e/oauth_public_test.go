@@ -94,7 +94,7 @@ func TestOAuthDiscovery(t *testing.T) {
 			"introspection_endpoint_auth_methods_supported": {"none"},
 			"scopes_supported": {
 				"openid", "mcp:read", "mcp:write", "profile", "sandbox:create", "sandbox:revoke", "org:read",
-				"agent:create", "agent:read", "email", "offline_access",
+				"agent:create", "agent:read", "directory:read", "email", "offline_access",
 			},
 		}
 

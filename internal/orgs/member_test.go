@@ -3,7 +3,9 @@ package orgs_test
 
 import (
 	"fmt"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
@@ -245,4 +247,37 @@ func TestRevokeMember(t *testing.T) {
 	})...)
 
 	runCases(t, cases)
+}
+
+func TestDirectory(t *testing.T) {
+	t.Parallel()
+	target := "/api/org/" + orgID + "/directory"
+	for _, tc := range []struct {
+		body, query, id string
+		status          int
+	}{
+		{`{"query":"Pe"}`, "Pe", "", 200},
+		{`{"memberId":"` + otherID + `"}`, "", otherID, 200},
+		{`{}`, "", "", 400}, {`{"query":"A"}`, "", "", 400}, {`{"query":"Pe","memberId":"` + otherID + `"}`, "", "", 400},
+		{`{"memberId":"no"}`, "", "", 400}, {`{"query":"pe\u0000"}`, "", "", 400},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			t.Parallel()
+			rg := newRig(t)
+			token := rg.signInGrant(grantSpec{scope: "directory:read", agentScopes: scopes(scope.DirectoryRead)})
+			rec := rg.serve(request{method: http.MethodPost, target: target, body: tc.body, authorization: token})
+			if rec.Code != tc.status {
+				t.Fatalf("response = %d %s", rec.Code, rec.Body)
+			}
+			if tc.status == 200 {
+				want := "Directory org=" + orgID + " caller=" + userID + " query=" + tc.query + " member=" + tc.id
+				body := line(`{"members":[{"id":"` + otherID + `","name":"Person"}]}`)
+				if !slices.Equal(rg.store.calls, []string{want}) || rec.Body.String() != body {
+					t.Errorf("calls = %q, response = %s", rg.store.calls, rec.Body)
+				}
+			} else if len(rg.store.calls) > 0 {
+				t.Error("invalid selector reached store")
+			}
+		})
+	}
 }

@@ -53,6 +53,9 @@ func catalog() []catalogRoute {
 			body: `{"name":"New"}`, scope: scope.OrgUpdate, reads: false, grant: false, limit: bodyCap},
 		{name: "delete sandbox", method: http.MethodDelete, path: "/api/org/{id}", target: "/api/org/" + orgID,
 			scope: scope.SandboxRevoke, reads: false, grant: true, limit: smallCap},
+		{name: "directory", method: http.MethodPost, path: "/api/org/{id}/directory",
+			target: "/api/org/" + orgID + "/directory",
+			body:   `{"query":"Pe"}`, scope: scope.DirectoryRead, reads: true, grant: true, limit: smallCap},
 		{name: "list members", method: http.MethodGet, path: "/api/org/{id}/member", target: "/api/org/" + orgID + "/member",
 			scope: scope.MemberRead, reads: true, grant: false, limit: smallCap},
 		{name: "set member admin", method: http.MethodPatch, path: "/api/member/{id}", target: "/api/member/" + otherID,
@@ -65,7 +68,7 @@ func catalog() []catalogRoute {
 // TestRouteDeclarations is the permission-confusion test: each route is the
 // method and path that is documented, needs a credential and exactly its own
 // scope, refuses agents unless it only reads, and never opts in to a sandbox.
-// Exactly four take an OAuth grant: the two reads, and creating and deleting a
+// Five take an OAuth grant: the organization reads, directory lookup, and creating and deleting a
 // sandbox, which are the writes that say GrantsAsUser so a grant (which has an
 // agent) passes the refusal of agents, and an agent's API key does not. None is
 // an admin scope: who looks after an organization is decided by the store, so a
