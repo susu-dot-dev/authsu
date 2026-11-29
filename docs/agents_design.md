@@ -68,7 +68,7 @@ An agent has a small profile its user sets, so a UI can tell their agents apart 
 
 ## Subject and actor
 
-Every credential an agent holds names two parties: the subject, which is the user, and the actor, which is the agent. Where authsu issues a token for another service to verify, it carries the same two parties, following the actor model of OAuth token exchange (RFC 8693): the subject (`sub`) is the user, and an actor claim (`act`) names the agent.
+Every credential an agent holds names two parties: the subject, which is the user, and the actor, which is the agent. Where authsu issues a token for another service to verify, it carries the same two parties, following the actor model of OAuth token exchange (RFC 8693): the subject (`sub`) is the user, and an actor claim (`act`, an object whose `sub` is the agent's id: `"act": {"sub": "<agent id>"}`) names the agent. The ID token and the introspection answer of an OAuth grant carry exactly this.
 
 This is the central decision. The subject is the party whose authority is being used and who holds access, and that is always a user. The actor is who is exercising it, and it can only narrow what the subject may do. A service checking access asks the same question it would for the user ("may this user do this?"), then applies the agent's limits. A service that knows nothing about agents still sees a user, and so cannot mistake an agent for an independent party.
 

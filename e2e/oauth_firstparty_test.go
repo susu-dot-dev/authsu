@@ -159,13 +159,17 @@ func TestFirstPartyLogin(t *testing.T) {
 		}
 	}
 
-	if len(claims) != len(want)+3 {
-		t.Errorf("the ID token has claims %v, want %d members and iat, exp, auth_time", claims, len(want))
+	if got, _ := claims["act"].(map[string]any); len(got) != 1 || got["sub"] != agentID {
+		t.Errorf("the ID token's act = %v, want {sub: %s}, the agent acting for the user", claims["act"], agentID)
+	}
+
+	if len(claims) != len(want)+4 {
+		t.Errorf("the ID token has claims %v, want %d members and iat, exp, auth_time, act", claims, len(want))
 	}
 
 	// The access token is the login resource's: live there, inactive at the MCP resource.
 	live, _ := introspect(t, issued.AccessToken, loginResource)
-	if !live.Active || live.Aud != loginResource || live.Sub != holder.userID || live.AgentID != agentID ||
+	if !live.Active || live.Aud != loginResource || live.Sub != holder.userID || live.Act.Sub != agentID ||
 		live.Oid != want["oid"] {
 		t.Errorf("introspection = %+v", live)
 	}

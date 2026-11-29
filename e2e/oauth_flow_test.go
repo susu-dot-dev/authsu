@@ -363,8 +363,12 @@ func TestOAuthFullFlow(t *testing.T) {
 				}
 			}
 
+			if got, _ := claims["act"].(map[string]any); len(got) != 1 || got["sub"] != agentID {
+				t.Errorf("the ID token's act = %v, want {sub: %s}, the agent acting for the user", claims["act"], agentID)
+			}
+
 			if len(claims) != idTokenBase+1 {
-				t.Errorf("the ID token has claims %v, want exactly iss, sub, aud, iat, exp, auth_time, nonce and oid", claims)
+				t.Errorf("the ID token has claims %v, want exactly iss, sub, aud, iat, exp, auth_time, nonce, act and oid", claims)
 			}
 
 			oaNear(t, "iat", oaInt(t, claims, "iat"), exchanged)
@@ -399,7 +403,7 @@ func TestOAuthFullFlow(t *testing.T) {
 			steps.logf("POST /oauth/introspect (access token) -> %s", body)
 
 			if !live.Active || live.Scope != oauthScopes || live.ClientID != client.id || live.TokenType != "Bearer" ||
-				live.Sub != holder.userID || live.AgentID != agentID || live.Aud != oauthResource || live.Iss != target.apiOrigin ||
+				live.Sub != holder.userID || live.Act.Sub != agentID || live.Aud != oauthResource || live.Iss != target.apiOrigin ||
 				live.Oid != orgID || orgID == "" {
 				t.Errorf("introspection = %+v, want the grant's client, user, agent, resource, scope and the user's org %q", live, orgID)
 			}
@@ -432,7 +436,7 @@ func TestOAuthFullFlow(t *testing.T) {
 			(approved{client: client}).refresh(t, issued.RefreshToken).
 				expectOAuth(t, "the replaced refresh token", http.StatusBadRequest, "invalid_grant")
 
-			if again, _ := introspect(t, rotated.AccessToken, oauthResource); !again.Active || again.AgentID != agentID {
+			if again, _ := introspect(t, rotated.AccessToken, oauthResource); !again.Active || again.Act.Sub != agentID {
 				t.Errorf("the new access token is not active: %+v", again)
 			}
 

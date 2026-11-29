@@ -1585,9 +1585,15 @@ func (a approved) refresh(t *testing.T, refresh string) reply {
 	return postForm(t, pathOAuthToken, a.refreshForm(refresh))
 }
 
+// actor is the actor claim (RFC 8693 section 4.1) of an ID token and an
+// introspection answer: Sub is the id of the agent acting for the user.
+type actor struct {
+	Sub string `json:"sub"`
+}
+
 // introspection is the introspection answer.
 //
-//nolint:tagliatelle // RFC 7662 section 2.2 names these members, and agent_id extends them
+//nolint:tagliatelle // RFC 7662 section 2.2 names these members
 type introspection struct {
 	Active    bool   `json:"active"`
 	Scope     string `json:"scope"`
@@ -1596,7 +1602,7 @@ type introspection struct {
 	Exp       int64  `json:"exp"`
 	Iat       int64  `json:"iat"`
 	Sub       string `json:"sub"`
-	AgentID   string `json:"agent_id"`
+	Act       actor  `json:"act"`
 	Aud       string `json:"aud"`
 	Iss       string `json:"iss"`
 	Oid       string `json:"oid"`

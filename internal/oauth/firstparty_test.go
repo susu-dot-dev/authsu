@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -180,8 +181,13 @@ func TestFirstPartyIDToken(t *testing.T) {
 		}
 	}
 
-	// iat, exp and auth_time are the other three.
-	if len(claims) != len(want)+3 || tokens.scope != scopeOpenIDLogin {
+	// The agent a login creates is the actor.
+	if !reflect.DeepEqual(claims["act"], map[string]any{"sub": newAgentID}) {
+		t.Errorf("act = %v, want the agent %s", claims["act"], newAgentID)
+	}
+
+	// iat, exp, auth_time and act are the other four.
+	if len(claims) != len(want)+4 || tokens.scope != scopeOpenIDLogin {
 		t.Errorf("claims = %v, scope %q", claims, tokens.scope)
 	}
 }

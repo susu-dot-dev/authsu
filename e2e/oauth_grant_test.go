@@ -197,8 +197,8 @@ func TestOAuthGrantBeforeExchange(t *testing.T) {
 }
 
 // idTokenBase is how many claims every ID token has: iss, sub, aud, iat, exp,
-// auth_time and oid. The nonce is one more, when the client sent one.
-const idTokenBase = 7
+// auth_time, act and oid. The nonce is one more, when the client sent one.
+const idTokenBase = 8
 
 // TestOAuthOrganizationClaimIsTheUsers: the oid of an ID token and of an
 // introspection answer is the organization of the account that signed in, for

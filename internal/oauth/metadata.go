@@ -54,12 +54,14 @@ type openIDDocument struct {
 }
 
 // idTokenClaims are the claims of the ID token (docs/oauth_design.md): who
-// signed in and when, for whom the token is, the request's nonce and the user's
-// organization (oid), and for a first-party login the user's name and email, with
-// email_verified false because authsu does not verify addresses. The token grants
-// nothing.
+// signed in and when, for whom the token is, the request's nonce, the agent
+// acting for the user (act) and the user's organization (oid), and for a
+// first-party login the user's name and email, with email_verified false because
+// authsu does not verify addresses. The token grants nothing.
 func idTokenClaims() []string {
-	return []string{"iss", "sub", "aud", "iat", "exp", "auth_time", "nonce", "oid", "name", "email", "email_verified"}
+	return []string{
+		"iss", "sub", "aud", "iat", "exp", "auth_time", "nonce", "act", "oid", "name", "email", "email_verified",
+	}
 }
 
 // document builds the metadata for cfg's deployment. The "none" client

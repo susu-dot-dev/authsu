@@ -4,6 +4,7 @@ package oauth_test
 import (
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ func TestIntrospectActive(t *testing.T) {
 
 	want := map[string]any{
 		"active": true, "oid": orgA, "scope": "openid mcp:read", "client_id": clientURL, "token_type": "Bearer",
-		"sub": userA, "agent_id": newAgentID, "aud": resourceURL, "iss": apiOrigin,
+		"sub": userA, "act": map[string]any{"sub": newAgentID}, "aud": resourceURL, "iss": apiOrigin,
 	}
 
 	// The members of want, and the issue and expiry times, which are asserted below.
@@ -69,7 +70,7 @@ func TestIntrospectActive(t *testing.T) {
 	}
 
 	for name, value := range want {
-		if got[name] != value {
+		if !reflect.DeepEqual(got[name], value) {
 			t.Errorf("member %s = %v, want %v", name, got[name], value)
 		}
 	}

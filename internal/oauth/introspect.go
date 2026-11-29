@@ -19,10 +19,10 @@ import (
 //   - Scope is the access token's own scopes, space-delimited: the grant's, or the
 //     narrower list a refresh asked for. At a resource they are the only limit.
 //     ClientID is the client the token was issued to.
-//   - Sub is the user's id, who the request speaks for, and AgentID is the agent
-//     that holds the grant, who acts for them (an extension member: the standard
-//     has none for an actor, and a resource server that attributes what it does
-//     wants both).
+//   - Sub is the user's id, who the request speaks for, and Act is the actor
+//     claim of RFC 8693 section 4.1, whose sub is the id of the agent that holds
+//     the grant, who acts for them (a resource server that attributes what it
+//     does wants both).
 //   - Aud is the resource, and Iss is this server's issuer.
 //   - Oid is the id of the organization the user belongs to (an extension member,
 //     and the claim of the same name in the ID token). An account's organization
@@ -38,10 +38,18 @@ type Introspection struct {
 	Exp       int64  `json:"exp,omitempty"`
 	Iat       int64  `json:"iat,omitempty"`
 	Sub       string `json:"sub,omitempty"`
-	AgentID   string `json:"agent_id,omitempty"` //nolint:tagliatelle // an extension member, named as the standard's are
+	Act       *Actor `json:"act,omitempty"`
 	Aud       string `json:"aud,omitempty"`
 	Iss       string `json:"iss,omitempty"`
 	Oid       string `json:"oid,omitempty"`
+}
+
+// Actor is the actor claim (act) of RFC 8693 section 4.1: the party acting for
+// the subject. Its Sub is the agent's id. It is a pointer so that an answer
+// that has no actor omits the member entirely, and it is shared by the ID token
+// and the introspection answer so the two name the agent the same way.
+type Actor struct {
+	Sub string `json:"sub"`
 }
 
 // question is a parsed introspection request: what is asked, and of which
@@ -128,7 +136,7 @@ func (d Deps) answer(call *auth.Call, cfg config.Config, asked question, now tim
 func activeIntrospection(cfg config.Config, live store.ActiveAccessToken) Introspection {
 	return Introspection{
 		Active: true, Scope: live.Scope, ClientID: live.ClientID, TokenType: bearer,
-		Exp: live.ExpiresAt.Unix(), Iat: live.IssuedAt.Unix(), Sub: live.UserID, AgentID: live.AgentID,
+		Exp: live.ExpiresAt.Unix(), Iat: live.IssuedAt.Unix(), Sub: live.UserID, Act: &Actor{Sub: live.AgentID},
 		Aud: live.Resource, Iss: cfg.API.String, Oid: live.OrgID,
 	}
 }
