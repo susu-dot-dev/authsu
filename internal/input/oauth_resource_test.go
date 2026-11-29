@@ -498,6 +498,160 @@ func TestLoginResourceFitsWhatAGrantStores(t *testing.T) {
 	}
 }
 
+// clientScopeCases are the lists ParseClientScopes is held to, against the
+// production MCP resource: offline_access is read and dropped, and nothing else
+// is tolerated.
+func clientScopeCases() []scopeCase {
+	return []scopeCase{
+		// Absent: the defaults, written out.
+		{"absent", "", false, true, "mcp:read mcp:write", false},
+		{"absent, with a value that is ignored", "offline_access", false, true, "mcp:read mcp:write", false},
+
+		// Accepted exactly as the strict parser accepts them.
+		{"one scope", "mcp:read", true, true, "mcp:read", false},
+		{"both, in the other order, kept", "mcp:write mcp:read", true, true, "mcp:write mcp:read", false},
+		{"openid with a scope", "openid mcp:read", true, true, "openid mcp:read", true},
+
+		// offline_access is dropped wherever it stands.
+		{"a scope then offline_access", "mcp:read offline_access", true, true, "mcp:read", false},
+		{"offline_access then a scope", "offline_access mcp:read", true, true, "mcp:read", false},
+		{"offline_access between", "mcp:read offline_access mcp:write", true, true, "mcp:read mcp:write", false},
+		{"the whole MCP client request", "mcp:read mcp:write offline_access", true, true, "mcp:read mcp:write", false},
+		{"openid and offline_access with a scope", "openid offline_access mcp:write", true, true, "openid mcp:write", true},
+
+		// Refused: nothing is left, or the strict parser's refusals.
+		{"offline_access alone", "offline_access", true, false, "", false},
+		{"openid and offline_access parses; the caller refuses it", "openid offline_access", true, true, "openid", true},
+		{"present and empty", "", true, false, "", false},
+		{"a leading space", " offline_access mcp:read", true, false, "", false},
+		{"a trailing space", "mcp:read offline_access ", true, false, "", false},
+		{"a doubled space", "mcp:read  offline_access", true, false, "", false},
+		{"a comma", "mcp:read,offline_access", true, false, "", false},
+		{"a tab", "mcp:read\toffline_access", true, false, "", false},
+		{"NUL", "mcp:read offline_access\x00", true, false, "", false},
+		{"a repeated offline_access", "offline_access mcp:read offline_access", true, false, "", false},
+		{"a repeated offline_access, adjacent", "mcp:read offline_access offline_access", true, false, "", false},
+		{"upper-case offline_access", "mcp:read OFFLINE_ACCESS", true, false, "", false},
+		{"offline-access", "mcp:read offline-access", true, false, "", false},
+		{"a prefix of offline_access", "mcp:read offline", true, false, "", false},
+		{"offline_access with a suffix", "mcp:read offline_access2", true, false, "", false},
+		{"an unknown scope", "mcp:read mcp:admin offline_access", true, false, "", false},
+		{"email, which only the login reads", "mcp:read email offline_access", true, false, "", false},
+		{"email alone", "email", true, false, "", false},
+		{"profile, which only the login defines", "mcp:read profile offline_access", true, false, "", false},
+		{"an authsu scope", "mcp:read offline_access " + string(scope.UserRead), true, false, "", false},
+		{"an authsu bundle", "offline_access " + scope.DefaultSession, true, false, "", false},
+		{"a resource URL", "offline_access " + resource.ProductionURL, true, false, "", false},
+		{"a repeated scope", "mcp:read mcp:read offline_access", true, false, "", false},
+		{"a repeated openid", "openid openid offline_access mcp:read", true, false, "", false},
+		{"a megabyte", strings.Repeat("offline_access ", 1<<17), true, false, "", false},
+		{"more names than a request may have",
+			strings.Repeat("offline_access ", input.MaxOAuthScopeEntries+1) + "mcp:read", true, false, "", false},
+	}
+}
+
+// TestParseClientScopes: an MCP resource's scope is read as the strict parser
+// reads it, with offline_access dropped. Nothing else is tolerated.
+func TestParseClientScopes(t *testing.T) {
+	t.Parallel()
+
+	entry := resourceEntry(t)
+
+	_, probe := input.ParseClientScopes("\x00", true, entry)
+	description := descriptionOf(t, probe, input.CodeInvalidOAuthScope)
+
+	for _, tc := range clientScopeCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := input.ParseClientScopes(tc.in, tc.present, entry)
+			if !tc.ok {
+				requireFixedRefusal(t, err, input.CodeInvalidOAuthScope, description)
+
+				if got.String() != "" || got.OpenID() {
+					t.Errorf("a refused value returned %q", got.String())
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+
+			requireClientStored(t, tc, got, entry)
+		})
+	}
+}
+
+// requireClientStored holds what an accepted client scope is stored as: the
+// expected text, no offline_access, and a form the strict parser reads back as
+// it is.
+func requireClientStored(t *testing.T, tc scopeCase, got input.OAuthScopes, entry resource.Entry) {
+	t.Helper()
+
+	if got.String() != tc.want || got.OpenID() != tc.openid || slices.Contains(got.Names(), input.OfflineAccessScope) {
+		t.Errorf("String() = %q, OpenID() = %v, want %q, %v and no offline_access",
+			got.String(), got.OpenID(), tc.want, tc.openid)
+	}
+
+	again, err := input.ParseOAuthScopes(got.String(), true, entry)
+	if err != nil || again != got {
+		t.Errorf("the stored %q is not read back as it is: %v, %v", got.String(), again, err)
+	}
+}
+
+// TestParseClientScopesToleratesOnlyOfflineAccess: the tolerance is one name.
+// email and profile are the login resource's alone and are refused here, and
+// offline_access alone leaves nothing, for the login entry as for an MCP one.
+func TestParseClientScopesToleratesOnlyOfflineAccess(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []string{"offline_access", "email", "email offline_access", "openid email"} {
+		for name, entry := range map[string]resource.Entry{"login": loginEntry(t), "mcp": resourceEntry(t)} {
+			t.Run(name+" "+raw, func(t *testing.T) {
+				t.Parallel()
+
+				_, err := input.ParseClientScopes(raw, true, entry)
+				requireRefusal(t, err, input.CodeInvalidOAuthScope)
+			})
+		}
+	}
+}
+
+// FuzzParseClientScopes asserts that an accepted list holds only known, distinct
+// names and never offline_access, and that its stored form reads back.
+func FuzzParseClientScopes(f *testing.F) {
+	for _, tc := range clientScopeCases() {
+		f.Add(tc.in)
+	}
+
+	entry, _ := productionTable().Lookup(resource.ProductionURL)
+
+	_, probe := input.ParseClientScopes("\x00", true, entry)
+	description := probeDescription(probe)
+
+	f.Fuzz(func(t *testing.T, raw string) {
+		got, err := input.ParseClientScopes(raw, true, entry)
+		if err != nil {
+			requireFixedRefusal(t, err, input.CodeInvalidOAuthScope, description)
+
+			return
+		}
+
+		if len(raw) > input.MaxOAuthScopeBytes || got.String() == "" || slices.Contains(got.Names(), input.OfflineAccessScope) {
+			t.Fatalf("accepted %q as %q", raw, got.String())
+		}
+
+		requireKnownDistinctNames(t, got.String(), got, entry)
+
+		again, err := input.ParseOAuthScopes(got.String(), true, entry)
+		if err != nil || again != got {
+			t.Fatalf("re-parse of %q = %v, %v", got.String(), again, err)
+		}
+	})
+}
+
 func FuzzParseOAuthScopes(f *testing.F) {
 	for _, tc := range scopeCases() {
 		f.Add(tc.in)

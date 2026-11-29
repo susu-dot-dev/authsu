@@ -82,13 +82,17 @@ func (d Deps) document(cfg config.Config) metadataDocument {
 			}
 		}
 
-		// A first-party login also accepts the two OpenID Connect names a
-		// standard client sends (input.ParseFirstPartyScopes), so the document
-		// lists them, once, for a client that checks.
+		// A first-party login also accepts email, which a standard client sends
+		// (input.ParseFirstPartyScopes), so the document lists it, once, for a
+		// client that checks.
 		if entry.FirstParty {
-			scopes = append(scopes, input.EmailScope, input.OfflineAccessScope)
+			scopes = append(scopes, input.EmailScope)
 		}
 	}
+
+	// Every resource accepts offline_access (input.ParseClientScopes,
+	// input.ParseFirstPartyScopes), so it is listed once, for every client.
+	scopes = append(scopes, input.OfflineAccessScope)
 
 	return metadataDocument{
 		Issuer:                cfg.API.String,

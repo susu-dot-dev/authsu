@@ -35,14 +35,15 @@ const (
 // token.
 const OpenIDScope = "openid"
 
-// The two OpenID Connect scope names a first-party client sends that no resource
-// defines. See ParseFirstPartyScopes.
+// The two OpenID Connect scope names a client sends that no resource defines.
+// See ParseFirstPartyScopes, and ParseClientScopes for offline_access.
 const (
 	// EmailScope is OpenID Connect's scope for the email claim. authsu has one
 	// profile scope, of which the email is a part, so it is read as that.
 	EmailScope = "email"
 	// OfflineAccessScope is OpenID Connect's request for a refresh token. authsu
-	// issues one with every code exchange, so it asks for nothing more.
+	// issues one with every code exchange, so it asks for nothing more. Every
+	// resource tolerates it, first-party or not.
 	OfflineAccessScope = "offline_access"
 )
 
@@ -143,6 +144,44 @@ func ParseOAuthScopes(raw string, present bool, entry resource.Entry) (OAuthScop
 	}
 
 	return scopesOf(names), nil
+}
+
+// ParseClientScopes reads the "scope" parameter of a request for a resource that
+// is not a first-party login (resource.Entry.FirstParty). It is ParseOAuthScopes
+// with the one OpenID Connect name that no resource defines, OfflineAccessScope,
+// tolerated: a standard OAuth client (an MCP client among them) sends
+// offline_access to ask for a refresh token, and refusing it would refuse the
+// client for asking for what authsu always gives.
+//
+// The tolerance is as narrow as it can be and widens nothing:
+//   - the list is first checked as ParseOAuthScopes checks it, with the one name
+//     allowed, so everything else about it (the bounds, a repeated name, an
+//     unknown one, email, which only the first-party login resource can read as
+//     profile) is refused as it would be there;
+//   - the name offline_access is dropped, because it asks for what is always
+//     given, so a grant never holds it and the stored form is what
+//     ParseOAuthScopes accepts;
+//   - a list that is only offline_access is left with no name, refused as any
+//     list with nothing in it, and the caller refuses a list with no name of the
+//     resource in it as for ParseOAuthScopes.
+//
+// An absent scope is the entry's defaults, as for ParseOAuthScopes.
+func ParseClientScopes(raw string, present bool, entry resource.Entry) (OAuthScopes, error) {
+	if !present {
+		return scopesOf(entry.Defaults), nil
+	}
+
+	names, ok := scopeNames(raw, entry, OfflineAccessScope)
+	if !ok {
+		return OAuthScopes{}, refuse(CodeInvalidOAuthScope, descInvalidOAuthScope)
+	}
+
+	kept := slices.DeleteFunc(names, func(name string) bool { return name == OfflineAccessScope })
+	if len(kept) == 0 {
+		return OAuthScopes{}, refuse(CodeInvalidOAuthScope, descInvalidOAuthScope)
+	}
+
+	return scopesOf(kept), nil
 }
 
 // ParseFirstPartyScopes reads the "scope" parameter of a request for a first-party

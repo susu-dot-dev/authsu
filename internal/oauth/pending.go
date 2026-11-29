@@ -139,9 +139,10 @@ func (w pendingWire) checkBookkeeping() error {
 
 // parseScopes reads a scope against the entry it is for: the first-party login
 // entry tolerates what a standard OpenID Connect client sends (see
-// input.ParseFirstPartyScopes), every other is read strictly.
+// input.ParseFirstPartyScopes), every other tolerates offline_access alone (see
+// input.ParseClientScopes).
 func parseScopes(raw string, present bool, entry resource.Entry) (input.OAuthScopes, error) {
-	parse := input.ParseOAuthScopes
+	parse := input.ParseClientScopes
 	if entry.FirstParty {
 		parse = input.ParseFirstPartyScopes
 	}

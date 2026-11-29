@@ -229,6 +229,68 @@ func TestTokenAudience(t *testing.T) {
 	}
 }
 
+// TestMCPClientsMayAskForOfflineAccess: a standard MCP client sends offline_access
+// with its scopes for either MCP resource. It is read as the refresh token that is
+// always issued and is never stored, so the grant, the token response and a
+// refresh hold the resource's names alone; a request that asks for nothing else
+// is refused as any with nothing to approve.
+func TestMCPClientsMayAskForOfflineAccess(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		resource, scope, want string
+	}{
+		"the service's MCP resource": {
+			resource: resourceURL, scope: "mcp:read mcp:write offline_access", want: "mcp:read mcp:write",
+		},
+		"the Pages MCP resource": {
+			resource: resource.ProductionPagesURL, scope: "mcp:read mcp:write offline_access", want: "mcp:read mcp:write",
+		},
+		"offline_access first":    {resource: resource.ProductionPagesURL, scope: "offline_access mcp:read", want: "mcp:read"},
+		"with openid":             {resource: resource.ProductionPagesURL, scope: "openid mcp:write offline_access", want: "openid mcp:write"},
+		"without offline_access":  {resource: resource.ProductionPagesURL, scope: "mcp:read", want: "mcp:read"},
+		"offline_access alone":    {resource: resource.ProductionPagesURL, scope: "offline_access"},
+		"openid and offline only": {resource: resource.ProductionPagesURL, scope: "openid offline_access"},
+		"a repeated offline":      {resource: resource.ProductionPagesURL, scope: "mcp:read offline_access offline_access"},
+		"email with offline":      {resource: resource.ProductionPagesURL, scope: "mcp:read email offline_access"},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			ask := func(v url.Values) { v.Set("resource", tt.resource); v.Set("scope", tt.scope) }
+
+			if tt.want == "" {
+				params := authorizeParams()
+				ask(params)
+
+				wantClientError(t, r, r.authorize(params), redirectURL, "invalid_scope", descInvalidScope, "xyz")
+
+				return
+			}
+
+			tokens := r.exchanged(ask)
+			if tokens.scope != tt.want {
+				t.Errorf("token scope %q, want %q", tokens.scope, tt.want)
+			}
+
+			if got := r.store.grants[0].Scope.String(); got != tt.want {
+				t.Errorf("stored scope %q, want %q", got, tt.want)
+			}
+
+			refreshed := wantTokens(t, r.postForm(oauth.PathToken, url.Values{
+				"grant_type": {"refresh_token"}, "refresh_token": {tokens.refresh},
+				"client_id": {clientURL}, "scope": {tt.scope}, "resource": {tt.resource},
+			}))
+			if refreshed.scope != tt.want {
+				t.Errorf("refreshed scope %q, want %q", refreshed.scope, tt.want)
+			}
+		})
+	}
+}
+
 // firstPartyScope is a scope parameter of a login request and what is stored.
 type firstPartyScope struct {
 	scope  string
@@ -605,7 +667,8 @@ func TestForgedPendingLogin(t *testing.T) {
 		"the login resource with an MCP scope":        {edit: set("scope", "mcp:read")},
 		"the login resource with the email name":      {edit: set("scope", "email profile"), wantOK: true},
 		"the MCP resource with the email name":        {edit: mcp("email")},
-		"the MCP resource with offline_access":        {edit: mcp("offline_access mcp:read")},
+		"the MCP resource with offline_access":        {edit: mcp("offline_access mcp:read"), wantOK: true},
+		"the MCP resource with only offline_access":   {edit: mcp("offline_access")},
 		"the login resource with only offline_access": {edit: set("scope", "offline_access")},
 	}
 

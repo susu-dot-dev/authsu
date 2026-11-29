@@ -363,7 +363,8 @@ func admit(table resource.Table, client input.ClientID, target input.ResourceID)
 // input.ParseFirstPartyScopes does, which also tolerates the OpenID Connect
 // names email and offline_access (see there). That is decided by the resource,
 // which only a trusted client can have reached (withResource), never by the
-// client's own claim.
+// client's own claim. Every other resource is read as input.ParseClientScopes
+// does, which tolerates offline_access alone.
 func withScope(params httpapi.Params, req pendingRequest) result.Result[pendingRequest] {
 	raw, present := params.Get("scope")
 

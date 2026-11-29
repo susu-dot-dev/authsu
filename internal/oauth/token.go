@@ -217,9 +217,21 @@ func resourceEntries(table resource.Table, named *input.ResourceID) []resource.E
 // resource the grant is for is not known until the write, which compares the
 // scope with the grant's own, so a scope that is valid for any entry is parsed
 // here and one that is for none is refused.
+//
+// A refresh reads the first-party login resource strictly, as ever: email and
+// offline_access are what a client sends to sign in, are not stored, and a
+// refresh has nothing to narrow them to. Every other resource tolerates
+// offline_access, as the authorization endpoint does (input.ParseClientScopes),
+// so a client that repeats the scope it asked for the first time is not
+// refused.
 func scopesOfAny(raw string, entries []resource.Entry) result.Result[input.OAuthScopes] {
 	for _, entry := range entries {
-		parsed := result.Of(input.ParseOAuthScopes(raw, true, entry))
+		parse := input.ParseClientScopes
+		if entry.FirstParty {
+			parse = input.ParseOAuthScopes
+		}
+
+		parsed := result.Of(parse(raw, true, entry))
 		if parsed.Err() == nil {
 			return parsed
 		}

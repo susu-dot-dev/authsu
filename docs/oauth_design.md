@@ -57,7 +57,7 @@ There are two tables, one for production and one for development, and `API_ORIGI
 
 The resource is the MCP endpoint this service serves at `/mcp` ([mcp_design.md](mcp_design.md)). The endpoint does not accept access tokens yet, so for now this entry is the target of the flow and not something a token is spent at. The tables also hold the first-party login resource, a second MCP resource for the Pages app (`https://app.susu.dev/mcp`, development `http://localhost:9894/mcp`, "Susu Pages MCP", the same two scopes, not first-party), and the trusted clients (below).
 
-The development port sits beside the API's own, as the UI's does. A request that names no `scope` gets the resource's default list, written out in full on the grant, as an API key with no scopes does ([permissions_design.md](permissions_design.md#issuing-keys)). An unknown or repeated scope is refused, and `openid` is the only scope that is not the resource's.
+The development port sits beside the API's own, as the UI's does. A request that names no `scope` gets the resource's default list, written out in full on the grant, as an API key with no scopes does ([permissions_design.md](permissions_design.md#issuing-keys)). An unknown or repeated scope is refused, and `openid` is the only scope that is not the resource's, with one tolerance: `offline_access`, which a standard OAuth client (an MCP client among them) sends to ask for a refresh token, is read and dropped for every resource, because a refresh token is always issued. It is never stored, so a grant holds the resource's names alone, and a request that asks for nothing else (`offline_access` alone, or with only `openid`) is refused as any with nothing to approve. `email` is the login resource's alone.
 
 ## First-party login
 

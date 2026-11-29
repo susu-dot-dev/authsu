@@ -87,8 +87,8 @@ func TestDiscoveryDocuments(t *testing.T) {
 	t.Parallel()
 
 	// The login resource's scopes are profile and the authsu scopes a grant for
-	// it may hold (resource.LoginAuthsuScopes), then the two names a standard
-	// OpenID Connect client sends.
+	// it may hold (resource.LoginAuthsuScopes), then email, which the login
+	// resource reads, and offline_access, which every resource tolerates.
 	scopes := []string{
 		"openid", "mcp:read", "mcp:write", "profile",
 		"sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read",
