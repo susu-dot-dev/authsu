@@ -41,10 +41,13 @@ type TokenResponse struct {
 
 // idClaims are the claims of the ID token (OpenID Connect Core section 2): the
 // issuer, the user's id as subject, the client as audience, the issue and expiry
-// times, when the user signed in, and the nonce the client sent, if it did. For a
-// grant of a first-party login resource that holds its profile scope the user's
-// name and email are added, with email_verified false. Every number is an integer of seconds, which
-// jws.Sign holds to 2^53-1.
+// times, when the user signed in, the nonce the client sent, if it did, and the
+// id of the organization the user belongs to (oid, an extension claim, as the
+// introspection answer's). The organization is fixed when the account is created
+// and an account always has one, so oid is never empty and is not omitempty:
+// signIDToken refuses to sign a token without it. For a grant of a first-party login resource that holds
+// its profile scope the user's name and email are added, with email_verified
+// false. Every number is an integer of seconds, which jws.Sign holds to 2^53-1.
 type idClaims struct {
 	Issuer   string  `json:"iss"`
 	Subject  string  `json:"sub"`
@@ -53,6 +56,7 @@ type idClaims struct {
 	Expires  int64   `json:"exp"`
 	AuthTime int64   `json:"auth_time"` //nolint:tagliatelle // OpenID Connect Core section 2 names this claim
 	Nonce    *string `json:"nonce,omitempty"`
+	OrgID    string  `json:"oid"`
 
 	// Name, Email and EmailVerified are the profile claims (OpenID Connect Core
 	// section 5.1), present only when the grant holds the first-party profile
@@ -459,17 +463,27 @@ func profileOf(target input.ResourceID, scopes input.OAuthScopes, grant store.Ex
 	return &profileClaims{name: text(stored.Name), email: text(stored.Email)}
 }
 
+// errNoOrganization is the defect of a grant whose user the store reports with no
+// organization: every account has one from the moment it is created, so the ID
+// token is not signed rather than sent without its oid.
+var errNoOrganization = errors.New("the grant's user has no organization")
+
 // signIDToken signs the ID token of a grant: see idClaims. It is issued at the
 // exchange only, with the sign-in time the grant recorded at consent and the
 // nonce the client sent at authorization, and the profile claims if profile is
-// not nil.
+// not nil. A grant with no organization is the service's defect (see
+// errNoOrganization), and is refused as server_error.
 func signIDToken(
 	tc tokenCall, key config.SigningKey, grant store.Exchanged, profile *profileClaims,
 ) result.Result[string] {
+	if grant.OrgID == "" {
+		return result.Fail[string](failure(oauthServerError, errNoOrganization))
+	}
+
 	claims := idClaims{
 		Issuer: tc.cfg.API.String, Subject: grant.UserID, Audience: grant.ClientID,
 		IssuedAt: tc.now.Unix(), Expires: tc.now.Add(IDTokenLifetime).Unix(), AuthTime: grant.AuthTime.Unix(),
-		Nonce: grant.Nonce,
+		Nonce: grant.Nonce, OrgID: grant.OrgID,
 	}
 
 	if profile != nil {

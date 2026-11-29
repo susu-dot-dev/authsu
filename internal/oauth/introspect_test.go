@@ -58,10 +58,20 @@ func TestIntrospectActive(t *testing.T) {
 
 	got := decodeNumbers(t, rec.Body.Bytes())
 
-	if !all(len(got) == 10, got["active"] == true, got["scope"] == "openid mcp:read", got["client_id"] == clientURL,
-		got["token_type"] == "Bearer", got["sub"] == userA, got["agent_id"] == newAgentID,
-		got["aud"] == resourceURL, got["iss"] == apiOrigin) {
-		t.Errorf("answer = %v, want the 10 members of a live token", got)
+	want := map[string]any{
+		"active": true, "oid": orgA, "scope": "openid mcp:read", "client_id": clientURL, "token_type": "Bearer",
+		"sub": userA, "agent_id": newAgentID, "aud": resourceURL, "iss": apiOrigin,
+	}
+
+	// The members of want, and the issue and expiry times, which are asserted below.
+	if len(got) != len(want)+2 {
+		t.Errorf("answer = %v, want the %d members of a live token", got, len(want)+2)
+	}
+
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("member %s = %v, want %v", name, got[name], value)
+		}
 	}
 
 	if wantInteger(t, "iat", got["iat"]) != issuedAt.Unix() ||
@@ -94,6 +104,42 @@ func TestIntrospectAfterARefresh(t *testing.T) {
 
 	if r.active(tokens.access) {
 		t.Error("the replaced access token is still live")
+	}
+}
+
+// TestOrganizationClaim: the organization an ID token and an introspection answer
+// name is the one of the account the grant is for, whichever account that is: it is
+// the account's own and never another's, and the two agree. (An account's
+// organization is fixed when it is created, so nothing moves between the two.)
+func TestOrganizationClaim(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		user string
+		want string
+	}{
+		"the first account":  {userA, orgA},
+		"the second account": {userB, orgB},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			code := r.approveFor(tt.user, setParam("scope", "openid mcp:read"))
+			tokens := wantTokens(t, r.postForm(oauth.PathToken, codeForm(code)))
+
+			claims := verifiedIDToken(t, tokens.idToken)
+			if claims["oid"] != tt.want || claims["sub"] != tt.user {
+				t.Errorf("ID token oid = %v for sub %v, want %s for %s", claims["oid"], claims["sub"], tt.want, tt.user)
+			}
+
+			answer := decodeObject(t, r.postForm(oauth.PathIntrospect, introspectForm(tokens.access, resourceURL)))
+			if answer["oid"] != tt.want || answer["sub"] != tt.user {
+				t.Errorf("introspected oid = %v for sub %v, want %s for %s", answer["oid"], answer["sub"], tt.want, tt.user)
+			}
+		})
 	}
 }
 

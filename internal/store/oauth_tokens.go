@@ -100,16 +100,21 @@ type Exchanged struct {
 	// object, read in the same statement as the rotation. It is for the ID token
 	// of a first-party login, and the caller decides whether any of it goes there.
 	Profile string
+
+	// OrgID is the standard organization the subject belongs to (users.org_id),
+	// read in the same statement as the rotation. It is for the ID token's oid
+	// claim.
+	OrgID string
 }
 
 // readExchanged reads the row an exchange returns, in the order its statement
 // names the columns: user_id, agent_id, client_id, resource, scope, nonce,
-// auth_time, profile.
+// auth_time, profile, org_id.
 func readExchanged(r *row) Exchanged {
 	// Struct fields are evaluated in order, which is the column order.
 	return Exchanged{
 		UserID: r.text(), AgentID: r.text(), ClientID: r.text(), Resource: r.text(),
-		Scope: r.text(), Nonce: r.optText(), AuthTime: r.timestamp(), Profile: r.text(),
+		Scope: r.text(), Nonce: r.optText(), AuthTime: r.timestamp(), Profile: r.text(), OrgID: r.text(),
 	}
 }
 
@@ -131,7 +136,8 @@ const exchangedReturning = `RETURNING
 const exchangedReturningRest = `,
   (SELECT g.nonce FROM oauth_grants g WHERE g.id = secrets.id) AS nonce,
   (SELECT g.auth_time FROM oauth_grants g WHERE g.id = secrets.id) AS auth_time,
-  (SELECT u.profile FROM oauth_grants g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS profile`
+  (SELECT u.profile FROM oauth_grants g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS profile,
+  (SELECT u.org_id FROM oauth_grants g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id`
 
 // grantScopeReturning is the scope an exchange returns when it is not narrowed:
 // the grant's.
@@ -771,14 +777,16 @@ WHERE s.hash = ?1
 // resolveGrantQuery. A token that fails any of them has no row, and the answers are
 // indistinguishable. The scope is the access token's own (a refresh may have
 // narrowed it from the grant's, and it is never wider): at a resource it is the
-// only limit, and the agent and the account contribute liveness only. The
-// token's hash is not selected.
+// only limit, and the agent and the account contribute liveness only, apart from
+// the account's organization, which is reported (users.org_id, which is fixed
+// when the account is created). The token's hash is not selected.
 //
 // Arguments, by number: ?1 the token's hash, ?2 the access kind, ?3 now (unix
 // seconds), ?4 resource, ?5 the grant kind.
 const introspectQuery = `
 SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.client_id AS client_id,
-       g.resource AS resource, t.scope AS scope, s.created_at AS issued_at, s.expires_at AS expires_at
+       g.resource AS resource, t.scope AS scope, s.created_at AS issued_at, s.expires_at AS expires_at,
+       u.org_id AS org_id
 ` + liveAccessTokenConditions
 
 // ActiveAccessToken is an access token that may be used, with what it was
@@ -800,6 +808,11 @@ type ActiveAccessToken struct {
 	// and refresh) and ExpiresAt when it stops being active.
 	IssuedAt  time.Time
 	ExpiresAt time.Time
+
+	// OrgID is the standard organization the account belongs to (users.org_id,
+	// fixed when the account is created), read in the statement that found the
+	// token.
+	OrgID string
 }
 
 // IntrospectAccessToken reads the access token the token names if it is live at
@@ -820,7 +833,7 @@ func (s *Store) IntrospectAccessToken(
 			// Struct fields are evaluated in order, which is the column order.
 			return ActiveAccessToken{
 				UserID: r.text(), AgentID: r.text(), ClientID: r.text(), Resource: r.text(),
-				Scope: r.text(), IssuedAt: r.timestamp(), ExpiresAt: r.timestamp(),
+				Scope: r.text(), IssuedAt: r.timestamp(), ExpiresAt: r.timestamp(), OrgID: r.text(),
 			}
 		})
 }

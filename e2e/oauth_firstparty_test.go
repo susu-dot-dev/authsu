@@ -151,9 +151,10 @@ func TestFirstPartyLogin(t *testing.T) {
 	want := map[string]any{
 		"iss": target.apiOrigin, "sub": holder.userID, "aud": client.id, "nonce": query.Get("nonce"),
 		"name": "Admin", "email": testEmail, "email_verified": false,
+		"oid": scalar(t, "SELECT org_id FROM users WHERE id = ?", holder.userID),
 	}
 	for name, value := range want {
-		if claims[name] != value {
+		if claims[name] != value || value == "" {
 			t.Errorf("claim %s = %v, want %v", name, claims[name], value)
 		}
 	}
@@ -164,7 +165,8 @@ func TestFirstPartyLogin(t *testing.T) {
 
 	// The access token is the login resource's: live there, inactive at the MCP resource.
 	live, _ := introspect(t, issued.AccessToken, loginResource)
-	if !live.Active || live.Aud != loginResource || live.Sub != holder.userID || live.AgentID != agentID {
+	if !live.Active || live.Aud != loginResource || live.Sub != holder.userID || live.AgentID != agentID ||
+		live.Oid != want["oid"] {
 		t.Errorf("introspection = %+v", live)
 	}
 

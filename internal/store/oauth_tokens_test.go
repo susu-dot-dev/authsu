@@ -22,18 +22,22 @@ import (
 const tokensUnavailable = "tokens are temporarily unavailable"
 
 // exchangedRow is the row a rotation returns: user_id, agent_id, client_id,
-// resource, scope, nonce, auth_time, profile.
+// resource, scope, nonce, auth_time, profile, org_id.
 func exchangedRow() []any {
 	return row(grantOwner, grantAgent, oauthClient, resource.ProductionURL, "mcp:read openid", "n-1",
-		int64(1_699_999_000), exchangedProfile)
+		int64(1_699_999_000), exchangedProfile, grantOrg)
 }
 
 // exchangedProfile is the users.profile an exchange reports.
 const exchangedProfile = `{"name":"Alice A","email":"alice@example.com"}`
 
+// grantOrg is the users.org_id of the grant's owner, which an exchange and an
+// introspection report.
+const grantOrg = "01900000-0000-7000-8000-0000000000b1"
+
 // exchangedKinds are the column kinds of exchangedRow, for defectResults.
 func exchangedKinds() []string {
-	return []string{"text", "text", "text", "text", "text", "optText", "integer", "text"}
+	return []string{"text", "text", "text", "text", "text", "optText", "integer", "text", "text"}
 }
 
 // tokensRotated is the batch of a rotation of n statements: the rotation returned
@@ -201,6 +205,8 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 				"(SELECT g.auth_time FROM oauth_grants g WHERE g.id = secrets.id) AS auth_time",
 				// The subject's profile, read in the same statement, for the ID token.
 				"(SELECT u.profile FROM oauth_grants g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS profile",
+				// The subject's organization, in the same statement, for the ID token's oid.
+				"(SELECT u.org_id FROM oauth_grants g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id",
 			},
 			args: append(append([]any{}, conditions...), tokens.RefreshHash, tokens.RefreshExpiresAt.Unix()),
 		},
@@ -299,17 +305,22 @@ func TestExchangeCodeDecoding(t *testing.T) {
 		{name: "a grant with a nonce", row: exchangedRow(), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
 			Resource: resource.ProductionURL, Scope: "mcp:read openid", Nonce: &nonce, AuthTime: time.Unix(1_699_999_000, 0),
-			Profile: exchangedProfile,
+			Profile: exchangedProfile, OrgID: grantOrg,
 		}},
 		{name: "a grant with none", row: with(exchangedRow(), 5, nil), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
 			Resource: resource.ProductionURL, Scope: "mcp:read openid", Nonce: nil, AuthTime: time.Unix(1_699_999_000, 0),
-			Profile: exchangedProfile,
+			Profile: exchangedProfile, OrgID: grantOrg,
 		}},
 		{name: "an empty profile is kept as it is", row: with(exchangedRow(), 7, `{}`), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
 			Resource: resource.ProductionURL, Scope: "mcp:read openid", Nonce: &nonce,
-			AuthTime: time.Unix(1_699_999_000, 0), Profile: `{}`,
+			AuthTime: time.Unix(1_699_999_000, 0), Profile: `{}`, OrgID: grantOrg,
+		}},
+		{name: "another organization", row: with(exchangedRow(), 8, "org-2"), want: store.Exchanged{
+			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
+			Resource: resource.ProductionURL, Scope: "mcp:read openid", Nonce: &nonce,
+			AuthTime: time.Unix(1_699_999_000, 0), Profile: exchangedProfile, OrgID: "org-2",
 		}},
 	}
 
@@ -555,6 +566,7 @@ func TestRefreshStatements(t *testing.T) {
 						// The scope of the access token being issued, not always the grant's.
 						"COALESCE(?7, (SELECT g.scope FROM oauth_grants g WHERE g.id = secrets.id)) AS scope",
 						"(SELECT g.nonce FROM oauth_grants g WHERE g.id = secrets.id) AS nonce",
+						"(SELECT u.org_id FROM oauth_grants g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id",
 					},
 					args: append(append([]any{}, conditions...), test.scope, tokens.RefreshHash, tokens.RefreshExpiresAt.Unix()),
 				},
@@ -636,10 +648,10 @@ func TestRotationQueryGuards(t *testing.T) {
 }
 
 // introspectRow is the row of a live access token: user_id, agent_id,
-// client_id, resource, scope, issued_at, expires_at.
+// client_id, resource, scope, issued_at, expires_at, org_id.
 func introspectRow() []any {
 	return row(grantOwner, grantAgent, oauthClient, resource.ProductionURL, "mcp:read openid",
-		int64(1_700_000_000), int64(1_700_000_900))
+		int64(1_700_000_000), int64(1_700_000_900), grantOrg)
 }
 
 // TestIntrospectAccessToken holds the statement of an introspection, and how its
@@ -657,7 +669,7 @@ func TestIntrospectAccessToken(t *testing.T) {
 	want := store.ActiveAccessToken{
 		UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
 		Resource: resource.ProductionURL, Scope: "mcp:read openid",
-		IssuedAt: time.Unix(1_700_000_000, 0), ExpiresAt: time.Unix(1_700_000_900, 0),
+		IssuedAt: time.Unix(1_700_000_000, 0), ExpiresAt: time.Unix(1_700_000_900, 0), OrgID: grantOrg,
 	}
 
 	if !found || !reflect.DeepEqual(got, want) {
@@ -709,7 +721,7 @@ func TestIntrospectAccessTokenOutcomes(t *testing.T) {
 		}
 	})
 
-	kinds := []string{"text", "text", "text", "text", "text", "integer", "integer"}
+	kinds := []string{"text", "text", "text", "text", "text", "integer", "integer", "text"}
 
 	for name, rows := range defectResults(introspectRow(), kinds...) {
 		t.Run(name, func(t *testing.T) {
@@ -828,7 +840,8 @@ func TestTheTwoReadsOfAnAccessTokenShareOneLiveness(t *testing.T) {
 	}{
 		{"introspection", "introspectQuery",
 			"SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.client_id AS client_id, " +
-				"g.resource AS resource, t.scope AS scope, s.created_at AS issued_at, s.expires_at AS expires_at"},
+				"g.resource AS resource, t.scope AS scope, s.created_at AS issued_at, s.expires_at AS expires_at, " +
+				"u.org_id AS org_id"},
 		{"resolution", "resolveGrantQuery",
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
 				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id"},

@@ -24,6 +24,10 @@ import (
 //     has none for an actor, and a resource server that attributes what it does
 //     wants both).
 //   - Aud is the resource, and Iss is this server's issuer.
+//   - Oid is the id of the organization the user belongs to (an extension member,
+//     and the claim of the same name in the ID token). An account's organization
+//     is fixed when it is created, so this is the same at every question and in
+//     every ID token of the user.
 //   - Exp and Iat are the token's expiry and issue time, as integers of seconds
 //     within 2^53-1. A replaced token has the issue time of its replacement.
 type Introspection struct {
@@ -37,6 +41,7 @@ type Introspection struct {
 	AgentID   string `json:"agent_id,omitempty"` //nolint:tagliatelle // an extension member, named as the standard's are
 	Aud       string `json:"aud,omitempty"`
 	Iss       string `json:"iss,omitempty"`
+	Oid       string `json:"oid,omitempty"`
 }
 
 // question is a parsed introspection request: what is asked, and of which
@@ -124,6 +129,6 @@ func activeIntrospection(cfg config.Config, live store.ActiveAccessToken) Intros
 	return Introspection{
 		Active: true, Scope: live.Scope, ClientID: live.ClientID, TokenType: bearer,
 		Exp: live.ExpiresAt.Unix(), Iat: live.IssuedAt.Unix(), Sub: live.UserID, AgentID: live.AgentID,
-		Aud: live.Resource, Iss: cfg.API.String,
+		Aud: live.Resource, Iss: cfg.API.String, Oid: live.OrgID,
 	}
 }

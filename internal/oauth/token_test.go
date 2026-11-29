@@ -250,8 +250,8 @@ func wantIDToken(t *testing.T, r *rig, got tokenBody, tt exchangeCase) {
 	claims := verifiedIDToken(t, got.idToken)
 	issued := wantInteger(t, "iat", claims["iat"])
 
-	if !all(claims["iss"] == apiOrigin, claims["sub"] == userA, claims["aud"] == clientURL) {
-		t.Errorf("claims = %v, want iss %s, sub %s, aud %s", claims, apiOrigin, userA, clientURL)
+	if !all(claims["iss"] == apiOrigin, claims["sub"] == userA, claims["aud"] == clientURL, claims["oid"] == orgA) {
+		t.Errorf("claims = %v, want iss %s, sub %s, aud %s, oid %s", claims, apiOrigin, userA, clientURL, orgA)
 	}
 
 	if !all(issued == r.now.Unix(), wantInteger(t, "exp", claims["exp"]) == issued+300,
@@ -263,14 +263,18 @@ func wantIDToken(t *testing.T, r *rig, got tokenBody, tt exchangeCase) {
 	wantNonce(t, claims, tt.wantNonce)
 }
 
-// wantNonce asserts that the claims carry the nonce, and no other member than the
-// six of an ID token and the nonce, or carry none when there was none.
+// idTokenMembers is how many members every ID token has: iss, sub, aud, iat, exp,
+// auth_time and oid. The nonce is the eighth, when the client sent one.
+const idTokenMembers = 7
+
+// wantNonce asserts that the claims carry the nonce, and no other member than
+// the idTokenMembers and the nonce, or carry none when there was none.
 func wantNonce(t *testing.T, claims map[string]any, nonce string) {
 	t.Helper()
 
-	wantMembers := 6
+	wantMembers := idTokenMembers
 	if nonce != "" {
-		wantMembers = 7
+		wantMembers++
 	}
 
 	got, hasNonce := claims["nonce"]
@@ -1135,6 +1139,7 @@ func TestTokenAGrantThatDoesNotParse(t *testing.T) {
 		"an auth_time beyond what a client reads exactly": func(g *store.Exchanged) {
 			g.AuthTime = time.Unix(1<<53, 0)
 		},
+		"a user with no organization": func(g *store.Exchanged) { g.OrgID = "" },
 	}
 
 	for name, edit := range tests {

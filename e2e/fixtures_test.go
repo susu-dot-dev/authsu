@@ -1586,6 +1586,7 @@ type introspection struct {
 	AgentID   string `json:"agent_id"`
 	Aud       string `json:"aud"`
 	Iss       string `json:"iss"`
+	Oid       string `json:"oid"`
 }
 
 // introspect asks about token for the resource, expecting a 200, and returns the

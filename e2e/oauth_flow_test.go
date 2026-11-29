@@ -353,15 +353,18 @@ func TestOAuthFullFlow(t *testing.T) {
 			claims := oaVerifyJWT(t, issued.IDToken, pub, kid)
 			steps.logf("ID token verified with crypto/rsa against %s (kid %s): %v", pathJWKS, kid, claims)
 
-			wantClaims := map[string]any{"iss": target.apiOrigin, "sub": holder.userID, "aud": client.id, "nonce": query.Get("nonce")}
+			orgID := scalar(t, "SELECT org_id FROM users WHERE id = ?", holder.userID)
+			wantClaims := map[string]any{
+				"iss": target.apiOrigin, "sub": holder.userID, "aud": client.id, "nonce": query.Get("nonce"), "oid": orgID,
+			}
 			for name, want := range wantClaims {
 				if claims[name] != want {
 					t.Errorf("claim %s = %v, want %v", name, claims[name], want)
 				}
 			}
 
-			if len(claims) != 7 {
-				t.Errorf("the ID token has claims %v, want exactly iss, sub, aud, iat, exp, auth_time and nonce", claims)
+			if len(claims) != idTokenBase+1 {
+				t.Errorf("the ID token has claims %v, want exactly iss, sub, aud, iat, exp, auth_time, nonce and oid", claims)
 			}
 
 			oaNear(t, "iat", oaInt(t, claims, "iat"), exchanged)
@@ -396,8 +399,9 @@ func TestOAuthFullFlow(t *testing.T) {
 			steps.logf("POST /oauth/introspect (access token) -> %s", body)
 
 			if !live.Active || live.Scope != oauthScopes || live.ClientID != client.id || live.TokenType != "Bearer" ||
-				live.Sub != holder.userID || live.AgentID != agentID || live.Aud != oauthResource || live.Iss != target.apiOrigin {
-				t.Errorf("introspection = %+v, want the grant's client, user, agent, resource and scope", live)
+				live.Sub != holder.userID || live.AgentID != agentID || live.Aud != oauthResource || live.Iss != target.apiOrigin ||
+				live.Oid != orgID || orgID == "" {
+				t.Errorf("introspection = %+v, want the grant's client, user, agent, resource, scope and the user's org %q", live, orgID)
 			}
 
 			oaNear(t, "introspected exp", live.Exp, exchanged.Add(oauthAccessSeconds*time.Second))

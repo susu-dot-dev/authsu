@@ -92,6 +92,8 @@ const (
 
 	userA   = "00000000-0000-7000-8000-00000000000a"
 	userB   = "00000000-0000-7000-8000-00000000000b"
+	orgA    = "00000000-0000-7000-8000-0000000000f1"
+	orgB    = "00000000-0000-7000-8000-0000000000f2"
 	agentA1 = "00000000-0000-7000-8000-0000000000c1"
 	agentB1 = "00000000-0000-7000-8000-0000000000c2"
 	nobody  = "00000000-0000-7000-8000-0000000000ee"
@@ -244,6 +246,10 @@ type fakeStore struct {
 	// profiles is users.profile by user id, which an exchange reports.
 	profiles map[string]string
 
+	// orgs is users.org_id by user id, which an exchange and an introspection
+	// report.
+	orgs map[string]string
+
 	// authTimes is when each session was created: a grant's auth_time.
 	authTimes map[string]time.Time
 
@@ -271,6 +277,7 @@ func newFakeStore() *fakeStore {
 		firstPartyAgents: map[string]string{},
 		agentScopes:      map[string][]string{},
 		profiles:         map[string]string{userA: `{"name":"Alice A","email":"alice@example.com"}`},
+		orgs:             map[string]string{userA: orgA, userB: orgB},
 	}
 }
 
@@ -401,7 +408,7 @@ func (f *fakeStore) IntrospectAccessToken(
 			return store.ActiveAccessToken{
 				UserID: g.grant.Owner, AgentID: g.grant.AgentID, ClientID: g.grant.ClientID.String(),
 				Resource: g.grant.Resource.String(), Scope: g.accessScope, IssuedAt: g.accessIssued,
-				ExpiresAt: g.accessExpires,
+				ExpiresAt: g.accessExpires, OrgID: f.orgs[g.grant.Owner],
 			}, true, nil
 		}
 	}
@@ -611,7 +618,7 @@ func (f *fakeStore) exchanged(g *grantRow) store.Exchanged {
 	out := store.Exchanged{
 		UserID: g.grant.Owner, AgentID: g.grant.AgentID, ClientID: g.grant.ClientID.String(),
 		Resource: g.grant.Resource.String(), Scope: g.accessScope, AuthTime: g.authTime,
-		Profile: f.profiles[g.grant.Owner],
+		Profile: f.profiles[g.grant.Owner], OrgID: f.orgs[g.grant.Owner],
 	}
 
 	if g.grant.Nonce != nil {

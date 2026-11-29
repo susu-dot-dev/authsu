@@ -128,15 +128,16 @@ func TestOAuthIDTokenVariants(t *testing.T) {
 		name   string
 		mutate func(url.Values)
 		scope  string
-		// idToken is whether an ID token is issued, and claims how many it has.
+		// idToken is whether an ID token is issued, and claims how many it has:
+		// idTokenBase, and the nonce.
 		idToken bool
 		claims  int
 	}{
-		{"openid and a nonce", nil, oauthScopes, true, 7},
-		{"openid and no nonce", func(q url.Values) { q.Del(paramNonce) }, oauthScopes, true, 6},
+		{"openid and a nonce", nil, oauthScopes, true, idTokenBase + 1},
+		{"openid and no nonce", func(q url.Values) { q.Del(paramNonce) }, oauthScopes, true, idTokenBase},
 		{"a nonce and no openid", func(q url.Values) { q.Set("scope", "mcp:read mcp:write") }, "mcp:read mcp:write", false, 0},
 		{"no scope at all", func(q url.Values) { q.Del("scope") }, "mcp:read mcp:write", false, 0},
-		{"only one scope and openid", func(q url.Values) { q.Set("scope", "openid mcp:write") }, "openid mcp:write", true, 7},
+		{"only one scope and openid", func(q url.Values) { q.Set("scope", "openid mcp:write") }, "openid mcp:write", true, idTokenBase + 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			a := approveWith(t, newOAuthClient(t), holder.session, newAgentChoice("id token"), tt.mutate)
@@ -157,6 +158,10 @@ func TestOAuthIDTokenVariants(t *testing.T) {
 			claims := oaVerifyJWT(t, got.IDToken, pub, kid)
 			if len(claims) != tt.claims {
 				t.Errorf("claims = %v, want %d", claims, tt.claims)
+			}
+
+			if want := scalar(t, "SELECT org_id FROM users WHERE id = ?", holder.userID); claims["oid"] != want || want == "" {
+				t.Errorf("oid claim = %v, want the user's org %q", claims["oid"], want)
 			}
 
 			_, hasNonce := claims["nonce"]
@@ -189,4 +194,44 @@ func TestOAuthGrantBeforeExchange(t *testing.T) {
 	del(t, pathGrant+"/"+grant, holder.session).expect(t, "revoking an unexchanged grant", http.StatusOK, "")
 	a.exchange(t).expectOAuth(t, "the code of a revoked grant", http.StatusBadRequest, "invalid_grant")
 	expectCount(t, "secrets WHERE kind = ?", "0", kindOAuthAccess)
+}
+
+// idTokenBase is how many claims every ID token has: iss, sub, aud, iat, exp,
+// auth_time and oid. The nonce is one more, when the client sent one.
+const idTokenBase = 7
+
+// TestOAuthOrganizationClaimIsTheUsers: the oid of an ID token and of an
+// introspection answer is the organization of the account that signed in, for
+// each of two accounts in different organizations, and never the other's.
+//
+//nolint:paralleltest // shares one database
+func TestOAuthOrganizationClaimIsTheUsers(t *testing.T) {
+	holder := newOAuthHolder(t)
+	other, otherSession := secondUser(t)
+	pub, kid := oaPublicKey(t)
+
+	orgOf := func(user string) string { return scalar(t, "SELECT org_id FROM users WHERE id = ?", user) }
+
+	if orgOf(holder.userID) == orgOf(other) {
+		t.Fatalf("both users belong to organization %s: the test cannot tell them apart", orgOf(other))
+	}
+
+	for name, tt := range map[string]struct{ session, user string }{
+		"the first user":  {holder.session, holder.userID},
+		"the second user": {otherSession, other},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := approveWith(t, newOAuthClient(t), tt.session, newAgentChoice("org claim"), nil)
+			got := a.mustExchange(t)
+			want := orgOf(tt.user)
+
+			if claims := oaVerifyJWT(t, got.IDToken, pub, kid); claims["sub"] != tt.user || claims["oid"] != want || want == "" {
+				t.Errorf("ID token sub %v, oid %v, want %s and %q", claims["sub"], claims["oid"], tt.user, want)
+			}
+
+			if live, _ := introspect(t, got.AccessToken, oauthResource); live.Sub != tt.user || live.Oid != want {
+				t.Errorf("introspection sub %q, oid %q, want %s and %q", live.Sub, live.Oid, tt.user, want)
+			}
+		})
+	}
 }

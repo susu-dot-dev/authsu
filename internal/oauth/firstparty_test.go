@@ -172,7 +172,7 @@ func TestFirstPartyIDToken(t *testing.T) {
 
 	want := map[string]any{
 		"iss": apiOrigin, "sub": userA, "aud": trustedClient, "nonce": "n-1",
-		"name": "Alice A", "email": "alice@example.com", "email_verified": false,
+		"name": "Alice A", "email": "alice@example.com", "email_verified": false, "oid": orgA,
 	}
 	for name, value := range want {
 		if claims[name] != value {
