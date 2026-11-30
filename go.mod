@@ -6,7 +6,7 @@ require (
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/syumai/workers-go v0.36.0
 	golang.org/x/text v0.44.0
-	modernc.org/sqlite v1.62.0
+	modernc.org/sqlite v1.63.0
 )
 
 require (
