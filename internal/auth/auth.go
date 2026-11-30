@@ -85,6 +85,8 @@ const (
 	// CodeUnauthenticated is the one answer to a request without a valid
 	// credential.
 	CodeUnauthenticated = "unauthenticated"
+	// CodeAccountChanged means the request was authenticated for a different account.
+	CodeAccountChanged = "account_changed"
 	// CodeNotConfigured means the deployment's configuration is missing or
 	// invalid: the service is broken, not the request.
 	CodeNotConfigured = "not_configured"
@@ -504,6 +506,7 @@ func (r *router) handler(route Route, wildcards []string) httpapi.Handler {
 
 		call, err := r.authenticate(route.Credential, call).
 			Check(func(call *Call) error { return route.access(call.Principal) }).
+			Check((*Call).checkExpectedUser).
 			Then(func(call *Call) (*Call, error) { return call, call.parseID(wildcards) }).
 			Get()
 		if err != nil {
@@ -512,6 +515,38 @@ func (r *router) handler(route Route, wildcards []string) httpapi.Handler {
 
 		return route.Handle(call)
 	}
+}
+
+// checkExpectedUser checks intent against this request's authenticated principal.
+// It never looks up the supplied ID or uses it to choose the account for a write.
+func (c *Call) checkExpectedUser() error {
+	values := c.Request.ExpectedUser
+	if len(values) == 0 {
+		return nil
+	}
+
+	if len(values) != 1 {
+		return invalidAccountHeader()
+	}
+
+	id, err := input.ParseID(values[0])
+	if err != nil {
+		return fmt.Errorf("expected account ID: %w", err)
+	}
+
+	if id.String() != c.Principal.UserID {
+		return accountChanged()
+	}
+
+	return nil
+}
+
+func invalidAccountHeader() *apierr.Error {
+	return apierr.New(apierr.BadRequest, input.CodeInvalidID, "expected exactly one account ID")
+}
+
+func accountChanged() *apierr.Error {
+	return apierr.New(apierr.Conflict, CodeAccountChanged, "the signed-in account changed")
 }
 
 // newCall builds the Call for req. Its id is not parsed yet.

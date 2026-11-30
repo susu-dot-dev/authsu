@@ -74,6 +74,9 @@ const maxBodyBytes = 1 << 20
 // a smaller one.
 const DefaultMaxBody = maxBodyBytes
 
+// ExpectedUserHeader lets a client bind an authenticated request to the account on screen.
+const ExpectedUserHeader = "Authsu-Expected-User"
+
 // Request is the part of an HTTP request a handler may use.
 type Request struct {
 	// Method and Path identify the request in logs.
@@ -98,10 +101,10 @@ type Request struct {
 	// Cookies are the request's cookies.
 	Cookies []*http.Cookie
 	// Authorization holds every value of the Authorization header, in order. It
-	// is the one header a handler's boundary reads, so it is the only one
-	// carried: a request that sent the header twice is visible as two values,
-	// which a single string could not show.
+	// preserves duplicate header values so the boundary can refuse ambiguous credentials.
 	Authorization []string
+	// ExpectedUser holds every account precondition supplied by the client.
+	ExpectedUser []string
 }
 
 // Response is what a successful handler returns.
@@ -365,7 +368,7 @@ func serveWith(
 			PathValues:    pathValues(req, wildcards),
 			Body:          nil,
 			Cookies:       req.Cookies(),
-			Authorization: req.Header.Values("Authorization"),
+			Authorization: req.Header.Values("Authorization"), ExpectedUser: req.Header.Values(ExpectedUserHeader),
 		}
 
 		known := len(methods) == 0 || slices.Contains(methods, req.Method)

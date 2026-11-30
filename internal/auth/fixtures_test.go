@@ -325,8 +325,9 @@ func (r *rig) standardRoutes() []auth.Route {
 type request struct {
 	method, target, body string
 	// contentType defaults to application/json; "-" sends none.
-	contentType string
-	cookies     []*http.Cookie
+	contentType  string
+	expectedUser []string
+	cookies      []*http.Cookie
 	// cancelled sends a request whose client has already gone away.
 	cancelled bool
 }
@@ -363,6 +364,10 @@ func (r *rig) serve(routes []auth.Route, req request) *httptest.ResponseRecorder
 	case "-":
 	default:
 		httpReq.Header.Set("Content-Type", req.contentType)
+	}
+
+	for _, value := range req.expectedUser {
+		httpReq.Header.Add(httpapi.ExpectedUserHeader, value)
 	}
 
 	for _, cookie := range req.cookies {

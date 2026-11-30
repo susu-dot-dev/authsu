@@ -102,6 +102,10 @@ func TestCORSPreflightRefusesWhatTheAPIDoesNotUse(t *testing.T) {
 			wantMethods: http.MethodPatch, wantHeader: contentType,
 		},
 		"put": {method: http.MethodPut, headers: "", wantMethods: "", wantHeader: contentType},
+		"expected user": {
+			method: http.MethodPost, headers: "content-type, authsu-expected-user",
+			wantMethods: http.MethodPost, wantHeader: contentType + ", " + httpapi.ExpectedUserHeader,
+		},
 		"authorization header": {
 			method: http.MethodPost, headers: "content-type, authorization",
 			wantMethods: http.MethodPost, wantHeader: "",

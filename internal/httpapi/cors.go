@@ -158,7 +158,7 @@ func CORS(getOrigin func() string, paths CORSPaths, next http.Handler) http.Hand
 			writer.Header().Set(headerAllowOrigin, "*")
 
 			if isPreflight(req) {
-				answerPreflight(writer, req, publicMethods())
+				answerPreflight(writer, req, publicMethods(), policyPublic)
 
 				return
 			}
@@ -196,7 +196,7 @@ func credentialedCORS(getOrigin func() string, next http.Handler) http.Handler {
 		writer.Header().Set(headerAllowCreds, "true")
 
 		if isPreflight(req) {
-			answerPreflight(writer, req, corsMethods())
+			answerPreflight(writer, req, corsMethods(), policyCredentialed)
 
 			return
 		}
@@ -217,10 +217,8 @@ func isPreflight(req *http.Request) bool {
 // the browser may try.
 //
 // The requested method is echoed only when it is one of allowed (the methods
-// the policy's routes use), and the only request header allowed is
-// Content-Type, which is all the frontend sends. A request for anything else
-// gets no Allow-Methods and the browser refuses.
-func answerPreflight(writer http.ResponseWriter, req *http.Request, allowed []string) {
+// the policy's routes use). Each policy also limits its request headers.
+func answerPreflight(writer http.ResponseWriter, req *http.Request, allowed []string, policy corsPolicy) {
 	header := writer.Header()
 	header.Add(headerVary, headerReqMethod)
 	header.Add(headerVary, "Access-Control-Request-Headers")
@@ -230,8 +228,8 @@ func answerPreflight(writer http.ResponseWriter, req *http.Request, allowed []st
 		header.Set(headerAllowMeths, method)
 	}
 
-	if headersAllowed(req.Header.Get("Access-Control-Request-Headers")) {
-		header.Set(headerAllowHdrs, "Content-Type")
+	if allowedHeaders := preflightHeaders(req.Header.Get("Access-Control-Request-Headers"), policy); allowedHeaders != "" {
+		header.Set(headerAllowHdrs, allowedHeaders)
 	}
 
 	header.Set(headerMaxAge, preflightMaxAge)
@@ -239,16 +237,20 @@ func answerPreflight(writer http.ResponseWriter, req *http.Request, allowed []st
 	writer.WriteHeader(http.StatusNoContent)
 }
 
-// headersAllowed reports whether every header a preflight asks to send is
-// Content-Type. An empty request is allowed: nothing beyond the safelist was
-// asked for.
-func headersAllowed(requested string) bool {
+// preflightHeaders allows the expected-account header only on the credentialed
+// UI origin. Public endpoints retain their original Content-Type-only policy.
+func preflightHeaders(requested string, policy corsPolicy) string {
+	allowed := "Content-Type"
 	for name := range strings.SplitSeq(requested, ",") {
 		name = strings.TrimSpace(name)
-		if name != "" && !strings.EqualFold(name, "content-type") {
-			return false
+		switch {
+		case name == "", strings.EqualFold(name, "content-type"):
+		case policy == policyCredentialed && strings.EqualFold(name, ExpectedUserHeader):
+			allowed = "Content-Type, " + ExpectedUserHeader
+		default:
+			return ""
 		}
 	}
 
-	return true
+	return allowed
 }

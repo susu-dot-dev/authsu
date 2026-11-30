@@ -182,6 +182,8 @@ func preflightCases() map[string]preflightCase {
 		"public PUT is refused":          publicPreflight(pathExchange, evilOrigin, http.MethodPut, "", "", contentType),
 		"public with the Authorization header is refused": publicPreflight(
 			pathExchange, evilOrigin, post, "content-type, authorization", post, ""),
+		"public with an expected user is refused": publicPreflight(
+			pathExchange, uiOrigin, post, httpapi.ExpectedUserHeader, post, ""),
 		"public with a custom header is refused": publicPreflight(pathExchange, evilOrigin, post, "x-evil", post, ""),
 		"private from the UI origin": {
 			"/x", uiOrigin, post, lowerCT, http.StatusNoContent,

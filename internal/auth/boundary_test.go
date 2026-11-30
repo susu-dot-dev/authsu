@@ -855,3 +855,35 @@ func TestTheClockIsPassedToTheStore(t *testing.T) {
 		}
 	}
 }
+
+// TestExpectedAccount checks that the handler only runs for the account whose
+// session authenticated this request, including when an old screen supplies an ID.
+func TestExpectedAccount(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name     string
+		expected []string
+		status   int
+		code     string
+	}{
+		{"omitted", nil, http.StatusOK, ""},
+		{"same account", []string{userID}, http.StatusOK, ""},
+		{"different account", []string{"00000000-0000-7000-8000-000000000003"}, http.StatusConflict, auth.CodeAccountChanged},
+		{nameEmpty, []string{""}, http.StatusBadRequest, input.CodeInvalidID},
+		{"malformed", []string{"invalid"}, http.StatusBadRequest, input.CodeInvalidID},
+		{"repeated", []string{userID, userID}, http.StatusBadRequest, input.CodeInvalidID},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			rec := r.serve(r.standardRoutes(), request{target: pathMe, expectedUser: tt.expected, cookies: valid(r)})
+			if rec.Code != tt.status || (len(r.handled) == 1) != (tt.status == http.StatusOK) {
+				t.Fatalf("status %d, handler calls %d", rec.Code, len(r.handled))
+			}
+			if tt.code != "" && (len(r.logged) != 1 || r.logged[0].Code != tt.code) {
+				t.Errorf("want refusal %q, got %s", tt.code, rec.Body.String())
+			}
+		})
+	}
+}
