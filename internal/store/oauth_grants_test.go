@@ -195,6 +195,26 @@ func mustAccessToken(tb testing.TB, seed byte) input.AccessToken {
 	return token
 }
 
+// mustExchangeScopes is the scope of a token exchange for the names, as the
+// exchange parses it (the allow-list and the Auth resource).
+func mustExchangeScopes(tb testing.TB, raw string) input.ExchangeScopes {
+	tb.Helper()
+
+	target, err := input.ParseExchangeAudience(oauthAuthResource, oauthTable)
+	if err != nil {
+		tb.Fatalf("parse audience: %v", err)
+	}
+
+	allowed := []scope.Scope{scope.Profile, scope.Email, scope.OrgRead, scope.DirectoryRead}
+
+	scopes, err := input.ParseExchangeScopes(raw, true, target, allowed)
+	if err != nil {
+		tb.Fatalf("parse exchange scopes %q: %v", raw, err)
+	}
+
+	return scopes
+}
+
 func mustGrantID(tb testing.TB) input.ID {
 	tb.Helper()
 

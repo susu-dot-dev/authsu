@@ -221,14 +221,15 @@ type Store interface {
 	// store.ErrInvalidTarget when the scope or the resource asked for is not
 	// within the grant's. A refusal writes nothing and the token stays good.
 	Refresh(ctx context.Context, exchange store.RefreshExchange, now time.Time) (store.Exchanged, error)
-	// CreateExchangedKey writes the short-lived API key of a token exchange, as
-	// the subject access token's agent's (or the user's own when no agent holds
-	// the grant), in one batch conditional on that token being live, or returns
+	// CreateExchangedToken writes the short-lived access token of a token exchange,
+	// as a token of the subject access token's own grant (so of its user and its
+	// agent, if one holds it), in one batch conditional on the subject being a
+	// live primary token of the resource the exchange accepts, or returns
 	// store.ErrSubjectInactive and writes nothing.
-	CreateExchangedKey(ctx context.Context, key store.ExchangedKey) error
+	CreateExchangedToken(ctx context.Context, token store.ExchangedToken) error
 	// IntrospectAccessToken reads a live access token for exactly this
-	// resource, and reports false for any other. The agent that holds the
-	// grant is empty when the user does.
+	// resource (the token's own), and reports false for any other. The agent that
+	// holds the grant is empty when the user does.
 	IntrospectAccessToken(
 		ctx context.Context, token input.AccessToken, resource input.ResourceID, now time.Time,
 	) (store.ActiveAccessToken, bool, error)

@@ -8,6 +8,7 @@ package oauth_test
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -94,9 +95,9 @@ func wantExchange(t *testing.T, rec *httptest.ResponseRecorder, scopes string) s
 	}
 
 	token := member(t, members, "access_token")
-	_, err := input.ParseAPIKeyToken(token)
+	_, err := input.ParseAccessToken(token)
 	if err != nil {
-		t.Errorf("access_token %q is not an API key token: %v", token, err)
+		t.Errorf("access_token %q is not an access token: %v", token, err)
 	}
 
 	if got := member(t, members, "issued_token_type"); got != input.TokenTypeAccessToken {
@@ -123,37 +124,53 @@ func wantExchange(t *testing.T, rec *httptest.ResponseRecorder, scopes string) s
 }
 
 // TestExchangeSucceeds: the app, with its secret, a live login token, the right
-// audience and no scope, is issued a 5-minute API key of the login's agent,
-// with the allow-list as its scope, and nothing else; the user's token is left
-// as it was.
+// audience and no scope, is issued a 5-minute access token of the login's grant for
+// authsu's own API, with the allow-list as its scope, and nothing else; the user's
+// token is left as it was.
 func TestExchangeSucceeds(t *testing.T) {
 	t.Parallel()
 
 	r := newExchangeRig(t)
-	writes := len(r.store.keys)
 
-	rec := r.post(r.exchangeForm(), "")
-	token := wantExchange(t, rec, allowedScopes)
+	token := wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
 
-	if len(r.store.keys) != writes+1 {
-		t.Fatalf("%d keys written, want one", len(r.store.keys)-writes)
+	if len(r.store.tokens) != 1 {
+		t.Fatalf("%d tokens written, want one", len(r.store.tokens))
 	}
 
-	key := r.store.keys[writes]
-	if !slices.Equal(key.Hash, hashOfToken(token)) || key.ExpiresAt != r.now.Add(oauth.ExchangeLifetime) ||
-		key.CreatedAt != r.now || key.Name.String() != oauth.ExchangeName || key.Subject.String() != r.subject ||
-		key.Resource.String() != appResourceURL {
-		t.Errorf("key = %+v", key)
+	issued := r.store.tokens[0]
+	if !slices.Equal(issued.Hash, hashOfToken(token)) || issued.ExpiresAt != r.now.Add(oauth.ExchangeLifetime) ||
+		issued.CreatedAt != r.now || issued.Subject.String() != r.subject ||
+		issued.SubjectResource.String() != appResourceURL || issued.Resource.String() != authResourceURL {
+		t.Errorf("token = %+v", issued)
 	}
 
-	// profile and email are scopes of the response, and not a permission: the key
-	// holds the ones that authsu's own API knows.
-	if key.Scope != `["org:read","directory:read"]` {
-		t.Errorf("the key's scope = %s", key.Scope)
+	// The scope is the whole scope of the response, the OpenID Connect names
+	// included: what the token may do at authsu's API is decided where it is used,
+	// from the names that are authsu's own.
+	if issued.Scope.String() != allowedScopes {
+		t.Errorf("the token's scope = %s", issued.Scope)
 	}
 
-	// The subject is not consumed: a second exchange works.
-	wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
+	// The subject is not consumed: a second exchange works, and each is its own
+	// token.
+	if again := wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes); again == token {
+		t.Error("two exchanges issued the same token")
+	}
+
+	r.holdsNoKeyWasIssued()
+}
+
+// holdsNoKeyWasIssued holds that the exchange issues no key: the only store call it
+// makes is its own.
+func (r *exchangeRig) holdsNoKeyWasIssued() {
+	r.t.Helper()
+
+	for _, call := range r.store.calls {
+		if call.op != opExchangeKey && strings.Contains(call.op, "Key") {
+			r.t.Errorf("the exchange called %s", call.op)
+		}
+	}
 }
 
 // TestExchangeBasicAuthentication: client_secret_basic is the other standard
@@ -321,9 +338,9 @@ func TestExchangeOversizedRequests(t *testing.T) {
 				wantOAuthError(t, rec, tt.status, tt.code)
 			}
 
-			if len(r.store.keys) != 0 || len(r.store.calls) != before {
-				t.Errorf("an oversized request reached the store: keys %d, calls %d -> %d",
-					len(r.store.keys), before, len(r.store.calls))
+			if len(r.store.tokens) != 0 || len(r.store.calls) != before {
+				t.Errorf("an oversized request reached the store: tokens %d, calls %d -> %d",
+					len(r.store.tokens), before, len(r.store.calls))
 			}
 		})
 	}
@@ -435,9 +452,9 @@ func TestExchangeClientAuthentication(t *testing.T) {
 			wantOAuthError(t, rec, http.StatusUnauthorized, codeInvalidClient)
 			wantChallenge(t, rec)
 
-			if len(r.store.keys) != 0 || len(r.store.calls) != before {
-				t.Errorf("a refused client reached the store: keys %d, calls %d -> %d",
-					len(r.store.keys), before, len(r.store.calls))
+			if len(r.store.tokens) != 0 || len(r.store.calls) != before {
+				t.Errorf("a refused client reached the store: tokens %d, calls %d -> %d",
+					len(r.store.tokens), before, len(r.store.calls))
 			}
 		})
 	}
@@ -512,8 +529,8 @@ func TestExchangeWithoutAResourceTable(t *testing.T) {
 
 	wantOAuthError(t, r.post(r.exchangeForm(), ""), http.StatusBadRequest, "invalid_target")
 
-	if len(r.store.keys) != 0 {
-		t.Error("a key was written")
+	if len(r.store.tokens) != 0 {
+		t.Error("a token was written")
 	}
 }
 
@@ -612,8 +629,8 @@ func runExchangeRefusals(t *testing.T, tests map[string]exchangeRefusal) {
 
 			wantOAuthError(t, r.post(form, ""), tt.status, tt.code)
 
-			if len(r.store.keys) != 0 {
-				t.Errorf("a refused request wrote %d keys", len(r.store.keys))
+			if len(r.store.tokens) != 0 {
+				t.Errorf("a refused request wrote %d tokens", len(r.store.tokens))
 			}
 		})
 	}
@@ -712,12 +729,12 @@ func TestExchangeAnEmptyScopeIsNone(t *testing.T) {
 func TestExchangeScopes(t *testing.T) {
 	t.Parallel()
 
-	tests := map[string]struct{ ask, response, stored string }{
-		"omitted is the allow-list": {"", allowedScopes, `["org:read","directory:read"]`},
-		"one scope":                 {"org:read", "org:read", `["org:read"]`},
-		"profile alone":             {"profile", "profile", `[]`},
-		"two, in the order asked":   {"email directory:read", "email directory:read", `["directory:read"]`},
-		"every one":                 {allowedScopes, allowedScopes, `["org:read","directory:read"]`},
+	tests := map[string]struct{ ask, response string }{
+		"omitted is the allow-list": {"", allowedScopes},
+		"one scope":                 {"org:read", "org:read"},
+		"profile alone":             {"profile", "profile"},
+		"two, in the order asked":   {"email directory:read", "email directory:read"},
+		"every one":                 {allowedScopes, allowedScopes},
 	}
 
 	for name, tt := range tests {
@@ -733,8 +750,8 @@ func TestExchangeScopes(t *testing.T) {
 
 			wantExchange(t, r.post(form, ""), tt.response)
 
-			if got := r.store.keys[len(r.store.keys)-1].Scope; got != tt.stored {
-				t.Errorf("the key's scope = %s, want %s", got, tt.stored)
+			if got := r.store.tokens[len(r.store.tokens)-1].Scope.String(); got != tt.response {
+				t.Errorf("the token's scope = %s, want %s", got, tt.response)
 			}
 		})
 	}
@@ -859,78 +876,109 @@ func TestExchangeRefusesTheAssertion(t *testing.T) {
 	})
 }
 
-// TestExchangeSubjectMustBeLive: a subject token that is revoked, expired, or
-// whose grant, account or agent is gone, is an invalid_grant, and nothing is
-// written; the answer is the same for all of them.
-func TestExchangeSubjectMustBeLive(t *testing.T) {
-	t.Parallel()
+// subjectEnding is a way a subject token stops being exchangeable, as a change to
+// the world, and which kinds of grant it applies to: one the user holds (no agent)
+// and one an agent holds.
+type subjectEnding struct {
+	undo        func(*exchangeRig, *grantRow)
+	user, agent bool
+}
 
-	tests := map[string]func(*exchangeRig){
-		"the access token is revoked": func(r *exchangeRig) { r.store.rows[0].accessRevoked = true },
-		"the access token expired": func(r *exchangeRig) {
-			r.now = r.store.rows[0].accessExpires.Add(time.Second)
-		},
-		"the grant is revoked": func(r *exchangeRig) {
-			revoked := r.now.Add(-time.Second)
-			r.store.rows[0].revokedAt = &revoked
-		},
-		"the account is revoked": func(r *exchangeRig) { r.store.inactiveUsers[userA] = true },
+// subjectEndings are the ways a subject ends: its own token, its grant, its account
+// and its agent.
+func subjectEndings() map[string]subjectEnding {
+	revokedAt := func(r *exchangeRig) *time.Time {
+		at := r.now.Add(-time.Second)
+
+		return &at
 	}
 
-	for name, undo := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			r := newExchangeRig(t)
-			undo(r)
-
-			rec := r.post(r.exchangeForm(), "")
-
-			wantOAuthError(t, rec, http.StatusBadRequest, codeInvalidGrant)
-
-			if len(r.store.keys) != 0 {
-				t.Errorf("a dead subject was issued %d keys", len(r.store.keys))
-			}
-		})
+	return map[string]subjectEnding{
+		"the access token is revoked": {
+			undo: func(_ *exchangeRig, g *grantRow) { g.accessRevoked = true }, user: true, agent: true,
+		},
+		"the access token expired": {
+			undo: func(r *exchangeRig, g *grantRow) { r.now = g.accessExpires.Add(time.Second) }, user: true, agent: true,
+		},
+		"the access token expires this second": {
+			undo: func(r *exchangeRig, g *grantRow) { r.now = g.accessExpires }, user: true, agent: true,
+		},
+		"the grant is revoked": {
+			undo: func(r *exchangeRig, g *grantRow) { g.revokedAt = revokedAt(r) }, user: true, agent: true,
+		},
+		"the grant is revoked this second": {
+			undo: func(r *exchangeRig, g *grantRow) { now := r.now; g.revokedAt = &now }, user: true, agent: true,
+		},
+		"the grant expired": {
+			undo: func(r *exchangeRig, g *grantRow) { r.now = g.refreshExpires.Add(time.Second) }, user: true, agent: true,
+		},
+		"the account is revoked": {
+			undo: func(r *exchangeRig, _ *grantRow) { r.store.inactiveUsers[userA] = true }, user: true, agent: true,
+		},
+		"the agent is revoked": {
+			undo: func(r *exchangeRig, g *grantRow) { r.store.revokedAgents[g.grant.AgentID] = true }, agent: true,
+		},
+		"the grant was superseded by a newer one": {
+			undo: func(r *exchangeRig, g *grantRow) {
+				newer := *g
+				newer.grant.ID = "ffffffff-ffff-7fff-8fff-ffffffffffff"
+				newer.rotated = true
+				r.store.supersede(&newer, r.now)
+			}, user: true, agent: true,
+		},
 	}
 }
 
-// TestExchangeSubjectOfAnAgentMustBeLive: when an agent holds the subject's grant
-// and is revoked, the subject is dead (invalid_grant), and nothing is written; a
-// grant the user holds has no agent to have been revoked.
-func TestExchangeSubjectOfAnAgentMustBeLive(t *testing.T) {
+// subjectHolders make the rig of each kind of grant the subject may be of.
+func subjectHolders() map[string]func(*testing.T) *exchangeRig {
+	return map[string]func(*testing.T) *exchangeRig{
+		"a grant the user holds": newExchangeRig,
+		"a grant an agent holds": func(t *testing.T) *exchangeRig {
+			t.Helper()
+
+			r := loginRig(t)
+
+			return &exchangeRig{rig: r, subject: r.exchanged(nil).access}
+		},
+	}
+}
+
+// TestExchangeSubjectMustBeLive: a subject token that is revoked, expired, or
+// whose grant, account or agent is gone, is an invalid_grant, and nothing is
+// written; the answer is the same for all of them. It is run for the grant the
+// user holds (the trusted client's, which has no agent) and for one an agent holds,
+// so each ending of the subject is held for both.
+func TestExchangeSubjectMustBeLive(t *testing.T) {
 	t.Parallel()
 
-	r := newExchangeRig(t)
-	form := r.exchangeForm()
-	form.Set("subject_token", r.exchanged(nil).access)
+	for holder, rigFor := range subjectHolders() {
+		for name, tt := range subjectEndings() {
+			if (holder == "a grant the user holds" && !tt.user) || (holder == "a grant an agent holds" && !tt.agent) {
+				continue
+			}
 
-	agent := r.store.rows[1].grant.AgentID
-	if agent == "" {
-		t.Fatal("the ordinary client's grant has no agent")
+			t.Run(holder+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				r := rigFor(t)
+				tt.undo(r, r.store.rows[len(r.store.rows)-1])
+
+				wantOAuthError(t, r.post(r.exchangeForm(), ""), http.StatusBadRequest, codeInvalidGrant)
+
+				if len(r.store.tokens) != 0 {
+					t.Errorf("a dead subject was issued %d tokens", len(r.store.tokens))
+				}
+			})
+		}
 	}
-
-	r.store.revokedAgents[agent] = true
-
-	wantOAuthError(t, r.post(form, ""), http.StatusBadRequest, codeInvalidGrant)
-
-	if len(r.store.keys) != 0 {
-		t.Errorf("a dead subject was issued %d keys", len(r.store.keys))
-	}
-
-	// The user's own grant is not an agent's, whichever agent was revoked.
-	if got := r.store.rows[0].grant.AgentID; got != "" {
-		t.Fatalf("the login's grant has agent %q", got)
-	}
-
-	wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
 }
 
 // TestExchangeSubjectAudience: the subject token must be for the App resource, the
 // resource of the grant the Pages app holds. A token of the Auth resource is not a
-// subject (invalid_grant), and one of the App resource is accepted, whichever kind
-// of grant holds it. (authsu's own API accepts only Auth-resource tokens, so the
-// subject of an exchange is never itself a bearer there.)
+// subject (invalid_grant), whoever holds the grant and however it was issued, and
+// one of the App resource is accepted, whichever kind of grant holds it. The
+// audience is the token's own resource, which for a grant's own token is the
+// grant's.
 func TestExchangeSubjectAudience(t *testing.T) {
 	t.Parallel()
 
@@ -942,6 +990,20 @@ func TestExchangeSubjectAudience(t *testing.T) {
 		form.Set("subject_token", loginTokens(t, r.rig, trustedParams(authResourceURL)).access)
 
 		wantOAuthError(t, r.post(form, ""), http.StatusBadRequest, codeInvalidGrant)
+
+		if len(r.store.tokens) != 0 {
+			t.Errorf("a subject for the auth resource was issued %d tokens", len(r.store.tokens))
+		}
+	})
+
+	t.Run("a token for the auth resource of an ordinary client's grant is invalid_grant", func(t *testing.T) {
+		t.Parallel()
+
+		r := newExchangeRig(t)
+		form := r.exchangeForm()
+		form.Set("subject_token", r.exchanged(setParam("resource", authResourceURL)).access)
+
+		wantOAuthError(t, r.post(form, ""), http.StatusBadRequest, codeInvalidGrant)
 	})
 
 	t.Run("a token for the app resource is accepted", func(t *testing.T) {
@@ -951,11 +1013,87 @@ func TestExchangeSubjectAudience(t *testing.T) {
 
 		wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
 	})
+
+	t.Run("a token for the app resource of an ordinary client's grant is accepted", func(t *testing.T) {
+		t.Parallel()
+
+		r := newExchangeRig(t)
+		form := r.exchangeForm()
+		form.Set("subject_token", r.exchanged(nil).access)
+
+		wantExchange(t, r.post(form, ""), allowedScopes)
+	})
 }
 
-// TestExchangeOfAGrantTheUserHolds: the subject's grant has no agent, so the key
-// that is issued is the user's own: the write is given the subject and no agent,
-// and the key carries the scope that was asked for.
+// TestExchangeIssuedTokenAudience: the token an exchange issues is for authsu's own
+// API and for nothing else: it is never the subject's resource, it is not an
+// introspected token of the app, and it resolves at authsu's own API. It is the
+// same token at every one of those: its own resource decides, whatever its grant
+// is for.
+func TestExchangeIssuedTokenAudience(t *testing.T) {
+	t.Parallel()
+
+	r := newExchangeRig(t)
+	issued := wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
+	token := r.store.tokens[len(r.store.tokens)-1]
+
+	if token.Resource.String() != authResourceURL || token.SubjectResource.String() != appResourceURL {
+		t.Errorf("the token is for %s from a subject for %s, want %s from %s",
+			token.Resource, token.SubjectResource, authResourceURL, appResourceURL)
+	}
+
+	// Introspected as the app's, the token is inactive; as authsu's own API it is
+	// live, for the exchange's scope and the user.
+	if r.active(issued) {
+		t.Error("the exchanged token is active for the app resource")
+	}
+
+	asked := decodeObject(t, r.postForm(oauth.PathIntrospect, introspectForm(issued, authResourceURL)))
+	if asked["active"] != true || asked["aud"] != authResourceURL || asked["scope"] != allowedScopes ||
+		asked["sub"] != userA {
+		t.Errorf("introspected for the auth resource = %v", asked)
+	}
+
+	// The subject is a token of the app and is not one of authsu's.
+	asSubject := decodeObject(t, r.postForm(oauth.PathIntrospect, introspectForm(r.subject, authResourceURL)))
+	if asSubject["active"] != false || !r.active(r.subject) {
+		t.Errorf("the subject: for the auth resource %v, active for the app resource: %t",
+			asSubject["active"], r.active(r.subject))
+	}
+
+	// At authsu's API the token resolves, and carries the scopes of the exchange
+	// that are authsu's own.
+	wantProbes(t, r.rig, issued, []string{string(scope.OrgRead), string(scope.DirectoryRead)}, "", "")
+
+	// The subject, which is for the app, resolves as well for now and carries no
+	// scope of authsu's: every probe is refused as lacking its scope, never as
+	// unauthenticated and never as allowed.
+	wantProbes(t, r.rig, r.subject, nil, "", "")
+}
+
+// TestExchangedTokenCannotBeExchangedAgain: only the grant's own (primary) access
+// token is a subject, so the token an exchange issued is not one: chaining would
+// extend the reach of a token that only had to be exchanged once. It is
+// invalid_grant, as for a token that does not exist, and nothing is written.
+func TestExchangedTokenCannotBeExchangedAgain(t *testing.T) {
+	t.Parallel()
+
+	r := newExchangeRig(t)
+	issued := wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
+	written := len(r.store.tokens)
+
+	form := r.exchangeForm()
+	form.Set("subject_token", issued)
+
+	wantOAuthError(t, r.post(form, ""), http.StatusBadRequest, codeInvalidGrant)
+
+	if len(r.store.tokens) != written {
+		t.Errorf("an exchanged token as the subject was issued %d tokens", len(r.store.tokens)-written)
+	}
+}
+
+// TestExchangeOfAGrantTheUserHolds: the subject's grant has no agent, so the token
+// is the user's own: it is of the grant, and nothing narrows it but its scope.
 func TestExchangeOfAGrantTheUserHolds(t *testing.T) {
 	t.Parallel()
 
@@ -967,14 +1105,14 @@ func TestExchangeOfAGrantTheUserHolds(t *testing.T) {
 
 	wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
 
-	if len(r.store.keys) != 1 || r.store.keys[0].Scope != `["org:read","directory:read"]` {
-		t.Errorf("keys = %+v", r.store.keys)
+	if len(r.store.tokens) != 1 || r.store.tokens[0].Scope.String() != allowedScopes {
+		t.Errorf("tokens = %+v", r.store.tokens)
 	}
 }
 
 // TestExchangeOfAnAgentsGrant: a subject token of an ordinary client's grant for
 // the app resource, which an agent holds, is exchanged as well: the exchange does
-// not ask who the client was.
+// not ask who the client was, and the token is of that grant, so of its agent.
 func TestExchangeOfAnAgentsGrant(t *testing.T) {
 	t.Parallel()
 
@@ -983,6 +1121,11 @@ func TestExchangeOfAnAgentsGrant(t *testing.T) {
 	form.Set("subject_token", r.exchanged(nil).access)
 
 	wantExchange(t, r.post(form, ""), allowedScopes)
+
+	if len(r.store.tokens) != 1 || len(r.store.rows[1].issued) != 1 || len(r.store.rows[0].issued) != 0 {
+		t.Errorf("tokens %d, issued from the agent's grant %d and the user's %d, want one from the agent's",
+			len(r.store.tokens), len(r.store.rows[1].issued), len(r.store.rows[0].issued))
+	}
 }
 
 // TestExchangeIsNotARefreshOrACode: the other grants still do not accept the
@@ -1002,20 +1145,6 @@ func TestExchangeIsNotARefreshOrACode(t *testing.T) {
 	// And the grant types that stay unsupported do.
 	form.Set("grant_type", "client_credentials")
 	wantOAuthError(t, r.post(form, ""), http.StatusBadRequest, "unsupported_grant_type")
-}
-
-// TestExchangeIssuedKeyCannotBeExchangedAgain: only an access token is a
-// subject, and the issued token is an API key.
-func TestExchangeIssuedKeyCannotBeExchangedAgain(t *testing.T) {
-	t.Parallel()
-
-	r := newExchangeRig(t)
-	issued := wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
-
-	form := r.exchangeForm()
-	form.Set("subject_token", issued)
-
-	wantOAuthError(t, r.post(form, ""), http.StatusBadRequest, codeInvalidGrant)
 }
 
 // TestExchangeStoreFailures: a failure of the store, or of the entropy source,
@@ -1042,8 +1171,8 @@ func TestExchangeStoreFailures(t *testing.T) {
 
 		wantOAuthError(t, r.post(r.exchangeForm(), ""), http.StatusInternalServerError, "server_error")
 
-		if len(r.store.keys) != 0 {
-			t.Error("a key was written without a token")
+		if len(r.store.tokens) != 0 {
+			t.Error("a token was written without a secret")
 		}
 	})
 
@@ -1104,22 +1233,23 @@ func TestExchangeLogsHoldNoSecrets(t *testing.T) {
 	}
 }
 
-// TestExchangedKeyIsBoundedByTheAgent holds the ceiling of an exchanged key at the
-// real boundary: the key's own list is what the exchange issued, and what it may
-// do at authsu's API is that list narrowed by the agent's list as it is now, and
-// by the user's role. The key is resolved as the store resolves an API key (its
-// stored list and its agent's), and sent to routes that need each scope the
-// allow-list names and some that it does not. The agent is cut after the
-// exchange, and the key loses what it lost, though its own list still names it.
-func TestExchangedKeyIsBoundedByTheAgent(t *testing.T) {
+// TestExchangedTokenIsBoundedByTheAgent holds the ceiling of an exchanged token at
+// the real boundary: the token's own list is what the exchange issued, and what it
+// may do at authsu's API is that list narrowed by the agent's list as it is now,
+// and by the user's role. The token is resolved as the store resolves an access
+// token (its own scope, and its grant's agent's list), and sent to routes that need
+// each scope the allow-list names and some that it does not. The agent is cut after
+// the exchange, and the token loses what it lost, though its own list still names
+// it. The subject is an ordinary client's token for the app resource, which an
+// agent holds: any client's grant for the app may be exchanged, and the agent bounds
+// what comes of it.
+func TestExchangedTokenIsBoundedByTheAgent(t *testing.T) {
 	t.Parallel()
 
 	for name, tt := range agentCeilingCases() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			// The subject is an ordinary client's token for the app resource, which an
-			// agent holds, so the agent's list narrows the key.
 			r := loginRig(t)
 
 			ex := &exchangeRig{rig: r, subject: r.exchanged(nil).access}
@@ -1130,36 +1260,39 @@ func TestExchangedKeyIsBoundedByTheAgent(t *testing.T) {
 			}
 
 			token := wantExchange(t, ex.post(form, ""), scopeResponse(tt.ask))
-			issued := r.store.keys[len(r.store.keys)-1]
 
-			// The key is resolved as the store resolves an API key: its own stored
-			// list, and its agent's, as the agent's row is now.
-			parsed, err := input.ParseAPIKeyToken(token)
-			if err != nil {
-				t.Fatal(err)
+			// The agent's list is the row's now, which the token's own is narrowed by.
+			agent := r.store.rows[0].grant.AgentID
+			r.store.agentScopes[agent] = nil
+
+			if tt.agent != "" {
+				var list []string
+
+				err := json.Unmarshal([]byte(tt.agent), &list)
+				if err != nil {
+					// A damaged list is stored as it is, which the boundary reads as none.
+					r.creds.damaged = map[string]string{agent: tt.agent}
+				} else {
+					r.store.agentScopes[agent] = list
+				}
 			}
 
-			r.creds.keys[string(parsed.Hash())] = store.ActiveAPIKey{
-				ID: issued.ID, UserID: userA, Role: roleMember, ExpiresAt: issued.ExpiresAt,
-				AgentID: r.store.rows[0].grant.AgentID, AgentScopes: tt.agent, Scope: issued.Scope,
-			}
-
-			wantProbes(t, r, token, tt.allowed, issued.Scope, tt.agent)
+			wantProbes(t, r, token, tt.allowed, scopeResponse(tt.ask), tt.agent)
 		})
 	}
 }
 
-// agentCeilingCase is an exchange, and the agent's list when its key is used.
+// agentCeilingCase is an exchange, and the agent's list when its token is used.
 type agentCeilingCase struct {
 	// ask is the exchange's scope, "" for the allow-list.
 	ask string
-	// agent is the agent's stored list when the key is used.
+	// agent is the agent's stored list when the token is used.
 	agent string
 	// allowed are the probes that answer 204, and every other answers 403.
 	allowed []string
 }
 
-// agentCeilingCases are the lists an agent may hold when a key issued by the
+// agentCeilingCases are the lists an agent may hold when a token issued by the
 // exchange is used.
 func agentCeilingCases() map[string]agentCeilingCase {
 	both := []string{string(scope.OrgRead), string(scope.DirectoryRead)}
@@ -1167,23 +1300,23 @@ func agentCeilingCases() map[string]agentCeilingCase {
 
 	return map[string]agentCeilingCase{
 		"the agent holds the allow-list": {"", `["org:read","directory:read"]`, both},
-		"the agent holds more than the key": {
+		"the agent holds more than the token": {
 			"", `["org:read","directory:read","agent:read","agent:create"]`, both,
 		},
-		"the agent holds every scope":                  {"", `["default:session"]`, both},
-		"the agent is cut to org:read":                 {"", `["org:read"]`, orgOnly},
-		"the agent is cut to directory:read":           {"", `["directory:read"]`, directoryOnly},
-		"the agent is cut to a scope outside the key":  {"", `["agent:read"]`, nil},
-		"the agent is cut to nothing":                  {"", `[]`, nil},
-		"the agent's list is damaged":                  {"", `not json`, nil},
-		"the agent's list is a bundle with neither":    {"", `["default:agent"]`, nil},
-		"the key asked for org:read alone":             {"org:read", `["org:read","directory:read"]`, orgOnly},
-		"the key asked for org:read, the agent is cut": {"org:read", `["directory:read"]`, nil},
-		"profile alone is a key with no scope":         {"profile", `["default:session"]`, nil},
+		"the agent holds every scope":                    {"", `["default:session"]`, both},
+		"the agent is cut to org:read":                   {"", `["org:read"]`, orgOnly},
+		"the agent is cut to directory:read":             {"", `["directory:read"]`, directoryOnly},
+		"the agent is cut to a scope outside the token":  {"", `["agent:read"]`, nil},
+		"the agent is cut to nothing":                    {"", `[]`, nil},
+		"the agent's list is damaged":                    {"", `not json`, nil},
+		"the agent's list is a bundle with neither":      {"", `["default:agent"]`, nil},
+		"the token asked for org:read alone":             {"org:read", `["org:read","directory:read"]`, orgOnly},
+		"the token asked for org:read, the agent is cut": {"org:read", `["directory:read"]`, nil},
+		"profile alone is a token with no authsu scope":  {"profile", `["default:session"]`, nil},
 	}
 }
 
-// wantProbes sends the key to a route for each scope the allow-list names and for
+// wantProbes sends the token to a route for each scope the allow-list names and for
 // some it does not, and holds that exactly the allowed ones answer 204.
 func wantProbes(t *testing.T, r *rig, token string, allowed []string, keyList, agentList string) {
 	t.Helper()
@@ -1204,7 +1337,7 @@ func wantProbes(t *testing.T, r *rig, token string, allowed []string, keyList, a
 		}
 
 		if rec.Code != want {
-			t.Errorf("%s with the key (list %s) and the agent (list %s) = %d %s, want %d",
+			t.Errorf("%s with the token (list %s) and the agent (list %s) = %d %s, want %d",
 				probe, keyList, agentList, rec.Code, rec.Body.String(), want)
 		}
 	}
@@ -1217,4 +1350,237 @@ func scopeResponse(ask string) string {
 	}
 
 	return ask
+}
+
+// exchangedRig is an exchange rig of a grant an ordinary client holds, with its own
+// token exchanged: the token's life is then followed through what ends a grant, a
+// token, a refresh and an agent. The client's own tokens are the ones the exchange's
+// subject belongs to.
+type exchangedRig struct {
+	*exchangeRig
+
+	tokens tokenBody
+	issued string
+}
+
+// newExchangedRig makes the grant, exchanges its token and holds that the issued
+// token works at authsu's API and is active for authsu's own resource.
+func newExchangedRig(t *testing.T) *exchangedRig {
+	t.Helper()
+
+	r := loginRig(t)
+	tokens := r.exchanged(nil)
+	ex := &exchangeRig{rig: r, subject: tokens.access}
+	form := ex.exchangeForm()
+
+	out := &exchangedRig{exchangeRig: ex, tokens: tokens, issued: wantExchange(t, ex.post(form, ""), allowedScopes)}
+
+	// A refresh needs an agent whose list names what the token carries.
+	r.store.agentScopes[r.store.rows[0].grant.AgentID] = []string{string(scope.OrgRead), string(scope.DirectoryRead)}
+
+	return out
+}
+
+// usable reports whether the issued token still works at authsu's own API.
+func (e *exchangedRig) usable() bool {
+	e.t.Helper()
+
+	rec := e.serve(request{
+		method: http.MethodGet, target: "/probe/" + string(scope.OrgRead), contentType: "-",
+		authorization: "Bearer " + e.issued,
+	})
+
+	switch rec.Code {
+	case http.StatusNoContent:
+		return true
+	case http.StatusUnauthorized:
+		return false
+	default:
+		e.t.Fatalf("probe = %d %s", rec.Code, rec.Body)
+
+		return false
+	}
+}
+
+// activeForAuth reports whether introspection finds the issued token live for
+// authsu's own resource.
+func (e *exchangedRig) activeForAuth() bool {
+	e.t.Helper()
+
+	return e.activeAt(e.issued, authResourceURL)
+}
+
+// TestExchangedTokenDiesWithItsGrant: everything that ends the grant ends the token
+// an exchange issued from it, at authsu's API and at introspection alike, though the
+// token's own row and secret are not touched by it: it is live only while its grant
+// is. It is held for each way a grant ends, and for the one that is not the grant's
+// (the token's own expiry).
+func TestExchangedTokenDiesWithItsGrant(t *testing.T) {
+	t.Parallel()
+
+	revokeOf := func(r *exchangedRig) string {
+		return grantPath(r.store.rows[0].grant.ID)
+	}
+
+	endings := map[string]func(*testing.T, *exchangedRig){
+		"the user revokes the grant": func(t *testing.T, r *exchangedRig) {
+			t.Helper()
+
+			cookie, _ := r.signIn(userA)
+			if rec := r.as(cookie, http.MethodDelete, revokeOf(r)); rec.Code != http.StatusOK {
+				t.Fatalf("revoke = %d %s", rec.Code, rec.Body)
+			}
+		},
+		"the client revokes the refresh token": func(t *testing.T, r *exchangedRig) {
+			t.Helper()
+
+			wantRevoked(t, r.postForm(oauth.PathRevoke, revokeForm(r.tokens.refresh, clientURL)))
+		},
+		"the agent is revoked": func(_ *testing.T, r *exchangedRig) {
+			r.store.revokedAgents[r.store.rows[0].grant.AgentID] = true
+		},
+		"the account is revoked": func(_ *testing.T, r *exchangedRig) { r.store.inactiveUsers[userA] = true },
+		"a newer grant of the client supersedes it": func(t *testing.T, r *exchangedRig) {
+			t.Helper()
+
+			r.exchanged(nil)
+		},
+		"the token expires": func(_ *testing.T, r *exchangedRig) { r.now = r.now.Add(oauth.ExchangeLifetime) },
+	}
+
+	for name, end := range endings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newExchangedRig(t)
+
+			if !r.usable() || !r.activeForAuth() {
+				t.Fatalf("the exchanged token is not live to begin with: usable %t, active %t", r.usable(), r.activeForAuth())
+			}
+
+			end(t, r)
+
+			if r.usable() || r.activeForAuth() {
+				t.Errorf("the exchanged token outlived it: usable %t, active %t", r.usable(), r.activeForAuth())
+			}
+		})
+	}
+}
+
+// TestRevokingAnExchangedTokenRevokesOnlyIt: the client that holds the grant may
+// revoke a token an exchange issued as it may any access token (RFC 7009), and that
+// revokes that token only: the grant's own token, its refresh token and every other
+// exchanged token stay. Another client's revocation of it finds nothing.
+func TestRevokingAnExchangedTokenRevokesOnlyIt(t *testing.T) {
+	t.Parallel()
+
+	r := newExchangedRig(t)
+	other := wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
+
+	// Another client cannot revoke it.
+	r.net.answers[otherClientURL] = served(document(otherClientURL, redirectURL))
+	wantRevoked(t, r.postForm(oauth.PathRevoke, revokeForm(r.issued, otherClientURL)))
+
+	if !r.usable() {
+		t.Fatal("another client's revocation ended the token")
+	}
+
+	wantRevoked(t, r.postForm(oauth.PathRevoke, revokeForm(r.issued, clientURL)))
+
+	if r.usable() || r.activeForAuth() {
+		t.Error("the revoked exchanged token still works")
+	}
+
+	if !r.active(r.tokens.access) || !r.activeAt(other, authResourceURL) || !r.refreshWorks(r.tokens.refresh) {
+		t.Error("revoking one exchanged token ended the grant's own token, another exchanged token or the refresh token")
+	}
+}
+
+// TestRefreshLeavesExchangedTokensAlone: a refresh replaces the grant's own access
+// token in place and touches no token an exchange issued: each lives until the grant
+// ends or its own five minutes are over, whatever the refresh did to the grant's.
+func TestRefreshLeavesExchangedTokensAlone(t *testing.T) {
+	t.Parallel()
+
+	r := newExchangedRig(t)
+
+	refreshed := wantTokens(t, r.postForm(oauth.PathToken, refreshForm(r.tokens.refresh)))
+
+	if refreshed.access == r.tokens.access {
+		t.Fatal("the refresh did not replace the grant's own token")
+	}
+
+	if r.active(r.tokens.access) {
+		t.Error("the replaced token is still active")
+	}
+
+	if !r.active(refreshed.access) {
+		t.Error("the refreshed token is not active")
+	}
+
+	if !r.usable() || !r.activeForAuth() {
+		t.Errorf("the refresh ended the exchanged token: usable %t, active %t", r.usable(), r.activeForAuth())
+	}
+
+	// The refreshed token is a subject, the replaced one is not: exchanging the new
+	// one issues a second token and leaves the first.
+	form := r.exchangeForm()
+	form.Set("subject_token", refreshed.access)
+	second := wantExchange(t, r.post(form, ""), allowedScopes)
+
+	if second == r.issued || !r.usable() {
+		t.Error("a second exchange replaced the first token")
+	}
+
+	// The replaced token is no subject any more.
+	form.Set("subject_token", r.tokens.access)
+	wantOAuthError(t, r.post(form, ""), http.StatusBadRequest, codeInvalidGrant)
+}
+
+// TestExchangedTokenInterleavings: the token is checked at each request, so a
+// revocation that comes between the exchange and its use, or between two uses, ends
+// it at the next one, and one that comes before the exchange issues nothing: the
+// exchange and its use are each a read of what is live at that instant.
+func TestExchangedTokenInterleavings(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a revocation between the exchange and its use", func(t *testing.T) {
+		t.Parallel()
+
+		r := newExchangedRig(t)
+		second := wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
+
+		wantRevoked(t, r.postForm(oauth.PathRevoke, revokeForm(r.tokens.refresh, clientURL)))
+
+		if r.usable() || r.activeAt(second, authResourceURL) {
+			t.Error("a token issued before the revocation works after it")
+		}
+	})
+
+	t.Run("a revocation before the exchange issues nothing", func(t *testing.T) {
+		t.Parallel()
+
+		r := newExchangedRig(t)
+		wantRevoked(t, r.postForm(oauth.PathRevoke, revokeForm(r.tokens.refresh, clientURL)))
+
+		written := len(r.store.tokens)
+		wantOAuthError(t, r.post(r.exchangeForm(), ""), http.StatusBadRequest, codeInvalidGrant)
+
+		if len(r.store.tokens) != written {
+			t.Error("a revoked subject was issued a token")
+		}
+	})
+
+	t.Run("the subject's own token revoked alone leaves what was issued", func(t *testing.T) {
+		t.Parallel()
+
+		r := newExchangedRig(t)
+		wantRevoked(t, r.postForm(oauth.PathRevoke, revokeForm(r.tokens.access, clientURL)))
+
+		if !r.usable() {
+			t.Error("revoking the subject's own access token ended an exchanged one: only the grant does")
+		}
+
+		wantOAuthError(t, r.post(r.exchangeForm(), ""), http.StatusBadRequest, codeInvalidGrant)
+	})
 }

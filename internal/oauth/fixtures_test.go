@@ -147,7 +147,7 @@ type storeCall struct {
 	now time.Time
 
 	grant    grantData
-	issued   store.ExchangedKey
+	issued   store.ExchangedToken
 	exchange store.CodeExchange
 	refresh  store.RefreshExchange
 	token    string
@@ -166,7 +166,7 @@ const (
 	opExchange    = "ExchangeCode"
 	opRefresh     = "Refresh"
 	opIntrospect  = "IntrospectAccessToken"
-	opExchangeKey = "CreateExchangedKey"
+	opExchangeKey = "CreateExchangedToken"
 	opRevokeRT    = "RevokeRefreshToken"
 	opRevokeAT    = "RevokeAccessToken"
 	opList        = "ListGrants"
@@ -210,8 +210,27 @@ type grantRow struct {
 	accessExpires time.Time
 	accessRevoked bool
 
+	// issued are the access tokens a token exchange issued from this grant: they
+	// have their own secret and row, belong to the grant, are never replaced by a
+	// refresh and are live only while the grant is.
+	issued []*issuedToken
+
 	revokedAt *time.Time
 }
+
+// issuedToken is an access token of a token exchange as the fake keeps it.
+type issuedToken struct {
+	id       string
+	hash     []byte
+	resource string
+	scope    string
+	created  time.Time
+	expires  time.Time
+	revoked  bool
+}
+
+// live reports whether the token is unexpired and unrevoked at now.
+func (t *issuedToken) live(now time.Time) bool { return !t.revoked && t.expires.After(now) }
 
 // expires is when the grant's secret stops being active: the retention of the
 // code-stage row, then the latest refresh token's. The code's own minute is not
@@ -276,8 +295,8 @@ type fakeStore struct {
 	// the store would never have written.
 	edit func(*store.Exchanged)
 
-	// keys are the keys the token exchange wrote.
-	keys []store.ExchangedKey
+	// tokens are the access tokens the token exchange wrote, in order.
+	tokens []store.ExchangedToken
 
 	calls  []storeCall
 	grants []grantData
@@ -418,7 +437,9 @@ func refreshedScope(g *grantRow, exchange store.RefreshExchange) (string, error)
 	}
 }
 
-// IntrospectAccessToken is the contract of store.IntrospectAccessToken.
+// IntrospectAccessToken is the contract of store.IntrospectAccessToken: a live
+// access token, the grant's own or one an exchange issued, whose own resource is
+// exactly the one asked about.
 func (f *fakeStore) IntrospectAccessToken(
 	_ context.Context, token input.AccessToken, target input.ResourceID, now time.Time,
 ) (store.ActiveAccessToken, bool, error) {
@@ -429,13 +450,12 @@ func (f *fakeStore) IntrospectAccessToken(
 	}
 
 	for _, g := range f.rows {
-		live := g.rotated && bytes.Equal(g.accessHash, token.Hash()) && !g.accessRevoked && g.accessExpires.After(now) &&
-			g.alive(now) && f.usable(g) && g.grant.Resource.String() == target.String()
-		if live {
+		held, found := f.liveToken(g, token.Hash(), now)
+		if found && held.resource == target.String() {
 			return store.ActiveAccessToken{
 				UserID: g.grant.Owner, AgentID: g.grant.AgentID, ClientID: g.grant.ClientID.String(),
-				Resource: g.grant.Resource.String(), Scope: g.accessScope, IssuedAt: g.accessIssued,
-				ExpiresAt: g.accessExpires, OrgID: f.orgs[g.grant.Owner],
+				Resource: held.resource, Scope: held.scope, IssuedAt: held.created,
+				ExpiresAt: held.expires, OrgID: f.orgs[g.grant.Owner],
 			}, true, nil
 		}
 	}
@@ -443,24 +463,28 @@ func (f *fakeStore) IntrospectAccessToken(
 	return store.ActiveAccessToken{}, false, nil
 }
 
-// CreateExchangedKey is the contract of store.CreateExchangedKey: it records the
-// key and succeeds when the subject token is live for the resource the call
-// names (a grant's access token that is unexpired and unrevoked, of a live
-// grant, account and agent), and returns store.ErrSubjectInactive, recording
-// nothing, otherwise.
-func (f *fakeStore) CreateExchangedKey(_ context.Context, key store.ExchangedKey) error {
-	f.calls = append(f.calls, storeCall{op: opExchangeKey, issued: key, now: key.CreatedAt})
+// CreateExchangedToken is the contract of store.CreateExchangedToken: it records
+// the token and succeeds when the subject is the grant's own (primary) access
+// token, live, and for the resource the call names (an exchanged token is never a
+// subject, and a token of another resource is none), and returns
+// store.ErrSubjectInactive, recording nothing, otherwise.
+func (f *fakeStore) CreateExchangedToken(_ context.Context, token store.ExchangedToken) error {
+	f.calls = append(f.calls, storeCall{op: opExchangeKey, issued: token, now: token.CreatedAt})
 
 	if f.failure != nil {
 		return f.failure
 	}
 
 	for _, g := range f.rows {
-		live := g.rotated && bytes.Equal(g.accessHash, key.Subject.Hash()) && !g.accessRevoked &&
-			g.accessExpires.After(key.CreatedAt) && g.alive(key.CreatedAt) && f.usable(g) &&
-			g.grant.Resource.String() == key.Resource.String()
-		if live {
-			f.keys = append(f.keys, key)
+		primary := g.rotated && bytes.Equal(g.accessHash, token.Subject.Hash()) && !g.accessRevoked &&
+			g.accessExpires.After(token.CreatedAt) && g.alive(token.CreatedAt) && f.usable(g) &&
+			g.grant.Resource.String() == token.SubjectResource.String()
+		if primary {
+			f.tokens = append(f.tokens, token)
+			g.issued = append(g.issued, &issuedToken{
+				id: token.ID, hash: token.Hash, resource: token.Resource.String(), scope: token.Scope.String(),
+				created: token.CreatedAt, expires: token.ExpiresAt,
+			})
 
 			return nil
 		}
@@ -483,14 +507,25 @@ func (f *fakeStore) RevokeRefreshToken(
 		if g.rotated && bytes.Equal(g.refreshHash, token.Hash()) && g.grant.ClientID == client &&
 			(g.revokedAt == nil || g.revokedAt.After(now)) {
 			g.revokedAt = &now
-			g.accessRevoked = true
+			g.revokeTokens()
 		}
 	}
 
 	return nil
 }
 
-// RevokeAccessToken is the contract of store.RevokeAccessToken.
+// revokeTokens revokes every access token of the grant, the one it has of its own
+// and every one an exchange issued from it, as the revocation statements do.
+func (g *grantRow) revokeTokens() {
+	g.accessRevoked = true
+
+	for _, t := range g.issued {
+		t.revoked = true
+	}
+}
+
+// RevokeAccessToken is the contract of store.RevokeAccessToken: the token alone, the
+// grant's own or an exchanged one, and no other.
 func (f *fakeStore) RevokeAccessToken(
 	_ context.Context, token input.AccessToken, client input.ClientID, now time.Time,
 ) error {
@@ -503,6 +538,12 @@ func (f *fakeStore) RevokeAccessToken(
 	for _, g := range f.rows {
 		if g.rotated && bytes.Equal(g.accessHash, token.Hash()) && g.grant.ClientID == client {
 			g.accessRevoked = true
+		}
+
+		for _, t := range g.issued {
+			if g.grant.ClientID == client && bytes.Equal(t.hash, token.Hash()) {
+				t.revoked = true
+			}
 		}
 	}
 
@@ -569,7 +610,7 @@ func (f *fakeStore) RevokeGrant(_ context.Context, owner string, id input.ID, no
 		if g.grant.ID == id.String() {
 			if g.revokedAt == nil || g.revokedAt.After(now) {
 				g.revokedAt = &now
-				g.accessRevoked = true
+				g.revokeTokens()
 			}
 
 			return f.view(g), nil
@@ -577,6 +618,30 @@ func (f *fakeStore) RevokeGrant(_ context.Context, owner string, id input.ID, no
 	}
 
 	return store.Grant{}, store.ErrNotFound
+}
+
+// liveToken finds the access token of the grant that has this hash, the grant's own
+// or one an exchange issued, and reports it if it and its grant, account and agent
+// are live at now. A token is live only while its grant is.
+func (f *fakeStore) liveToken(g *grantRow, hash []byte, now time.Time) (issuedToken, bool) {
+	if !g.rotated || !g.alive(now) || !f.usable(g) {
+		return issuedToken{}, false
+	}
+
+	if bytes.Equal(g.accessHash, hash) && !g.accessRevoked && g.accessExpires.After(now) {
+		return issuedToken{
+			id: g.accessID, hash: g.accessHash, resource: g.grant.Resource.String(), scope: g.accessScope,
+			created: g.accessIssued, expires: g.accessExpires,
+		}, true
+	}
+
+	for _, t := range g.issued {
+		if bytes.Equal(t.hash, hash) && t.live(now) {
+			return *t, true
+		}
+	}
+
+	return issuedToken{}, false
 }
 
 // record keeps a grant that was written.
@@ -609,7 +674,7 @@ func (f *fakeStore) supersede(exchanged *grantRow, now time.Time) {
 		}
 
 		if g.rotated {
-			g.accessRevoked = true
+			g.revokeTokens()
 		}
 	}
 }
@@ -855,6 +920,10 @@ type fakeCredentials struct {
 	// grants is the fake grant store, whose rows and agent lists an access token
 	// resolves against.
 	grants *fakeStore
+
+	// damaged is an agent's stored list that is not valid JSON, by agent id, as the
+	// column would hold it: it is read as written and grants nothing.
+	damaged map[string]string
 }
 
 // ResolveSession answers for an active session.
@@ -876,24 +945,23 @@ func (f *fakeCredentials) ResolveAPIKey(
 }
 
 // ResolveGrant is the contract of store.ResolveGrant over the fake store: a live
-// access token of a grant for exactly the resource found by its hash, with the
-// account, the agent (if any) and the agent's list as the consent left them, read
-// now. An access token of another resource, of a revoked agent or of an agent no
-// longer the user's is not found.
+// access token (the grant's own or an exchange's) found by its hash, whose own
+// resource is the Auth resource or the App resource, with the account, the agent (if
+// any) and the agent's list as the consent left them, read now. An access token of
+// another resource, of a revoked agent or of an agent no longer the user's is not
+// found.
 func (f *fakeCredentials) ResolveGrant(
-	_ context.Context, token input.AccessToken, target input.ResourceID, now time.Time,
+	_ context.Context, token input.AccessToken, own, app input.ResourceID, now time.Time,
 ) (store.ActiveGrant, bool, error) {
 	for _, g := range f.grants.rows {
-		live := g.rotated && bytes.Equal(g.accessHash, token.Hash()) && !g.accessRevoked &&
-			g.accessExpires.After(now) && g.alive(now) && f.grants.usable(g) &&
-			g.grant.Resource.String() == target.String()
-		if !live {
+		held, found := f.grants.liveToken(g, token.Hash(), now)
+		if !found || (held.resource != own.String() && held.resource != app.String()) {
 			continue
 		}
 
 		return store.ActiveGrant{
-			ID: g.accessID, UserID: g.grant.Owner, Role: roleMember, ExpiresAt: g.accessExpires, OrgID: "org-1",
-			AgentID: g.grant.AgentID, AgentScopes: f.agentList(g.grant.AgentID), Scope: g.accessScope,
+			ID: held.id, UserID: g.grant.Owner, Role: roleMember, ExpiresAt: held.expires, OrgID: "org-1",
+			AgentID: g.grant.AgentID, AgentScopes: f.agentList(g.grant.AgentID), Scope: held.scope,
 		}, true, nil
 	}
 
@@ -904,6 +972,10 @@ func (f *fakeCredentials) ResolveGrant(
 func (f *fakeCredentials) agentList(agent string) string {
 	if agent == "" {
 		return ""
+	}
+
+	if text, found := f.damaged[agent]; found {
+		return text
 	}
 
 	list, err := json.Marshal(f.grants.agentScopes[agent])

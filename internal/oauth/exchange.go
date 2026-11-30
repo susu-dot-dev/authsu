@@ -27,17 +27,13 @@ import (
 // to call authsu's own API (the Auth resource) for that user. It exchanges the
 // one for the other, here.
 
-// ExchangeLifetime is how long the token an exchange issues lasts. It is short
-// because it is never refreshed (an exchange issues no refresh token) and the
-// app can exchange again whenever it has the user's token: five minutes is
-// longer than any one page of work and short enough that a leaked token is
-// nearly spent. It is not the lifetime of the subject token's, and cannot
-// outlive it by more than this.
-const ExchangeLifetime = 5 * time.Minute
-
-// ExchangeName is the name the key an exchange issues is stored under: the
-// audit trail shows what a key is for.
-const ExchangeName = "token exchange"
+// ExchangeLifetime is how long the token an exchange issues lasts
+// (auth.ExchangedTokenLifetime). It is short because it is never refreshed (an
+// exchange issues no refresh token) and the app can exchange again whenever it has
+// the user's token: five minutes is longer than any one page of work and short
+// enough that a leaked token is nearly spent. It is not the lifetime of the
+// subject token's, and cannot outlive it by more than this.
+const ExchangeLifetime = auth.ExchangedTokenLifetime
 
 // ExchangeScopes is the scope names an exchange may issue, and the default when
 // the request names none. It is an explicit allow-list, not "whatever the user's
@@ -149,10 +145,11 @@ type ExchangeResponse struct {
 //     for its type and invalid_grant for its value, an audience that is not
 //     the Auth resource's identifier is invalid_target, and a scope outside the allow-list is
 //     invalid_scope.
-//  3. The subject token is checked live, and the key is written in the same
-//     batch under the same conditions (store.CreateExchangedKey), so a token
-//     revoked between the two issues nothing. A token that is not live is
-//     invalid_grant (RFC 8693 section 2.2.2), whatever the reason.
+//  3. The subject token is checked, and the issued token is written in the same
+//     batch under the same conditions (store.CreateExchangedToken), so a token
+//     revoked between the two issues nothing. A subject that is not live, is itself
+//     an exchanged token, or is not for the App resource is invalid_grant (RFC 8693
+//     section 2.2.2), whatever the reason.
 //
 // # Client authentication
 //
@@ -175,8 +172,9 @@ type ExchangeResponse struct {
 //
 // # The user's token
 //
-// The user's own access token (the one the Pages app holds from the trusted
-// client's login) is the subject of the exchange, and it must be live: the exchange is
+// The user's own access token for the App resource (the one the Pages app holds
+// from the trusted client's login, or one a third-party client's grant for the app
+// holds) is the subject of the exchange, and it must be live: the exchange is
 // "this app may act as this person", and the person's token is the proof the
 // person is signed in to the app. RFC 8693 names it subject_token. The request
 // may also send it as client_assertion, with client_assertion_type
@@ -189,27 +187,34 @@ type ExchangeResponse struct {
 // the two cannot disagree. The token is never read from the Authorization header,
 // which carries the app's secret.
 //
+// The subject must be the grant's own (primary) access token, and for the App
+// resource. A token an earlier exchange issued is for authsu's own API and is
+// never a subject, so the exchange cannot be chained to extend a token's life or
+// reach; and a token for authsu's own API in any other way is no subject either.
+// Both are the same invalid_grant as a token that does not exist.
+//
 // Who it acts for comes from the subject token's grant, which is the user and
 // the agent that holds it, if one does (the trusted client's grant is the
-// user's own, and the key issued is then the user's, with no agent). What it may
-// do does not: its scope is the request's, within the allow-list
-// (ExchangeScopes), and not the scope of the subject token.
-// That is by design (RFC 8693 leaves the scope of the issued token to the
-// server's policy, section 2.1): the app is the one client that may exchange, the
-// subject token is its proof that the person is signed in, and the ceiling of
-// what the key can do is the same as for every key, the agent's own scopes and
-// the user's role at every request, which the key is narrowed by there. The
-// subject's scope, which a refresh may narrow, does not enter into it.
+// user's own, with no agent; any other client's grant has one). What it may do is
+// not the subject's scope: it is the request's, within the allow-list
+// (ExchangeScopes). That is by design (RFC 8693 leaves the scope of the issued
+// token to the server's policy, section 2.1): the app is the one client that may
+// exchange, the subject token is its proof that the person is signed in, and the
+// ceiling of what the issued token can do is the same as for every credential of
+// authsu's API, the agent's own scopes (when an agent holds the grant) and the
+// user's role at every request, which it is narrowed by there. The subject's
+// scope, which a refresh may narrow, does not enter into it.
 //
 // # What it issues
 //
-// An API key of the subject's agent (or the user's own, when no agent holds the
-// grant), 5 minutes long (ExchangeLifetime), carrying the requested scopes of the
-// Auth resource: the same credential authsu's own API already knows, so every
-// check at that API applies to it unchanged, and the Auth resource is what an
-// API key is for. It is a "susu_key_" token and
-// not an "susu_at_" one, which is also why it cannot be exchanged again: only an
-// access token is a subject. No refresh token is issued.
+// An OAuth access token ("susu_at_", the same kind as every other) of the subject's
+// own grant, for the Auth resource, 5 minutes long (ExchangeLifetime), carrying the
+// requested scopes: it is recorded in the access token table as an exchanged token
+// (never the grant's primary one, which is not touched), and no refresh token is
+// issued. It resolves at authsu's own API through its grant, so every check there
+// applies to it unchanged, and it is live exactly as long as the grant is:
+// revoking the grant, its agent or its user ends it, and so does its expiry. It
+// cannot be refreshed or exchanged again.
 func (d Deps) exchange(tc tokenCall) result.Result[ExchangeResponse] {
 	return tc.call.Request.FormParams(slices.Concat(tokenParams(), exchangeParams())...).
 		MapErr(refusing(oauthInvalidRequest)).
@@ -465,80 +470,70 @@ func withRequestedType(params httpapi.Params, req exchangeRequest) result.Result
 	return result.Ok(req)
 }
 
-// issueExchanged issues the key and writes it, conditional on the subject token
-// being live, and answers.
+// issueExchanged issues the access token and writes it, conditional on the subject
+// token being acceptable, and answers.
 func (d Deps) issueExchanged(tc tokenCall, req exchangeRequest) result.Result[ExchangeResponse] {
-	return result.Of(d.subjectResource(tc)).
-		Then(func(subject input.ResourceID) (ExchangeResponse, error) {
-			return d.writeExchanged(tc, req, subject).Get()
+	return d.exchangeResources(tc).
+		Then(func(resources exchangeResources) (ExchangeResponse, error) {
+			return d.writeExchanged(tc, req, resources).Get()
 		})
 }
 
-// subjectResource is the resource the subject token must be for: the Pages app's
-// resource (audience.Table.App), the audience of the grant its trusted client
-// holds. It is the same resource authsu's own API accepts a grant at for now
-// (internal/auth), and a later change moves both to the token's audience.
-func (d Deps) subjectResource(tc tokenCall) (input.ResourceID, error) {
+// exchangeResources are the two resources of an exchange: the one the subject
+// token must be for, and the one the issued token is for.
+type exchangeResources struct {
+	subject, issued input.ResourceID
+}
+
+// exchangeResources reads the resources from the deployment's table: the subject
+// token must be for the Pages app's resource (audience.Table.App), the audience of
+// the grant its trusted client holds, and the issued token is for authsu's own API
+// (audience.Table.Auth), which is what the request's audience was parsed as.
+func (d Deps) exchangeResources(tc tokenCall) result.Result[exchangeResources] {
 	table := d.table(tc.cfg)
 
-	id, err := input.ParseResourceID(table.App().String(), table)
+	subject, err := input.ParseResourceID(table.App().String(), table)
 	// coverage:ignore: the exchange's audience was parsed against this same table, which has both resources or none
 	if err != nil {
-		return input.ResourceID{}, failure(oauthServerError, err)
+		return result.Fail[exchangeResources](failure(oauthServerError, err))
 	}
 
-	return id, nil
+	issued, err := input.ParseResourceID(table.Auth().String(), table)
+	// coverage:ignore: the exchange's audience was parsed against this same table, which has both resources or none
+	if err != nil {
+		return result.Fail[exchangeResources](failure(oauthServerError, err))
+	}
+
+	return result.Ok(exchangeResources{subject: subject, issued: issued})
 }
 
-// writeExchanged issues the key and records it, and answers with it.
+// writeExchanged issues the token and records it, and answers with it.
 func (d Deps) writeExchanged(
-	tc tokenCall, req exchangeRequest, subject input.ResourceID,
+	tc tokenCall, req exchangeRequest, resources exchangeResources,
 ) result.Result[ExchangeResponse] {
-	return result.Of(auth.IssueAPIKey(d.Entropy, d.NewID, tc.now, ExchangeLifetime)).
+	return result.Of(auth.IssueExchangedToken(d.Entropy, d.NewID, tc.now)).
 		MapErr(refusing(oauthServerError)).
 		Then(func(issued auth.Issued) (ExchangeResponse, error) {
-			return result.Of(exchangeKey(req, subject, issued, tc.now)).
-				Then(func(key store.ExchangedKey) (ExchangeResponse, error) {
-					return d.record(tc, key, issued.Token, req.scopes).Get()
-				}).
-				Get()
+			token := store.ExchangedToken{
+				Subject: req.subject, SubjectResource: resources.subject, Resource: resources.issued,
+				ID: issued.ID, Scope: req.scopes, Hash: issued.Hash, ExpiresAt: issued.ExpiresAt, CreatedAt: tc.now,
+			}
+
+			return d.record(tc, token, issued.Token, req.scopes).Get()
 		})
 }
 
-// exchangeKey is what the store records of the issued key: the subject, the
-// scopes it holds at authsu's API, and the name it is listed under.
-func exchangeKey(
-	req exchangeRequest, subject input.ResourceID, issued auth.Issued, now time.Time,
-) (store.ExchangedKey, error) {
-	names := slices.DeleteFunc(req.scopes.Names(), func(name string) bool { return !scope.Known(name) })
-
-	//nolint:wrapcheck // refusing classifies every error of the chain as a server_error
-	return scope.Names(names).
-		Then(func(list scope.List) (store.ExchangedKey, error) {
-			return result.Of(input.ParseKeyName(ExchangeName)).
-				Map(func(name input.KeyName) store.ExchangedKey {
-					return store.ExchangedKey{
-						Subject: req.subject, Resource: subject, ID: issued.ID, Name: name, Scope: list.JSON(),
-						Hash: issued.Hash, ExpiresAt: issued.ExpiresAt, CreatedAt: now,
-					}
-				}).
-				Get()
-		}).
-		MapErr(refusing(oauthServerError)).
-		Get()
-}
-
-// record writes the key. A subject that is no longer live is an invalid_grant.
+// record writes the token. A subject that is not acceptable is an invalid_grant.
 func (d Deps) record(
-	tc tokenCall, key store.ExchangedKey, token string, scopes input.ExchangeScopes,
+	tc tokenCall, token store.ExchangedToken, issued string, scopes input.ExchangeScopes,
 ) result.Result[ExchangeResponse] {
-	err := d.Store.CreateExchangedKey(tc.call.Request.Context, key)
+	err := d.Store.CreateExchangedToken(tc.call.Request.Context, token)
 	if errors.Is(err, store.ErrSubjectInactive) {
 		return result.Fail[ExchangeResponse](failure(oauthInvalidGrant, err))
 	}
 
 	return result.Of(ExchangeResponse{
-		AccessToken: token, IssuedTokenType: input.TokenTypeAccessToken, TokenType: bearer,
+		AccessToken: issued, IssuedTokenType: input.TokenTypeAccessToken, TokenType: bearer,
 		ExpiresIn: int64(ExchangeLifetime / time.Second), Scope: scopes.String(),
 	}, err)
 }

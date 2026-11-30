@@ -745,12 +745,14 @@ func (d diagnosis) refusal(found bool) error {
 }
 
 // liveAccessTokenConditions are the tables and the conditions under which a
-// presented access token is live: its secret, its own row, the grant, the grant's
-// secret, the account and the agent. They are one constant, the FROM and WHERE of
-// both introspectQuery and resolveGrantQuery, so the two reads of an access token
-// cannot disagree about what live means, and a condition added to one is in the
-// other; the statements differ only in what they select, and in the resource the
-// grant must be for (?4).
+// presented access token is live, apart from the audience it is asked about: its
+// secret, its own row, the grant, the grant's secret, the account and the agent.
+// They are one constant, the FROM and WHERE of introspectQuery, resolveGrantQuery
+// and the subject check of the token exchange's write (insertExchangedTokenQuery),
+// so the reads and the write of an access token cannot disagree about what live
+// means, and a condition added to one is in the others. Each statement appends its
+// own condition on the token's audience (the resource the token is asked about),
+// which is the only part that differs.
 //
 // The token is live only if all of these hold:
 //
@@ -758,18 +760,25 @@ func (d diagnosis) refusal(found bool) error {
 //     is an access token's, and its own row is joined on the id and the kind
 //     together;
 //   - the grant's secret is active too, so revoking the grant (or its agent, or
-//     its user, which revoke the same secret) ends the access token at once;
+//     its user, which revoke the same secret) ends every access token of it at
+//     once, the ones a token exchange issued included: an exchanged token has
+//     its own secret and row but is live only while the grant is;
 //   - the account is not revoked, and the agent that holds the grant, if one
 //     does, is not, and is in no sandbox: consent never attaches an agent of a
 //     sandbox to a grant (insertAgentGrantQuery), so there is none, and a token
 //     that somehow reached one is refused here rather than trusted. A grant the
 //     user holds (a trusted client's) has no agent, which is the agent joined on
-//     the left and nothing to be revoked (agentLiveOrAbsent);
-//   - the grant is for exactly the resource asked about, by exact comparison, so
-//     a token for one resource is not live at another.
+//     the left and nothing to be revoked (agentLiveOrAbsent).
+//
+// The audience is the TOKEN's own (t.resource), never the grant's: a grant has
+// one resource, and its primary token is for it, but a token an exchange issued is
+// for another, so only the row of the token says which a presented token is for.
+// It is compared by exact string, so a token for one resource is not live at
+// another. See tokenForResource and tokenForEither.
 //
 // Arguments, by number: ?1 the token's hash, ?2 the access kind, ?3 now (unix
-// seconds), ?4 resource, ?5 the grant kind.
+// seconds), ?5 the grant kind. The audience's own parameters are ?4 and, where a
+// statement takes two, ?6.
 const liveAccessTokenConditions = `FROM secrets s
 JOIN oauth_access_tokens_v3 t ON t.id = s.id AND t.kind = s.kind
 JOIN oauth_grants_v3 g ON g.id = t.grant_id
@@ -782,8 +791,22 @@ WHERE s.hash = ?1
   AND gs.kind = ?5
   AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3
   AND u.revoked_at IS NULL
-  AND ` + agentLiveOrAbsent + `
-  AND g.resource = ?4`
+  AND ` + agentLiveOrAbsent
+
+// tokenForResource is the audience condition of a statement that asks about one
+// resource: the token's own resource is exactly ?4.
+//
+//nolint:gosec // SQL naming the token's resource column, not a credential
+const tokenForResource = `
+  AND t.resource = ?4`
+
+// tokenForEither is the audience condition of resolveGrantQuery: the token's own
+// resource is exactly ?4 or exactly ?6. See resolveGrantQuery for why there are
+// two.
+//
+//nolint:gosec // SQL naming the token's resource column, not a credential
+const tokenForEither = `
+  AND t.resource IN (?4, ?6)`
 
 // introspectQuery reads a presented access token's hash, as resolveSessionQuery
 // reads a session's: the access token's secret, its own row, the grant, the
@@ -792,20 +815,24 @@ WHERE s.hash = ?1
 // instant. A token carries nothing that could go stale.
 //
 // The token is live under liveAccessTokenConditions, shared with
-// resolveGrantQuery. A token that fails any of them has no row, and the answers are
-// indistinguishable. The scope is the access token's own (a refresh may have
-// narrowed it from the grant's, and it is never wider): at a resource it is the
-// only limit, and the agent and the account contribute liveness only, apart from
-// the account's organization, which is reported (users.org_id, which is fixed
-// when the account is created). The token's hash is not selected.
+// resolveGrantQuery, and for exactly the resource asked about, compared with the
+// TOKEN's own resource (tokenForResource): a token a token exchange issued for
+// authsu's own API is not live when it is asked about as the app's, whatever its
+// grant is for. A token that fails any of them has no row, and the answers are
+// indistinguishable. The resource reported is the token's. The scope is the access
+// token's own (a refresh may have narrowed it from the grant's, and it is never
+// wider; an exchanged token's is the exchange's): at a resource it is the only
+// limit, and the agent and the account contribute liveness only, apart from the
+// account's organization, which is reported (users.org_id, which is fixed when the
+// account is created). The token's hash is not selected.
 //
 // Arguments, by number: ?1 the token's hash, ?2 the access kind, ?3 now (unix
 // seconds), ?4 resource, ?5 the grant kind.
 const introspectQuery = `
 SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.client_id AS client_id,
-       g.resource AS resource, t.scope AS scope, s.created_at AS issued_at, s.expires_at AS expires_at,
+       t.resource AS resource, t.scope AS scope, s.created_at AS issued_at, s.expires_at AS expires_at,
        u.org_id AS org_id
-` + liveAccessTokenConditions
+` + liveAccessTokenConditions + tokenForResource
 
 // ActiveAccessToken is an access token that may be used, with what it was
 // granted. The caller adds what is not stored: the issuer, the token type.
@@ -862,35 +889,40 @@ func (s *Store) IntrospectAccessToken(
 // agent in one statement, so whether the token is live, whose it is, what it
 // carries and what the agent now allows all come from the same instant.
 //
-// The token resolves only if every condition of introspectQuery holds, and
-// the grant's resource is the one given (?4): the Auth resource
-// (audience.Table.Auth, authsu's own API), compared as a whole string. Only that
-// resource's tokens are good at authsu's own API, so a token for any other
-// resource (the Pages app's, say) has no row here, however live it is, and is
-// answered as a token that does not exist. Nothing issues an Auth-resource access
-// token yet, so until the token endpoint does, no row is ever found.
+// The token resolves only if every condition of introspectQuery holds, and its own
+// resource (t.resource, not the grant's) is one of the two given: ?4 the Auth
+// resource (audience.Table.Auth, authsu's own API) and ?6 the App resource, both
+// compared as whole strings. A token that an exchange issued is for the Auth
+// resource and carries the exchange's scopes; it is what the API is for. The App
+// resource is accepted only for now, and only to be answered as it was before:
+// a primary token of the app's grant resolves, and the credential layer keeps
+// only the names of the Auth resource's scopes from its scope (grantScope), which
+// it has none of, so it is let in and can do nothing. The change that makes the
+// API accept only the Auth resource's tokens drops ?6 and tokenForEither for
+// tokenForResource. A token for any other resource has no row.
 //
 // What is read beyond introspection is what authsu's own API needs to judge the
 // request: the account's role now (users.role, never a copy), its organization,
 // the agent's scope list as stored now (agents.scopes, the primary permission set
 // the token only narrows) and the access token's own scope, which a refresh may
-// have narrowed from the grant's (never wider). The agent is joined on the left,
-// on the grant's own agent_id: a grant the user holds has none, and its agent id
-// and scope list read NULL (no agent narrows it, and the principal has no agent
-// id). A sandboxed agent matches no row (agentLiveOrAbsent), as in
-// introspectQuery: authsu's own API trusts a grant only for an agent that is in
-// no sandbox, so there is no sandbox to carry.
+// have narrowed from the grant's (never wider), or an exchange chose. The agent is
+// joined on the left, on the grant's own agent_id: a grant the user holds has
+// none, and its agent id and scope list read NULL (no agent narrows it, and the
+// principal has no agent id). A sandboxed agent matches no row (agentLiveOrAbsent),
+// as in introspectQuery: authsu's own API trusts a grant only for an agent that is
+// in no sandbox, so there is no sandbox to carry.
 //
 // A token that fails any condition has no row, and the answers are
 // indistinguishable. The token's hash is not selected.
 //
 // Arguments, by number: ?1 the token's hash, ?2 the access kind, ?3 now (unix
-// seconds), ?4 the resource's URL, ?5 the grant kind.
+// seconds), ?4 the Auth resource's URL, ?5 the grant kind, ?6 the App resource's
+// URL.
 const resolveGrantQuery = `
 SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id,
        g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope,
        a.sandbox_id AS sandbox_id
-` + liveAccessTokenConditions
+` + liveAccessTokenConditions + tokenForEither
 
 // ActiveGrant is an OAuth access token that may be used at authsu's own API, with
 // the account and agent it acts for. It is the grant's counterpart of
@@ -932,24 +964,28 @@ type ActiveGrant struct {
 }
 
 // ResolveGrant reads the access token the token names as a credential of authsu's
-// own API, if it is live at now for exactly resource: not revoked or
+// own API, if it is live at now and is for the Auth resource or the App resource
+// (the token's own resource: see resolveGrantQuery for why both): not revoked or
 // expired, its grant not revoked or expired, its account not revoked and its
-// agent, if it has one, not revoked and in no sandbox, and the grant for the
-// resource. It reports false
-// otherwise, so an unknown, wrong-kind, expired, revoked, revoked-agent,
-// revoked-user, sandboxed-agent and other-resource token are indistinguishable.
+// agent, if it has one, not revoked and in no sandbox. It reports false otherwise,
+// so an unknown, wrong-kind, expired, revoked, revoked-agent, revoked-user,
+// sandboxed-agent and other-resource token are indistinguishable.
+//
+// An access token a token exchange issued is one of these, and it is live exactly
+// as long as the grant it was issued from: revoking that grant, its agent or its
+// user ends it with the rest.
 //
 // It is introspection's read with what authsu's own API needs added, and shares
 // its operation codes with the resolution of a session and a key, because it is
 // that: the resolution of a presented credential.
 func (s *Store) ResolveGrant(
-	ctx context.Context, token input.AccessToken, resource input.ResourceID, now time.Time,
+	ctx context.Context, token input.AccessToken, auth, app input.ResourceID, now time.Time,
 ) (ActiveGrant, bool, error) {
 	o := op{failed: CodeSessionVerifyFailed, rejected: CodeSessionVerifyRejected, description: sessionsDescription}
 
 	return find(ctx, s, o,
 		Statement{Query: resolveGrantQuery, Args: []any{
-			token.Hash(), KindOAuthAccess, now.Unix(), resource.String(), KindOAuthGrant,
+			token.Hash(), KindOAuthAccess, now.Unix(), auth.String(), KindOAuthGrant, app.String(),
 		}},
 		func(r *row) ActiveGrant {
 			// Struct fields are evaluated in order, which is the column order.
@@ -1061,79 +1097,107 @@ func (s *Store) RevokeAccessToken(
 
 // Error codes of the token exchange operation. They are stable: clients and
 // dashboards may match on them.
+//
+//nolint:gosec // names of the operation's errors, not credentials
 const (
-	CodeOAuthExchangeKeyFailed   = "oauth_exchange_key_failed"
-	CodeOAuthExchangeKeyRejected = "oauth_exchange_key_rejected"
+	CodeOAuthExchangeTokenFailed   = "oauth_exchange_token_failed"
+	CodeOAuthExchangeTokenRejected = "oauth_exchange_token_rejected"
 )
 
 // ErrSubjectInactive means the access token an exchange was asked to act on is
-// not live: it is unknown, of another kind, expired or revoked, or its grant,
-// account or agent is, or it is not the resource's. The write cannot tell
-// which and the answer must not, so the feature maps it to invalid_grant (RFC
+// not an access token it may issue from: it is unknown, of another kind, expired
+// or revoked, or its grant, account or agent is, or it is not for the resource the
+// exchange accepts, or it is itself a token an exchange issued. The write cannot
+// tell which and the answer must not, so the feature maps it to invalid_grant (RFC
 // 8693 section 2.2.2). Nothing was written.
-var ErrSubjectInactive = errors.New("the subject token is not a live access token")
+var ErrSubjectInactive = errors.New("the subject token is not a live access token to exchange")
 
-// insertExchangedKeyQuery writes the row of the key a token exchange issues,
-// after its secret (insertSecretQuery, in the same batch). The key's subject is
-// the subject token's, and so is its actor: user_id and agent_id are read, in
-// this write, from the grant the presented access token belongs to under
-// liveAccessTokenConditions, the same conditions that decide whether an access
-// token is live anywhere else, so a token that was revoked, expired or whose
-// account or agent is revoked between the request's authentication and here
-// issues nothing. Nothing the caller read before is trusted: the owner and agent
-// are never arguments, so the exchange cannot name another user's.
+// exchangedSubjectConditions are the conditions, over the aliases of
+// liveAccessTokenConditions, that make a live access token a subject of a token
+// exchange, beyond being live:
+//
+//   - it is the grant's PRIMARY token (t.exchanged = 0). A token an exchange issued
+//     is never a subject, so an exchanged token cannot be exchanged again and its
+//     reach cannot be extended by chaining: the app holds the user's own token, and
+//     only that.
+//   - it is for exactly the resource the exchange accepts as a subject (?6, the
+//     App resource of the deployment): the audience check. The token's own resource
+//     is compared (t.resource), so a token for authsu's own API, whatever kind of
+//     grant holds it, is no subject. It is tokenForResource's condition, so ?4 is
+//     the resource the subject must be for.
+const exchangedSubjectConditions = tokenForResource + `
+  AND t.exchanged = 0`
+
+// insertExchangedTokenQuery writes the row of the access token a token exchange
+// issues, after its secret (insertSecretQuery, in the same batch). The row is
+// bound to the subject token's GRANT: grant_id is read, in this write, from the
+// grant the presented access token belongs to under liveAccessTokenConditions, the
+// same conditions that decide whether an access token is live anywhere else, and
+// exchangedSubjectConditions, so a token that was revoked, expired or whose grant,
+// account or agent is revoked between the request's authentication and here issues
+// nothing, and so does a subject that is itself an exchanged token or is for
+// another resource. Nothing the caller read before is trusted: the grant, and with
+// it the user and the agent, are never arguments, so the exchange cannot name
+// another user's. The issued token is not a copy of anything of the subject's: it
+// has its own scope (the exchange's), its own resource (the Auth resource, ?9) and
+// exchanged = 1, which keeps it out of oauth_access_primary, so the grant's own
+// token, which a code exchange and a refresh replace in place, is untouched, and
+// the refresh leaves this one alone.
 //
 // A conditional INSERT ... SELECT that matches nothing is not an error, and the
 // secret that precedes it in the batch does not depend on the subject. So the
-// key's user_id is a subselect that is NULL when the subject token is not live,
-// user_id is NOT NULL, and the whole batch fails as a conflict, which rolls the
-// secret back with it. Without this the batch would commit a secret with no key.
+// row's grant_id is a subselect that is NULL when the subject token is not
+// acceptable, grant_id is NOT NULL, and the whole batch fails as a conflict, which
+// rolls the secret back with it. Without this the batch would commit a secret with
+// no token. The failure names the column (oauth_access_tokens_v3.grant_id), and no
+// other statement of the batch can fail on it, so it is read as "the subject is not
+// acceptable" (ErrSubjectInactive).
 //
-// The key belongs to the grant's agent when it has one, with the agent as the
-// actor, and the agent's own scope list narrows it at every request as it
-// narrows every key (docs/permissions_design.md). A grant the user holds (a
-// trusted client's) has no agent, so its agent_id reads NULL and the key is the
-// user's own, which api_keys.agent_id allows: no agent narrows it, and the
-// user's role and the key's scope list are its whole limit. The agent, when
-// there is one, is not in a sandbox (the conditions require it), so the key is
-// not a sandboxed one. A later change replaces this exchange.
+// The grant's agent, when it has one, is what the issued token is attributed to
+// and bounded by, with no copy: the token resolves through its grant, so the
+// agent's own scope list narrows it at every request, as it narrows the grant's
+// own token, and a grant the user holds has no agent for it to be narrowed by.
+// Revoking the grant, the agent or the user ends the token with the grant's others.
 //
-// The subject access token's own scope (t.scope) is deliberately not read: it
-// says what the subject may do, and the key's scope is the exchange's own, from
+// The subject access token's own scope (t.scope) is deliberately not read: it says
+// what the subject may do, and the issued token's scope is the exchange's own, from
 // its allow-list (docs/oauth_design.md, "Token exchange").
 //
-// The parameters ?1 to ?5 are liveAccessTokenConditions' own, shared by both
-// subselects, and ?6 to ?9 are this statement's. Arguments, by number: ?1 the
-// subject token's hash, ?2 the access kind, ?3 now (unix seconds), ?4 the
-// resource the subject token must be for, ?5 the grant kind, ?6 key id, ?7 key
-// kind, ?8 name, ?9 scope (a JSON array).
-const insertExchangedKeyQuery = `
-INSERT INTO api_keys (id, kind, user_id, agent_id, name, scope)
-VALUES (?6, ?7,
-        (SELECT g.user_id ` + liveAccessTokenConditions + `),
-        (SELECT g.agent_id ` + liveAccessTokenConditions + `),
-        ?8, ?9)`
+// The parameters ?1 to ?5 are the subject check's own (liveAccessTokenConditions'
+// and exchangedSubjectConditions'), and ?6 to ?9 are this statement's. Arguments,
+// by number: ?1 the subject token's hash, ?2 the access kind, ?3 now (unix
+// seconds), ?4 the resource the subject token must be for, ?5 the grant kind, ?6
+// the issued token's id (its secret's id), ?7 its kind, ?8 the resource it is for,
+// ?9 its scope.
+const insertExchangedTokenQuery = `
+INSERT INTO oauth_access_tokens_v3 (id, kind, scope, grant_id, resource, exchanged)
+VALUES (?6, ?7, ?9,
+        (SELECT g.id ` + liveAccessTokenConditions + exchangedSubjectConditions + `),
+        ?8, 1)`
 
-// ExchangedKey is the key a token exchange issues: a short-lived API key of the
-// subject token's own user and agent. The caller has already issued the token
-// (auth.IssueAPIKey): the store only records its hash.
-type ExchangedKey struct {
-	// Subject is the access token the exchange was presented, whose user and agent
-	// (if it has one) the key is made for, and Resource the resource it must be
-	// for (the app resource of the deployment: the exchange's subject token is the
-	// app's, unlike a bearer at authsu's own API, which must be the Auth resource's).
-	Subject  input.AccessToken
-	Resource input.ResourceID
+// ExchangedToken is the access token a token exchange issues: a short-lived access
+// token of the subject token's own grant, for another resource, that is not
+// replaced and has no refresh token. The caller has already issued the token
+// (auth.IssueExchangedToken): the store only records its hash.
+type ExchangedToken struct {
+	// Subject is the access token the exchange was presented, whose grant (and so
+	// whose user and agent, if it has one) the issued token is for. It must be the
+	// grant's primary token and for SubjectResource.
+	Subject input.AccessToken
 
-	// ID is the key's id, which is also its secret's id. Name is the label it is
-	// listed under: the user's keys are not listed here (an agent's key is never
-	// one of theirs), so the name is for the audit trail. Scope is the key's scope
-	// list as JSON, authoritative, which nothing updates.
+	// SubjectResource is the resource the subject token must be for (the app
+	// resource of the deployment: the exchange's subject is the app's token), and
+	// Resource the resource the issued token is for (the Auth resource, authsu's
+	// own API). They are never the same.
+	SubjectResource input.ResourceID
+	Resource        input.ResourceID
+
+	// ID is the token's id, which is also its secret's id. Scope is the token's
+	// scope, space-delimited as an access token's is stored: the exchange's own.
 	ID    string
-	Name  input.KeyName
-	Scope string
+	Scope input.ExchangeScopes
 
-	// Hash is the SHA-256 of the key's token (32 bytes): the token itself is never
+	// Hash is the SHA-256 of the token (32 bytes): the token itself is never
 	// stored. ExpiresAt is when it stops working, and CreatedAt is when it was
 	// issued and the instant "live" is judged at.
 	Hash      []byte
@@ -1141,37 +1205,43 @@ type ExchangedKey struct {
 	CreatedAt time.Time
 }
 
-// CreateExchangedKey writes the key of a token exchange, its secret then its own
-// row, as one batch: either both exist or neither does. The key is the subject
-// token's user's and agent's, read in the write, and the write is conditional on
-// the subject token being live as of CreatedAt (see insertExchangedKeyQuery).
+// CreateExchangedToken writes the access token of a token exchange, its secret
+// then its own row, as one batch: either both exist or neither does. The token is
+// of the subject token's grant, read in the write, and the write is conditional on
+// the subject token being a live primary access token of the right resource as of
+// CreatedAt (see insertExchangedTokenQuery).
 //
 // It returns ErrSubjectInactive when it is not (nothing was written): the write
-// cannot tell an unknown token from a revoked one, an expired one or one whose
-// account or agent was revoked, and neither may the answer. A conflict that does
-// not name the key's user is a defect: the id is fresh and the hash is that of
-// 256 random bits, so nothing else can collide.
-func (s *Store) CreateExchangedKey(ctx context.Context, key ExchangedKey) error {
-	o := op{failed: CodeOAuthExchangeKeyFailed, rejected: CodeOAuthExchangeKeyRejected, description: tokensDescription}
+// cannot tell an unknown token from a revoked one, an expired one, one of another
+// resource, an exchanged one, or one whose grant, account or agent was revoked, and
+// neither may the answer. A conflict that does not name the row's grant is a defect:
+// the id is fresh and the hash is that of 256 random bits, so nothing else can
+// collide.
+func (s *Store) CreateExchangedToken(ctx context.Context, token ExchangedToken) error {
+	o := op{
+		failed: CodeOAuthExchangeTokenFailed, rejected: CodeOAuthExchangeTokenRejected, description: tokensDescription,
+	}
 
-	created := key.CreatedAt.Unix()
+	created := token.CreatedAt.Unix()
 
 	_, err := s.run(ctx, o,
-		insertSecret(key.ID, KindAPIKey, key.Hash, key.ExpiresAt.Unix(), created),
-		Statement{Query: insertExchangedKeyQuery, Args: []any{
-			key.Subject.Hash(), KindOAuthAccess, created, key.Resource.String(), KindOAuthGrant,
-			key.ID, KindAPIKey, key.Name.String(), key.Scope,
+		insertSecret(token.ID, KindOAuthAccess, token.Hash, token.ExpiresAt.Unix(), created),
+		Statement{Query: insertExchangedTokenQuery, Args: []any{
+			token.Subject.Hash(), KindOAuthAccess, created, token.SubjectResource.String(), KindOAuthGrant,
+			token.ID, KindOAuthAccess, token.Resource.String(), token.Scope.String(),
 		}},
 	)
 
-	if errors.Is(err, ErrConflict) && failedOn(err, exchangedKeyUserColumn) {
+	if errors.Is(err, ErrConflict) && failedOn(err, exchangedTokenGrantColumn) {
 		return fmt.Errorf("%w: %w", ErrSubjectInactive, err)
 	}
 
 	return rejectGrantConflict(o, err)
 }
 
-// exchangedKeyUserColumn is the column a refused exchange fails on: the key's
-// user, which is NULL when the subject token is not live. No other statement of
-// the batch writes it.
-const exchangedKeyUserColumn = "api_keys.user_id"
+// exchangedTokenGrantColumn is the column a refused exchange fails on: the row's
+// grant, which is NULL when the subject token is not acceptable. No other statement
+// of the batch writes it.
+//
+//nolint:gosec // the name of a column, not a credential
+const exchangedTokenGrantColumn = "oauth_access_tokens_v3.grant_id"

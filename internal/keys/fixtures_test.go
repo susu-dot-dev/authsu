@@ -346,7 +346,7 @@ func (f *fakeCredentials) ResolveAPIKey(
 // ResolveGrant finds no grant: these routes are exercised through sessions and
 // keys, and an access token presented to them is unknown.
 func (f *fakeCredentials) ResolveGrant(
-	context.Context, input.AccessToken, input.ResourceID, time.Time,
+	context.Context, input.AccessToken, input.ResourceID, input.ResourceID, time.Time,
 ) (store.ActiveGrant, bool, error) {
 	return store.ActiveGrant{}, false, nil
 }

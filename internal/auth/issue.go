@@ -67,6 +67,13 @@ const (
 	// server asks authsu about every request, so this bounds only how long a
 	// token that was never revoked stays usable.
 	AccessTokenLifetime = 15 * time.Minute
+
+	// ExchangedTokenLifetime is how long the access token of an RFC 8693 token
+	// exchange lasts. It is short because it is never refreshed (an exchange
+	// issues no refresh token) and the app can exchange again whenever it still
+	// holds the user's token: five minutes is longer than any one page of work and
+	// short enough that a leaked token is nearly spent.
+	ExchangedTokenLifetime = 5 * time.Minute
 )
 
 // CookieName is the session cookie. The __Host- prefix makes browsers refuse
@@ -157,6 +164,16 @@ func IssueRefreshToken(r io.Reader, now time.Time) (Issued, error) {
 // comes from r. Nothing is stored.
 func IssueAccessToken(r io.Reader, newID func() string, now time.Time) (Issued, error) {
 	return issueToken(r, newID, secret.TagOAuthAccess, now.Add(AccessTokenLifetime))
+}
+
+// IssueExchangedToken issues the access token of a token exchange: an OAuth access
+// token (the same "susu_at_" kind as every other, so authsu's API resolves it the
+// same way) that expires ExchangedTokenLifetime after now. Unlike IssueAccessToken
+// it is never stored in place of another: it is a new secret under newID's value,
+// and the grant's own token is left as it is. Randomness comes from r. Nothing is
+// stored.
+func IssueExchangedToken(r io.Reader, newID func() string, now time.Time) (Issued, error) {
+	return issueToken(r, newID, secret.TagOAuthAccess, now.Add(ExchangedTokenLifetime))
 }
 
 // issueToken is issue as a plain (value, error) pair.

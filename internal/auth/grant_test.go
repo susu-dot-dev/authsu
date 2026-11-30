@@ -528,13 +528,20 @@ func grantCases() []boundaryCase {
 
 			return carried{headers: []string{bearer(issued)}}
 		}, gone),
-		// A token of the Pages app is live, but it is not for authsu's API: it is
-		// answered exactly as a token that does not exist, so it is no oracle.
-		rowOf("grant: a token of a grant for the app resource", "/grant-agent-read", func(r *rig) carried {
-			issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: audience.ProductionApp})
+		// A token of the Pages app resolves for now (the change that follows makes the
+		// Auth resource the only one), and holds no scope of authsu's API, so it is let
+		// in and refused for the scope, as a token that holds none is. Its scope is
+		// the app's: whatever the token's text says of authsu's names is not its own,
+		// since the store reads the token's, so a token that did hold one would be
+		// the Auth resource's.
+		rowOf("grant: a token for the app resource holds no scope of the API", "/grant-agent-read", func(r *rig) carried {
+			issued := r.grant(grantSpec{scope: "pages:read", agentScopes: grantAgentList(), resource: audience.ProductionApp})
 
 			return carried{headers: []string{bearer(issued)}}
-		}, gone),
+		}, outcome{
+			status: http.StatusForbidden, body: errorBody(auth.CodeInsufficientScope, "this credential lacks the scope agent:read"),
+			code: auth.CodeInsufficientScope, storeCalls: 1, kind: auth.KindGrant,
+		}),
 		rowOf("grant: a token of a grant for the other deployment's auth resource", "/grant-agent-read", func(r *rig) carried {
 			issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: audience.DevelopmentAuth})
 
@@ -892,39 +899,45 @@ func TestGrantSandboxIsTheRows(t *testing.T) {
 	}
 }
 
-// TestGrantAsksTheAuthResourceOfTheDeployment: the resource a grant is looked up
-// for is the Auth resource of the table API_ORIGIN selects, and only that one.
-// Every other resource, the app resource of either table included, is found
-// nothing.
+// resourceTables are the deployments' API_ORIGINs and the Auth and App resource the
+// table each selects names.
+func resourceTables() map[string]struct {
+	env       map[string]string
+	want, app string
+} {
+	type table = struct {
+		env       map[string]string
+		want, app string
+	}
+
+	origin := func(value string) map[string]string { return map[string]string{config.VarAPIOrigin: value} }
+	production := table{env: nil, want: audience.ProductionAuth, app: audience.ProductionApp}
+	development := table{env: nil, want: audience.DevelopmentAuth, app: audience.DevelopmentApp}
+
+	return map[string]table{
+		"production": production,
+		"a localhost origin selects the development table": {
+			origin("http://localhost:8787"), development.want, development.app,
+		},
+		"a localhost origin without a port": {origin("http://localhost"), development.want, development.app},
+		"an https localhost is production":  {origin("https://localhost"), production.want, production.app},
+		"a lookalike of localhost is production": {
+			origin("http://localhost.evil.com"), production.want, production.app,
+		},
+		"an origin that does not parse is production": {origin("not an origin"), production.want, production.app},
+		"no origin at all is production":              {origin(""), production.want, production.app},
+	}
+}
+
+// TestGrantAsksTheAuthResourceOfTheDeployment: the resources a grant is looked up
+// for are the Auth and the App resource of the table API_ORIGIN selects, and only
+// those. A token for the other deployment's resources is found nothing; a token for
+// this deployment's own App resource resolves for now (and holds no scope of the
+// API, so it is refused at any route that needs one).
 func TestGrantAsksTheAuthResourceOfTheDeployment(t *testing.T) {
 	t.Parallel()
 
-	tests := map[string]struct {
-		env  map[string]string
-		want string
-	}{
-		"production": {env: nil, want: audience.ProductionAuth},
-		"a localhost origin selects the development table": {
-			env: map[string]string{config.VarAPIOrigin: "http://localhost:8787"}, want: audience.DevelopmentAuth,
-		},
-		"a localhost origin without a port": {
-			env: map[string]string{config.VarAPIOrigin: "http://localhost"}, want: audience.DevelopmentAuth,
-		},
-		"an https localhost is production": {
-			env: map[string]string{config.VarAPIOrigin: "https://localhost"}, want: audience.ProductionAuth,
-		},
-		"a lookalike of localhost is production": {
-			env: map[string]string{config.VarAPIOrigin: "http://localhost.evil.com"}, want: audience.ProductionAuth,
-		},
-		"an origin that does not parse is production": {
-			env: map[string]string{config.VarAPIOrigin: "not an origin"}, want: audience.ProductionAuth,
-		},
-		"no origin at all is production": {
-			env: map[string]string{config.VarAPIOrigin: ""}, want: audience.ProductionAuth,
-		},
-	}
-
-	for name, tt := range tests {
+	for name, tt := range resourceTables() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -936,16 +949,15 @@ func TestGrantAsksTheAuthResourceOfTheDeployment(t *testing.T) {
 				t.Fatalf("status = %d: %s", rec.Code, rec.Body)
 			}
 
-			if len(r.creds.calls) != 1 || r.creds.calls[0].resource != tt.want {
-				t.Errorf("store reads = %+v, want one for the resource %s", r.creds.calls, tt.want)
+			if len(r.creds.calls) != 1 || r.creds.calls[0].resource != tt.want || r.creds.calls[0].app != tt.app {
+				t.Errorf("store reads = %+v, want one for the resources %s and %s", r.creds.calls, tt.want, tt.app)
 			}
 
-			// A token of the other deployment's Auth resource, or of either app
-			// resource, is found nothing.
+			// A token of the other deployment's resources is found nothing.
 			for _, other := range []string{
 				audience.ProductionAuth, audience.DevelopmentAuth, audience.ProductionApp, audience.DevelopmentApp,
 			} {
-				if other == tt.want {
+				if other == tt.want || other == tt.app {
 					continue
 				}
 

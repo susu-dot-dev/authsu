@@ -204,7 +204,7 @@ func (f *fakeCredentials) ResolveAPIKey(
 
 // ResolveGrant finds no grant, as ResolveAPIKey finds no key.
 func (f *fakeCredentials) ResolveGrant(
-	context.Context, input.AccessToken, input.ResourceID, time.Time,
+	context.Context, input.AccessToken, input.ResourceID, input.ResourceID, time.Time,
 ) (store.ActiveGrant, bool, error) {
 	f.reads++
 

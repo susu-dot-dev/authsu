@@ -187,6 +187,11 @@ func issueCases() []issueCase {
 			"an OAuth access token", auth.IssueAccessToken, auth.AccessTokenLifetime, secret.TagOAuthAccess,
 			vectorAccess, vectorAccessHash, false,
 		},
+		{
+			// The same kind as every access token, with the exchange's shorter life.
+			"an OAuth access token of a token exchange", auth.IssueExchangedToken, auth.ExchangedTokenLifetime,
+			secret.TagOAuthAccess, vectorAccess, vectorAccessHash, false,
+		},
 	}
 }
 
