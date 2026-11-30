@@ -31,15 +31,27 @@
 // PendingLifetime; consent is single use because the grant row records the hash
 // of the sealed value in a unique column (store.CreateGrant).
 //
-// # First-party login
+// # Who holds the grant
 //
-// A trusted client (resource.Table.Trusted) may name the first-party login
-// resource, and its request is sent to the UI's /oauth/login page, which only
-// signs the person in, instead of the consent page. The UI's approval names no
-// agent, and the grant is held by the agent authsu keeps for that user and
-// client (store.NewGrant.FirstParty). What an approval must carry follows the
-// opened request, never the body (chooseAgent). The ID token of such a grant
-// carries the user's name and email, with email_verified false.
+// Client trust matters in one place only: when a grant is created. The trusted
+// client (audience.Table.Trusted, the Pages app) may name either resource, and
+// its request is sent to the UI's /oauth/login page, which only signs the person
+// in, instead of the consent page. The UI's approval names no agent, and the
+// grant is held by the user (store.UserGrant: no agent, agent_id NULL). Every
+// other client goes through consent, and the approval names an agent, an
+// existing one or a new one (store.AgentGrant). What an approval must carry
+// follows the opened request, never the body (chooseAgent). A client that is not
+// trusted may not be given, at authsu's own API, an admin scope, a key scope or
+// a grant scope (audience.ExceedsThirdPartyCeiling), whoever approves.
+//
+// After the grant exists nothing branches on who the client was: tokens, refresh,
+// revocation, introspection and the ID token read the grant, and an agent that
+// holds it is simply absent when the user does.
+//
+// The scope is read the same way for every client: each name must be one the
+// resource defines (audience.Allowed), or openid, or offline_access (dropped).
+// The OpenID Connect scopes profile and email are defined by both resources and
+// decide which claims the ID token carries.
 //
 // # The token endpoints
 //
@@ -91,11 +103,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/fetch"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -183,12 +195,19 @@ const PendingLifetime = 10 * time.Minute
 // Store is the part of the database the OAuth routes use. *store.Store
 // satisfies it. A failure must come back classified (the store does), because
 // it is sent as it is.
+//
+//nolint:interfacebloat // one method per atomic store operation, and a grant is made two ways (a user's and an agent's)
 type Store interface {
-	// CreateGrant writes the grant of an approved request, with its agent when
-	// the user chose to create one, as one batch. It returns one of the
-	// store's refusals (ErrGrantReplayed, ErrAgentLimit, ErrAgentUnavailable,
+	// CreateUserGrant writes the grant of a trusted client, held by the user, as
+	// one batch. It returns one of the store's refusals (ErrGrantReplayed,
+	// ErrClientNotTrusted, ErrUserInactive, ErrSessionInactive), in which case
+	// nothing was written.
+	CreateUserGrant(ctx context.Context, grant store.UserGrant) error
+	// CreateAgentGrant writes the grant held by an agent, with the agent when the
+	// user chose to create one, as one batch. It returns one of the store's
+	// refusals (ErrGrantReplayed, ErrAgentLimit, ErrAgentUnavailable,
 	// ErrUserInactive, ErrSessionInactive), in which case nothing was written.
-	CreateGrant(ctx context.Context, grant store.NewGrant) error
+	CreateAgentGrant(ctx context.Context, grant store.AgentGrant) error
 
 	// ExchangeCode spends an authorization code and gives the grant its first
 	// refresh and access tokens, as one atomic write, or returns
@@ -203,11 +222,13 @@ type Store interface {
 	// within the grant's. A refusal writes nothing and the token stays good.
 	Refresh(ctx context.Context, exchange store.RefreshExchange, now time.Time) (store.Exchanged, error)
 	// CreateExchangedKey writes the short-lived API key of a token exchange, as
-	// the subject access token's agent's, in one batch conditional on that
-	// token being live, or returns store.ErrSubjectInactive and writes nothing.
+	// the subject access token's agent's (or the user's own when no agent holds
+	// the grant), in one batch conditional on that token being live, or returns
+	// store.ErrSubjectInactive and writes nothing.
 	CreateExchangedKey(ctx context.Context, key store.ExchangedKey) error
 	// IntrospectAccessToken reads a live access token for exactly this
-	// resource, and reports false for any other.
+	// resource, and reports false for any other. The agent that holds the
+	// grant is empty when the user does.
 	IntrospectAccessToken(
 		ctx context.Context, token input.AccessToken, resource input.ResourceID, now time.Time,
 	) (store.ActiveAccessToken, bool, error)
@@ -235,10 +256,10 @@ type Deps struct {
 	// Store holds the grants.
 	Store Store
 
-	// Resources selects the table of resource servers for an API_ORIGIN
-	// (resource.Select in production). It is a function because the
+	// Resources selects the table of resources for an API_ORIGIN
+	// (audience.Select in production). It is a function because the
 	// configuration is read per request.
-	Resources func(apiOrigin string) resource.Table
+	Resources func(apiOrigin string) audience.Table
 
 	// Fetch sends the request for a client's metadata document (the platform's
 	// fetch in production). It must not follow redirects.

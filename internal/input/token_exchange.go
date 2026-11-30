@@ -89,14 +89,14 @@ type ExchangeAudience struct{ r audience.Resource }
 // token endpoint reports it as invalid_target.
 const CodeInvalidExchangeAudience = "invalid_exchange_audience"
 
-const descInvalidExchangeAudience = "audience must be exactly auth.susu.dev"
+const descInvalidExchangeAudience = "audience must be exactly the URI of this server's own API"
 
-// ParseExchangeAudience accepts exactly the identifier of the Auth resource
-// (audience.ParseResource compares it whole) and refuses every other value: the
-// App resource, a URL, a trailing dot, another case.
-func ParseExchangeAudience(raw string) (ExchangeAudience, error) {
-	parsed, err := audience.ParseResource(raw)
-	if err != nil || parsed != audience.Auth() {
+// ParseExchangeAudience accepts exactly the identifier of the table's Auth
+// resource (audience.Table.Parse compares it whole) and refuses every other
+// value: the App resource, a bare host, a trailing slash, another case.
+func ParseExchangeAudience(raw string, table audience.Table) (ExchangeAudience, error) {
+	parsed, err := table.Parse(raw)
+	if err != nil || !parsed.IsAuth() {
 		return ExchangeAudience{}, refuse(CodeInvalidExchangeAudience, descInvalidExchangeAudience)
 	}
 
@@ -132,10 +132,11 @@ const descInvalidExchangeScope = "scope must be 1 to 256 characters of scope nam
 type ExchangeScopes struct{ names []string }
 
 // ParseExchangeScopes reads the "scope" parameter of a token exchange request.
-// present is whether it was sent, and allowed is the exchange's allow-list: the
-// names it may issue, in order, which must all be scopes of the Auth resource
-// (audience.CheckNames). Absent is allowed, written out in full, so the token
-// never carries "whatever the default is".
+// present is whether it was sent, target is the audience the exchange is for,
+// and allowed is the exchange's allow-list: the names it may issue, in order,
+// which must all be scopes of the Auth resource (audience.CheckNames). Absent is
+// allowed, written out in full, so the token never carries "whatever the default
+// is".
 //
 // A present value is the names of RFC 6749 section 3.3, separated by a single
 // space, and is refused whole if it is empty, has a leading, trailing or doubled
@@ -146,7 +147,9 @@ type ExchangeScopes struct{ names []string }
 // refuses and never repairs: nothing is trimmed, reordered or dropped. The
 // openid and offline_access names are not scopes of the Auth resource and are
 // refused, because an exchange issues no ID token and no refresh token.
-func ParseExchangeScopes(raw string, present bool, allowed []scope.Scope) (ExchangeScopes, error) {
+func ParseExchangeScopes(
+	raw string, present bool, target ExchangeAudience, allowed []scope.Scope,
+) (ExchangeScopes, error) {
 	if !present {
 		return exchangeScopesOf(allowed), nil
 	}
@@ -156,7 +159,7 @@ func ParseExchangeScopes(raw string, present bool, allowed []scope.Scope) (Excha
 	}
 
 	names := strings.Split(raw, " ")
-	if len(names) > MaxExchangeScopeEntries || audience.CheckNames(audience.Auth(), names) != nil {
+	if len(names) > MaxExchangeScopeEntries || audience.CheckNames(target.r, names) != nil {
 		return ExchangeScopes{}, refuse(CodeInvalidExchangeScope, descInvalidExchangeScope)
 	}
 

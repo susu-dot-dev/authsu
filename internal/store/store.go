@@ -558,6 +558,17 @@ func (r *row) optText() *string {
 	return &text
 }
 
+// optString reads a nullable text column as a plain string: NULL is "". It is for
+// a column whose absence the caller says with the empty string, as a grant's
+// agent (an id is never empty).
+func (r *row) optString() string {
+	if text := r.optText(); text != nil {
+		return *text
+	}
+
+	return ""
+}
+
 // integer reads a NOT NULL integer column. A float64 is a defect even when it
 // is whole: the platform reports an integer column as int64.
 func (r *row) integer() int64 {

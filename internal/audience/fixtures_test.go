@@ -1,3 +1,4 @@
+//nolint:goconst,lll,cyclop // table-driven tests repeat case names and inputs on purpose; a constant per row would hide the table
 package audience_test
 
 import (
@@ -5,11 +6,20 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
-// wantAuth is the Auth resource's scopes, spelled out as strings and not derived
-// from the package, so adding or removing one is a change to this test too.
-func wantAuth() []string {
+// The API_ORIGIN values the tables are selected by.
+const (
+	originProd  = "https://auth.susu.dev"
+	originLocal = "http://localhost:8787"
+)
+
+// wantClaims are the OpenID Connect scopes both resources define.
+func wantClaims() []string { return []string{"profile", "email"} }
+
+// wantAuthOwn is the Auth resource's own scopes, spelled out as strings and not
+// derived from the package, so adding or removing one is a change to this test
+// too.
+func wantAuthOwn() []string {
 	return []string{
-		"profile", "email",
 		"agent:read", "agent:create", "agent:update", "agent:revoke",
 		"key:read", "key:create", "key:update", "key:revoke",
 		"grant:read", "grant:revoke",
@@ -20,10 +30,14 @@ func wantAuth() []string {
 	}
 }
 
-// wantApp is the App resource's scopes, spelled out.
-func wantApp() []string {
+// wantAppOwn is the App resource's own scopes, spelled out.
+func wantAppOwn() []string {
 	return []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}
 }
+
+// wantAuth and wantApp are what each resource allows: the claims, then its own.
+func wantAuth() []string { return append(wantClaims(), wantAuthOwn()...) }
+func wantApp() []string  { return append(wantClaims(), wantAppOwn()...) }
 
 // everyConstant is every scope constant of internal/scope that a resource
 // defines. A scope added there must be added here, and then the table tests
@@ -52,48 +66,109 @@ func scopes(names ...string) []scope.Scope {
 	return out
 }
 
-// The two identifiers, spelled out.
-const (
-	authID = "auth.susu.dev"
-	appID  = "app.susu.dev"
-)
+// names converts scopes to strings.
+func names(in []scope.Scope) []string {
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = string(s)
+	}
 
-// parseCase is one row of the ParseResource table.
-type parseCase struct {
-	in   string
-	want string
+	return out
 }
 
-// parseResourceCases are the values ParseResource is tried with. want is the
-// identifier it must return, or "" when it must refuse.
+// The identifiers, spelled out.
+const (
+	prodAuth = "https://auth.susu.dev"
+	prodApp  = "https://app.susu.dev"
+	devAuth  = "http://localhost:8787"
+	devApp   = "http://localhost:9894"
+)
+
+// selectCase is one row of the Select table.
+type selectCase struct {
+	origin      string
+	development bool
+}
+
+// selectCases are the API_ORIGIN values Select is tried with. The lookalikes are
+// the ones config.ParseOrigin is tested with.
+func selectCases() map[string]selectCase {
+	return map[string]selectCase{
+		"localhost":                     {origin: "http://localhost", development: true},
+		"localhost with port":           {origin: originLocal, development: true},
+		"https":                         {origin: originProd},
+		"https with port":               {origin: "https://auth.example.com:8443"},
+		"https localhost":               {origin: "https://localhost"},
+		"https localhost with port":     {origin: "https://localhost:8787"},
+		"localhost subdomain lookalike": {origin: "http://localhost.evil.com"},
+		"localhost suffix lookalike":    {origin: "http://localhostx"},
+		"localhost lookalike with port": {origin: "http://localhost.evil.com:8787"},
+		"localhost userinfo":            {origin: "http://localhost@evil.com"},
+		"localhost with path":           {origin: "http://localhost/path"},
+		"localhost bad port":            {origin: "http://localhost:abc"},
+		"localhost empty port":          {origin: "http://localhost:"},
+		"localhost trailing slash":      {origin: "http://localhost/"},
+		"localhost query":               {origin: "http://localhost?x=1"},
+		"localhost fragment":            {origin: "http://localhost#x"},
+		"upper-case host":               {origin: "http://LOCALHOST"},
+		"upper-case scheme":             {origin: "HTTP://localhost"},
+		"127.0.0.1":                     {origin: "http://127.0.0.1:8787"},
+		"http elsewhere":                {origin: "http://auth.example.com"},
+		"ws localhost":                  {origin: "ws://localhost"},
+		"null":                          {origin: "null"},
+		"wildcard":                      {origin: "*"},
+		"bare host":                     {origin: "localhost"},
+		"leading space":                 {origin: " http://localhost"},
+		"trailing newline":              {origin: "http://localhost\n"},
+		"empty":                         {origin: ""},
+	}
+}
+
+// parseCase is one row of the Table.Parse table: the identifier it must return in
+// each table, or "" when it must refuse.
+type parseCase struct {
+	in          string
+	production  string
+	development string
+}
+
+// parseResourceCases are the values Parse is tried with.
 func parseResourceCases() map[string]parseCase {
 	return map[string]parseCase{
-		"the auth host":              {in: authID, want: authID},
-		"the app host":               {in: appID, want: appID},
-		"empty":                      {in: ""},
-		"upper case":                 {in: "AUTH.susu.dev"},
-		"mixed case app":             {in: "App.susu.dev"},
-		"a leading space":            {in: " auth.susu.dev"},
-		"a trailing space":           {in: "app.susu.dev "},
-		"a trailing newline":         {in: "app.susu.dev\n"},
-		"NUL":                        {in: "auth.susu.dev\x00"},
-		"a trailing dot":             {in: "auth.susu.dev."},
-		"a scheme":                   {in: "https://auth.susu.dev"},
-		"a scheme and a slash":       {in: "https://app.susu.dev/"},
-		"a port":                     {in: "app.susu.dev:443"},
-		"a path":                     {in: "app.susu.dev/mcp"},
-		"the apex":                   {in: "susu.dev"},
-		"a subdomain":                {in: "x.auth.susu.dev"},
-		"a lookalike":                {in: "auth.susu.dev.evil.com"},
-		"userinfo":                   {in: "auth.susu.dev@evil.com"},
-		"two resources":              {in: "auth.susu.dev app.susu.dev"},
-		"another susu host":          {in: "pages.susu.dev"},
-		"a non-ASCII homoglyph":      {in: "auth.susu.d\u0435v"},
-		"a resource URL of the MCP":  {in: "https://auth.susu.dev/mcp"},
-		"localhost":                  {in: "localhost"},
-		"the development login URL":  {in: "http://localhost:9894"},
-		"a scope name":               {in: "pages:read"},
-		"the zero resource's string": {in: ""},
+		"the production auth":         {in: prodAuth, production: prodAuth},
+		"the production app":          {in: prodApp, production: prodApp},
+		"the development auth":        {in: devAuth, development: devAuth},
+		"the development app":         {in: devApp, development: devApp},
+		"empty":                       {in: ""},
+		"upper case":                  {in: "HTTPS://auth.susu.dev"},
+		"an upper-case host":          {in: "https://AUTH.susu.dev"},
+		"a leading space":             {in: " https://auth.susu.dev"},
+		"a trailing space":            {in: "https://app.susu.dev "},
+		"a trailing newline":          {in: "https://app.susu.dev\n"},
+		"NUL":                         {in: "https://auth.susu.dev\x00"},
+		"a trailing dot":              {in: "https://auth.susu.dev."},
+		"a trailing slash":            {in: "https://app.susu.dev/"},
+		"a bare host":                 {in: "auth.susu.dev"},
+		"a bare app host":             {in: "app.susu.dev"},
+		"the default port":            {in: "https://app.susu.dev:443"},
+		"a path":                      {in: "https://app.susu.dev/mcp"},
+		"the old MCP resource":        {in: "https://auth.susu.dev/mcp"},
+		"a query":                     {in: "https://auth.susu.dev?a=1"},
+		"a fragment":                  {in: "https://auth.susu.dev#f"},
+		"http for production":         {in: "http://auth.susu.dev"},
+		"the apex":                    {in: "https://susu.dev"},
+		"a subdomain":                 {in: "https://x.auth.susu.dev"},
+		"a lookalike":                 {in: "https://auth.susu.dev.evil.com"},
+		"userinfo":                    {in: "https://auth.susu.dev@evil.com"},
+		"two resources":               {in: "https://auth.susu.dev https://app.susu.dev"},
+		"a non-ASCII homoglyph":       {in: "https://auth.susu.d\u0435v"},
+		"https for development":       {in: "https://localhost:8787"},
+		"the development MCP port":    {in: "http://localhost:8788"},
+		"a scope name":                {in: "pages:read"},
+		"the development trailing":    {in: "http://localhost:8787/"},
+		"an unlisted local port":      {in: "http://localhost:9000"},
+		"a loopback address":          {in: "http://127.0.0.1:8787"},
+		"the production auth, in dev": {in: prodAuth, production: prodAuth},
 	}
 }
 
@@ -109,7 +184,8 @@ type checkCase struct {
 
 // checkCases are the sets Check is tried with.
 func checkCases() map[string]checkCase {
-	auth, app := audience.Auth(), audience.App()
+	table := audience.Select(originProd)
+	auth, app := table.Auth(), table.App()
 
 	return map[string]checkCase{
 		"the empty set":             {resource: auth, requested: scopes(), ok: true},
@@ -121,10 +197,10 @@ func checkCases() map[string]checkCase {
 		"one app scope":             {resource: app, requested: scopes("pages:read"), ok: true},
 		"the mcp scopes":            {resource: app, requested: scopes("mcp:write", "mcp:read"), ok: true},
 		"every app scope":           {resource: app, requested: scopes(wantApp()...), ok: true},
+		"the claims at app":         {resource: app, requested: scopes("pages:read", "profile", "email"), ok: true},
 		"an app scope at auth":      {resource: auth, requested: scopes("pages:read"), index: 0},
 		"an mcp scope at auth":      {resource: auth, requested: scopes("org:read", "mcp:read"), index: 1},
 		"an auth scope at app":      {resource: app, requested: scopes("org:read"), index: 0},
-		"an oidc scope at app":      {resource: app, requested: scopes("pages:read", "profile"), index: 1},
 		"a mix, the first refused":  {resource: app, requested: scopes("pages:read", "agent:read", "email"), index: 1},
 		"an unknown scope":          {resource: auth, requested: scopes("org:delete"), index: 0},
 		"unknown after known":       {resource: app, requested: scopes("mcp:read", "mcp:admin"), index: 1},
@@ -137,6 +213,7 @@ func checkCases() map[string]checkCase {
 		"a space-joined list":       {resource: app, requested: scopes("pages:read pages:write"), index: 0},
 		"NUL":                       {resource: auth, requested: scopes("org:read\x00"), index: 0},
 		"a repeat":                  {resource: auth, requested: scopes("org:read", "org:read"), index: 1, repeated: true},
+		"a repeated claim":          {resource: app, requested: scopes("email", "email"), index: 1, repeated: true},
 		"a repeat, not adjacent": {
 			resource: app, requested: scopes("mcp:read", "mcp:write", "mcp:read"), index: 2, repeated: true,
 		},
@@ -147,4 +224,43 @@ func checkCases() map[string]checkCase {
 		"the zero resource, a scope":  {resource: audience.Resource{}, requested: scopes("org:read"), index: 0},
 		"the zero resource, no scope": {resource: audience.Resource{}, requested: scopes(), ok: true},
 	}
+}
+
+// ceilingCase is one row of the ceiling table.
+type ceilingCase struct {
+	// auth is whether the resource is the Auth one.
+	auth      bool
+	requested []scope.Scope
+	exceeds   bool
+}
+
+// ceilingCases are the sets ExceedsThirdPartyCeiling is tried with, covering every
+// scope of both resources and each kind of the ceiling.
+func ceilingCases() map[string]ceilingCase {
+	cases := map[string]ceilingCase{
+		"nothing":               {auth: true},
+		"the claims":            {auth: true, requested: scopes("profile", "email")},
+		"an ordinary scope":     {auth: true, requested: scopes("org:read", "agent:create")},
+		"a key and an ordinary": {auth: true, requested: scopes("org:read", "key:read"), exceeds: true},
+		"an unknown name":       {auth: true, requested: scopes("nope:read")},
+		"the bundle of admin":   {auth: true, requested: scopes("default:admin")},
+	}
+
+	for _, name := range wantAuthOwn() {
+		exceeds := name == "key:read" || name == "key:create" || name == "key:update" || name == "key:revoke" ||
+			name == "grant:read" || name == "grant:revoke" ||
+			name == "invitation:read" || name == "invitation:create" || name == "invitation:update" ||
+			name == "invitation:revoke" || name == "user:read" || name == "user:revoke"
+
+		cases["auth "+name] = ceilingCase{auth: true, requested: scopes(name), exceeds: exceeds}
+		// Never the ceiling at the Pages resource, where the name is not even one.
+		cases["app, "+name] = ceilingCase{requested: scopes(name)}
+	}
+
+	for _, name := range wantAppOwn() {
+		cases["app "+name] = ceilingCase{requested: scopes(name)}
+		cases["auth, the app scope "+name] = ceilingCase{auth: true, requested: scopes(name)}
+	}
+
+	return cases
 }

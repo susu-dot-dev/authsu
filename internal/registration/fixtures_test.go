@@ -29,13 +29,13 @@ import (
 	"github.com/fxamacker/cbor/v2"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/challenge"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/registration"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -361,7 +361,7 @@ func (r *rig) deps() registration.Deps {
 func (r *rig) handler() http.Handler {
 	return auth.Handler(registration.Routes(r.deps()), auth.Deps{
 		Credentials: r.credentials,
-		Resources:   resource.Select,
+		Resources:   audience.Select,
 		Now:         func() time.Time { return r.now },
 		Getenv:      r.getenv,
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { r.logged = append(r.logged, failure) },

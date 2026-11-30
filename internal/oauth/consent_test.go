@@ -114,7 +114,7 @@ type approved struct {
 	registered string
 	agent      map[string]any
 
-	wantAgent func(*testing.T, store.NewGrant)
+	wantAgent func(*testing.T, grantData)
 	wantNonce string
 	wantState string
 	wantScope string
@@ -122,8 +122,8 @@ type approved struct {
 }
 
 // wantNewAgent checks a grant that creates the agent named name.
-func wantNewAgent(name string) func(*testing.T, store.NewGrant) {
-	return func(t *testing.T, g store.NewGrant) {
+func wantNewAgent(name string) func(*testing.T, grantData) {
+	return func(t *testing.T, g grantData) {
 		t.Helper()
 
 		if g.AgentID != newAgentID || g.NewAgent == nil || g.NewAgent.Name.String() != name ||
@@ -142,8 +142,8 @@ func wantNewAgent(name string) func(*testing.T, store.NewGrant) {
 
 // wantChosenAgent checks a grant that creates the agent named name with the
 // scopes and the profile JSON given.
-func wantChosenAgent(name string, scopes []string, profile string) func(*testing.T, store.NewGrant) {
-	return func(t *testing.T, g store.NewGrant) {
+func wantChosenAgent(name string, scopes []string, profile string) func(*testing.T, grantData) {
+	return func(t *testing.T, g grantData) {
 		t.Helper()
 
 		if g.AgentID != newAgentID || g.NewAgent == nil || g.NewAgent.Name.String() != name ||
@@ -157,7 +157,7 @@ func wantChosenAgent(name string, scopes []string, profile string) func(*testing
 // name: its profile and its scopes, which are written as given and never
 // defaulted.
 func chosenAgentApprovals() map[string]approved {
-	const defaults = "mcp:read mcp:write"
+	const defaults = "pages:read pages:write"
 
 	return map[string]approved{
 		"a new agent with a profile and scopes": {
@@ -187,7 +187,7 @@ func chosenAgentApprovals() map[string]approved {
 
 // approvals are the approvals that succeed.
 func approvals() map[string]approved {
-	const defaults = "mcp:read mcp:write"
+	const defaults = "pages:read pages:write"
 
 	reserved := `a b&c=d?e#f%g+h"i\j<k>l`
 	every := "\u00dcn\u00ef \"c\u00f6d\u00e9\" <b> & \u65e5\u672c\u8a9e"
@@ -199,7 +199,7 @@ func approvals() map[string]approved {
 		},
 		"an existing agent": {
 			agent: map[string]any{"id": agentA1}, wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
-			wantAgent: func(t *testing.T, g store.NewGrant) {
+			wantAgent: func(t *testing.T, g grantData) {
 				t.Helper()
 
 				if g.AgentID != agentA1 || g.NewAgent != nil {
@@ -303,7 +303,7 @@ type grantWant struct {
 }
 
 // wantGrant asserts every field of a grant that consent wrote.
-func wantGrant(t *testing.T, g store.NewGrant, want grantWant) {
+func wantGrant(t *testing.T, g grantData, want grantWant) {
 	t.Helper()
 
 	nonce := ""

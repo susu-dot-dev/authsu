@@ -7,16 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -44,13 +42,13 @@ func grantIDAt(n int) string { return fmt.Sprintf("01900000-0000-7000-8000-%012d
 // client_name, resource, scope, expires_at, revoked_at, created_at.
 func grantRowAt(n int) []any {
 	return row(grantIDAt(n), agentIDAt(n), "bot "+strconv.Itoa(n), "https://client.example.com/app", "Client",
-		resource.ProductionURL, "mcp:read openid", int64(1_800_000_000+n), nil, int64(1_700_000_000+n))
+		oauthAppResource, "mcp:read openid", int64(1_800_000_000+n), nil, int64(1_700_000_000+n))
 }
 
 // grantRow is the row of the grant grantTarget.
 func grantRow() []any {
 	return row(grantTarget, grantAgent, "build bot", "https://client.example.com/app", "Client",
-		resource.ProductionURL, "mcp:read openid", int64(1_800_000_000), nil, int64(1_700_000_000))
+		oauthAppResource, "mcp:read openid", int64(1_800_000_000), nil, int64(1_700_000_000))
 }
 
 // grantRevokedRow is grantRow once it is revoked.
@@ -59,25 +57,33 @@ func grantRevokedRow() []any { return with(grantRow(), 8, int64(1_700_000_100)) 
 // grantColumnKinds are the column kinds of a grant row, for defectResults.
 func grantColumnKinds() []string {
 	return []string{
-		"text", "text", "text", "text", "text", "text", "text", "integer", "optInteger", "integer",
+		"text", "optText", "optText", "text", "text", "text", "text", "integer", "optInteger", "integer",
 	}
 }
 
-// oauthTable is the production table of resource servers, and oauthDevTable the
+// oauthTable is the production table of resources, and oauthDevTable the
 // development one, which allows a localhost client.
 //
 //nolint:gochecknoglobals // fixed tables shared by the tests
 var (
-	oauthTable    = resource.Select("https://auth.susu.dev")
-	oauthDevTable = resource.Select("http://localhost:8787")
+	oauthTable    = audience.Select("https://auth.susu.dev")
+	oauthDevTable = audience.Select("http://localhost:8787")
 )
 
 const (
 	oauthClient   = "https://client.example.com/app"
 	oauthRedirect = "https://client.example/cb"
+
+	// oauthAppResource and oauthAuthResource are the two resources of the
+	// production table, spelled out.
+	oauthAppResource  = "https://app.susu.dev"
+	oauthAuthResource = "https://auth.susu.dev"
+
+	// oauthTrustedClient is the trusted client of the production table.
+	oauthTrustedClient = "https://app.susu.dev/oauth/client.json"
 )
 
-func mustClientID(tb testing.TB, raw string, table resource.Table) input.ClientID {
+func mustClientID(tb testing.TB, raw string, table audience.Table) input.ClientID {
 	tb.Helper()
 
 	id, err := input.ParseClientID(raw, table)
@@ -99,11 +105,11 @@ func mustRedirectURI(tb testing.TB, raw string) input.RedirectURI {
 	return uri
 }
 
-// mustLoginResourceID is the production first-party login resource.
-func mustLoginResourceID(tb testing.TB) input.ResourceID {
+// mustAuthResourceID is the production Auth resource.
+func mustAuthResourceID(tb testing.TB) input.ResourceID {
 	tb.Helper()
 
-	id, err := input.ParseResourceID(resource.ProductionLoginURL, oauthTable)
+	id, err := input.ParseResourceID(oauthAuthResource, oauthTable)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -111,11 +117,11 @@ func mustLoginResourceID(tb testing.TB) input.ResourceID {
 	return id
 }
 
-// mustResourceID is the production resource.
+// mustResourceID is the production App resource.
 func mustResourceID(tb testing.TB) input.ResourceID {
 	tb.Helper()
 
-	id, err := input.ParseResourceID(resource.ProductionURL, oauthTable)
+	id, err := input.ParseResourceID(oauthAppResource, oauthTable)
 	if err != nil {
 		tb.Fatalf("parse resource: %v", err)
 	}
@@ -126,34 +132,12 @@ func mustResourceID(tb testing.TB) input.ResourceID {
 func mustOAuthScopes(tb testing.TB, raw string) input.OAuthScopes {
 	tb.Helper()
 
-	entry := mustResourceID(tb).Entry()
-
-	scopes, err := input.ParseOAuthScopes(raw, true, entry)
+	scopes, err := input.ParseOAuthScopes(raw, true, mustResourceID(tb).Resource())
 	if err != nil {
 		tb.Fatalf("parse scope %q: %v", raw, err)
 	}
 
 	return scopes
-}
-
-// mustLoginScopes is a first-party login's scope: the names of the login
-// resource, which only a trusted client may ask for.
-func mustLoginScopes(tb testing.TB, raw string) input.OAuthScopes {
-	tb.Helper()
-
-	scopes, err := input.ParseOAuthScopes(raw, true, mustLoginResourceID(tb).Entry())
-	if err != nil {
-		tb.Fatalf("parse scope %q: %v", raw, err)
-	}
-
-	return scopes
-}
-
-// loginAllowlist is the authsu scope names of the production login resource.
-func loginAllowlist(tb testing.TB) []string {
-	tb.Helper()
-
-	return mustLoginResourceID(tb).Entry().AuthsuScopes()
 }
 
 func mustVerifier(tb testing.TB, raw string) input.CodeVerifier {
@@ -289,23 +273,28 @@ func TestGrantDecoding(t *testing.T) {
 	}{
 		{name: "an active grant", row: grantRow(), want: store.Grant{
 			ID: grantTarget, AgentID: grantAgent, AgentName: "build bot", ClientID: "https://client.example.com/app",
-			ClientName: "Client", Resource: resource.ProductionURL, Scope: "mcp:read openid", ExpiresAt: 1_800_000_000,
+			ClientName: "Client", Resource: oauthAppResource, Scope: "mcp:read openid", ExpiresAt: 1_800_000_000,
 			RevokedAt: nil, CreatedAt: 1_700_000_000,
 		}},
 		{name: "a revoked grant", row: grantRevokedRow(), want: store.Grant{
 			ID: grantTarget, AgentID: grantAgent, AgentName: "build bot", ClientID: "https://client.example.com/app",
-			ClientName: "Client", Resource: resource.ProductionURL, Scope: "mcp:read openid", ExpiresAt: 1_800_000_000,
+			ClientName: "Client", Resource: oauthAppResource, Scope: "mcp:read openid", ExpiresAt: 1_800_000_000,
 			RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
 		}},
 		{name: "multibyte names are kept as they are", row: with(with(grantRow(), 2, "ボット 🤖"), 4, "デプロイ 🔑"),
 			want: store.Grant{
 				ID: grantTarget, AgentID: grantAgent, AgentName: "ボット 🤖", ClientID: "https://client.example.com/app",
-				ClientName: "デプロイ 🔑", Resource: resource.ProductionURL, Scope: "mcp:read openid",
+				ClientName: "デプロイ 🔑", Resource: oauthAppResource, Scope: "mcp:read openid",
 				ExpiresAt: 1_800_000_000, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			}},
+		{name: "a grant the user holds has no agent", row: with(with(grantRow(), 1, nil), 2, nil), want: store.Grant{
+			ID: grantTarget, AgentID: "", AgentName: "", ClientID: "https://client.example.com/app",
+			ClientName: "Client", Resource: oauthAppResource, Scope: "mcp:read openid", ExpiresAt: 1_800_000_000,
+			RevokedAt: nil, CreatedAt: 1_700_000_000,
+		}},
 		{name: "the scopes are the stored text", row: with(grantRow(), 6, "mcp:read"), want: store.Grant{
 			ID: grantTarget, AgentID: grantAgent, AgentName: "build bot", ClientID: "https://client.example.com/app",
-			ClientName: "Client", Resource: resource.ProductionURL, Scope: "mcp:read", ExpiresAt: 1_800_000_000,
+			ClientName: "Client", Resource: oauthAppResource, Scope: "mcp:read", ExpiresAt: 1_800_000_000,
 			RevokedAt: nil, CreatedAt: 1_700_000_000,
 		}},
 	}
@@ -463,14 +452,15 @@ func TestListGrantsMoreRowsThanAsked(t *testing.T) {
 }
 
 // grantReadFragments are the guards both reads of a grant carry: the grant's
-// secret is joined on the id and the kind together, and the agent for its name.
+// secret is joined on the id and the kind together, and the agent for its name,
+// on the left, because a grant the user holds has none.
 // Nothing here may depend on the grant's access token (see
 // TestGrantVisibilityDoesNotDependOnAccessTokens).
 func grantReadFragments() []string {
 	return []string{
 		"FROM oauth_grants_v2 g",
 		"JOIN secrets s ON s.id = g.id AND s.kind = g.kind",
-		"JOIN agents a ON a.id = g.agent_id",
+		"LEFT JOIN agents a ON a.id = g.agent_id",
 	}
 }
 
@@ -554,25 +544,13 @@ func TestGetGrantFailures(t *testing.T) {
 		})
 }
 
-// createGrantCase is a consent and the batch it writes.
-type createGrantCase struct {
-	name  string
-	grant store.NewGrant
-
-	// agent is the statement an agent that is created adds, nil for an existing
-	// agent.
-	newAgent bool
-
-	// firstParty is the statement a first-party login adds: the owner's agent for
-	// the client, created if there is none.
-	firstParty bool
-}
-
-func createGrantCases(t *testing.T) []createGrantCase {
+// grantRequestOf is the common part of every grant under test: an App-resource
+// grant of an untrusted client, for the owner, with a session and a consent.
+func grantRequestOf(t *testing.T) store.GrantRequest {
 	t.Helper()
 
-	typical := store.NewGrant{
-		ID: grantTarget, Owner: grantOwner, AgentID: grantAgent, NewAgent: nil,
+	return store.GrantRequest{
+		ID: grantTarget, Owner: grantOwner,
 		ClientID: mustClientID(t, oauthClient, oauthTable), ClientName: "Client",
 		RedirectURI: mustRedirectURI(t, oauthRedirect), Resource: mustResourceID(t),
 		Scope:         mustOAuthScopes(t, "mcp:read openid"),
@@ -580,131 +558,135 @@ func createGrantCases(t *testing.T) []createGrantCase {
 		SessionID: grantSession, GrantedFrom: hashOf(2), CodeHash: hashOf(1),
 		RetainUntil: now.Add(10 * time.Minute), CreatedAt: now,
 	}
+}
+
+// trustedClientID is the production table's trusted client, parsed.
+func trustedClientID(t *testing.T) input.ClientID {
+	t.Helper()
+
+	return mustClientID(t, oauthTrustedClient, oauthTable)
+}
+
+// trustedList is the list of trusted clients the write is given from code.
+func trustedList() []string { return audience.TrustedClients() }
+
+// userGrantCase is a UserGrant and the batch it writes.
+type userGrantCase struct {
+	name  string
+	grant store.UserGrant
+}
+
+func userGrantCases(t *testing.T) []userGrantCase {
+	t.Helper()
+
+	typical := grantRequestOf(t)
+	typical.ClientID = trustedClientID(t)
 
 	nonce := mustNonce(t, "n-0S6_WzA2Mj")
-	agentName := mustAgentName(t, "ボット 🤖")
+
+	every := typical
+	every.ID = grantIDAt(7)
+	every.Nonce = &nonce
+	every.ClientName = "デプロイ 🔑"
+	every.Resource = mustAuthResourceID(t)
+	every.Scope = mustScopeOf(t, every.Resource, "openid profile email org:read")
+	every.CodeChallenge = mustVerifier(t, strings.Repeat("Zy-._~9", 10)).Challenge()
+	every.SessionID, every.GrantedFrom, every.CodeHash = grantIDAt(9), hashOf(4), hashOf(3)
+	every.RetainUntil, every.CreatedAt = now.Add(12*time.Minute), now.Add(time.Second)
+
+	return []userGrantCase{
+		{name: "the app resource and no nonce", grant: store.UserGrant{GrantRequest: typical, Trusted: trustedList()}},
+		{name: "the auth resource, a nonce and multibyte names",
+			grant: store.UserGrant{GrantRequest: every, Trusted: trustedList()}},
+	}
+}
+
+// agentGrantCase is an AgentGrant and the batch it writes.
+type agentGrantCase struct {
+	name  string
+	grant store.AgentGrant
+
+	// newAgent is whether the batch creates the agent.
+	newAgent bool
+}
+
+func agentGrantCases(t *testing.T) []agentGrantCase {
+	t.Helper()
+
+	typical := store.AgentGrant{GrantRequest: grantRequestOf(t), AgentID: grantAgent, NewAgent: nil}
+
+	nonce := mustNonce(t, "n-0S6_WzA2Mj")
 
 	withAgent := typical
 	withAgent.ID, withAgent.AgentID = grantIDAt(7), grantNewAgent
 	withAgent.NewAgent = &store.GrantAgent{
-		Name: agentName, MaxActive: 25, Scopes: scope.List{"agent:read", "org:read"}, Profile: mustAgentProfile(t, "courier"),
+		Name: mustAgentName(t, "ボット 🤖"), MaxActive: 25, Scopes: scope.List{"agent:read", "org:read"},
+		Profile: mustAgentProfile(t, "courier"),
 	}
 	withAgent.Nonce = &nonce
 	withAgent.ClientName = "デプロイ 🔑"
 	withAgent.Scope = mustOAuthScopes(t, "mcp:write")
-	withAgent.Allowlist = loginAllowlist(t)
 	withAgent.CodeChallenge = mustVerifier(t, strings.Repeat("Zy-._~9", 10)).Challenge()
 	withAgent.SessionID, withAgent.GrantedFrom, withAgent.CodeHash = grantIDAt(9), hashOf(4), hashOf(3)
 	withAgent.RetainUntil, withAgent.CreatedAt = now.Add(12*time.Minute), now.Add(time.Second)
 
-	login := typical
-	login.ID, login.AgentID = grantIDAt(11), grantNewAgent
-	login.FirstParty, login.FirstPartyMaxActive = true, 25
-	login.FirstPartyName = mustAgentName(t, "Pages 🌐")
-	login.Resource = mustLoginResourceID(t)
-	login.Scope = mustLoginScopes(t, "openid profile agent:read sandbox:create")
-	login.Allowlist = loginAllowlist(t)
-	login.SessionID, login.GrantedFrom, login.CodeHash = grantIDAt(13), hashOf(6), hashOf(5)
+	onAuth := typical
+	onAuth.ID = grantIDAt(11)
+	onAuth.Resource = mustAuthResourceID(t)
+	onAuth.Scope = mustScopeOf(t, onAuth.Resource, "openid org:read agent:read")
+	onAuth.GrantedFrom, onAuth.CodeHash = hashOf(6), hashOf(5)
 
-	return []createGrantCase{
+	return []agentGrantCase{
 		{name: "an existing agent and no nonce", grant: typical, newAgent: false},
 		{name: "a new agent, a nonce and multibyte names", grant: withAgent, newAgent: true},
-		{name: "a first-party login", grant: login, firstParty: true},
+		{name: "an existing agent at the auth resource", grant: onAuth, newAgent: false},
 	}
 }
 
-// grantStatements is how many statements the batch of a consent has: the secret
-// and the grant, one more for the agent a consent creates, and two more for a
-// first-party login (its agent and the write of its list).
-func grantStatements(newAgent, firstParty bool) int {
-	switch {
-	case firstParty:
-		return 4
-	case newAgent:
-		return 3
-	default:
-		return 2
+// userGrantWant is the batch a UserGrant must write: the secret and the grant
+// row, with the trusted list bound as an argument and a NULL agent.
+func userGrantWant(grant store.UserGrant) []wantStatement {
+	var nonce any
+	if grant.Nonce != nil {
+		nonce = grant.Nonce.String()
 	}
-}
 
-// firstPartyAgentWant is the statement that creates the agent of a first-party
-// login, or finds the active one the owner has for the client.
-func firstPartyAgentWant(grant store.NewGrant) wantStatement {
-	return wantStatement{
-		fragments: []string{
-			"INSERT INTO agents (id, user_id, name, scopes, created_at, first_party, first_party_client)",
-			"SELECT ?1, u.id, ?2, ?3, ?4, 1, ?7",
-			"WHERE u.id = ?5 AND u.revoked_at IS NULL",
-			// An agent the owner already has for the client is found and is not
-			// held to the limit; one that is not there is created within it.
-			// A revoked agent is not found: the user gets a fresh one, within the limit.
-			"AND (EXISTS (SELECT 1 FROM agents f WHERE f.user_id = u.id AND f.first_party_client = ?7 " +
-				"AND f.revoked_at IS NULL) " +
-				"OR (SELECT count(*) FROM agents a WHERE a.user_id = u.id AND a.revoked_at IS NULL",
-			") < ?6)",
-			"ON CONFLICT DO NOTHING",
+	return []wantStatement{
+		{
+			fragments: []string{"INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)"},
+			args: []any{
+				grant.ID, store.KindOAuthGrant, grant.CodeHash, grant.RetainUntil.Unix(), grant.CreatedAt.Unix(),
+			},
 		},
-		args: []any{
-			grant.AgentID, grant.FirstPartyName.String(), "[]", grant.CreatedAt.Unix(), grant.Owner,
-			int64(grant.FirstPartyMaxActive), grant.ClientID.String(),
-		},
-	}
-}
-
-// firstPartyScopesWant is the write of a first-party login's agent's list: the
-// union of what it holds and the grant's authsu names, pruned to the allowlist,
-// computed in the write, for the owner's active, unsandboxed first-party agent of
-// this client and no other.
-func firstPartyScopesWant(grant store.NewGrant) wantStatement {
-	return wantStatement{
-		fragments: []string{
-			"UPDATE agents SET scopes = (SELECT coalesce(json_group_array(al.value ORDER BY al.key), '[]') " +
-				"FROM json_each(?2) al " +
-				// The allowlist is walked, so only its names are kept, once each and in its order.
-				"WHERE al.value IN (SELECT value FROM json_each(?1)) " +
-				// What the row holds, read in the write; a damaged list reads as empty.
-				"OR al.value IN (SELECT value FROM json_each(CASE WHEN json_valid(agents.scopes) " +
-				"THEN CASE WHEN json_type(agents.scopes) = 'array' THEN agents.scopes ELSE '[]' END ELSE '[]' END)))",
-			// Only the agent authsu keeps for the client: never an agent the user
-			// chose or created, whatever its id, a revoked one or one in a sandbox.
-			"WHERE user_id = ?3 AND revoked_at IS NULL AND sandbox_id IS NULL " +
-				"AND first_party = 1 AND first_party_client = ?4",
-		},
-		args: []any{
-			jsonList(authsuNamesOf(grant)), jsonList(grant.Allowlist), grant.Owner,
-			grant.ClientID.String(),
+		{
+			fragments: []string{
+				"INSERT INTO oauth_grants_v2 (id, kind, user_id, agent_id, client_id, client_name, redirect_uri, " +
+					"resource, scope, code_challenge, nonce, auth_time, granted_from)",
+				// The account must be active.
+				"(SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL)",
+				// No agent holds the grant, and the client is the presented one only if
+				// it is one of the trusted ids the code bound: that is the write's own
+				// authorization, NULL (and a failed batch) for any other client.
+				"NULL, (SELECT t.value FROM json_each(?15) t WHERE t.value = ?4)",
+				// auth_time is the approving session's secret's creation, and the
+				// session must be the owner's and active now.
+				"(SELECT s.created_at FROM secrets s JOIN sessions x ON x.id = s.id AND x.kind = s.kind " +
+					"WHERE s.id = ?11 AND s.kind = ?12 AND x.user_id = ?3 " +
+					"AND (s.revoked_at IS NULL OR s.revoked_at > ?13) AND s.expires_at > ?13)",
+			},
+			args: []any{
+				grant.ID, store.KindOAuthGrant, grant.Owner, grant.ClientID.String(), grant.ClientName,
+				grant.RedirectURI.String(), grant.Resource.String(), grant.Scope.String(),
+				grant.CodeChallenge.String(), nonce, grant.SessionID, store.KindSession, grant.CreatedAt.Unix(),
+				grant.GrantedFrom, jsonList(grant.Trusted),
+			},
 		},
 	}
 }
 
-// jsonList is the JSON array text of names, written independently of the code
-// under test.
-func jsonList(names []string) string {
-	encoded, err := json.Marshal(names)
-	if err != nil {
-		panic(err)
-	}
-
-	return string(encoded)
-}
-
-// authsuNamesOf is the names of the grant's scope that its allowlist holds, in
-// the allowlist's order, as the write binds them: spelled out here, not taken from
-// the code under test.
-func authsuNamesOf(grant store.NewGrant) []string {
-	names := []string{}
-
-	for _, name := range grant.Allowlist {
-		if slices.Contains(grant.Scope.Names(), name) {
-			names = append(names, name)
-		}
-	}
-
-	return names
-}
-
-// createGrantWant is the batch a consent must write.
-func createGrantWant(grant store.NewGrant, newAgent, firstParty bool) []wantStatement {
+// agentGrantWant is the batch an AgentGrant must write: the agent when it is
+// created, the guard that finds the agent, the secret, and the grant row.
+func agentGrantWant(grant store.AgentGrant) []wantStatement {
 	var nonce any
 	if grant.Nonce != nil {
 		nonce = grant.Nonce.String()
@@ -712,11 +694,7 @@ func createGrantWant(grant store.NewGrant, newAgent, firstParty bool) []wantStat
 
 	var want []wantStatement
 
-	if firstParty {
-		want = append(want, firstPartyAgentWant(grant), firstPartyScopesWant(grant))
-	}
-
-	if newAgent {
+	if grant.NewAgent != nil {
 		want = append(want, wantStatement{
 			fragments: []string{
 				"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile)",
@@ -727,8 +705,7 @@ func createGrantWant(grant store.NewGrant, newAgent, firstParty bool) []wantStat
 				"AND (a.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g WHERE g.id = a.sandbox_id AND g.expires_at > ?4))) < ?6",
 			},
 			// A consent never puts the agent it creates in a sandbox: ?7 is NULL. The
-			// scopes (?3) and profile (?9) are the ones the user chose, and never the
-			// grant's own names.
+			// scopes (?3) and profile (?9) are the ones the user chose.
 			args: []any{
 				grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(),
 				grant.CreatedAt.Unix(), grant.Owner, int64(grant.NewAgent.MaxActive), nil, store.OrgKindSandbox,
@@ -737,12 +714,19 @@ func createGrantWant(grant store.NewGrant, newAgent, firstParty bool) []wantStat
 		})
 	}
 
-	firstPartyArg := int64(0)
-	if firstParty {
-		firstPartyArg = 1
-	}
-
 	return append(want,
+		wantStatement{
+			fragments: []string{
+				// The guard fails the batch (a NOT NULL on a column of a table nothing
+				// else writes) exactly when the agent is not the owner's, active and in
+				// no sandbox, while the owner is active.
+				"INSERT INTO agent_labels (agent_id, label) SELECT NULL, 'agent'",
+				"WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = ?2 AND u.revoked_at IS NULL)",
+				"AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id = ?1 AND a.user_id = ?2 AND a.revoked_at IS NULL " +
+					"AND a.sandbox_id IS NULL)",
+			},
+			args: []any{grant.AgentID, grant.Owner},
+		},
 		wantStatement{
 			fragments: []string{"INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)"},
 			args: []any{
@@ -753,23 +737,11 @@ func createGrantWant(grant store.NewGrant, newAgent, firstParty bool) []wantStat
 			fragments: []string{
 				"INSERT INTO oauth_grants_v2 (id, kind, user_id, agent_id, client_id, client_name, redirect_uri, " +
 					"resource, scope, code_challenge, nonce, auth_time, granted_from)",
-				// The account must be active.
 				"(SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL)",
-				// The agent must be the owner's, active and in no sandbox: one
-				// created in this batch is found, and none is NULL. An agent of a
-				// sandbox reads as unavailable, so consent cannot attach one. For
-				// an ordinary consent it is the agent ?4 names; for a first-party
-				// login (?16) it is the owner's agent for the client and never one
-				// the user chose.
-				"(SELECT a.id FROM agents a WHERE a.user_id = ?3 AND a.revoked_at IS NULL " +
-					"AND a.sandbox_id IS NULL AND ((?16 = 0 AND a.id = ?4) OR (?16 = 1 AND a.first_party_client = ?5)))",
-				// agent_id is nullable (a trusted client's grant may have none), so
-				// the agent is found once, and client_id, which is NOT NULL, is
-				// NULL exactly when it was not: that fails the batch as before, and
-				// is how a missing agent is read.
-				"found.id, CASE WHEN found.id IS NOT NULL THEN ?5 END",
-				// auth_time is the approving session's secret's creation, and the
-				// session must be the owner's and active now.
+				// The agent must be the owner's, active and in no sandbox: one created in
+				// this batch is found. An agent of a sandbox reads as unavailable.
+				"(SELECT a.id FROM agents a WHERE a.id = ?4 AND a.user_id = ?3 AND a.revoked_at IS NULL " +
+					"AND a.sandbox_id IS NULL)",
 				"(SELECT s.created_at FROM secrets s JOIN sessions x ON x.id = s.id AND x.kind = s.kind " +
 					"WHERE s.id = ?12 AND s.kind = ?13 AND x.user_id = ?3 " +
 					"AND (s.revoked_at IS NULL OR s.revoked_at > ?14) AND s.expires_at > ?14)",
@@ -778,32 +750,66 @@ func createGrantWant(grant store.NewGrant, newAgent, firstParty bool) []wantStat
 				grant.ID, store.KindOAuthGrant, grant.Owner, grant.AgentID, grant.ClientID.String(), grant.ClientName,
 				grant.RedirectURI.String(), grant.Resource.String(), grant.Scope.String(),
 				grant.CodeChallenge.String(), nonce, grant.SessionID, store.KindSession, grant.CreatedAt.Unix(),
-				grant.GrantedFrom, firstPartyArg,
+				grant.GrantedFrom,
 			},
 		},
 	)
 }
 
-// TestCreateGrantStatements pins the batch a consent writes: the agent when one
-// is created (with its limit in the write, and no scopes), the secret of the
-// code, then the grant's own row, whose user, agent and auth_time are subselects
-// that are NULL when the account, the agent or the session cannot stand, so that
-// no grant means a failed batch and the earlier writes are rolled back.
-func TestCreateGrantStatements(t *testing.T) {
+// agentGrantStatements is how many statements an AgentGrant's batch has: the
+// guard, the secret and the grant, and one more for the agent a consent creates.
+func agentGrantStatements(newAgent bool) int {
+	if newAgent {
+		return 4
+	}
+
+	return 3
+}
+
+// userGrantStatements is how many statements a UserGrant's batch has: the secret
+// and the grant.
+const userGrantStatements = 2
+
+// TestCreateUserGrantStatements pins the batch of a trusted client's grant: the
+// secret, then the grant row with no agent and the trusted ids bound from code.
+func TestCreateUserGrantStatements(t *testing.T) {
 	t.Parallel()
 
-	for _, test := range createGrantCases(t) {
+	for _, test := range userGrantCases(t) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(applied(grantStatements(test.newAgent, test.firstParty)))
+			fake := newFake(applied(userGrantStatements))
 
-			err := fake.store().CreateGrant(context.Background(), test.grant)
-			checkErr(t, err, nil)
+			checkErr(t, fake.store().CreateUserGrant(context.Background(), test.grant), nil)
 
-			checkBatch(t, fake, createGrantWant(test.grant, test.newAgent, test.firstParty)...)
+			checkBatch(t, fake, userGrantWant(test.grant)...)
 
 			// The challenge is the 43 characters of an S256 challenge, never a verifier.
+			challenge, _ := fake.calls[0][1].Args[8].(string)
+			if len(challenge) != input.CodeChallengeLen {
+				t.Errorf("code_challenge argument = %q, want %d characters", challenge, input.CodeChallengeLen)
+			}
+		})
+	}
+}
+
+// TestCreateAgentGrantStatements pins the batch of an agent's grant: the agent
+// when one is created (with its limit in the write), the guard that finds it, the
+// secret of the code, then the grant row.
+func TestCreateAgentGrantStatements(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range agentGrantCases(t) {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFake(applied(agentGrantStatements(test.newAgent)))
+
+			checkErr(t, fake.store().CreateAgentGrant(context.Background(), test.grant), nil)
+
+			checkBatch(t, fake, agentGrantWant(test.grant)...)
+
 			challenge, _ := fake.calls[0][len(fake.calls[0])-1].Args[9].(string)
 			if len(challenge) != input.CodeChallengeLen {
 				t.Errorf("code_challenge argument = %q, want %d characters", challenge, input.CodeChallengeLen)
@@ -812,111 +818,175 @@ func TestCreateGrantStatements(t *testing.T) {
 	}
 }
 
-// grantRefusal is a constraint failure of the consent batch, and the refusal it
-// must be named.
-type grantRefusal struct {
-	name     string
-	text     string
-	newAgent bool
-	// firstParty is a first-party login, which can create its agent and so is
-	// refused at the limit as a consent that creates one is.
-	firstParty bool
-	want       error
-}
-
-// grantRefusals are the failures CreateGrant names, as D1 reports them: the
-// extended code and the column.
-func grantRefusals() []grantRefusal {
-	notNull := func(column string) string {
-		return "D1_ERROR: NOT NULL constraint failed: " + column + ": SQLITE_CONSTRAINT_NOTNULL"
-	}
-
-	// A missing agent is read from client_id, which the write leaves NULL exactly
-	// then: agent_id is nullable (migrations/0004_oauth_v2.sql).
-	noAgent := notNull("oauth_grants_v2.client_id")
-
-	return []grantRefusal{
-		{name: "the account is revoked", text: notNull("oauth_grants_v2.user_id"), newAgent: false,
-			want: store.ErrUserInactive},
-		{name: "the account is revoked, creating an agent", text: notNull("oauth_grants_v2.user_id"), newAgent: true,
-			want: store.ErrUserInactive},
-		{name: "the user is at the limit", text: noAgent, newAgent: true,
-			want: store.ErrAgentLimit},
-		{name: "the agent is not the user's or is revoked", text: noAgent, newAgent: false,
-			want: store.ErrAgentUnavailable},
-		{name: "a first-party login of a user at the limit", text: noAgent, firstParty: true,
-			want: store.ErrAgentLimit},
-		{name: "a first-party login whose account is revoked", text: notNull("oauth_grants_v2.user_id"), firstParty: true,
-			want: store.ErrUserInactive},
-		{name: "a first-party login whose session ended", text: notNull("oauth_grants_v2.auth_time"), firstParty: true,
-			want: store.ErrSessionInactive},
-		{name: "a first-party login that was used", firstParty: true, want: store.ErrGrantReplayed,
-			text: "D1_ERROR: UNIQUE constraint failed: oauth_grants_v2.granted_from: SQLITE_CONSTRAINT_UNIQUE"},
-		{name: "the session ended", text: notNull("oauth_grants_v2.auth_time"), newAgent: false,
-			want: store.ErrSessionInactive},
-		{name: "the session ended, creating an agent", text: notNull("oauth_grants_v2.auth_time"), newAgent: true,
-			want: store.ErrSessionInactive},
-		{name: "the consent was used", newAgent: false, want: store.ErrGrantReplayed,
-			text: "D1_ERROR: UNIQUE constraint failed: oauth_grants_v2.granted_from: SQLITE_CONSTRAINT_UNIQUE"},
-		{name: "the consent was used, creating an agent", newAgent: true, want: store.ErrGrantReplayed,
-			text: "D1_ERROR: UNIQUE constraint failed: oauth_grants_v2.granted_from: SQLITE_CONSTRAINT_UNIQUE"},
-	}
-}
-
-// TestCreateGrantRefusals holds that each way the consent batch fails is named,
-// the cause is kept for the log, and no other refusal is claimed.
-func TestCreateGrantRefusals(t *testing.T) {
+// TestUserGrantTrustedListIsBoundFromCode: the trusted list is an argument of the
+// write, as the JSON array of the ids the caller passed, so the authorization
+// reads nothing from the request: a different list is a different argument, and
+// an empty one authorizes no client.
+func TestUserGrantTrustedListIsBoundFromCode(t *testing.T) {
 	t.Parallel()
 
-	all := []error{
-		store.ErrUserInactive, store.ErrAgentLimit, store.ErrAgentUnavailable, store.ErrSessionInactive,
-		store.ErrGrantReplayed,
-	}
-
-	cases := createGrantCases(t)
-
-	for _, test := range grantRefusals() {
-		t.Run(test.name, func(t *testing.T) {
+	for name, trusted := range map[string][]string{
+		"both trusted clients": audience.TrustedClients(),
+		"one":                  {oauthTrustedClient},
+		"none":                 {},
+		"a nil list":           nil,
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			grant, statements := cases[0].grant, grantStatements(false, false)
+			grant := userGrantCases(t)[0].grant
+			grant.Trusted = trusted
 
-			switch {
-			case test.newAgent:
-				grant, statements = cases[1].grant, grantStatements(true, false)
-			case test.firstParty:
-				grant, statements = cases[2].grant, grantStatements(false, true)
+			fake := newFake(applied(userGrantStatements))
+			checkErr(t, fake.store().CreateUserGrant(context.Background(), grant), nil)
+
+			want := jsonList(trusted)
+			if trusted == nil {
+				want = "[]"
 			}
 
-			fake := newFake(failing(store.Classify(dbError(test.text))))
-
-			err := fake.store().CreateGrant(context.Background(), grant)
-
-			for _, refusal := range all {
-				want := errors.Is(refusal, test.want)
-				if got := errors.Is(err, refusal); got != want {
-					t.Errorf("errors.Is(%v) = %v, want %v", refusal, got, want)
-				}
-			}
-
-			// Each is a kind of conflict, for a feature that does not tell them apart.
-			if !errors.Is(err, store.ErrConflict) {
-				t.Errorf("a refusal %v is not an ErrConflict", err)
-			}
-
-			if _, isAPI := errors.AsType[*apierr.Error](err); isAPI {
-				t.Errorf("a refusal %v is classified; the feature must decide that", err)
-			}
-
-			if !strings.Contains(err.Error(), test.text) {
-				t.Errorf("error %q lost the database's text %q", err, test.text)
-			}
-
-			if got := len(fake.calls[0]); got != statements {
-				t.Errorf("batch has %d statements, want %d", got, statements)
+			if got := fake.calls[0][1].Args[14]; got != want {
+				t.Errorf("the trusted list is bound as %v, want %s", got, want)
 			}
 		})
 	}
+}
+
+// grantRefusal is a constraint failure of a grant batch, and the refusal it must
+// be named.
+type grantRefusal struct {
+	name string
+	text string
+	want error
+}
+
+func notNullFailure(column string) string {
+	return "D1_ERROR: NOT NULL constraint failed: " + column + ": SQLITE_CONSTRAINT_NOTNULL"
+}
+
+const replayedFailure = "D1_ERROR: UNIQUE constraint failed: oauth_grants_v2.granted_from: SQLITE_CONSTRAINT_UNIQUE"
+
+// userGrantRefusals are the failures CreateUserGrant names, as D1 reports them.
+func userGrantRefusals() []grantRefusal {
+	return []grantRefusal{
+		{"the account is revoked", notNullFailure("oauth_grants_v2.user_id"), store.ErrUserInactive},
+		{"the client is not a trusted one", notNullFailure("oauth_grants_v2.client_id"), store.ErrClientNotTrusted},
+		{"the session ended", notNullFailure("oauth_grants_v2.auth_time"), store.ErrSessionInactive},
+		{"the consent was used", replayedFailure, store.ErrGrantReplayed},
+	}
+}
+
+// agentGrantRefusals are the failures CreateAgentGrant names. A missing agent is
+// read from the guard's column, and is the limit when the batch creates the
+// agent.
+func agentGrantRefusals() []grantRefusal {
+	return []grantRefusal{
+		{"the account is revoked", notNullFailure("oauth_grants_v2.user_id"), store.ErrUserInactive},
+		{"the agent is missing", notNullFailure("agent_labels.agent_id"), store.ErrAgentUnavailable},
+		{"the session ended", notNullFailure("oauth_grants_v2.auth_time"), store.ErrSessionInactive},
+		{"the consent was used", replayedFailure, store.ErrGrantReplayed},
+	}
+}
+
+// allGrantRefusals are every refusal a grant batch names.
+func allGrantRefusals() []error {
+	return []error{
+		store.ErrUserInactive, store.ErrAgentLimit, store.ErrAgentUnavailable, store.ErrSessionInactive,
+		store.ErrGrantReplayed, store.ErrClientNotTrusted,
+	}
+}
+
+// requireRefusal checks that err is exactly the refusal want, a kind of conflict
+// that is not classified and keeps the database's text for the log.
+func requireRefusal(t *testing.T, err, want error, text string) {
+	t.Helper()
+
+	for _, refusal := range allGrantRefusals() {
+		if got := errors.Is(err, refusal); got != errors.Is(refusal, want) {
+			t.Errorf("errors.Is(%v) = %v, want %v", refusal, got, !got)
+		}
+	}
+
+	// Each is a kind of conflict, for a feature that does not tell them apart.
+	if !errors.Is(err, store.ErrConflict) {
+		t.Errorf("a refusal %v is not an ErrConflict", err)
+	}
+
+	if _, isAPI := errors.AsType[*apierr.Error](err); isAPI {
+		t.Errorf("a refusal %v is classified; the feature must decide that", err)
+	}
+
+	if !strings.Contains(err.Error(), text) {
+		t.Errorf("error %q lost the database's text %q", err, text)
+	}
+}
+
+// TestCreateUserGrantRefusals holds that each way the batch fails is named, the
+// cause is kept for the log, and no other refusal is claimed.
+func TestCreateUserGrantRefusals(t *testing.T) {
+	t.Parallel()
+
+	grant := userGrantCases(t)[0].grant
+
+	for _, test := range userGrantRefusals() {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFake(failing(store.Classify(dbError(test.text))))
+
+			err := fake.store().CreateUserGrant(context.Background(), grant)
+			requireRefusal(t, err, test.want, test.text)
+
+			if got := len(fake.calls[0]); got != userGrantStatements {
+				t.Errorf("batch has %d statements, want %d", got, userGrantStatements)
+			}
+		})
+	}
+}
+
+// TestCreateAgentGrantRefusals is the same for a grant held by an agent, with and
+// without a new agent: a missing agent is the limit only when the batch creates
+// one.
+func TestCreateAgentGrantRefusals(t *testing.T) {
+	t.Parallel()
+
+	cases := agentGrantCases(t)
+
+	for _, test := range agentGrantRefusals() {
+		for _, c := range cases[:2] {
+			want := test.want
+			if c.newAgent && errors.Is(want, store.ErrAgentUnavailable) {
+				want = store.ErrAgentLimit
+			}
+
+			t.Run(test.name+", "+c.name, func(t *testing.T) {
+				t.Parallel()
+
+				fake := newFake(failing(store.Classify(dbError(test.text))))
+
+				err := fake.store().CreateAgentGrant(context.Background(), c.grant)
+				requireRefusal(t, err, want, test.text)
+
+				if got := len(fake.calls[0]); got != agentGrantStatements(c.newAgent) {
+					t.Errorf("batch has %d statements, want %d", got, agentGrantStatements(c.newAgent))
+				}
+			})
+		}
+	}
+}
+
+// TestAgentGrantAttributesTheFirstFailureInTheOrderOfTheBatch holds the order the
+// refusals are tried in when the database's text names more than one column: the
+// guard's column (the agent) first, then the account, the session and the replay.
+func TestAgentGrantAttributesTheFirstFailureInTheOrderOfTheBatch(t *testing.T) {
+	t.Parallel()
+
+	grant := agentGrantCases(t)[0].grant
+	text := notNullFailure("oauth_grants_v2.user_id") + " " + notNullFailure("agent_labels.agent_id")
+
+	fake := newFake(failing(store.Classify(dbError(text))))
+
+	requireRefusal(t, fake.store().CreateAgentGrant(context.Background(), grant), store.ErrAgentUnavailable, text)
 }
 
 // TestCreateGrantUnattributedConflicts holds that a conflict the write cannot
@@ -936,39 +1006,51 @@ func TestCreateGrantUnattributedConflicts(t *testing.T) {
 		{name: "no column is named", text: "D1_ERROR: NOT NULL constraint failed: SQLITE_CONSTRAINT_NOTNULL"},
 		{name: "a column of another table of a similar name",
 			text: "D1_ERROR: NOT NULL constraint failed: oauth_access_tokens_v2.grant_id: SQLITE_CONSTRAINT_NOTNULL"},
+		{name: "another column of the guard's table",
+			text: "D1_ERROR: NOT NULL constraint failed: agent_labels.label: SQLITE_CONSTRAINT_NOTNULL"},
+	}
+
+	creates := map[string]func(*store.Store, context.Context) error{}
+
+	for _, c := range agentGrantCases(t) {
+		creates["agent: "+c.name] = func(s *store.Store, ctx context.Context) error {
+			return s.CreateAgentGrant(ctx, c.grant)
+		}
+	}
+
+	for _, c := range userGrantCases(t) {
+		creates["user: "+c.name] = func(s *store.Store, ctx context.Context) error {
+			return s.CreateUserGrant(ctx, c.grant)
+		}
 	}
 
 	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
+		for name, create := range creates {
+			t.Run(test.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
 
-			for _, c := range createGrantCases(t) {
 				fake := newFake(failing(store.Classify(dbError(test.text))))
 
-				err := fake.store().CreateGrant(context.Background(), c.grant)
-
+				err := create(fake.store(), context.Background())
 				if !errors.Is(err, store.ErrConflict) {
 					t.Fatalf("error = %v, want ErrConflict", err)
 				}
 
-				for _, refusal := range []error{
-					store.ErrUserInactive, store.ErrAgentLimit, store.ErrAgentUnavailable, store.ErrSessionInactive,
-					store.ErrGrantReplayed,
-				} {
+				for _, refusal := range allGrantRefusals() {
 					if errors.Is(err, refusal) {
 						t.Errorf("an unattributed conflict is %v", refusal)
 					}
 				}
-			}
-		})
+			})
+		}
 	}
 }
 
 // TestCreateGrantRuleFailureIsADefect holds that a CHECK or FOREIGN KEY refusal
 // is a defect even when it names a column of the grant: it is the code
 // disagreeing with the schema, not the consent being refused. That includes the
-// CHECK that holds an untrusted client's grant to having an agent: the write
-// fails on client_id first when it found none, so reaching this CHECK is a bug.
+// CHECK that holds an untrusted client's grant to having an agent, which the
+// UserGrant's own write has already refused on client_id.
 func TestCreateGrantRuleFailureIsADefect(t *testing.T) {
 	t.Parallel()
 
@@ -980,29 +1062,133 @@ func TestCreateGrantRuleFailureIsADefect(t *testing.T) {
 		"D1_ERROR: FOREIGN KEY constraint failed: oauth_grants_v2.agent_id: SQLITE_CONSTRAINT_FOREIGNKEY",
 	} {
 		fake := newFake(failing(store.Classify(dbError(text))))
+		checkErr(t, fake.store().CreateAgentGrant(context.Background(), agentGrantCases(t)[0].grant),
+			defectOf(store.CodeGrantCreateRejected))
 
-		err := fake.store().CreateGrant(context.Background(), createGrantCases(t)[0].grant)
-
-		checkErr(t, err, defectOf(store.CodeGrantCreateRejected))
+		fake = newFake(failing(store.Classify(dbError(text))))
+		checkErr(t, fake.store().CreateUserGrant(context.Background(), userGrantCases(t)[0].grant),
+			defectOf(store.CodeGrantCreateRejected))
 	}
 }
 
 // TestCreateGrantFailures holds how a failed or malformed batch is reported, for
-// a consent with an existing agent (two statements), with a new one (three) and a
-// first-party login (four).
+// a user's grant (two statements) and an agent's, with an existing agent (three)
+// and a new one (four).
 func TestCreateGrantFailures(t *testing.T) {
 	t.Parallel()
 
-	for _, test := range createGrantCases(t) {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range userGrantCases(t) {
+		t.Run("user: "+test.name, func(t *testing.T) {
 			t.Parallel()
 
-			statements := grantStatements(test.newAgent, test.firstParty)
-
-			runFailures(t, statements, store.CodeGrantCreateFailed, store.CodeGrantCreateRejected, grantsUnavailable,
-				func(s *store.Store) error { return passErr(s.CreateGrant(context.Background(), test.grant)) })
+			runFailures(t, userGrantStatements, store.CodeGrantCreateFailed, store.CodeGrantCreateRejected, grantsUnavailable,
+				func(s *store.Store) error { return passErr(s.CreateUserGrant(context.Background(), test.grant)) })
 		})
 	}
+
+	for _, test := range agentGrantCases(t) {
+		t.Run("agent: "+test.name, func(t *testing.T) {
+			t.Parallel()
+
+			runFailures(t, agentGrantStatements(test.newAgent), store.CodeGrantCreateFailed,
+				store.CodeGrantCreateRejected, grantsUnavailable,
+				func(s *store.Store) error { return passErr(s.CreateAgentGrant(context.Background(), test.grant)) })
+		})
+	}
+}
+
+// TestCreateAgentGrantNeverWritesAnAttachedAgent holds that the consent that
+// attaches an agent the user chose has no statement that writes an agent at all:
+// the batch is the guard, the code's secret and the grant row, and the grant row
+// only reads the agent.
+func TestCreateAgentGrantNeverWritesAnAttachedAgent(t *testing.T) {
+	t.Parallel()
+
+	grant := agentGrantCases(t)[0].grant
+
+	fake := newFake(applied(agentGrantStatements(false)))
+	checkErr(t, fake.store().CreateAgentGrant(context.Background(), grant), nil)
+
+	for i, statement := range fake.calls[0] {
+		query := squash(statement.Query)
+		if strings.Contains(query, "UPDATE agents") || strings.Contains(query, "INTO agents") {
+			t.Errorf("statement %d of an attach writes an agent: %s", i, query)
+		}
+	}
+}
+
+// TestNewAgentIsInsertedWithTheUsersList holds that an agent the consent creates
+// is inserted with the list the user chose, whatever the grant's scope holds: it
+// is never derived from it.
+func TestNewAgentIsInsertedWithTheUsersList(t *testing.T) {
+	t.Parallel()
+
+	for name, scopes := range map[string]string{
+		"an app scope":   "mcp:write",
+		"openid alone":   "openid mcp:read",
+		"the claims":     "profile email pages:read",
+		"every app name": "pages:read pages:write pages:share mcp:read mcp:write",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			grant := agentGrantCases(t)[1].grant
+			grant.Scope = mustOAuthScopes(t, scopes)
+
+			fake := newFake(applied(agentGrantStatements(true)))
+			checkErr(t, fake.store().CreateAgentGrant(context.Background(), grant), nil)
+
+			if got := fake.calls[0][0].Args[2]; got != grant.NewAgent.Scopes.JSON() {
+				t.Errorf("the new agent is inserted with %v, want the chosen %s", got, grant.NewAgent.Scopes.JSON())
+			}
+		})
+	}
+}
+
+// TestGrantQueriesNoLongerKnowFirstParty holds that nothing in the grant
+// statements reads or writes the first-party columns of agents or the removed
+// widening: the trust of a client matters only in the user grant's trusted list.
+func TestGrantQueriesNoLongerKnowFirstParty(t *testing.T) {
+	t.Parallel()
+
+	queries := packageQueries(t)
+
+	for name, text := range queries {
+		for _, banned := range []string{"first_party", "firstParty"} {
+			if strings.Contains(text, banned) && !strings.Contains(name, "agent") && !strings.Contains(name, "Agent") {
+				t.Errorf("%s mentions %s: %s", name, banned, squash(text))
+			}
+		}
+	}
+
+	for _, name := range []string{"insertFirstPartyAgentQuery", "grantFirstPartyScopesQuery"} {
+		if _, found := queries[name]; found {
+			t.Errorf("the statement %s still exists", name)
+		}
+	}
+}
+
+// jsonList is the JSON array text of names, written independently of the code
+// under test.
+func jsonList(names []string) string {
+	encoded, err := json.Marshal(names)
+	if err != nil {
+		panic(err)
+	}
+
+	return string(encoded)
+}
+
+// mustScopeOf parses scope for the resource.
+func mustScopeOf(tb testing.TB, target input.ResourceID, raw string) input.OAuthScopes {
+	tb.Helper()
+
+	scopes, err := input.ParseOAuthScopes(raw, true, target.Resource())
+	if err != nil {
+		tb.Fatalf("parse scope %q: %v", raw, err)
+	}
+
+	return scopes
 }
 
 // grantWriteFailures is infraFailures for an operation that writes nothing a
@@ -1050,7 +1236,7 @@ func TestRevokeGrant(t *testing.T) {
 	revokedAt := int64(1_700_000_100)
 	revoked := store.Grant{
 		ID: grantTarget, AgentID: grantAgent, AgentName: "build bot", ClientID: "https://client.example.com/app",
-		ClientName: "Client", Resource: resource.ProductionURL, Scope: "mcp:read openid", ExpiresAt: 1_800_000_000,
+		ClientName: "Client", Resource: oauthAppResource, Scope: "mcp:read openid", ExpiresAt: 1_800_000_000,
 		RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
 	}
 
@@ -1241,235 +1427,6 @@ func TestGrantCodes(t *testing.T) {
 		if test.got != test.want {
 			t.Errorf("code %q, want %q", test.got, test.want)
 		}
-	}
-}
-
-// TestGrantAgentStartsEmpty pins the list an agent that authsu creates for a
-// grant is inserted with when the grant has no authsu names: empty, which is what
-// a third-party client's grant gets.
-func TestGrantAgentStartsEmpty(t *testing.T) {
-	t.Parallel()
-
-	for name, got := range map[string]string{
-		"GrantAgentScopes": store.GrantAgentScopes, "FirstPartyAgentScopes": store.FirstPartyAgentScopes,
-	} {
-		if got != "[]" {
-			t.Errorf("%s = %q, want the empty list", name, got)
-		}
-	}
-}
-
-// grantScopeCase is a consent's scope and allowlist and the list its agent is
-// written with: the grant's requested names that the allowlist holds, each once,
-// in the allowlist's order, and nothing else.
-type grantScopeCase struct {
-	name      string
-	resource  func(testing.TB) input.ResourceID
-	scope     string
-	allowlist []string
-	want      []string
-}
-
-func grantScopeCases() []grantScopeCase {
-	login, mcp := mustLoginResourceID, mustResourceID
-	every := []string{"sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read"}
-
-	return []grantScopeCase{
-		{name: "the profile alone adds nothing", resource: login, scope: "profile", allowlist: every, want: []string{}},
-		{name: "openid and profile add nothing", resource: login, scope: "openid profile", allowlist: every,
-			want: []string{}},
-		{name: "one name", resource: login, scope: "profile agent:read", allowlist: every, want: []string{"agent:read"}},
-		{name: "every name", resource: login, allowlist: every, want: every,
-			scope: "openid profile sandbox:create sandbox:revoke org:read agent:create agent:read"},
-		{name: "the allowlist's order, not the request's", resource: login, scope: "agent:read profile sandbox:create",
-			allowlist: every, want: []string{"sandbox:create", "agent:read"}},
-		{name: "a name the allowlist no longer holds is not written", resource: login,
-			scope: "profile sandbox:create org:read", allowlist: []string{"org:read"}, want: []string{"org:read"}},
-		{name: "an empty allowlist writes nothing", resource: login, scope: "profile org:read", allowlist: []string{},
-			want: []string{}},
-		{name: "a third-party resource's names are never authsu's", resource: mcp, scope: "openid mcp:read mcp:write",
-			allowlist: every, want: []string{}},
-	}
-}
-
-// TestCreateGrantWritesTheNamesTheGrantAsksFor holds what the consent binds as
-// the list of the agent it creates. A first-party login's agent gets the
-// requested names that the allowlist holds, in its order, with the allowlist
-// itself as the pruning set; nothing the request names that is not in the
-// allowlist is written, whatever it is: the profile, openid, a bundle's or an
-// admin scope's name, or a third-party resource's. A new agent the user creates
-// gets exactly the list they chose, which the grant's scope never changes.
-func TestCreateGrantWritesTheNamesTheGrantAsksFor(t *testing.T) {
-	t.Parallel()
-
-	for _, test := range grantScopeCases() {
-		for _, kind := range []string{"a new agent", "a first-party login"} {
-			t.Run(test.name+", "+kind, func(t *testing.T) {
-				t.Parallel()
-
-				cases := createGrantCases(t)
-				grant := cases[1].grant
-
-				if kind == "a first-party login" {
-					grant = cases[2].grant
-				}
-
-				grant.Resource = test.resource(t)
-				grant.Scope = mustScopeOf(t, grant.Resource, test.scope)
-				grant.Allowlist = test.allowlist
-
-				fake := newFake(applied(grantStatements(kind == "a new agent", kind == "a first-party login")))
-				checkErr(t, fake.store().CreateGrant(context.Background(), grant), nil)
-
-				batch := fake.calls[0]
-
-				if kind == "a new agent" {
-					// The list the user chose, whatever the grant's scope and the allowlist
-					// hold: it is never derived from them.
-					if got := batch[0].Args[2]; got != grant.NewAgent.Scopes.JSON() {
-						t.Errorf("the new agent is inserted with %v, want the chosen %s", got, grant.NewAgent.Scopes.JSON())
-					}
-
-					return
-				}
-
-				// The login's agent is inserted empty and then brought to its list by
-				// the update, which carries the names and the allowlist.
-				if got := batch[0].Args[2]; got != "[]" {
-					t.Errorf("the login's agent is inserted with %v, want []", got)
-				}
-
-				if got := batch[1].Args[:2]; got[0] != jsonList(test.want) || got[1] != jsonList(test.allowlist) {
-					t.Errorf("the update binds %v, want [%s %s]", got, jsonList(test.want), jsonList(test.allowlist))
-				}
-			})
-		}
-	}
-}
-
-// mustScopeOf parses scope for the resource.
-func mustScopeOf(tb testing.TB, target input.ResourceID, raw string) input.OAuthScopes {
-	tb.Helper()
-
-	scopes, err := input.ParseOAuthScopes(raw, true, target.Entry())
-	if err != nil {
-		tb.Fatalf("parse scope %q: %v", raw, err)
-	}
-
-	return scopes
-}
-
-// TestCreateGrantNeverWritesAnAttachedAgent holds that the consent that attaches
-// an agent the user chose has no statement that writes an agent at all, however
-// many authsu names the grant carries and whatever the allowlist: the batch is the
-// code's secret and the grant row, and the grant row only reads the agent. That
-// the grant carries its own claim and cannot widen the agent is the agent's list
-// staying as it was.
-func TestCreateGrantNeverWritesAnAttachedAgent(t *testing.T) {
-	t.Parallel()
-
-	for _, test := range grantScopeCases() {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			grant := createGrantCases(t)[0].grant
-			grant.Resource = test.resource(t)
-			grant.Scope = mustScopeOf(t, grant.Resource, test.scope)
-			grant.Allowlist = test.allowlist
-
-			fake := newFake(applied(2))
-			checkErr(t, fake.store().CreateGrant(context.Background(), grant), nil)
-
-			for i, statement := range fake.calls[0] {
-				query := squash(statement.Query)
-				if strings.Contains(query, "UPDATE agents") || strings.Contains(query, "INTO agents") {
-					t.Errorf("statement %d of an attach writes an agent: %s", i, query)
-				}
-			}
-		})
-	}
-}
-
-// TestGrantListUpdateCannotReachAnotherAgent holds, on the text of the update that
-// brings a first-party login's agent to its list, the conditions that keep it from
-// writing any agent but the one authsu keeps for the client: it names no id, and
-// requires the owner, no revocation, no sandbox, the first-party flag and the
-// client, in the same write. The real SQL of it runs in e2e
-// (TestFirstPartyAgentScopes).
-func TestGrantListUpdateCannotReachAnotherAgent(t *testing.T) {
-	t.Parallel()
-
-	query := squash(packageQueries(t)["grantFirstPartyScopesQuery"])
-
-	for _, fragment := range []string{
-		"UPDATE agents SET scopes =",
-		"WHERE user_id = ?3 AND revoked_at IS NULL AND sandbox_id IS NULL AND first_party = 1 AND first_party_client = ?4",
-	} {
-		if !strings.Contains(query, fragment) {
-			t.Errorf("the update lacks %q: %s", fragment, query)
-		}
-	}
-
-	if strings.Contains(query, " id = ") || strings.Contains(query, ".id =") {
-		t.Errorf("the update selects an agent by id: %s", query)
-	}
-
-	// Nothing but the list is written: the one assignment is the scopes.
-	if strings.Count(query, "SET ") != 1 || !strings.HasPrefix(query, "UPDATE agents SET scopes = (SELECT ") {
-		t.Errorf("the update does not set only the computed list: %s", query)
-	}
-}
-
-// TestGrantListIsComputedInTheWrite holds that the new list is computed from the
-// row in the statement and not read in Go and written back, which would let two
-// sign-ins race and lose a name: the row's own list is read in the SET, and the
-// allowlist is what is walked, so the result is in its order, each name once.
-func TestGrantListIsComputedInTheWrite(t *testing.T) {
-	t.Parallel()
-
-	query := squash(packageQueries(t)["grantFirstPartyScopesQuery"])
-
-	for _, fragment := range []string{
-		// The allowlist is walked, and only its names are kept.
-		"FROM json_each(?2) al",
-		// The aggregate orders its own input, so the result is in the allowlist's order.
-		"json_group_array(al.value ORDER BY al.key)",
-		// A name is kept if the grant asks for it or the agent already holds it.
-		"WHERE al.value IN (SELECT value FROM json_each(?1)) " +
-			"OR al.value IN (SELECT value FROM json_each(CASE WHEN json_valid(agents.scopes) " +
-			"THEN CASE WHEN json_type(agents.scopes) = 'array' THEN agents.scopes ELSE '[]' END ELSE '[]' END))",
-		// An empty union is the empty list, never the empty text the column refuses.
-		"coalesce(json_group_array(al.value ORDER BY al.key), '[]')",
-	} {
-		if !strings.Contains(query, fragment) {
-			t.Errorf("the update lacks %q: %s", fragment, query)
-		}
-	}
-}
-
-// TestGrantAgentScopesFitTheColumn holds the size bound of the list the write
-// sets: it is bounded by the allowlist, so its worst case is every name of it, and
-// that fits agents.scopes (1 to 1024 bytes) however large the list the agent held
-// was, because only the allowlist's names are kept. The empty list is the
-// column's minimum.
-func TestGrantAgentScopesFitTheColumn(t *testing.T) {
-	t.Parallel()
-
-	const columnMax = 1024
-
-	worst := jsonList(loginAllowlist(t))
-	if len(worst) < 1 || len(worst) > columnMax {
-		t.Errorf("the longest list %s is %d bytes, want 1 to %d", worst, len(worst), columnMax)
-	}
-
-	if got := jsonList([]string{}); got != "[]" {
-		t.Errorf("the empty list is %q, want [] (never null, never empty text)", got)
-	}
-
-	// The migration's own CHECK is the bound the test above is held to.
-	if !regexp.MustCompile(`scopes TEXT NOT NULL CHECK \(typeof\(scopes\) = 'text' AND instr\(scopes, char\(0\)\) = 0 ` +
-		`AND length\(cast\(scopes AS BLOB\)\) BETWEEN 1 AND 1024\)`).MatchString(migrations(t)) {
-		t.Errorf("agents.scopes no longer has the size CHECK this test holds the list to")
 	}
 }
 

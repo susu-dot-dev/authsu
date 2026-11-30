@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
@@ -73,9 +74,9 @@ type answer struct {
 	approve bool
 
 	// newAgent is the agent to create, or nil; agentID is the id of
-	// the agent to attach to, or nil. An approval has exactly one of the two, and
-	// a refusal neither, and neither does the approval of a first-party login:
-	// authsu keeps the agent for that.
+	// the agent to attach to, or nil. An approval of a client that is not
+	// trusted has exactly one of the two, a refusal neither, and neither does the
+	// approval of the trusted client's request, whose grant the user holds.
 	newAgent *chosenAgent
 	agentID  *input.ID
 }
@@ -94,14 +95,14 @@ var (
 	errRefusalAgent    = errors.New("a refusal names an agent")
 	errNoAgentChoice   = errors.New("an approval names neither a new agent nor an existing one")
 	errBothAgentChoice = errors.New("an approval names both a new agent and an existing one")
-	errLoginAgent      = errors.New("a first-party login names an agent")
+	errLoginAgent      = errors.New("the trusted client's approval names an agent")
 )
 
 // invalidConsent is the 400 for a body that is not an answer.
 func invalidConsent(cause error) *apierr.Error {
 	return apierr.New(apierr.BadRequest, CodeInvalidConsent,
 		"the body must say approve, and an approval must choose one agent (a new one or an existing one), "+
-			"except a first-party login, which must choose none").
+			"except the trusted client's, which must choose none").
 		WithCause(cause)
 }
 
@@ -116,8 +117,8 @@ func invalidConsent(cause error) *apierr.Error {
 //     object with a required name, and an optional profile and scopes) and agent.id
 //     (an id), each parsed as its input type: a new agent's scopes are never
 //     defaulted, so a new agent given none holds none. An
-//     approval that names none is parsed as such, and is only acceptable for a
-//     first-party login: which kind it is belongs to the pending request, so it
+//     approval that names none is parsed as such, and is only acceptable for the
+//     trusted client: which kind it is belongs to the pending request, so it
 //     is decided by chooseAgent once the request is open.
 func parseAnswer(body consentBody) result.Result[answer] {
 	switch {
@@ -139,20 +140,19 @@ func parseAnswer(body consentBody) result.Result[answer] {
 }
 
 // chooseAgent holds an answer to what the opened request needs, which only the
-// request can say. An approval of a first-party login has no agent to choose, so
-// it must name none: authsu keeps the agent for it, and a first-party login
-// cannot be attached to an agent the user has. An approval of any other request
-// must have chosen one. A refusal needs nothing. The request, never the body,
-// says which kind it is.
-func chooseAgent(chosen answer, firstParty bool) error {
+// request can say. An approval of the trusted client's request has no agent to
+// choose, so it must name none: the user holds the grant, and it cannot be
+// attached to an agent. An approval of any other request must have chosen one. A
+// refusal needs nothing. The request, never the body, says which kind it is.
+func chooseAgent(chosen answer, userHeld bool) error {
 	hasAgent := chosen.newAgent != nil || chosen.agentID != nil
 
 	switch {
 	case !chosen.approve:
 		return nil
-	case firstParty && hasAgent:
+	case userHeld && hasAgent:
 		return invalidConsent(errLoginAgent)
-	case !firstParty && !hasAgent:
+	case !userHeld && !hasAgent:
 		return invalidConsent(errNoAgentChoice)
 	default:
 		return nil
@@ -230,11 +230,13 @@ func parseAgentScopes(raw *[]string) (scope.List, error) {
 //   - A refusal writes nothing and answers with the client's redirect URI and
 //     access_denied.
 //   - An approval issues the authorization code and writes the grant, and its
-//     agent if the user chose to create one, as one batch (store.CreateGrant),
-//     in which the account, the agent and the approving session are checked
-//     again. The grant records the SHA-256 of the sealed value in a unique
-//     column, so the same approval submitted twice (a double click, a replay)
-//     creates one grant and one agent, and the second is CodeConsentReplayed.
+//     agent if the user chose to create one, as one batch
+//     (store.CreateAgentGrant, or store.CreateUserGrant for the trusted client,
+//     whose grant the user holds and which has no agent), in which the account,
+//     the agent and the approving session are checked again. The grant records
+//     the SHA-256 of the sealed value in a unique column, so the same approval
+//     submitted twice (a double click, a replay) creates one grant and one
+//     agent, and the second is CodeConsentReplayed.
 //
 // The answer is the URL for the UI to send the browser to (ConsentResponse).
 func (d Deps) consent(call *auth.Call) result.Result[httpapi.Response] {
@@ -256,7 +258,9 @@ func (d Deps) respond(call *auth.Call, raw string, chosen answer, now time.Time)
 	return result.Of(call.Config()).
 		Then(func(cfg config.Config) (httpapi.Response, error) {
 			return d.open(cfg, raw, now).
-				Check(func(pending opened) error { return chooseAgent(chosen, pending.request.firstPartyLogin()) }).
+				Check(func(pending opened) error {
+					return chooseAgent(chosen, pending.request.trustedClient(d.table(cfg)))
+				}).
 				Then(func(pending opened) (ConsentResponse, error) {
 					return d.settle(call, cfg, pending, chosen, now).Get()
 				}).
@@ -305,73 +309,66 @@ func (d Deps) grant(
 			return apierr.New(apierr.Internal, CodeIssueFailed, "could not issue the authorization code").WithCause(cause)
 		}).
 		Then(func(code auth.Issued) (string, error) {
-			err := d.Store.CreateGrant(call.Request.Context, d.newGrant(call, cfg, pending, chosen, code, now))
-
-			return code.Token, refused(err)
+			return code.Token, d.create(call, cfg, pending, chosen, code, now)
 		})
 }
 
-// newGrant is the write of an approved request: what the user approved, taken
-// from the opened request and never from the body; who approved, from the
-// authenticated session; and the code's hash.
+// create writes the grant of an approved request, as the kind it is: the user's
+// (store.UserGrant) for the trusted client, or an agent's (store.AgentGrant) for
+// every other. This is the one place the client decides anything: after the
+// grant exists nothing branches on who the client was. The trusted client is
+// decided by the table of the deployment (audience.Table.Trusted), and the
+// write is given the list of trusted clients from code (audience.TrustedClients)
+// to check again in the write itself.
+func (d Deps) create(
+	call *auth.Call, cfg config.Config, pending opened, chosen answer, code auth.Issued, now time.Time,
+) error {
+	ctx := call.Request.Context
+	approved := d.approved(call, pending, code, now)
+
+	switch {
+	case pending.request.trustedClient(d.table(cfg)):
+		return refused(d.Store.CreateUserGrant(ctx, store.UserGrant{
+			GrantRequest: approved, Trusted: audience.TrustedClients(),
+		}))
+	case chosen.newAgent != nil:
+		return refused(d.Store.CreateAgentGrant(ctx, store.AgentGrant{
+			GrantRequest: approved, AgentID: d.NewID(),
+			NewAgent: &store.GrantAgent{
+				Name: chosen.newAgent.name, Scopes: chosen.newAgent.scopes, Profile: chosen.newAgent.profile,
+				MaxActive: d.MaxAgents,
+			},
+		}))
+	default:
+		return refused(d.Store.CreateAgentGrant(ctx, store.AgentGrant{
+			GrantRequest: approved, AgentID: chosen.agentID.String(),
+		}))
+	}
+}
+
+// approved is what an approved request records however the grant is held: what
+// the user approved, taken from the opened request and never from the body; who
+// approved, from the authenticated session; and the code's hash.
 //
 // The code-stage secret is kept for PendingLifetime from now and not for the
 // code's own minute (auth.CodeLifetime, which the exchange write enforces from
-// the secret's creation time). The grant's granted_from is the single-use guard of
-// the sealed request, which stays valid for up to PendingLifetime after it was
+// the secret's creation time). The grant's granted_from is the single-use guard
+// of the sealed request, which stays valid for up to PendingLifetime after it was
 // sealed, which is before now: a row removed sooner would let a replay of the
 // request create a second grant and agent.
-func (d Deps) newGrant(
-	call *auth.Call, cfg config.Config, pending opened, chosen answer, code auth.Issued, now time.Time,
-) store.NewGrant {
+func (d Deps) approved(call *auth.Call, pending opened, code auth.Issued, now time.Time) store.GrantRequest {
 	request := pending.request
 
-	grant := store.NewGrant{
+	return store.GrantRequest{
 		ID: code.ID, Owner: call.Principal.UserID,
 		ClientID: request.clientID, ClientName: request.clientName.String(), RedirectURI: request.redirectURI,
 		Resource: request.resource, Scope: request.scope, CodeChallenge: request.challenge, Nonce: request.nonce,
 		SessionID: call.Principal.SecretID, GrantedFrom: hashOf(pending.sealed),
 		CodeHash: code.Hash, RetainUntil: now.Add(PendingLifetime), CreatedAt: now,
-		Allowlist: d.allowlist(cfg),
 	}
-
-	switch {
-	case request.firstPartyLogin():
-		// Authsu keeps one agent for the user and this client, named after the
-		// client, which the write creates the first time and finds after.
-		grant.AgentID = d.NewID()
-		grant.FirstParty = true
-		grant.FirstPartyName = request.firstPartyName()
-		grant.FirstPartyMaxActive = d.MaxAgents
-	case chosen.newAgent != nil:
-		grant.AgentID = d.NewID()
-		grant.NewAgent = &store.GrantAgent{
-			Name: chosen.newAgent.name, Scopes: chosen.newAgent.scopes, Profile: chosen.newAgent.profile,
-			MaxActive: d.MaxAgents,
-		}
-	default:
-		grant.AgentID = chosen.agentID.String()
-	}
-
-	return grant
 }
 
-// allowlist is the authsu scope names of the deployment's first-party login
-// resource now: the most the agent that authsu writes for a grant can hold, and
-// what its list is pruned to (store.NewGrant.Allowlist). A table without a login
-// resource has none. It is the login resource's, not the grant's own resource's,
-// so a grant of a third-party resource still carries it, and has no name in it
-// that its scope could hold: a third-party scope is never an authsu name.
-func (d Deps) allowlist(cfg config.Config) []string {
-	login, found := d.table(cfg).Login()
-	if !found {
-		return []string{}
-	}
-
-	return login.AuthsuScopes()
-}
-
-// refused maps the refusals of store.CreateGrant to the client's answers; any
+// refused maps the refusals of store.CreateAgentGrant and store.CreateUserGrant to the client's answers; any
 // other failure is returned as it is. The agent is not found alike whether it
 // does not exist, is another user's, is revoked or is an agent of a sandbox (a
 // grant is held by an outside service, and such an agent is confined to its
@@ -392,7 +389,7 @@ func refused(err error) error {
 	case errors.Is(err, store.ErrUserInactive), errors.Is(err, store.ErrSessionInactive):
 		//nolint:wrapcheck // auth classifies it: it is the 401 every request without a session gets
 		return auth.Unauthenticated(err)
-	case errors.Is(err, store.ErrConflict):
+	case errors.Is(err, store.ErrClientNotTrusted), errors.Is(err, store.ErrConflict):
 		return unrecorded(err)
 	default:
 		return err

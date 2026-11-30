@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/store"
 	"github.com/susu-dot-dev/authsu/internal/users"
 )
@@ -272,7 +272,7 @@ func newRig(t *testing.T) *rig {
 
 	rg.handler = auth.Handler(users.Routes(users.Deps{Store: rg.store, Now: clock, Log: rg.log}), auth.Deps{
 		Credentials: rg.creds,
-		Resources:   resource.Select,
+		Resources:   audience.Select,
 		Now:         clock,
 		Getenv:      func(name string) string { return env[name] },
 		Log:         rg.log,

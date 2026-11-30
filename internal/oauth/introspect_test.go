@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/oauth"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -165,7 +165,7 @@ func literal(token string) func(tokenBody) string { return func(tokenBody) strin
 // inactives are the questions that are answered inactive: every way a token can
 // fail to be a live access token for the resource.
 func inactives() map[string]inactive {
-	devURL := resource.DevelopmentURL
+	devURL := audience.DevelopmentApp
 	own := func(token func(tokenBody) string) inactive { return inactive{token: token, resource: resourceURL} }
 	nobodys := tokenOf2(secret.TagOAuthAccess)
 
@@ -195,11 +195,18 @@ func inactives() map[string]inactive {
 		"an access token and a space":         own(func(b tokenBody) string { return b.access + " " }),
 		"a resource of the development table": askedAbout(devURL),
 		"a resource that is unknown":          askedAbout("https://other.example.com/mcp"),
-		"the resource with a trailing slash":  askedAbout(resourceURL + "/"),
-		"the resource in capitals":            askedAbout(strings.ToUpper(resourceURL)),
-		"the resource with its port written":  askedAbout("https://auth.susu.dev:443/mcp"),
-		"a resource with a space":             askedAbout(resourceURL + " "),
-		"an access token nobody holds":        asked(func(c *inactive) { c.token = literal(nobodys) }),
+		"the other resource of the table": func() inactive {
+			c := askedAbout(authResourceURL)
+			c.wantAsked = true
+
+			return c
+		}(),
+		"a bare host":                        askedAbout("app.susu.dev"),
+		"the resource with a trailing slash": askedAbout(resourceURL + "/"),
+		"the resource in capitals":           askedAbout(strings.ToUpper(resourceURL)),
+		"the resource with its port written": askedAbout("https://app.susu.dev:443"),
+		"a resource with a space":            askedAbout(resourceURL + " "),
+		"an access token nobody holds":       asked(func(c *inactive) { c.token = literal(nobodys) }),
 		"a token revoked by its client": asked(func(c *inactive) {
 			c.undo = func(r *rig) { r.store.rows[0].accessRevoked = true }
 		}),
@@ -260,7 +267,7 @@ func (c inactive) arrange(t *testing.T, r *rig) {
 	t.Helper()
 
 	if c.grantFor != "" {
-		target, err := input.ParseResourceID(c.grantFor, resource.Select("http://localhost:8787"))
+		target, err := input.ParseResourceID(c.grantFor, audience.Select("http://localhost:8787"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -281,7 +288,7 @@ func TestIntrospectAsAThenB(t *testing.T) {
 	r := newRig(t)
 	tokens := r.exchanged(nil)
 
-	rec := r.postForm(oauth.PathIntrospect, introspectForm(tokens.access, resource.DevelopmentURL))
+	rec := r.postForm(oauth.PathIntrospect, introspectForm(tokens.access, audience.DevelopmentApp))
 	if rec.Body.String() != inactiveBody {
 		t.Errorf("as B: %q, want %q", rec.Body, inactiveBody)
 	}
@@ -425,12 +432,12 @@ func TestIntrospectInTheDevelopmentDeployment(t *testing.T) {
 	r := newRigWith(t, devEnv())
 	r.net.answers[clientURL] = served(document(clientURL, redirectURL))
 
-	tokens := r.exchanged(setParam("resource", resource.DevelopmentURL))
+	tokens := r.exchanged(setParam("resource", audience.DevelopmentApp))
 
-	rec := r.postForm(oauth.PathIntrospect, introspectForm(tokens.access, resource.DevelopmentURL))
+	rec := r.postForm(oauth.PathIntrospect, introspectForm(tokens.access, audience.DevelopmentApp))
 	answer := decodeNumbers(t, rec.Body.Bytes())
 
-	if answer["active"] != true || answer["aud"] != resource.DevelopmentURL || answer["iss"] != "http://localhost:8787" {
+	if answer["active"] != true || answer["aud"] != audience.DevelopmentApp || answer["iss"] != "http://localhost:8787" {
 		t.Errorf("answer = %v, want a live token for the development resource", answer)
 	}
 

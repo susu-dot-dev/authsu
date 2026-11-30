@@ -9,9 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/oauth"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 )
 
@@ -45,11 +43,17 @@ func (r *rig) consentTo(spec grantSpec) consented {
 
 	r.net.answers[spec.client] = served(document(spec.client, redirectURL))
 
-	// No openid: the grant of another resource is stood in by rewriting its stored
-	// resource, which an ID token's signing would read back against the table.
+	// Either resource is one a client may name, and each has a scope an ordinary
+	// client may ask for.
+	scopes := "pages:read"
+	if spec.resource == authResourceURL {
+		scopes = "org:read"
+	}
+
 	code := r.approveFor(spec.user, func(v url.Values) {
 		v.Set("client_id", spec.client)
-		v.Set("scope", "mcp:read")
+		v.Set("resource", spec.resource)
+		v.Set("scope", scopes)
 	})
 
 	return consented{
@@ -84,7 +88,7 @@ func supersedeScenarios() map[string]supersedeScenario {
 	same := grantSpec{user: userA, client: clientURL, resource: resourceURL}
 	otherClient := grantSpec{user: userA, client: otherClientURL, resource: resourceURL}
 	otherUser := grantSpec{user: userB, client: clientURL, resource: resourceURL}
-	otherResourceGrant := grantSpec{user: userA, client: clientURL, resource: resource.ProductionLoginURL}
+	otherResourceGrant := grantSpec{user: userA, client: clientURL, resource: authResourceURL}
 
 	return map[string]supersedeScenario{
 		"the newer exchanged ends the older": {
@@ -166,14 +170,6 @@ func (r *rig) consentAll(specs []grantSpec) []consented {
 
 	for i, spec := range specs {
 		codes[i] = r.consentTo(spec)
-
-		// Only the MCP resource is one a third-party client may name, so a grant
-		// of another resource is stood in by the stored resource, as
-		// TestTokenCodeOfAnotherResource does.
-		if spec.resource != resourceURL {
-			r.store.rows[i].grant.Resource = loginResourceID(r.t)
-			r.store.rows[i].grant.Scope = loginScopeList(r.t)
-		}
 	}
 
 	return codes
@@ -204,31 +200,6 @@ func (r *rig) exchangeAll(tt supersedeScenario, codes []consented) map[int]token
 	}
 
 	return issued
-}
-
-// loginResourceID is the first-party login resource, which a third-party client
-// cannot name and so a test stands a grant of it in by its stored resource.
-func loginResourceID(t *testing.T) input.ResourceID {
-	t.Helper()
-
-	id, err := input.ParseResourceID(resource.ProductionLoginURL, productionTable())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return id
-}
-
-// loginScopeList is the scope of such a grant: the login resource's profile.
-func loginScopeList(t *testing.T) input.OAuthScopes {
-	t.Helper()
-
-	scopes, err := input.ParseFirstPartyScopes("profile", true, loginResourceID(t).Entry())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return scopes
 }
 
 // activeAt is active for a resource: the access token of a grant of the other
@@ -450,23 +421,23 @@ func TestSupersessionNeverRevokesTheAgent(t *testing.T) {
 	}
 }
 
-// TestSupersessionOfFirstPartyLogins: a person signing in again at the first-party
-// client ends the earlier login's grant and its access token at the exchange,
-// and the access token of the new login works as a bearer at authsu's own API while
-// the old one is refused, and the agent that holds both is the same and stays.
-func TestSupersessionOfFirstPartyLogins(t *testing.T) {
+// TestSupersessionOfTrustedLogins: a person signing in again at the trusted client
+// ends the earlier login's grant and its access token at the exchange, and the
+// access token of the new login resolves as a bearer at authsu's own API (an open
+// route: a token of the app resource names no scope of authsu's own) while the old
+// one is refused. Both grants are held by the user, and no agent is made.
+func TestSupersessionOfTrustedLogins(t *testing.T) {
 	t.Parallel()
 
 	r := loginRig(t)
 	params := loginParams()
-	params.Set("scope", "profile org:read")
 
 	first := loginTokens(t, r, params)
 	second := loginTokens(t, r, params)
 
 	probe := func(token string) int {
 		return r.serve(request{
-			method: http.MethodGet, target: "/probe/org:read", contentType: "-", authorization: "Bearer " + token,
+			method: http.MethodGet, target: "/probe/open", contentType: "-", authorization: "Bearer " + token,
 		}).Code
 	}
 
@@ -482,12 +453,8 @@ func TestSupersessionOfFirstPartyLogins(t *testing.T) {
 		url.Values{"grant_type": {"refresh_token"}, "refresh_token": {first.refresh}, "client_id": {trustedClient}}))
 	wantOAuthError(t, refresh, http.StatusBadRequest, oauthGrant)
 
-	if r.store.rows[0].grant.AgentID != r.store.rows[1].grant.AgentID {
-		t.Fatal("the two logins are held by different agents")
-	}
-
-	if r.store.revokedAgents[r.store.rows[1].grant.AgentID] {
-		t.Error("the login's agent was revoked")
+	if r.store.rows[0].grant.AgentID != "" || r.store.rows[1].grant.AgentID != "" {
+		t.Fatal("a login is held by an agent")
 	}
 
 	if got := probe(second.access); got != http.StatusNoContent {

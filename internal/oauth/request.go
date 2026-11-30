@@ -28,8 +28,8 @@ type RequestView struct {
 	ClientHost   string `json:"clientHost"`
 	RedirectHost string `json:"redirectHost"`
 
-	// Resource is the URL of the resource server the grant is for and
-	// ResourceName its name.
+	// Resource is the identifier (an absolute URI) of the resource the grant is
+	// for and ResourceName its name.
 	Resource     string `json:"resource"`
 	ResourceName string `json:"resourceName"`
 
@@ -74,7 +74,7 @@ func viewOf(pending opened) RequestView {
 	return RequestView{
 		ClientName: request.clientName.String(), ClientID: request.clientID.String(), ClientHost: request.clientID.Host(),
 		RedirectHost: request.redirectURI.Host(), Resource: request.resource.String(),
-		ResourceName: request.resource.Entry().Name, Scopes: request.scope.Resource(), OpenID: request.scope.OpenID(),
+		ResourceName: request.resource.Resource().Name(), Scopes: request.scope.Resource(), OpenID: request.scope.OpenID(),
 		ExpiresAt: request.expiresAt,
 	}
 }

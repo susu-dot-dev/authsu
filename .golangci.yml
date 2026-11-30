@@ -50,9 +50,9 @@ linters:
             - "**/internal/scope/**"
             - "**/internal/secret/**"
             - "**/internal/seal/**"
-            - "**/internal/resource/**"
-            # audience imports scope (the scope vocabulary): both are foundation,
-            # and the dependency runs one way, audience -> scope.
+            # audience imports scope (the scope vocabulary) and config (the one
+            # localhost rule): all are foundation, and the dependencies run one
+            # way, audience -> scope and audience -> config.
             - "**/internal/audience/**"
             - "**/internal/jws/**"
             - "**/internal/fetch/**"

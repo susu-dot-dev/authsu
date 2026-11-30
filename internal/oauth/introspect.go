@@ -22,7 +22,8 @@ import (
 //   - Sub is the user's id, who the request speaks for, and Act is the actor
 //     claim of RFC 8693 section 4.1, whose sub is the id of the agent that holds
 //     the grant, who acts for them (a resource server that attributes what it
-//     does wants both).
+//     does wants both). Act is absent when no agent holds the grant: the user
+//     does.
 //   - Aud is the resource, and Iss is this server's issuer.
 //   - Oid is the id of the organization the user belongs to (an extension member,
 //     and the claim of the same name in the ID token). An account's organization
@@ -134,9 +135,15 @@ func (d Deps) answer(call *auth.Call, cfg config.Config, asked question, now tim
 
 // activeIntrospection is the answer for a live access token.
 func activeIntrospection(cfg config.Config, live store.ActiveAccessToken) Introspection {
-	return Introspection{
+	out := Introspection{
 		Active: true, Scope: live.Scope, ClientID: live.ClientID, TokenType: bearer,
-		Exp: live.ExpiresAt.Unix(), Iat: live.IssuedAt.Unix(), Sub: live.UserID, Act: &Actor{Sub: live.AgentID},
+		Exp: live.ExpiresAt.Unix(), Iat: live.IssuedAt.Unix(), Sub: live.UserID, Act: nil,
 		Aud: live.Resource, Iss: cfg.API.String, Oid: live.OrgID,
 	}
+
+	if live.AgentID != "" {
+		out.Act = &Actor{Sub: live.AgentID}
+	}
+
+	return out
 }

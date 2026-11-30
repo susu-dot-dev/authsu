@@ -161,11 +161,11 @@ func TestOAuthSupersedeScopedToUserClientAndResource(t *testing.T) {
 	}
 	older := target.mustExchange(t)
 
-	// The first-party login resource is not one a third party may name, so a grant
-	// of another resource is stood in for by the stored resource of an older grant.
+	// A grant of another resource is stood in for by rewriting the stored resource
+	// and scope of an older grant.
 	elsewhere := consentFor(t, client, holder.session, agentChoiceID(idAgentA))
 	elsewhereID := idOfToken(t, elsewhere.code)
-	seed(t, "UPDATE oauth_grants_v2 SET resource = ?, scope = ? WHERE id = ?", "http://localhost:9894", "profile", elsewhereID)
+	seed(t, "UPDATE oauth_grants_v2 SET resource = ?, scope = ? WHERE id = ?", oauthAuthResource, "profile", elsewhereID)
 
 	// It is the older of the exchange only if it is consented before: its id sorts
 	// below the newest one's, and its resource differs.
@@ -399,7 +399,6 @@ func TestOAuthSupersedeFirstPartyLogins(t *testing.T) {
 	signIn := func() (approved, tokens) {
 		pair := newPKCE()
 		query := loginQuery(client, pair)
-		query.Set("scope", "profile agent:read")
 
 		pending := loginPage(t, authorize(t, query))
 		code := consentRedirect(t, consent(t, holder.session, pending, true, nil)).Query().Get("code")
@@ -411,17 +410,17 @@ func TestOAuthSupersedeFirstPartyLogins(t *testing.T) {
 	first, firstTokens := signIn()
 	firstID := idOfToken(t, firstTokens.RefreshToken)
 
-	// Before the second sign-in the first grant works at authsu's own API.
-	send(t, request{method: http.MethodGet, path: pathAgent, bearer: firstTokens.AccessToken}).
-		expect(t, "the first login's access token", http.StatusOK, "")
+	// Before the second sign-in the first grant is live.
+	if got, _ := introspect(t, firstTokens.AccessToken, loginResource); !got.Active {
+		t.Error("the first login's access token is not live")
+	}
 
 	second, secondTokens := signIn()
 	secondID := idOfToken(t, secondTokens.RefreshToken)
 
-	send(t, request{method: http.MethodGet, path: pathAgent, bearer: secondTokens.AccessToken}).
-		expect(t, "the new login's access token", http.StatusOK, "")
-	send(t, request{method: http.MethodGet, path: pathAgent, bearer: firstTokens.AccessToken}).
-		expect(t, "the earlier login's access token", http.StatusUnauthorized, codeUnauthenticated)
+	if got, _ := introspect(t, secondTokens.AccessToken, loginResource); !got.Active {
+		t.Error("the new login's access token is not live")
+	}
 
 	expectInactive(t, "the earlier login's access token", firstTokens.AccessToken, loginResource)
 	first.refresh(t, firstTokens.RefreshToken).expectOAuth(t, "the earlier login's refresh token", http.StatusBadRequest, "invalid_grant")
@@ -434,13 +433,8 @@ func TestOAuthSupersedeFirstPartyLogins(t *testing.T) {
 		t.Errorf("the new login's grant has revoked_at %s", got)
 	}
 
-	agent := scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", secondID)
-	if agent != scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", firstID) {
-		t.Fatal("the two logins are held by different agents")
-	}
-
-	if got := scalar(t, "SELECT revoked_at IS NULL FROM agents WHERE id = ?", agent); got != "1" {
-		t.Error("the login's agent was revoked with the superseded grant")
+	if got := scalar(t, "SELECT count(*) FROM oauth_grants_v2 WHERE id IN (?, ?) AND agent_id IS NOT NULL", firstID, secondID); got != "0" {
+		t.Error("a login is held by an agent")
 	}
 
 	mustTokens(t, second.refresh(t, secondTokens.RefreshToken))

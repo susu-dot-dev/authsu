@@ -12,12 +12,12 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/mcp"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -123,7 +123,7 @@ func newHarness(t *testing.T) *harness {
 	env := map[string]string{config.SecretHMAC: testKey, config.VarAPIOrigin: apiOrigin, config.VarUIOrigin: uiOrigin}
 
 	harn.handler = auth.Handler(mcp.Routes(mcp.Deps{Do: harn.rest.do}), auth.Deps{
-		Credentials: harn.creds, Resources: resource.Select, Now: time.Now,
+		Credentials: harn.creds, Resources: audience.Select, Now: time.Now,
 		Getenv: func(name string) string { return env[name] },
 		Log:    func(_ httpapi.Request, failure *apierr.Error) { harn.logged = append(harn.logged, failure) },
 	})

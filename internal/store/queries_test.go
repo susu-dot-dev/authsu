@@ -255,7 +255,8 @@ func TestQueriesAreFound(t *testing.T) {
 		"listUsersQuery", "getUserQuery", "revokeUserQuery", "revokeUserSecretsQuery", "revokeUserAgentsQuery",
 		"agentRevokeKeysQuery",
 		"keyListQuery", "keyGetQuery", "insertUserKeyQuery", "keyRenameQuery", "keyRevokeQuery",
-		"insertGrantQuery", "grantListQuery", "grantGetQuery", "grantRevokeQuery", "grantRevokeAccessQuery",
+		"insertUserGrantQuery", "insertAgentGrantQuery", "agentFoundGuardQuery", "grantListQuery", "grantGetQuery",
+		"grantRevokeQuery", "grantRevokeAccessQuery",
 		"rotateCodeQuery", "rotateRefreshQuery", "replaceAccessQuery", "insertAccessSecretQuery",
 		"insertAccessRowQuery", "introspectQuery", "resolveGrantQuery", "revokeRefreshTokenQuery", "revokeRefreshAccessQuery",
 		"revokeAccessTokenQuery", "supersedeGrantQuery", "supersedeAccessQuery",
@@ -857,8 +858,11 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 			_, _ = s.RenameKey(ctx, "owner", agentID, worst, farthest)
 		},
 		"RevokeKey": func(s *store.Store) { _, _ = s.RevokeKey(ctx, "owner", agentID, "presented", farthest) },
-		"CreateGrant": func(s *store.Store) {
-			_ = s.CreateGrant(ctx, oauthWorstGrant(t, farthest))
+		"CreateAgentGrant": func(s *store.Store) {
+			_ = s.CreateAgentGrant(ctx, oauthWorstGrant(t, farthest))
+		},
+		"CreateUserGrant": func(s *store.Store) {
+			_ = s.CreateUserGrant(ctx, oauthWorstUserGrant(t, farthest))
 		},
 		"ListGrants": func(s *store.Store) {
 			_, _ = s.ListGrants(ctx, "owner", mustAgentCursor(t, agentIDAt(1)), mustAgentLimit(t, "100"))
@@ -881,11 +885,11 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 			_, _, _ = s.IntrospectAccessToken(ctx, mustAccessToken(t, 3), mustResourceID(t), farthest)
 		},
 		"ResolveGrant": func(s *store.Store) {
-			_, _, _ = s.ResolveGrant(ctx, mustAccessToken(t, 3), mustLoginResourceID(t), farthest)
+			_, _, _ = s.ResolveGrant(ctx, mustAccessToken(t, 3), mustResourceID(t), farthest)
 		},
 		"CreateExchangedKey": func(s *store.Store) {
 			_ = s.CreateExchangedKey(ctx, store.ExchangedKey{
-				Subject: mustAccessToken(t, 3), Resource: mustLoginResourceID(t), ID: "key-id",
+				Subject: mustAccessToken(t, 3), Resource: mustResourceID(t), ID: "key-id",
 				Name: mustKeyName(t, strings.Repeat("\U00010000", input.MaxKeyNameRunes)), Scope: "[]", Hash: hashOf(1),
 				ExpiresAt: farthest, CreatedAt: farthest,
 			})

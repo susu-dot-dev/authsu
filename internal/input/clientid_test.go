@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 )
 
 // longHost is a 253-byte host of three 63-character labels and one of 61, the
@@ -324,7 +324,7 @@ func clientIDHostRows() []tableCase {
 }
 
 // clientIDParser is ParseClientID with a table, as runStringTable takes it.
-func clientIDParser(table resource.Table) func(string) (string, error) {
+func clientIDParser(table audience.Table) func(string) (string, error) {
 	return strAdapter(withTable(input.ParseClientID, table), input.ClientID.String)
 }
 
@@ -347,10 +347,10 @@ func TestParseClientID(t *testing.T) {
 		t.Parallel()
 
 		// A table that is neither selects nothing: it does not allow http.
-		_, err := input.ParseClientID("http://localhost/c", resource.Table{})
+		_, err := input.ParseClientID("http://localhost/c", audience.Table{})
 		requireRefusal(t, err, input.CodeInvalidClientID)
 
-		got, err := input.ParseClientID("https://example.com/c", resource.Table{})
+		got, err := input.ParseClientID("https://example.com/c", audience.Table{})
 		if err != nil || got.String() != "https://example.com/c" {
 			t.Errorf("https with the zero table: %q, %v", got.String(), err)
 		}

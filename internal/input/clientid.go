@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/susu-dot-dev/authsu/internal/resource"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 )
 
 // MaxClientIDBytes bounds ClientID, in bytes. The URL is ASCII, so bytes and
@@ -42,7 +42,7 @@ type ClientID struct{ v, host string }
 //     and not empty ("host:");
 //   - a spelling net/url would write identically, so an upper-case scheme or
 //     host is refused rather than folded.
-func ParseClientID(raw string, table resource.Table) (ClientID, error) {
+func ParseClientID(raw string, table audience.Table) (ClientID, error) {
 	u, ok := canonicalURL(raw, MaxClientIDBytes)
 	if !ok || strings.ContainsAny(raw, "?%") || !clientIDLocation(u, table) {
 		return ClientID{}, refuse(CodeInvalidClientID, descInvalidClientID)
@@ -52,7 +52,7 @@ func ParseClientID(raw string, table resource.Table) (ClientID, error) {
 }
 
 // clientIDLocation checks the scheme, authority and path of a canonical u.
-func clientIDLocation(u *url.URL, table resource.Table) bool {
+func clientIDLocation(u *url.URL, table audience.Table) bool {
 	host, ok := plainAuthority(u)
 	if !ok || u.Path == "" || u.Path == "/" || dotSegment(u.Path) {
 		return false
@@ -87,7 +87,7 @@ var reservedTLDs = map[string]bool{
 // a name that resolves inside a network is refused before any fetch. It is a
 // first line only: the fetch must still not trust the platform or the name's
 // resolution. The one name of this kind that is allowed is exactly localhost, by
-// the development table's rule (resource.Table.AllowsLocalHTTP), which is
+// the development table's rule (audience.Table.AllowsLocalHTTP), which is
 // checked before this and over plain http only: a name under localhost, or
 // localhost over https, is refused.
 func reservedTLD(host string) bool {

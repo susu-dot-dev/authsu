@@ -1229,9 +1229,11 @@ const (
 	// formType is the media type of the OAuth endpoints' request bodies.
 	formType = "application/x-www-form-urlencoded"
 
-	// oauthResource is the resource server of the development table, which is the
+	// oauthResource is the App resource of the development table, which is the
 	// table the Worker under test selects (its API_ORIGIN is http://localhost).
-	oauthResource = "http://localhost:8788/mcp"
+	oauthResource = "http://localhost:9894"
+	// oauthAuthResource is the development table's Auth resource, authsu's own API.
+	oauthAuthResource = "http://localhost:8787"
 	// oauthScopes is what the tests ask for: both scopes of the resource and an ID
 	// token.
 	oauthScopes = "mcp:read mcp:write openid"

@@ -72,32 +72,32 @@ func requestViews() map[string]requestView {
 		"the default scope": {
 			edit: nil,
 			want: `{"clientName":"Example Client","clientId":"` + clientURL + `","clientHost":"client.example.com",` +
-				`"redirectHost":"client.example.com","resource":"` + resourceURL + `","resourceName":"Susu MCP",` +
-				`"scopes":["mcp:read","mcp:write"],"openid":false,"expiresAt":%d}`,
+				`"redirectHost":"client.example.com","resource":"` + resourceURL + `","resourceName":"Susu Pages",` +
+				`"scopes":["pages:read","pages:write"],"openid":false,"expiresAt":%d}`,
 		},
 		"one scope and openid": {
 			edit: setParam("scope", "openid mcp:write"),
 			want: `{"clientName":"Example Client","clientId":"` + clientURL + `","clientHost":"client.example.com",` +
-				`"redirectHost":"client.example.com","resource":"` + resourceURL + `","resourceName":"Susu MCP",` +
+				`"redirectHost":"client.example.com","resource":"` + resourceURL + `","resourceName":"Susu Pages",` +
 				`"scopes":["mcp:write"],"openid":true,"expiresAt":%d}`,
 		},
 		"scopes in the client's order": {
 			edit: setParam("scope", "mcp:write mcp:read"),
 			want: `{"clientName":"Example Client","clientId":"` + clientURL + `","clientHost":"client.example.com",` +
-				`"redirectHost":"client.example.com","resource":"` + resourceURL + `","resourceName":"Susu MCP",` +
+				`"redirectHost":"client.example.com","resource":"` + resourceURL + `","resourceName":"Susu Pages",` +
 				`"scopes":["mcp:write","mcp:read"],"openid":false,"expiresAt":%d}`,
 		},
 		"a localhost redirect shows its port": {
 			edit: setParam("redirect_uri", "http://localhost:5555/cb"),
 			want: `{"clientName":"Example Client","clientId":"` + clientURL + `","clientHost":"client.example.com",` +
-				`"redirectHost":"localhost:5555","resource":"` + resourceURL + `","resourceName":"Susu MCP",` +
-				`"scopes":["mcp:read","mcp:write"],"openid":false,"expiresAt":%d}`,
+				`"redirectHost":"localhost:5555","resource":"` + resourceURL + `","resourceName":"Susu Pages",` +
+				`"scopes":["pages:read","pages:write"],"openid":false,"expiresAt":%d}`,
 		},
 		"a loopback redirect shows its port": {
 			edit: setParam("redirect_uri", "http://127.0.0.1:5555/cb"),
 			want: `{"clientName":"Example Client","clientId":"` + clientURL + `","clientHost":"client.example.com",` +
-				`"redirectHost":"127.0.0.1:5555","resource":"` + resourceURL + `","resourceName":"Susu MCP",` +
-				`"scopes":["mcp:read","mcp:write"],"openid":false,"expiresAt":%d}`,
+				`"redirectHost":"127.0.0.1:5555","resource":"` + resourceURL + `","resourceName":"Susu Pages",` +
+				`"scopes":["pages:read","pages:write"],"openid":false,"expiresAt":%d}`,
 		},
 	}
 }

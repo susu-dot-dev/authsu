@@ -16,7 +16,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
-	"github.com/susu-dot-dev/authsu/internal/resource"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 )
 
 // parseCase is one row of a string-parser table.
@@ -472,20 +472,12 @@ func migrationNumbers(t *testing.T, pattern string) []int {
 }
 
 // The two resource tables a parser of the OAuth request is tried against.
-func productionTable() resource.Table  { return resource.Select("https://auth.example.com") }
-func developmentTable() resource.Table { return resource.Select("http://localhost:8787") }
+func productionTable() audience.Table  { return audience.Select("https://auth.example.com") }
+func developmentTable() audience.Table { return audience.Select("http://localhost:8787") }
 
-// resourceEntry is the one entry of the production table.
-func resourceEntry(t *testing.T) resource.Entry {
-	t.Helper()
-
-	entry, ok := productionTable().Lookup(resource.ProductionURL)
-	if !ok {
-		t.Fatal("the production table has no entry for its own URL")
-	}
-
-	return entry
-}
+// authResource and appResource are the two resources of the production table.
+func authResource() audience.Resource { return productionTable().Auth() }
+func appResource() audience.Resource  { return productionTable().App() }
 
 // tableCase is one row of a table whose outcome depends on the resource table:
 // whether the input is accepted with the production table and with the
@@ -564,18 +556,6 @@ func partial[A, B, T any](parse func(A, B) (T, error), first A) func(B) (T, erro
 }
 
 // withTable fixes the table of a parser that takes one.
-func withTable[T any](parse func(string, resource.Table) (T, error), table resource.Table) func(string) (T, error) {
+func withTable[T any](parse func(string, audience.Table) (T, error), table audience.Table) func(string) (T, error) {
 	return func(raw string) (T, error) { return parse(raw, table) }
-}
-
-// loginEntry is the first-party login resource of the production table.
-func loginEntry(t *testing.T) resource.Entry {
-	t.Helper()
-
-	entry, ok := productionTable().Lookup(resource.ProductionLoginURL)
-	if !ok {
-		t.Fatal("the production table has no first-party login resource")
-	}
-
-	return entry
 }

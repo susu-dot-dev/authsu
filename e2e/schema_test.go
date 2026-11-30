@@ -500,7 +500,7 @@ const insertOAuthGrant = "INSERT INTO oauth_grants_v2 (id, kind, user_id, agent_
 func oauthGrantArgs(mutate func(args []any)) []any {
 	args := []any{
 		idN("0f50", 1), kindOAuthGrant, idUserB, idAgentA, "https://client.example/app", "Client",
-		"https://client.example/cb", "https://auth.susu.dev/mcp", "mcp:read openid", strings.Repeat("c", 43), "n-1",
+		"https://client.example/cb", "https://app.susu.dev", "mcp:read openid", strings.Repeat("c", 43), "n-1",
 		int64(1_700_000_000), tokenHash("a pending request"),
 	}
 
@@ -609,7 +609,7 @@ func TestSchemaOAuthGrants(t *testing.T) {
 		{"an account that does not exist", text(user, idMissing), true},
 		{"no agent", text(agent, nil), true},
 		{"an agent that does not exist", text(agent, idMissing), true},
-		// The trusted clients (resource.ProductionClientID and DevelopmentClientID)
+		// The trusted clients (audience.ProductionClientID and DevelopmentClientID)
 		// may have a grant with no agent; no other client, whatever it looks like.
 		{"no agent for the production trusted client",
 			oauthGrantArgs(func(a []any) { a[agent], a[clientID] = nil, "https://app.susu.dev/oauth/client.json" }), false},
@@ -667,7 +667,7 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 	const insert = "INSERT INTO oauth_access_tokens_v2 (id, kind, grant_id, scope, resource, exchanged) " +
 		"VALUES (?, ?, ?, ?, ?, ?)"
 
-	const resource = "https://auth.susu.dev/mcp"
+	const resource = "https://app.susu.dev"
 
 	// row is a token's columns in the order of insert, changed by what is given.
 	row := func(id, kind string, grant, scope, resourceValue, exchanged any) []any {

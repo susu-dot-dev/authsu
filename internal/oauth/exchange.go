@@ -23,9 +23,9 @@ import (
 // This file is the RFC 8693 token exchange (grant_type
 // urn:ietf:params:oauth:grant-type:token-exchange) of POST /oauth/token. See
 // docs/oauth_design.md, "Token exchange", for why it exists. In short: the Pages
-// app (app.susu.dev) holds a user's access token, which is good at app.susu.dev,
-// and needs to call authsu's own API (auth.susu.dev) for that user. It exchanges
-// the one for the other, here.
+// app holds a user's access token, which is good at the App resource, and needs
+// to call authsu's own API (the Auth resource) for that user. It exchanges the
+// one for the other, here.
 
 // ExchangeLifetime is how long the token an exchange issues lasts. It is short
 // because it is never refreshed (an exchange issues no refresh token) and the
@@ -65,17 +65,15 @@ func ExchangeScopes() []scope.Scope {
 	return []scope.Scope{scope.Profile, scope.Email, scope.OrgRead, scope.DirectoryRead}
 }
 
-// AppClientID is the client_id the app client authenticates the exchange with.
-// It is a name of its own, which today happens to be the host of the App
-// resource (audience.AppHost) and is not the app's audience here: the
+// AppClientID is the client_id the app client authenticates the exchange with
+// (audience.AppClientID). It is a name of its own and not an audience: the
 // exchange's client is a confidential one, identified by a short name and its
 // secret, whereas the app's client in the authorization code flow is a public
 // one identified by the URL of its Client ID Metadata Document
-// (resource.ProductionClientID). The two are separate clients of one app and
+// (audience.ProductionClientID). The two are separate clients of one app and
 // are not interchangeable: that URL is refused as the exchange's client_id, and
-// this name is refused at the authorization endpoint. Keeping the name apart
-// from the audience lets the two change independently.
-const AppClientID = audience.AppHost
+// this name is refused at the authorization endpoint.
+const AppClientID = audience.AppClientID
 
 // Names of the parameters only the token exchange reads. The two parameters of
 // RFC 7521 and RFC 8693 that name the user's token are both kept, and both
@@ -149,7 +147,7 @@ type ExchangeResponse struct {
 //     audience and the scope. A missing or repeated parameter is
 //     invalid_request, a subject that is not an access token is invalid_request
 //     for its type and invalid_grant for its value, an audience that is not
-//     auth.susu.dev is invalid_target, and a scope outside the allow-list is
+//     the Auth resource's identifier is invalid_target, and a scope outside the allow-list is
 //     invalid_scope.
 //  3. The subject token is checked live, and the key is written in the same
 //     batch under the same conditions (store.CreateExchangedKey), so a token
@@ -158,7 +156,7 @@ type ExchangeResponse struct {
 //
 // # Client authentication
 //
-// Only the app client (app.susu.dev) may exchange, and it authenticates with a
+// Only the app client (AppClientID) may exchange, and it authenticates with a
 // secret it shares with this Worker (APP_CLIENT_SECRET), by client_secret_basic
 // (the Authorization: Basic header, RFC 6749 section 2.3.1, which the RFC says a
 // server MUST support) or client_secret_post (the client_id and client_secret
@@ -177,8 +175,8 @@ type ExchangeResponse struct {
 //
 // # The user's token
 //
-// The user's own access token (the one app.susu.dev holds from the first-party
-// login) is the subject of the exchange, and it must be live: the exchange is
+// The user's own access token (the one the Pages app holds from the trusted
+// client's login) is the subject of the exchange, and it must be live: the exchange is
 // "this app may act as this person", and the person's token is the proof the
 // person is signed in to the app. RFC 8693 names it subject_token. The request
 // may also send it as client_assertion, with client_assertion_type
@@ -192,8 +190,10 @@ type ExchangeResponse struct {
 // which carries the app's secret.
 //
 // Who it acts for comes from the subject token's grant, which is the user and
-// the agent that holds it. What it may do does not: its scope is the request's,
-// within the allow-list (ExchangeScopes), and not the scope of the subject token.
+// the agent that holds it, if one does (the trusted client's grant is the
+// user's own, and the key issued is then the user's, with no agent). What it may
+// do does not: its scope is the request's, within the allow-list
+// (ExchangeScopes), and not the scope of the subject token.
 // That is by design (RFC 8693 leaves the scope of the issued token to the
 // server's policy, section 2.1): the app is the one client that may exchange, the
 // subject token is its proof that the person is signed in, and the ceiling of
@@ -203,10 +203,11 @@ type ExchangeResponse struct {
 //
 // # What it issues
 //
-// An API key of the subject's agent, 5 minutes long (ExchangeLifetime), carrying
-// the requested scopes of the Auth resource: the same credential authsu's own
-// API already knows, so every check at that API applies to it unchanged, and
-// audience auth.susu.dev is what an API key is. It is a "susu_key_" token and
+// An API key of the subject's agent (or the user's own, when no agent holds the
+// grant), 5 minutes long (ExchangeLifetime), carrying the requested scopes of the
+// Auth resource: the same credential authsu's own API already knows, so every
+// check at that API applies to it unchanged, and the Auth resource is what an
+// API key is for. It is a "susu_key_" token and
 // not an "susu_at_" one, which is also why it cannot be exchanged again: only an
 // access token is a subject. No refresh token is issued.
 func (d Deps) exchange(tc tokenCall) result.Result[ExchangeResponse] {
@@ -214,7 +215,7 @@ func (d Deps) exchange(tc tokenCall) result.Result[ExchangeResponse] {
 		MapErr(refusing(oauthInvalidRequest)).
 		Then(func(params httpapi.Params) (ExchangeResponse, error) {
 			return d.authenticateApp(tc, params).
-				Then(func(struct{}) (exchangeRequest, error) { return parseExchange(params).Get() }).
+				Then(func(struct{}) (exchangeRequest, error) { return parseExchange(params, d.table(tc.cfg)).Get() }).
 				Then(func(req exchangeRequest) (ExchangeResponse, error) { return d.issueExchanged(tc, req).Get() }).
 				Get()
 		})
@@ -343,11 +344,11 @@ func formDecode(raw string) string {
 }
 
 // parseExchange parses the request, after the client is authenticated.
-func parseExchange(params httpapi.Params) result.Result[exchangeRequest] {
+func parseExchange(params httpapi.Params, table audience.Table) result.Result[exchangeRequest] {
 	return requiredAs(params, paramSubjectTokenType, oauthInvalidRequest, parseSubjectTokenType).
 		Then(func(struct{}) (input.AccessToken, error) { return exchangeSubject(params).Get() }).
 		Map(func(subject input.AccessToken) exchangeRequest { return exchangeRequest{subject: subject} }).
-		Then(step(params, withExchangeAudience)).
+		Then(step(params, withExchangeAudience(table))).
 		Then(step(params, withExchangeScopes)).
 		Then(step(params, withRequestedType))
 }
@@ -406,31 +407,34 @@ func parseSubject(raw string) result.Result[input.AccessToken] {
 	return result.Of(input.ParseAccessToken(raw)).MapErr(refusing(oauthInvalidGrant))
 }
 
-// withExchangeAudience requires the audience the token is for: auth.susu.dev,
+// withExchangeAudience requires the audience the token is for: the Auth
+// resource's identifier (an absolute URI),
 // named with RFC 8693's audience parameter, RFC 8707's resource parameter, or
 // both when they agree. Absent both is an invalid_target, and so is any other
 // value, the app's own audience included: an exchange never issues a token for
 // the resource that issued the subject's.
-func withExchangeAudience(params httpapi.Params, req exchangeRequest) result.Result[exchangeRequest] {
-	named, hasAudience := params.Get(paramAudience)
-	target, hasResource := params.Get("resource")
+func withExchangeAudience(table audience.Table) func(httpapi.Params, exchangeRequest) result.Result[exchangeRequest] {
+	return func(params httpapi.Params, req exchangeRequest) result.Result[exchangeRequest] {
+		named, hasAudience := params.Get(paramAudience)
+		target, hasResource := params.Get("resource")
 
-	switch {
-	case !hasAudience && !hasResource:
-		return result.Fail[exchangeRequest](failure(oauthInvalidTarget, errNoAudience))
-	case hasAudience && hasResource && named != target:
-		return result.Fail[exchangeRequest](failure(oauthInvalidTarget, errAudienceMismatch))
-	case !hasAudience:
-		named = target
+		switch {
+		case !hasAudience && !hasResource:
+			return result.Fail[exchangeRequest](failure(oauthInvalidTarget, errNoAudience))
+		case hasAudience && hasResource && named != target:
+			return result.Fail[exchangeRequest](failure(oauthInvalidTarget, errAudienceMismatch))
+		case !hasAudience:
+			named = target
+		}
+
+		return result.Of(input.ParseExchangeAudience(named, table)).
+			MapErr(refusing(oauthInvalidTarget)).
+			Map(func(parsed input.ExchangeAudience) exchangeRequest {
+				req.audience = parsed
+
+				return req
+			})
 	}
-
-	return result.Of(input.ParseExchangeAudience(named)).
-		MapErr(refusing(oauthInvalidTarget)).
-		Map(func(parsed input.ExchangeAudience) exchangeRequest {
-			req.audience = parsed
-
-			return req
-		})
 }
 
 // errNoAudience is why a request without an audience was refused.
@@ -441,7 +445,7 @@ var errNoAudience = errors.New("the request names no audience or resource")
 func withExchangeScopes(params httpapi.Params, req exchangeRequest) result.Result[exchangeRequest] {
 	raw, present := params.Get("scope")
 
-	return result.Of(input.ParseExchangeScopes(raw, present, ExchangeScopes())).
+	return result.Of(input.ParseExchangeScopes(raw, present, req.audience, ExchangeScopes())).
 		MapErr(refusing(oauthInvalidScope)).
 		Map(func(parsed input.ExchangeScopes) exchangeRequest {
 			req.scopes = parsed
@@ -465,28 +469,20 @@ func withRequestedType(params httpapi.Params, req exchangeRequest) result.Result
 // being live, and answers.
 func (d Deps) issueExchanged(tc tokenCall, req exchangeRequest) result.Result[ExchangeResponse] {
 	return result.Of(d.subjectResource(tc)).
-		Then(func(login input.ResourceID) (ExchangeResponse, error) {
-			return d.writeExchanged(tc, req, login).Get()
+		Then(func(subject input.ResourceID) (ExchangeResponse, error) {
+			return d.writeExchanged(tc, req, subject).Get()
 		})
 }
 
-// subjectResource is the resource the subject token must be for.
-//
-// TODO: the subject token's audience is app.susu.dev (audience.App), and the
-// token must be refused unless it is. Today a first-party login access token is
-// issued for the login resource's URL (resource.Table.Login), which is the
-// app's origin and no audience, and the store compares that URL as a whole. So
-// the subject is accepted as the token of the login resource, which is the one
-// the app holds, and not as one for audience.App. TestExchangeSubjectAudience
-// states the correct rule and is skipped until the grant flows stamp the
-// audience.
-//
-//nolint:godox // marked follow-up: the grant flows are reworked later
+// subjectResource is the resource the subject token must be for: the Pages app's
+// resource (audience.Table.App), the audience of the grant its trusted client
+// holds. It is the same resource authsu's own API accepts a grant at for now
+// (internal/auth), and a later change moves both to the token's audience.
 func (d Deps) subjectResource(tc tokenCall) (input.ResourceID, error) {
 	table := d.table(tc.cfg)
-	login, _ := table.Login()
 
-	id, err := input.ParseResourceID(login.URL, table)
+	id, err := input.ParseResourceID(table.App().String(), table)
+	// coverage:ignore: the exchange's audience was parsed against this same table, which has both resources or none
 	if err != nil {
 		return input.ResourceID{}, failure(oauthServerError, err)
 	}
@@ -496,12 +492,12 @@ func (d Deps) subjectResource(tc tokenCall) (input.ResourceID, error) {
 
 // writeExchanged issues the key and records it, and answers with it.
 func (d Deps) writeExchanged(
-	tc tokenCall, req exchangeRequest, login input.ResourceID,
+	tc tokenCall, req exchangeRequest, subject input.ResourceID,
 ) result.Result[ExchangeResponse] {
 	return result.Of(auth.IssueAPIKey(d.Entropy, d.NewID, tc.now, ExchangeLifetime)).
 		MapErr(refusing(oauthServerError)).
 		Then(func(issued auth.Issued) (ExchangeResponse, error) {
-			return result.Of(exchangeKey(req, login, issued, tc.now)).
+			return result.Of(exchangeKey(req, subject, issued, tc.now)).
 				Then(func(key store.ExchangedKey) (ExchangeResponse, error) {
 					return d.record(tc, key, issued.Token, req.scopes).Get()
 				}).
@@ -512,7 +508,7 @@ func (d Deps) writeExchanged(
 // exchangeKey is what the store records of the issued key: the subject, the
 // scopes it holds at authsu's API, and the name it is listed under.
 func exchangeKey(
-	req exchangeRequest, login input.ResourceID, issued auth.Issued, now time.Time,
+	req exchangeRequest, subject input.ResourceID, issued auth.Issued, now time.Time,
 ) (store.ExchangedKey, error) {
 	names := slices.DeleteFunc(req.scopes.Names(), func(name string) bool { return !scope.Known(name) })
 
@@ -522,7 +518,7 @@ func exchangeKey(
 			return result.Of(input.ParseKeyName(ExchangeName)).
 				Map(func(name input.KeyName) store.ExchangedKey {
 					return store.ExchangedKey{
-						Subject: req.subject, Resource: login, ID: issued.ID, Name: name, Scope: list.JSON(),
+						Subject: req.subject, Resource: subject, ID: issued.ID, Name: name, Scope: list.JSON(),
 						Hash: issued.Hash, ExpiresAt: issued.ExpiresAt, CreatedAt: now,
 					}
 				}).

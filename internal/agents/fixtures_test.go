@@ -21,10 +21,10 @@ import (
 
 	"github.com/susu-dot-dev/authsu/internal/agents"
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/seal"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -644,7 +644,7 @@ func newRig(t *testing.T) *rig {
 
 	rg.handler = auth.Handler(agents.Routes(rg.deps()), auth.Deps{
 		Credentials: rg.creds,
-		Resources:   resource.Select,
+		Resources:   audience.Select,
 		Now:         func() time.Time { return rg.now },
 		Getenv:      func(string) string { return "" },
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { rg.logged = append(rg.logged, failure) },

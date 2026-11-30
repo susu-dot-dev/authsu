@@ -725,7 +725,7 @@ type sealedCase struct {
 // sealedCases are the acceptable requests, and what each seals.
 func sealedCases() map[string]sealedCase {
 	const (
-		defaults = "mcp:read mcp:write"
+		defaults = "pages:read pages:write"
 		reserved = `a b&c=d?e#f%g+h"i\j<k>l`
 	)
 
@@ -765,11 +765,11 @@ func sealedCases() map[string]sealedCase {
 			edit: func(v url.Values) {
 				v.Set("client_id", "http://localhost:9000/client.json")
 				v.Set("redirect_uri", "http://127.0.0.1:9000/cb")
-				v.Set("resource", "http://localhost:8788/mcp")
+				v.Set("resource", "http://localhost:9894")
 			},
 			payload: map[string]any{
 				"scope": defaults, "state": "xyz", "redirectUri": "http://127.0.0.1:9000/cb",
-				"clientId": "http://localhost:9000/client.json", "resource": "http://localhost:8788/mcp",
+				"clientId": "http://localhost:9000/client.json", "resource": "http://localhost:9894",
 			},
 		},
 	}

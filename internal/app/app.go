@@ -21,6 +21,7 @@ import (
 	"uuid"
 
 	"github.com/susu-dot-dev/authsu/internal/agents"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/fetch"
@@ -33,7 +34,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/oauth"
 	"github.com/susu-dot-dev/authsu/internal/orgs"
 	"github.com/susu-dot-dev/authsu/internal/registration"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/seal"
 	"github.com/susu-dot-dev/authsu/internal/session"
@@ -98,14 +98,14 @@ func NewHandler(platform Platform) http.Handler {
 		users.Routes(users.Deps{Store: db, Now: time.Now, Log: platform.Log}),
 		orgs.Routes(orgs.Deps{Store: db, Now: time.Now, NewID: newID}),
 		oauth.Routes(oauth.Deps{
-			Store: db, Resources: resource.Select, Fetch: platform.Fetch, Now: time.Now, Entropy: rand.Reader,
+			Store: db, Resources: audience.Select, Fetch: platform.Fetch, Now: time.Now, Entropy: rand.Reader,
 			NewID: newID, MaxAgents: agents.MaxAgentsPerUser, Log: platform.Log,
 			AppClientSecret: func() string { return config.AppClientSecret(platform.Getenv) },
 		}),
 	)
 
 	deps := auth.Deps{
-		Credentials: db, Resources: resource.Select, Now: time.Now, Getenv: platform.Getenv, Log: platform.Log,
+		Credentials: db, Resources: audience.Select, Now: time.Now, Getenv: platform.Getenv, Log: platform.Log,
 	}
 
 	// The MCP endpoint runs each tool as a request to the routes above, through

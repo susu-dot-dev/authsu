@@ -49,17 +49,19 @@ There are two tables, one for production and one for development, and `API_ORIGI
 
 | | Production | Development |
 |---|---|---|
-| Resource | `https://auth.susu.dev/mcp` | `http://localhost:8788/mcp` |
-| Login resource (first party) | `https://app.susu.dev` | `http://localhost:9894` |
+| Auth resource (authsu's own API) | `https://auth.susu.dev` | `http://localhost:8787` |
+| App resource (the Pages app) | `https://app.susu.dev` | `http://localhost:9894` |
 | Trusted client | `https://app.susu.dev/oauth/client.json` | `http://localhost:9894/oauth/client.json` |
-| Scopes | `mcp:read`, `mcp:write` (login resource: `profile` and five authsu scopes, below) | the same |
-| Default scopes | both (login resource: `profile` alone) | both |
+| Scopes | each resource defines its own, which never overlap (`internal/audience`); `profile` and `email` are defined by both | the same |
+| Default scopes | App: `pages:read pages:write`; Auth: `profile email` | the same |
 
-The resource is the MCP endpoint this service serves at `/mcp` ([mcp_design.md](mcp_design.md)). The endpoint does not accept access tokens yet, so for now this entry is the target of the flow and not something a token is spent at. The tables also hold the first-party login resource, a second MCP resource for the Pages app (`https://app.susu.dev/mcp`, development `http://localhost:9894/mcp`, "Susu Pages MCP", the same two scopes, not first-party), and the trusted clients (below).
+There are exactly two resources, and each is an absolute URI (RFC 8707): the origin it is served from. The Auth resource is authsu's own API, whose scopes are authsu's internal `resource:action` scopes; the App resource is the Pages app, whose scopes are the Pages and MCP scopes. A request names the resource it wants, and every scope it asks for must be one that resource defines (`internal/audience` is the single source), so a scope of the other resource, an unknown scope and a repeated one are refused as `invalid_scope`. A client that is not trusted may not be given an admin, key or grant scope at the Auth resource, however the person approves.
 
-The development port sits beside the API's own, as the UI's does. A request that names no `scope` gets the resource's default list, written out in full on the grant, as an API key with no scopes does ([permissions_design.md](permissions_design.md#issuing-keys)). An unknown or repeated scope is refused, and `openid` is the only scope that is not the resource's, with one tolerance: `offline_access`, which a standard OAuth client (an MCP client among them) sends to ask for a refresh token, is read and dropped for every resource, because a refresh token is always issued. It is never stored, so a grant holds the resource's names alone, and a request that asks for nothing else (`offline_access` alone, or with only `openid`) is refused as any with nothing to approve. `email` is the login resource's alone.
+The development ports are the API's own (`DEV_PORT`) and the Pages dev server's. A request that names no `scope` gets the resource's default list, written out in full on the grant, as an API key with no scopes does ([permissions_design.md](permissions_design.md#issuing-keys)). `openid` and `offline_access` are protocol words and not scopes of either resource: `offline_access`, which a standard OAuth client (an MCP client among them) sends to ask for a refresh token, is read and dropped, because a refresh token is always issued. It is never stored, so a grant holds the resource's names and `openid` alone, and a request that asks for nothing else (`offline_access` alone, or with only `openid`) is refused as any with nothing to approve. The OpenID Connect scopes `profile` and `email` govern the ID token's claims (the name; the email, with `email_verified` false) for either resource, and are stored as written.
 
 ## First-party login
+
+> **Being redesigned.** The grant of the trusted client is now held by the user (no agent, `agent_id` NULL) and any client may name either resource, so the first-party agent, the login resource's allowlist and the agent-scope widening described below no longer exist. The sections that follow are rewritten in a later change; the resource table above and `internal/audience` are current.
 
 authsu is also the login for the products it is part of. Pages, a first-party app, uses it to learn who a person is, and needs an ID token and nothing at a resource server. Three decisions make that fit the flow above without a second one:
 

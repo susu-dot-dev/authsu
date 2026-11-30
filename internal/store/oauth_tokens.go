@@ -75,7 +75,8 @@ type NewTokens struct {
 // Exchanged is what an exchange or a refresh learned of the grant it rotated,
 // as the rotation left it: what the token response and the ID token need.
 type Exchanged struct {
-	// UserID is the grant's subject and AgentID the agent that holds it.
+	// UserID is the grant's subject and AgentID the agent that holds it, which
+	// is empty for a grant the user holds (a trusted client's).
 	UserID  string
 	AgentID string
 
@@ -114,7 +115,7 @@ type Exchanged struct {
 func readExchanged(r *row) Exchanged {
 	// Struct fields are evaluated in order, which is the column order.
 	return Exchanged{
-		UserID: r.text(), AgentID: r.text(), ClientID: r.text(), Resource: r.text(),
+		UserID: r.text(), AgentID: r.optString(), ClientID: r.text(), Resource: r.text(),
 		Scope: r.text(), Nonce: r.optText(), AuthTime: r.timestamp(), Profile: r.text(), OrgID: r.text(),
 	}
 }
@@ -158,6 +159,14 @@ const grantScopeReturning = `(SELECT g.scope FROM oauth_grants_v2 g WHERE g.id =
 const scopeWithinGrant = `NOT EXISTS (SELECT 1 FROM json_each(?5) j
                     WHERE instr(' ' || g.scope || ' ', ' ' || j.value || ' ') = 0)`
 
+// agentLiveOrAbsent is the condition on the agent of a grant, over the aliases g
+// (the grant) and a (the agent, joined on the left): the grant has no agent, which
+// is a grant the user holds and has no agent to have been revoked, or its agent
+// is not revoked and is in no sandbox. A grant's agent_id is a foreign key, so
+// when it is not NULL the agent exists and the left join found it: a is never
+// NULL then, and the condition cannot be satisfied by an agent that is missing.
+const agentLiveOrAbsent = `(g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL))`
+
 // codeSecretConditions are the conditions on the grant's secret for the exchange
 // of a code: the hash is the code's and it is a grant's secret (a hash is of the
 // whole token, prefix included, so a refresh token's, an access token's or a
@@ -177,16 +186,20 @@ const codeSecretConditions = `hash = ?1 AND kind = ?2
   AND created_at + ?7 > ?3`
 
 // codeGrantConditions are the conditions on the grant of the exchange of a code,
-// over the alias g: the account and the agent that holds the grant are not
-// revoked and the agent is in no sandbox (as introspectQuery: consent never
-// attaches an agent of a sandbox to a grant, and one that somehow did is
-// refused here and not trusted), and it is the presented client's, approved for
-// the presented redirect URI and for the PKCE challenge of the presented
-// verifier. Arguments: ?4 client_id, ?5 redirect_uri, ?6 code_challenge.
+// over the alias g: the account is not revoked and, when an agent holds the
+// grant, the agent is not revoked and is in no sandbox (as introspectQuery:
+// consent never attaches an agent of a sandbox to a grant, and one that somehow
+// did is refused here and not trusted). A grant the user holds has no agent
+// (agent_id IS NULL, a trusted client's) and so has none to be revoked: it is
+// live while the account is, and the agent is joined on the left. It is the
+// presented client's, approved for the presented redirect URI and for the PKCE
+// challenge of the presented verifier. Arguments: ?4 client_id, ?5
+// redirect_uri, ?6 code_challenge.
 const codeGrantConditions = `FROM oauth_grants_v2 g
              JOIN users u ON u.id = g.user_id AND u.revoked_at IS NULL
-             JOIN agents a ON a.id = g.agent_id AND a.revoked_at IS NULL AND a.sandbox_id IS NULL
-             WHERE g.client_id = ?4 AND g.redirect_uri = ?5 AND g.code_challenge = ?6`
+             LEFT JOIN agents a ON a.id = g.agent_id
+             WHERE g.client_id = ?4 AND g.redirect_uri = ?5 AND g.code_challenge = ?6
+               AND ` + agentLiveOrAbsent
 
 // rotateCodeQuery is the exchange of an authorization code: it rotates the
 // grant's secret in place, from the code's hash to the first refresh token's,
@@ -266,15 +279,16 @@ const refreshSecretConditions = `hash = ?1 AND kind = ?2
   AND (revoked_at IS NULL OR revoked_at > ?3) AND expires_at > ?3`
 
 // refreshGrantConditions are the conditions on the grant of a refresh, over the
-// alias g: the account and the agent are not revoked, the agent is in no
-// sandbox (as for codeGrantConditions), and the grant is the presented
-// client's (?4). The redirect URI and the PKCE challenge are not part
-// of it: a refresh is made by whoever holds the token, and the client is the one
-// condition a public client can be held to.
+// alias g: the account is not revoked and the agent, if one holds the grant, is
+// not revoked and is in no sandbox (as for codeGrantConditions), and the grant is
+// the presented client's (?4). The redirect URI and the PKCE challenge are not
+// part of it: a refresh is made by whoever holds the token, and the client is the
+// one condition a public client can be held to.
 const refreshGrantConditions = `FROM oauth_grants_v2 g
              JOIN users u ON u.id = g.user_id AND u.revoked_at IS NULL
-             JOIN agents a ON a.id = g.agent_id AND a.revoked_at IS NULL AND a.sandbox_id IS NULL
-             WHERE g.client_id = ?4`
+             LEFT JOIN agents a ON a.id = g.agent_id
+             WHERE g.client_id = ?4
+               AND ` + agentLiveOrAbsent
 
 // rotateRefreshQuery is the refresh of a refresh token: rotateCodeQuery's rotation
 // keyed on the refresh token's hash and the client. The new expiry is 30 days
@@ -745,31 +759,30 @@ func (d diagnosis) refusal(found bool) error {
 //     together;
 //   - the grant's secret is active too, so revoking the grant (or its agent, or
 //     its user, which revoke the same secret) ends the access token at once;
-//   - the account is not revoked, and the agent that holds the grant is not,
-//     and is in no sandbox: consent never attaches an agent of a sandbox to a
-//     grant (insertGrantQuery), so there is none, and a token that somehow
-//     reached one is refused here rather than trusted;
+//   - the account is not revoked, and the agent that holds the grant, if one
+//     does, is not, and is in no sandbox: consent never attaches an agent of a
+//     sandbox to a grant (agentFoundGuardQuery), so there is none, and a token
+//     that somehow reached one is refused here rather than trusted. A grant the
+//     user holds (a trusted client's) has no agent, which is the agent joined on
+//     the left and nothing to be revoked (agentLiveOrAbsent);
 //   - the grant is for exactly the resource asked about, by exact comparison, so
 //     a token for one resource is not live at another.
 //
 // Arguments, by number: ?1 the token's hash, ?2 the access kind, ?3 now (unix
 // seconds), ?4 resource, ?5 the grant kind.
-//
-//nolint:gosec // SQL naming the secrets table, not a credential
 const liveAccessTokenConditions = `FROM secrets s
 JOIN oauth_access_tokens_v2 t ON t.id = s.id AND t.kind = s.kind
 JOIN oauth_grants_v2 g ON g.id = t.grant_id
 JOIN secrets gs ON gs.id = g.id AND gs.kind = g.kind
 JOIN users u ON u.id = g.user_id
-JOIN agents a ON a.id = g.agent_id
+LEFT JOIN agents a ON a.id = g.agent_id
 WHERE s.hash = ?1
   AND s.kind = ?2
   AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3
   AND gs.kind = ?5
   AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3
   AND u.revoked_at IS NULL
-  AND a.revoked_at IS NULL
-  AND a.sandbox_id IS NULL
+  AND ` + agentLiveOrAbsent + `
   AND g.resource = ?4`
 
 // introspectQuery reads a presented access token's hash, as resolveSessionQuery
@@ -798,7 +811,7 @@ SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.client_id AS client_id,
 // granted. The caller adds what is not stored: the issuer, the token type.
 type ActiveAccessToken struct {
 	// UserID is the account it speaks for (the subject). AgentID is the agent
-	// that holds the grant.
+	// that holds the grant, empty for a grant the user holds.
 	UserID  string
 	AgentID string
 
@@ -837,7 +850,7 @@ func (s *Store) IntrospectAccessToken(
 		func(r *row) ActiveAccessToken {
 			// Struct fields are evaluated in order, which is the column order.
 			return ActiveAccessToken{
-				UserID: r.text(), AgentID: r.text(), ClientID: r.text(), Resource: r.text(),
+				UserID: r.text(), AgentID: r.optString(), ClientID: r.text(), Resource: r.text(),
 				Scope: r.text(), IssuedAt: r.timestamp(), ExpiresAt: r.timestamp(), OrgID: r.text(),
 			}
 		})
@@ -850,26 +863,28 @@ func (s *Store) IntrospectAccessToken(
 // carries and what the agent now allows all come from the same instant.
 //
 // The token resolves only if every condition of introspectQuery holds, and
-// the grant's resource is the one given (?4): the deployment's first-party login
-// resource, compared as a whole string. Only that resource's tokens are good at
-// authsu's own API, so a token for another resource (the MCP resource's) has no
-// row here, however live it is.
+// the grant's resource is the one given (?4): for now the Pages app's resource
+// (audience.Table.App), compared as a whole string, which is the resource of the
+// grant the first-party login holds. Only that resource's tokens are good at
+// authsu's own API, so a token for any other resource has no row here, however
+// live it is.
 //
 // What is read beyond introspection is what authsu's own API needs to judge the
 // request: the account's role now (users.role, never a copy), its organization,
 // the agent's scope list as stored now (agents.scopes, the primary permission set
 // the token only narrows) and the access token's own scope, which a refresh may
-// have narrowed from the grant's (never wider). The agent is joined on the grant's
-// own agent_id and is required: every grant has one. A sandboxed agent matches no
-// row (a.sandbox_id IS NULL), as in introspectQuery: authsu's own API trusts a
-// grant only for an agent that is in no sandbox, so there is no sandbox to
-// carry.
+// have narrowed from the grant's (never wider). The agent is joined on the left,
+// on the grant's own agent_id: a grant the user holds has none, and its agent id
+// and scope list read NULL (no agent narrows it, and the principal has no agent
+// id). A sandboxed agent matches no row (agentLiveOrAbsent), as in
+// introspectQuery: authsu's own API trusts a grant only for an agent that is in
+// no sandbox, so there is no sandbox to carry.
 //
 // A token that fails any condition has no row, and the answers are
 // indistinguishable. The token's hash is not selected.
 //
 // Arguments, by number: ?1 the token's hash, ?2 the access kind, ?3 now (unix
-// seconds), ?4 the login resource's URL, ?5 the grant kind.
+// seconds), ?4 the resource's URL, ?5 the grant kind.
 const resolveGrantQuery = `
 SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id,
        g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope,
@@ -895,8 +910,9 @@ type ActiveGrant struct {
 	// OrgID is the standard organization the account belongs to.
 	OrgID string
 
-	// AgentID is the agent that holds the grant, which every grant has, and
-	// AgentScopes its scope list as stored, read now.
+	// AgentID is the agent that holds the grant and AgentScopes its scope list as
+	// stored, read now. Both are empty for a grant the user holds, which no agent
+	// narrows.
 	AgentID     string
 	AgentScopes string
 
@@ -915,9 +931,10 @@ type ActiveGrant struct {
 }
 
 // ResolveGrant reads the access token the token names as a credential of authsu's
-// own API, if it is live at now for exactly loginResource: not revoked or
-// expired, its grant not revoked or expired, its account and agent not revoked,
-// the agent in no sandbox and the grant for the login resource. It reports false
+// own API, if it is live at now for exactly resource: not revoked or
+// expired, its grant not revoked or expired, its account not revoked and its
+// agent, if it has one, not revoked and in no sandbox, and the grant for the
+// resource. It reports false
 // otherwise, so an unknown, wrong-kind, expired, revoked, revoked-agent,
 // revoked-user, sandboxed-agent and other-resource token are indistinguishable.
 //
@@ -925,19 +942,19 @@ type ActiveGrant struct {
 // its operation codes with the resolution of a session and a key, because it is
 // that: the resolution of a presented credential.
 func (s *Store) ResolveGrant(
-	ctx context.Context, token input.AccessToken, loginResource input.ResourceID, now time.Time,
+	ctx context.Context, token input.AccessToken, resource input.ResourceID, now time.Time,
 ) (ActiveGrant, bool, error) {
 	o := op{failed: CodeSessionVerifyFailed, rejected: CodeSessionVerifyRejected, description: sessionsDescription}
 
 	return find(ctx, s, o,
 		Statement{Query: resolveGrantQuery, Args: []any{
-			token.Hash(), KindOAuthAccess, now.Unix(), loginResource.String(), KindOAuthGrant,
+			token.Hash(), KindOAuthAccess, now.Unix(), resource.String(), KindOAuthGrant,
 		}},
 		func(r *row) ActiveGrant {
 			// Struct fields are evaluated in order, which is the column order.
 			grant := ActiveGrant{
 				ID: r.text(), UserID: r.text(), Role: r.text(), ExpiresAt: r.timestamp(), OrgID: r.text(),
-				AgentID: r.text(), AgentScopes: r.text(), Scope: r.text(), SandboxID: "",
+				AgentID: r.optString(), AgentScopes: r.optString(), Scope: r.text(), SandboxID: "",
 			}
 
 			if sandbox := r.optText(); sandbox != nil {
@@ -1050,7 +1067,7 @@ const (
 
 // ErrSubjectInactive means the access token an exchange was asked to act on is
 // not live: it is unknown, of another kind, expired or revoked, or its grant,
-// account or agent is, or it is not the login resource's. The write cannot tell
+// account or agent is, or it is not the resource's. The write cannot tell
 // which and the answer must not, so the feature maps it to invalid_grant (RFC
 // 8693 section 2.2.2). Nothing was written.
 var ErrSubjectInactive = errors.New("the subject token is not a live access token")
@@ -1071,11 +1088,14 @@ var ErrSubjectInactive = errors.New("the subject token is not a live access toke
 // user_id is NOT NULL, and the whole batch fails as a conflict, which rolls the
 // secret back with it. Without this the batch would commit a secret with no key.
 //
-// The key belongs to the grant's agent: every grant has one, so an exchanged
-// token is always an agent's, with the agent as the actor, and the agent's own
-// scope list narrows it at every request as it narrows every key
-// (docs/permissions_design.md). The agent is not in a sandbox (the conditions
-// require it), so the key is not a sandboxed one.
+// The key belongs to the grant's agent when it has one, with the agent as the
+// actor, and the agent's own scope list narrows it at every request as it
+// narrows every key (docs/permissions_design.md). A grant the user holds (a
+// trusted client's) has no agent, so its agent_id reads NULL and the key is the
+// user's own, which api_keys.agent_id allows: no agent narrows it, and the
+// user's role and the key's scope list are its whole limit. The agent, when
+// there is one, is not in a sandbox (the conditions require it), so the key is
+// not a sandboxed one. A later change replaces this exchange.
 //
 // The subject access token's own scope (t.scope) is deliberately not read: it
 // says what the subject may do, and the key's scope is the exchange's own, from
@@ -1098,8 +1118,8 @@ VALUES (?6, ?7,
 // (auth.IssueAPIKey): the store only records its hash.
 type ExchangedKey struct {
 	// Subject is the access token the exchange was presented, whose user and agent
-	// the key is made for, and Resource the resource it must be for (the login
-	// resource of the deployment).
+	// (if it has one) the key is made for, and Resource the resource it must be
+	// for (the app resource of the deployment).
 	Subject  input.AccessToken
 	Resource input.ResourceID
 

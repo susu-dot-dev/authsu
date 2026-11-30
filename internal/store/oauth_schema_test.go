@@ -8,8 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -60,9 +61,23 @@ func oauthWorstClientName(t *testing.T) string {
 func oauthWorstScope(t *testing.T) input.OAuthScopes {
 	t.Helper()
 
-	entry := mustResourceID(t).Entry()
+	return mustOAuthScopes(t, strings.Join(append([]string{input.OpenIDScope}, scopeNamesOf(mustResourceID(t))...), " "))
+}
 
-	return mustOAuthScopes(t, strings.Join(append([]string{input.OpenIDScope}, entry.Scopes...), " "))
+// scopeNamesOf is every scope a resource defines, as the names a request writes.
+func scopeNamesOf(target input.ResourceID) []string {
+	return namesOf(audience.Allowed(target.Resource()))
+}
+
+// namesOf is scopes as the names a request writes.
+func namesOf(scopes []scope.Scope) []string {
+	names := make([]string, 0, len(scopes))
+
+	for _, s := range scopes {
+		names = append(names, string(s))
+	}
+
+	return names
 }
 
 // oauthWorstNonce is the longest Nonce there is.
@@ -74,17 +89,33 @@ func oauthWorstNonce(t *testing.T) input.Nonce {
 
 // oauthWorstGrant is the largest consent a request can carry, with times at the
 // farthest the platform holds exactly.
-func oauthWorstGrant(t *testing.T, farthest time.Time) store.NewGrant {
+func oauthWorstGrant(t *testing.T, farthest time.Time) store.AgentGrant {
 	t.Helper()
 
-	nonce := oauthWorstNonce(t)
-
-	return store.NewGrant{
-		ID: "id", Owner: grantOwner, AgentID: "agent",
+	return store.AgentGrant{
+		GrantRequest: oauthWorstRequest(t, farthest), AgentID: "agent",
 		NewAgent: &store.GrantAgent{
 			Name: agentWorstName(t), MaxActive: 1 << 30,
 			Profile: mustAgentProfile(t, strings.Repeat("a", input.MaxSpriteBytes)),
 		},
+	}
+}
+
+// oauthWorstUserGrant is the largest grant of a trusted client.
+func oauthWorstUserGrant(t *testing.T, farthest time.Time) store.UserGrant {
+	t.Helper()
+
+	return store.UserGrant{GrantRequest: oauthWorstRequest(t, farthest), Trusted: audience.TrustedClients()}
+}
+
+// oauthWorstRequest is what both kinds of grant record, at their largest.
+func oauthWorstRequest(t *testing.T, farthest time.Time) store.GrantRequest {
+	t.Helper()
+
+	nonce := oauthWorstNonce(t)
+
+	return store.GrantRequest{
+		ID: "id", Owner: grantOwner,
 		ClientID: oauthWorstClientID(t), ClientName: oauthWorstClientName(t), RedirectURI: oauthWorstRedirectURI(t),
 		Resource: mustResourceID(t), Scope: oauthWorstScope(t),
 		CodeChallenge: mustVerifier(t, strings.Repeat("a", input.MaxCodeVerifierLen)).Challenge(), Nonce: &nonce,
@@ -254,7 +285,7 @@ func TestOAuthBoundsAreEnforcedByTheParsers(t *testing.T) {
 		}},
 		{"a scope text over the bound", func() error {
 			return lastErr(input.ParseOAuthScopes(
-				strings.Repeat("a", input.MaxOAuthScopeBytes+1), true, mustResourceID(t).Entry()))
+				strings.Repeat("a", input.MaxOAuthScopeBytes+1), true, mustResourceID(t).Resource()))
 		}},
 		{"a client_id holding NUL", func() error { return lastErr(input.ParseClientID(prefix+"a\x00b", oauthTable)) }},
 		{"a redirect_uri holding NUL", func() error { return lastErr(input.ParseRedirectURI(prefix + "a\x00b")) }},
@@ -278,15 +309,20 @@ func TestOAuthBoundsAreEnforcedByTheParsers(t *testing.T) {
 func TestOAuthStoredTextFitsItsBounds(t *testing.T) {
 	t.Parallel()
 
-	for _, selected := range []resource.Table{oauthTable, oauthDevTable} {
-		for _, entry := range selected.Entries() {
-			if len(entry.URL) > input.MaxResourceBytes {
-				t.Errorf("resource %q is %d bytes, over the bound %d", entry.URL, len(entry.URL), input.MaxResourceBytes)
+	for _, selected := range []audience.Table{oauthTable, oauthDevTable} {
+		for _, target := range selected.Resources() {
+			if len(target.String()) > input.MaxResourceBytes {
+				t.Errorf("resource %q is %d bytes, over the bound %d", target, len(target.String()), input.MaxResourceBytes)
 			}
 
-			all := strings.Join(append([]string{input.OpenIDScope}, entry.Scopes...), " ")
-			if len(all) > input.MaxOAuthScopeBytes {
-				t.Errorf("the scopes of %q are %d bytes, over the bound %d", entry.URL, len(all), input.MaxOAuthScopeBytes)
+			// What the parser lets a grant store is at most MaxOAuthScopeEntries names
+			// in MaxOAuthScopeBytes bytes; a resource that defines more than that (the
+			// Auth resource does) is asked for a part at a time, and the longest part
+			// the parser accepts fits the column by construction. The App resource
+			// defines few enough that all of its scopes fit at once.
+			text := input.OpenIDScope + " " + strings.Join(namesOf(audience.Allowed(target)), " ")
+			if target.IsApp() && len(text) > input.MaxOAuthScopeBytes {
+				t.Errorf("the scopes of %q are %d bytes, over the bound %d", target, len(text), input.MaxOAuthScopeBytes)
 			}
 		}
 	}
@@ -297,6 +333,8 @@ func TestOAuthStoredTextFitsItsBounds(t *testing.T) {
 // consent single use and a grant have one access token, the NOT NULL columns
 // that turn a condition that matched nothing into a failed batch and name why,
 // the cascades, the nullable nonce and the indexes the queries rely on.
+//
+//nolint:funlen // the pattern table is the test; splitting it would only scatter the cases
 func TestOAuthMigrationShape(t *testing.T) {
 	t.Parallel()
 
@@ -315,14 +353,22 @@ func TestOAuthMigrationShape(t *testing.T) {
 		{name: "a grant has an agent unless its client is a trusted one",
 			pattern: `FOREIGN KEY \(id, kind\) REFERENCES secrets \(id, kind\) ON DELETE CASCADE, ` +
 				`CHECK \(agent_id IS NOT NULL OR client_id IN ` +
-				`\('` + resource.ProductionClientID + `', '` + resource.DevelopmentClientID + `'\)\)`},
+				`\('` + audience.ProductionClientID + `', '` + audience.DevelopmentClientID + `'\)\)`},
+		// The trusted list the code binds is exactly the list the CHECK holds.
+		{name: "the CHECK's trusted list is the code's", pattern: `CHECK \(agent_id IS NOT NULL OR client_id IN \('` +
+			strings.Join(audience.TrustedClients(), `', '`) + `'\)\)`},
 		{name: "auth_time is NOT NULL: no session, no grant",
 			pattern: `CREATE TABLE oauth_grants_v2 \(.*? auth_time INTEGER NOT NULL,`},
-		// A missing agent is read from client_id (grantAgentColumn), which is
-		// NOT NULL and comes after user_id and before auth_time, as agent_id did.
+		// A client that is not trusted is read from client_id (the UserGrant's
+		// write leaves it NULL then), which is NOT NULL and comes after user_id
+		// and before auth_time, so the account is reported before the client and
+		// the client before the session.
 		{name: "the user, the client and auth_time are checked in that order",
 			pattern: `CREATE TABLE oauth_grants_v2 \(.*? user_id TEXT NOT NULL .*? client_id TEXT NOT NULL ` +
 				`.*? auth_time INTEGER NOT NULL`},
+		// A missing agent is read from the guard's column, which nothing else writes.
+		{name: "agent_labels.agent_id is NOT NULL: the guard of an agent grant fails on it",
+			pattern: `CREATE TABLE agent_labels \(\s*agent_id TEXT NOT NULL REFERENCES agents`},
 		{name: "a consent is used once",
 			pattern: `CREATE TABLE oauth_grants_v2 \(.*? granted_from BLOB NOT NULL UNIQUE CHECK`},
 		{name: "the nonce is nullable", pattern: `CREATE TABLE oauth_grants_v2 \(.*? nonce TEXT CHECK \(nonce IS NULL OR`},

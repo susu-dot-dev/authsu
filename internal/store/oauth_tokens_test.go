@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -24,7 +23,7 @@ const tokensUnavailable = "tokens are temporarily unavailable"
 // exchangedRow is the row a rotation returns: user_id, agent_id, client_id,
 // resource, scope, nonce, auth_time, profile, org_id.
 func exchangedRow() []any {
-	return row(grantOwner, grantAgent, oauthClient, resource.ProductionURL, "mcp:read openid", "n-1",
+	return row(grantOwner, grantAgent, oauthClient, oauthAppResource, "mcp:read openid", "n-1",
 		int64(1_699_999_000), exchangedProfile, grantOrg)
 }
 
@@ -37,7 +36,7 @@ const grantOrg = "01900000-0000-7000-8000-0000000000b1"
 
 // exchangedKinds are the column kinds of exchangedRow, for defectResults.
 func exchangedKinds() []string {
-	return []string{"text", "text", "text", "text", "text", "optText", "integer", "text", "text"}
+	return []string{"text", "optText", "text", "text", "text", "optText", "integer", "text", "text"}
 }
 
 // tokensRotated is the batch of a rotation of n statements: the rotation returned
@@ -187,8 +186,9 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 		"AND (revoked_at IS NULL OR revoked_at > ?3) AND expires_at > ?3 AND created_at + ?7 > ?3"
 	grantConditions := "FROM oauth_grants_v2 g " +
 		"JOIN users u ON u.id = g.user_id AND u.revoked_at IS NULL " +
-		"JOIN agents a ON a.id = g.agent_id AND a.revoked_at IS NULL AND a.sandbox_id IS NULL " +
-		"WHERE g.client_id = ?4 AND g.redirect_uri = ?5 AND g.code_challenge = ?6"
+		"LEFT JOIN agents a ON a.id = g.agent_id " +
+		"WHERE g.client_id = ?4 AND g.redirect_uri = ?5 AND g.code_challenge = ?6 " +
+		"AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL))"
 
 	return append(append([]wantStatement{
 		{
@@ -306,22 +306,22 @@ func TestExchangeCodeDecoding(t *testing.T) {
 	}{
 		{name: "a grant with a nonce", row: exchangedRow(), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
-			Resource: resource.ProductionURL, Scope: "mcp:read openid", Nonce: &nonce, AuthTime: time.Unix(1_699_999_000, 0),
+			Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: &nonce, AuthTime: time.Unix(1_699_999_000, 0),
 			Profile: exchangedProfile, OrgID: grantOrg,
 		}},
 		{name: "a grant with none", row: with(exchangedRow(), 5, nil), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
-			Resource: resource.ProductionURL, Scope: "mcp:read openid", Nonce: nil, AuthTime: time.Unix(1_699_999_000, 0),
+			Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: nil, AuthTime: time.Unix(1_699_999_000, 0),
 			Profile: exchangedProfile, OrgID: grantOrg,
 		}},
 		{name: "an empty profile is kept as it is", row: with(exchangedRow(), 7, `{}`), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
-			Resource: resource.ProductionURL, Scope: "mcp:read openid", Nonce: &nonce,
+			Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: &nonce,
 			AuthTime: time.Unix(1_699_999_000, 0), Profile: `{}`, OrgID: grantOrg,
 		}},
 		{name: "another organization", row: with(exchangedRow(), 8, "org-2"), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
-			Resource: resource.ProductionURL, Scope: "mcp:read openid", Nonce: &nonce,
+			Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: &nonce,
 			AuthTime: time.Unix(1_699_999_000, 0), Profile: exchangedProfile, OrgID: "org-2",
 		}},
 	}
@@ -518,7 +518,7 @@ func refreshCases(t *testing.T) []refreshCase {
 		{name: "openid and a resource", exchange: store.RefreshExchange{
 			Token: mustRefreshToken(t, 4), ClientID: mustClientID(t, oauthClient, oauthTable), Scope: &openid,
 			Resource: &target, Tokens: exchangeTokens(40),
-		}, names: `["openid","mcp:read"]`, scope: "openid mcp:read", resource: resource.ProductionURL},
+		}, names: `["openid","mcp:read"]`, scope: "openid mcp:read", resource: oauthAppResource},
 	}
 }
 
@@ -551,8 +551,9 @@ func TestRefreshStatements(t *testing.T) {
 			// agent live.
 			grantConditions := "FROM oauth_grants_v2 g " +
 				"JOIN users u ON u.id = g.user_id AND u.revoked_at IS NULL " +
-				"JOIN agents a ON a.id = g.agent_id AND a.revoked_at IS NULL AND a.sandbox_id IS NULL " +
-				"WHERE g.client_id = ?4"
+				"LEFT JOIN agents a ON a.id = g.agent_id " +
+				"WHERE g.client_id = ?4 " +
+				"AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL))"
 			// Every name asked for is a whole name of the grant's scope, between
 			// delimiters, so mcp:read is not found in mcp:readwrite.
 			within := "NOT EXISTS (SELECT 1 FROM json_each(?5) j " +
@@ -652,7 +653,7 @@ func TestRotationQueryGuards(t *testing.T) {
 // introspectRow is the row of a live access token: user_id, agent_id,
 // client_id, resource, scope, issued_at, expires_at, org_id.
 func introspectRow() []any {
-	return row(grantOwner, grantAgent, oauthClient, resource.ProductionURL, "mcp:read openid",
+	return row(grantOwner, grantAgent, oauthClient, oauthAppResource, "mcp:read openid",
 		int64(1_700_000_000), int64(1_700_000_900), grantOrg)
 }
 
@@ -670,7 +671,7 @@ func TestIntrospectAccessToken(t *testing.T) {
 
 	want := store.ActiveAccessToken{
 		UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
-		Resource: resource.ProductionURL, Scope: "mcp:read openid",
+		Resource: oauthAppResource, Scope: "mcp:read openid",
 		IssuedAt: time.Unix(1_700_000_000, 0), ExpiresAt: time.Unix(1_700_000_900, 0), OrgID: grantOrg,
 	}
 
@@ -686,18 +687,19 @@ func TestIntrospectAccessToken(t *testing.T) {
 			"JOIN oauth_grants_v2 g ON g.id = t.grant_id",
 			"JOIN secrets gs ON gs.id = g.id AND gs.kind = g.kind",
 			"JOIN users u ON u.id = g.user_id",
-			"JOIN agents a ON a.id = g.agent_id",
+			"LEFT JOIN agents a ON a.id = g.agent_id",
 			// The hash is of an access token's secret, which is active now.
 			"WHERE s.hash = ?1 AND s.kind = ?2",
 			"AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3",
 			// The grant's secret is active too, so revoking a grant ends its token.
 			"AND gs.kind = ?5 AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3",
-			// The account and the agent are not revoked, the agent is in no sandbox
-			// (consent never attaches one), and the grant is for exactly this
-			// resource.
-			"AND u.revoked_at IS NULL AND a.revoked_at IS NULL AND a.sandbox_id IS NULL AND g.resource = ?4",
+			// The account is not revoked, the agent, if the grant has one, is not and is
+			// in no sandbox (consent never attaches one), and the grant is for exactly
+			// this resource.
+			"AND u.revoked_at IS NULL AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL)) " +
+				"AND g.resource = ?4",
 		},
-		args: []any{token.Hash(), store.KindOAuthAccess, now.Unix(), resource.ProductionURL, store.KindOAuthGrant},
+		args: []any{token.Hash(), store.KindOAuthAccess, now.Unix(), oauthAppResource, store.KindOAuthGrant},
 	})
 
 	if strings.Contains(squash(fake.calls[0][0].Query), "s.hash AS") {
@@ -723,7 +725,7 @@ func TestIntrospectAccessTokenOutcomes(t *testing.T) {
 		}
 	})
 
-	kinds := []string{"text", "text", "text", "text", "text", "integer", "integer", "text"}
+	kinds := []string{"text", "optText", "text", "text", "text", "integer", "integer", "text"}
 
 	for name, rows := range defectResults(introspectRow(), kinds...) {
 		t.Run(name, func(t *testing.T) {
@@ -737,6 +739,23 @@ func TestIntrospectAccessTokenOutcomes(t *testing.T) {
 				t.Errorf("a defective row returned %+v, %v", got, found)
 			}
 		})
+	}
+}
+
+// TestIntrospectAccessTokenOfAGrantTheUserHolds holds that a grant with no agent
+// reads as an active token with no agent id: NULL is the user acting alone, not a
+// defect.
+func TestIntrospectAccessTokenOfAGrantTheUserHolds(t *testing.T) {
+	t.Parallel()
+
+	fake := newFake(returning(with(introspectRow(), 1, nil)))
+
+	token, target := mustAccessToken(t, 3), mustResourceID(t)
+	got, found, err := fake.store().IntrospectAccessToken(context.Background(), token, target, now)
+	checkErr(t, err, nil)
+
+	if !found || got.AgentID != "" || got.UserID != grantOwner {
+		t.Errorf("token = %+v, %v; want no agent id", got, found)
 	}
 }
 
@@ -767,7 +786,7 @@ func TestResolveGrant(t *testing.T) {
 	t.Parallel()
 
 	token := mustAccessToken(t, 3)
-	login := mustLoginResourceID(t)
+	login := mustResourceID(t)
 
 	fake := newFake(returning(resolveGrantRow()))
 
@@ -797,18 +816,19 @@ func TestResolveGrant(t *testing.T) {
 			"JOIN oauth_grants_v2 g ON g.id = t.grant_id",
 			"JOIN secrets gs ON gs.id = g.id AND gs.kind = g.kind",
 			"JOIN users u ON u.id = g.user_id",
-			"JOIN agents a ON a.id = g.agent_id",
+			"LEFT JOIN agents a ON a.id = g.agent_id",
 			// The hash is of an access token's secret, which is active now, and so is
 			// the grant's.
 			"WHERE s.hash = ?1 AND s.kind = ?2",
 			"AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3",
 			"AND gs.kind = ?5 AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3",
-			// The account and the agent are not revoked, the agent is in no sandbox, and
-			// the grant is for exactly the login resource: a token of another resource
-			// has no row.
-			"AND u.revoked_at IS NULL AND a.revoked_at IS NULL AND a.sandbox_id IS NULL AND g.resource = ?4",
+			// The account is not revoked, the agent if there is one is not revoked and is
+			// in no sandbox (a grant the user holds has none), and the grant is for
+			// exactly the resource: a token of another resource has no row.
+			"AND u.revoked_at IS NULL AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL)) " +
+				"AND g.resource = ?4",
 		},
-		args: []any{token.Hash(), store.KindOAuthAccess, now.Unix(), resource.ProductionLoginURL, store.KindOAuthGrant},
+		args: []any{token.Hash(), store.KindOAuthAccess, now.Unix(), oauthAppResource, store.KindOAuthGrant},
 	})
 
 	if strings.Contains(squash(fake.calls[0][0].Query), "s.hash AS") {
@@ -891,7 +911,7 @@ func TestResolveGrantOutcomes(t *testing.T) {
 	t.Parallel()
 
 	call := func(fake *fakeExec) (store.ActiveGrant, bool, error) {
-		return fake.store().ResolveGrant(context.Background(), mustAccessToken(t, 3), mustLoginResourceID(t), now)
+		return fake.store().ResolveGrant(context.Background(), mustAccessToken(t, 3), mustResourceID(t), now)
 	}
 
 	t.Run("no row", func(t *testing.T) {
@@ -912,7 +932,7 @@ func TestResolveGrantOutcomes(t *testing.T) {
 		}
 	})
 
-	kinds := []string{"text", "text", "text", "integer", "text", "text", "text", "text", "optText"}
+	kinds := []string{"text", "text", "text", "integer", "text", "optText", "optText", "text", "optText"}
 
 	for name, rows := range defectResults(resolveGrantRow(), kinds...) {
 		t.Run(name, func(t *testing.T) {
@@ -929,6 +949,49 @@ func TestResolveGrantOutcomes(t *testing.T) {
 	}
 }
 
+// TestResolveGrantOfAGrantTheUserHolds holds that a grant with no agent resolves
+// with no agent id, no agent list and no sandbox: nothing narrows it, and it is
+// not a defect.
+func TestResolveGrantOfAGrantTheUserHolds(t *testing.T) {
+	t.Parallel()
+
+	row := with(with(with(resolveGrantRow(), 5, nil), 6, nil), 8, nil)
+	fake := newFake(returning(row))
+
+	got, found, err := fake.store().ResolveGrant(context.Background(), mustAccessToken(t, 3), mustResourceID(t), now)
+	checkErr(t, err, nil)
+
+	want := store.ActiveGrant{
+		ID: "access-1", UserID: grantOwner, Role: "member", ExpiresAt: time.Unix(1_700_000_900, 0), OrgID: "org-1",
+		AgentID: "", AgentScopes: "", Scope: "openid profile agent:read",
+	}
+
+	if !found || !reflect.DeepEqual(got, want) {
+		t.Errorf("grant = %+v, %v; want %+v", got, found, want)
+	}
+}
+
+// TestRotationOfAGrantTheUserHolds holds that the exchange and the refresh of a
+// grant with no agent return it with an empty agent id.
+func TestRotationOfAGrantTheUserHolds(t *testing.T) {
+	t.Parallel()
+
+	for name, call := range rotationCalls(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFake(tokensRotated(call.statements, with(exchangedRow(), 1, nil)))
+
+			got, err := call.call(fake.store())
+			checkErr(t, err, nil)
+
+			if got.AgentID != "" || got.UserID != grantOwner {
+				t.Errorf("got %+v, want a grant with no agent", got)
+			}
+		})
+	}
+}
+
 // TestResolveGrantFailures holds how a failed or malformed batch is reported:
 // as the resolution of a session or a key, so a client takes an outage for
 // neither a sign-out nor a refusal.
@@ -937,7 +1000,7 @@ func TestResolveGrantFailures(t *testing.T) {
 
 	runFailures(t, 1, store.CodeSessionVerifyFailed, store.CodeSessionVerifyRejected, sessionsDescription,
 		func(s *store.Store) error {
-			return lastErr2(s.ResolveGrant(context.Background(), mustAccessToken(t, 3), mustLoginResourceID(t), now))
+			return lastErr2(s.ResolveGrant(context.Background(), mustAccessToken(t, 3), mustResourceID(t), now))
 		})
 }
 
@@ -1113,7 +1176,7 @@ func TestResolveGrantExpiryBoundary(t *testing.T) {
 	t.Parallel()
 
 	token := mustAccessToken(t, 3)
-	login := mustLoginResourceID(t)
+	login := mustResourceID(t)
 
 	for _, at := range []time.Time{now, now.Add(time.Second), now.Add(500 * time.Millisecond), now.Add(-time.Second)} {
 		fake := newFake(returning())
@@ -1159,7 +1222,7 @@ func exchangedKey(t *testing.T) store.ExchangedKey {
 	t.Helper()
 
 	return store.ExchangedKey{
-		Subject: mustAccessToken(t, 3), Resource: mustLoginResourceID(t), ID: "key-1", Name: mustKeyName(t, "token exchange"),
+		Subject: mustAccessToken(t, 3), Resource: mustResourceID(t), ID: "key-1", Name: mustKeyName(t, "token exchange"),
 		Scope: `["org:read"]`, Hash: hashOf(4), ExpiresAt: now.Add(5 * time.Minute), CreatedAt: now,
 	}
 }
@@ -1181,11 +1244,12 @@ func TestCreateExchangedKey(t *testing.T) {
 		"JOIN oauth_grants_v2 g ON g.id = t.grant_id",
 		"JOIN secrets gs ON gs.id = g.id AND gs.kind = g.kind",
 		"JOIN users u ON u.id = g.user_id",
-		"JOIN agents a ON a.id = g.agent_id",
+		"LEFT JOIN agents a ON a.id = g.agent_id",
 		"WHERE s.hash = ?1 AND s.kind = ?2",
 		"AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3",
 		"AND gs.kind = ?5 AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3",
-		"AND u.revoked_at IS NULL AND a.revoked_at IS NULL AND a.sandbox_id IS NULL AND g.resource = ?4",
+		"AND u.revoked_at IS NULL AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL)) " +
+			"AND g.resource = ?4",
 	}
 
 	checkBatch(t, fake,
@@ -1199,7 +1263,7 @@ func TestCreateExchangedKey(t *testing.T) {
 				"VALUES (?6, ?7, (SELECT g.user_id ", "(SELECT g.agent_id ", "?8, ?9)",
 			}, live...),
 			args: []any{
-				key.Subject.Hash(), store.KindOAuthAccess, now.Unix(), resource.ProductionLoginURL, store.KindOAuthGrant,
+				key.Subject.Hash(), store.KindOAuthAccess, now.Unix(), oauthAppResource, store.KindOAuthGrant,
 				key.ID, store.KindAPIKey, "token exchange", `["org:read"]`,
 			},
 		},

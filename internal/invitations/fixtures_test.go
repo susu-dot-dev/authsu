@@ -15,12 +15,12 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/invitations"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/seal"
 	"github.com/susu-dot-dev/authsu/internal/secret"
@@ -358,7 +358,7 @@ func (h *harness) build() http.Handler {
 
 	return auth.Handler(invitations.Routes(h.deps), auth.Deps{
 		Credentials: h.creds,
-		Resources:   resource.Select,
+		Resources:   audience.Select,
 		Now:         time.Now,
 		Getenv:      func(name string) string { return env[name] },
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { h.logged = append(h.logged, failure) },
