@@ -893,9 +893,9 @@ UPDATE secrets
 SET revoked_at = ?1
 WHERE id IN (SELECT id FROM api_keys WHERE agent_id = ?2 AND user_id = ?3
              UNION ALL
-             SELECT id FROM oauth_grants WHERE agent_id = ?2 AND user_id = ?3
+             SELECT id FROM oauth_grants_v2 WHERE agent_id = ?2 AND user_id = ?3
              UNION ALL
-             SELECT t.id FROM oauth_access_tokens t JOIN oauth_grants g ON g.id = t.grant_id
+             SELECT t.id FROM oauth_access_tokens_v2 t JOIN oauth_grants_v2 g ON g.id = t.grant_id
              WHERE g.agent_id = ?2 AND g.user_id = ?3)
   AND (revoked_at IS NULL OR revoked_at > ?1)
   AND EXISTS (SELECT 1 FROM agents WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NOT NULL)`

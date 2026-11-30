@@ -9,7 +9,7 @@ import (
 
 // MaxClientIDBytes bounds ClientID, in bytes. The URL is ASCII, so bytes and
 // characters are the same. It is the schema CHECK
-// `length(cast(client_id AS BLOB)) BETWEEN 1 AND 512` on oauth_grants.client_id
+// `length(cast(client_id AS BLOB)) BETWEEN 1 AND 512` on oauth_grants_v2.client_id
 // that the migration must carry. It is also the client_id's share of the sealed
 // pending request (challenge.MaxPayloadLen; see TestPendingRequestFitsItsPayload).
 const MaxClientIDBytes = 512

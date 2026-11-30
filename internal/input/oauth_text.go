@@ -13,7 +13,7 @@ const (
 
 	// MaxNonceBytes bounds Nonce, in bytes. It is the schema CHECK
 	// `length(cast(nonce AS BLOB)) BETWEEN 1 AND 128` on the nullable column
-	// oauth_grants.nonce that the migration must carry. The bytes are ASCII, so
+	// oauth_grants_v2.nonce that the migration must carry. The bytes are ASCII, so
 	// they are also characters.
 	MaxNonceBytes = 128
 )

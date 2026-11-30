@@ -492,7 +492,7 @@ func oauthSchemaWorld(t *testing.T) {
 // insertOAuthGrant is a grant's row with every column given: id, kind, user_id,
 // agent_id, client_id, client_name, redirect_uri, resource, scope, code_challenge,
 // nonce, auth_time, granted_from.
-const insertOAuthGrant = "INSERT INTO oauth_grants (id, kind, user_id, agent_id, client_id, client_name, redirect_uri, " +
+const insertOAuthGrant = "INSERT INTO oauth_grants_v2 (id, kind, user_id, agent_id, client_id, client_name, redirect_uri, " +
 	"resource, scope, code_challenge, nonce, auth_time, granted_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
 // oauthGrantArgs are the arguments of a well-formed grant, id idN("0f50", 1), for
@@ -523,15 +523,16 @@ func seedOAuthAccess(t *testing.T, id, grant string) {
 	t.Helper()
 
 	seedSecret(t, id, kindOAuthAccess, newToken("at"))
-	seed(t, "INSERT INTO oauth_access_tokens (id, grant_id, scope) VALUES (?, ?, ?)", id, grant, "mcp:read")
+	seed(t, "INSERT INTO oauth_access_tokens_v2 (id, grant_id, scope, resource) VALUES (?, ?, ?, ?)",
+		id, grant, "mcp:read", "https://auth.susu.dev/mcp")
 }
 
-// TestSchemaOAuthGrants: the backstop CHECKs of oauth_grants against the real
+// TestSchemaOAuthGrants: the backstop CHECKs of oauth_grants_v2 against the real
 // SQLite, each at its bound and one past it: free text is bounded in bytes and
 // refuses NUL (length() on TEXT stops at one), the challenge is exactly 43
 // characters, the nonce is nullable but never empty, the consent hash is a BLOB
-// of 32 bytes and unique, and the user, the agent and the session's time are
-// required.
+// of 32 bytes and unique, the user and the session's time are required, and the
+// agent is required unless the client is one of the two trusted ones.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaOAuthGrants(t *testing.T) {
@@ -608,6 +609,20 @@ func TestSchemaOAuthGrants(t *testing.T) {
 		{"an account that does not exist", text(user, idMissing), true},
 		{"no agent", text(agent, nil), true},
 		{"an agent that does not exist", text(agent, idMissing), true},
+		// The trusted clients (resource.ProductionClientID and DevelopmentClientID)
+		// may have a grant with no agent; no other client, whatever it looks like.
+		{"no agent for the production trusted client",
+			oauthGrantArgs(func(a []any) { a[agent], a[clientID] = nil, "https://app.susu.dev/oauth/client.json" }), false},
+		{"no agent for the development trusted client",
+			oauthGrantArgs(func(a []any) { a[agent], a[clientID] = nil, "http://localhost:9894/oauth/client.json" }), false},
+		{"no agent for a client that looks trusted but is not",
+			oauthGrantArgs(func(a []any) { a[agent], a[clientID] = nil, "https://app.susu.dev/oauth/client.json/" }), true},
+		{"no agent for the trusted client's host on another port",
+			oauthGrantArgs(func(a []any) { a[agent], a[clientID] = nil, "http://localhost:9895/oauth/client.json" }), true},
+		{"no agent for the trusted client's id in another case",
+			oauthGrantArgs(func(a []any) { a[agent], a[clientID] = nil, "https://APP.susu.dev/oauth/client.json" }), true},
+		{"an agent that does not exist for a trusted client",
+			oauthGrantArgs(func(a []any) { a[agent], a[clientID] = idMissing, "https://app.susu.dev/oauth/client.json" }), true},
 		{"the api_key kind", text(kind, kindAPIKey), true},
 		{"a kind in another case", text(kind, "OAUTH_GRANT"), true},
 		{"an id of 35 characters", oauthGrantArgs(func(a []any) { a[0] = idN("0f50", 1)[1:] }), true},
@@ -649,29 +664,52 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 	seedOAuthGrant(t, other)
 	seedOAuthAccess(t, idN("0f60", 3), grant)
 
-	const insert = "INSERT INTO oauth_access_tokens (id, kind, grant_id, scope) VALUES (?, ?, ?, ?)"
+	const insert = "INSERT INTO oauth_access_tokens_v2 (id, kind, grant_id, scope, resource, exchanged) " +
+		"VALUES (?, ?, ?, ?, ?, ?)"
 
-	t.Run("one row per grant", func(t *testing.T) {
-		seedSecret(t, idN("0f60", 4), kindOAuthAccess, newToken("at"))
+	const resource = "https://auth.susu.dev/mcp"
+
+	// row is a token's columns in the order of insert, changed by what is given.
+	row := func(id, kind string, grant, scope, resourceValue, exchanged any) []any {
+		return []any{id, kind, grant, scope, resourceValue, exchanged}
+	}
+
+	t.Run("one primary row per grant, and any number of exchanged ones", func(t *testing.T) {
+		fresh := idN("0f60", 4)
+		seedSecret(t, fresh, kindOAuthAccess, newToken("at"))
 
 		tests := []struct {
 			name string
 			args []any
 			want bool // refused
 		}{
-			{"a second token for a grant that has one", []any{idN("0f60", 4), kindOAuthAccess, grant, "mcp:read"}, true},
-			{"a first token for a grant that has none", []any{idN("0f60", 4), kindOAuthAccess, other, "mcp:read"}, false},
-			{"a token for a grant that does not exist", []any{idN("0f60", 4), kindOAuthAccess, idMissing, "mcp:read"}, true},
-			{"a token for no grant", []any{idN("0f60", 4), kindOAuthAccess, nil, "mcp:read"}, true},
-			{"a token with the grant's kind", []any{idN("0f60", 4), kindOAuthGrant, other, "mcp:read"}, true},
-			{"a token under the secret of a grant", []any{other, kindOAuthAccess, grant, "mcp:read"}, true},
-			{"a token with another kind", []any{idN("0f60", 4), kindAPIKey, other, "mcp:read"}, true},
-			{"a token the same row twice", []any{idN("0f60", 3), kindOAuthAccess, other, "mcp:read"}, true},
+			{"a second primary token for a grant that has one",
+				row(fresh, kindOAuthAccess, grant, "mcp:read", resource, 0), true},
+			{"a second token for a grant that has one, by default not exchanged",
+				[]any{fresh, kindOAuthAccess, grant, "mcp:read", resource, nil}, true},
+			{"an exchanged token for a grant that has a primary one",
+				row(fresh, kindOAuthAccess, grant, "mcp:read", resource, 1), false},
+			{"a first primary token for a grant that has none",
+				row(fresh, kindOAuthAccess, other, "mcp:read", resource, 0), false},
+			{"an exchanged token for a grant that has no primary one",
+				row(fresh, kindOAuthAccess, other, "mcp:read", resource, 1), false},
+			{"an exchanged flag of 2", row(fresh, kindOAuthAccess, other, "mcp:read", resource, 2), true},
+			{"an exchanged flag of -1", row(fresh, kindOAuthAccess, other, "mcp:read", resource, -1), true},
+			{"an exchanged flag of words", row(fresh, kindOAuthAccess, other, "mcp:read", resource, "yes"), true},
+			{"a token for a grant that does not exist",
+				row(fresh, kindOAuthAccess, idMissing, "mcp:read", resource, 0), true},
+			{"an exchanged token for a grant that does not exist",
+				row(fresh, kindOAuthAccess, idMissing, "mcp:read", resource, 1), true},
+			{"a token for no grant", row(fresh, kindOAuthAccess, nil, "mcp:read", resource, 0), true},
+			{"a token with the grant's kind", row(fresh, kindOAuthGrant, other, "mcp:read", resource, 0), true},
+			{"a token under the secret of a grant", row(other, kindOAuthAccess, grant, "mcp:read", resource, 1), true},
+			{"a token with another kind", row(fresh, kindAPIKey, other, "mcp:read", resource, 0), true},
+			{"a token the same row twice", row(idN("0f60", 3), kindOAuthAccess, other, "mcp:read", resource, 1), true},
 		}
 
 		// The token's scope is bounded as the grant's is, in bytes, and is never
 		// empty, NUL-bearing or not text.
-		scope := func(value any) []any { return []any{idN("0f60", 4), kindOAuthAccess, other, value} }
+		scope := func(value any) []any { return row(fresh, kindOAuthAccess, other, value, resource, 0) }
 
 		scopeTests := []struct {
 			name string
@@ -688,21 +726,37 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 			{"a scope that is a BLOB", scope([]byte("mcp:read")), true},
 		}
 
-		for _, tt := range slices.Concat(tests, scopeTests) {
+		// The token's resource is bounded as the grant's is, and is required.
+		target := func(value any) []any { return row(fresh, kindOAuthAccess, other, "mcp:read", value, 0) }
+
+		resourceTests := []struct {
+			name string
+			args []any
+			want bool
+		}{
+			{"a resource of 128 bytes", target(strings.Repeat("r", 128)), false},
+			{"a resource of 129 bytes", target(strings.Repeat("r", 129)), true},
+			{"an empty resource", target(""), true},
+			{"a resource with a NUL", target("https://a\x00.example"), true},
+			{"no resource", target(nil), true},
+			{"a resource that is a BLOB", target([]byte(resource)), true},
+		}
+
+		for _, tt := range slices.Concat(tests, scopeTests, resourceTests) {
 			if got := refused(t, insert, tt.args...); got != tt.want {
 				t.Errorf("%s: refused = %v, want %v", tt.name, got, tt.want)
 			}
 		}
 
 		// The secret was only there for the rows above, which are all rolled back.
-		seed(t, "DELETE FROM secrets WHERE id = ?", idN("0f60", 4))
+		seed(t, "DELETE FROM secrets WHERE id = ?", fresh)
 	})
 
 	t.Run("deleting the access token's secret keeps the grant", func(t *testing.T) {
 		seed(t, "DELETE FROM secrets WHERE id = ?", idN("0f60", 3))
 
-		expectCount(t, "oauth_access_tokens WHERE id = ?", "0", idN("0f60", 3))
-		expectCount(t, "oauth_grants WHERE id = ?", "1", grant)
+		expectCount(t, "oauth_access_tokens_v2 WHERE id = ?", "0", idN("0f60", 3))
+		expectCount(t, "oauth_grants_v2 WHERE id = ?", "1", grant)
 		expectCount(t, "secrets WHERE id = ?", "1", grant)
 		expectNoOrphanSecrets(t)
 	})
@@ -715,7 +769,7 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 	t.Run("deleting the access token's row alone leaves an inert secret", func(t *testing.T) {
 		seedOAuthAccess(t, idN("0f60", 5), grant)
 
-		seed(t, "DELETE FROM oauth_access_tokens WHERE id = ?", idN("0f60", 5))
+		seed(t, "DELETE FROM oauth_access_tokens_v2 WHERE id = ?", idN("0f60", 5))
 
 		expectCount(t, "secrets WHERE id = ?", "1", idN("0f60", 5))
 		expectCount(t, "secrets WHERE id = ?", "1", grant)
@@ -727,13 +781,13 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 	t.Run("deleting a grant deletes its access token and both secrets", func(t *testing.T) {
 		seedOAuthAccess(t, idN("0f60", 6), grant)
 
-		seed(t, "DELETE FROM oauth_grants WHERE id = ?", grant)
+		seed(t, "DELETE FROM oauth_grants_v2 WHERE id = ?", grant)
 
 		for _, id := range []string{grant, idN("0f60", 6)} {
 			expectCount(t, "secrets WHERE id = ?", "0", id)
 		}
 
-		expectCount(t, "oauth_access_tokens WHERE grant_id = ?", "0", grant)
+		expectCount(t, "oauth_access_tokens_v2 WHERE grant_id = ?", "0", grant)
 		expectCount(t, "secrets WHERE id = ?", "1", other)
 		expectNoOrphanSecrets(t)
 	})
@@ -743,7 +797,7 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 
 		seed(t, "DELETE FROM secrets WHERE id = ?", other)
 
-		expectCount(t, "oauth_grants WHERE id = ?", "0", other)
+		expectCount(t, "oauth_grants_v2 WHERE id = ?", "0", other)
 		expectCount(t, "secrets WHERE id = ?", "0", idN("0f60", 7))
 		expectNoOrphanSecrets(t)
 	})
@@ -806,7 +860,7 @@ func TestSchemaOAuthDeletionCascades(t *testing.T) {
 			expectCount(t, "secrets WHERE id = ?", "0", id)
 		}
 
-		expectCount(t, "oauth_grants WHERE user_id = ?", "0", idUserB)
+		expectCount(t, "oauth_grants_v2 WHERE user_id = ?", "0", idUserB)
 
 		for _, id := range bystander {
 			expectCount(t, "secrets WHERE id = ?", "1", id)
@@ -814,4 +868,48 @@ func TestSchemaOAuthDeletionCascades(t *testing.T) {
 
 		expectNoOrphanSecrets(t)
 	})
+}
+
+// TestSchemaAccessTokensAreFoundByGrantWithoutAScan: no lookup of a grant's access
+// tokens reads the whole table. After 0004 the only index on grant_id was partial
+// (WHERE exchanged = 0), which SQLite uses only for a query that says so, so the
+// grant's delete trigger, the check of the key from a token to its grant, and every
+// revocation that joins grants to their tokens scanned every token. The plan is
+// what shows it, and only the real SQLite has one. The statements are the ones
+// the store runs, restated here so a change to one is a visible test change.
+//
+//nolint:paralleltest // shares one database
+func TestSchemaAccessTokensAreFoundByGrantWithoutAScan(t *testing.T) {
+	oauthSchemaWorld(t)
+
+	tests := []struct {
+		name         string
+		query        string
+		placeholders int
+	}{
+		{"the delete trigger of a grant finds its access tokens",
+			"SELECT id FROM oauth_access_tokens_v2 WHERE grant_id = ?", 1},
+		{"the key from a token to its grant finds its children",
+			"SELECT 1 FROM oauth_access_tokens_v2 WHERE grant_id = ? LIMIT 1", 1},
+		{"an account's tokens, to revoke them",
+			"SELECT t.id FROM oauth_access_tokens_v2 t JOIN oauth_grants_v2 g ON g.id = t.grant_id WHERE g.user_id = ?", 1},
+		{"an agent's tokens, to revoke them",
+			"SELECT t.id FROM oauth_access_tokens_v2 t JOIN oauth_grants_v2 g ON g.id = t.grant_id " +
+				"WHERE g.agent_id = ? AND g.user_id = ?", 2},
+		{"a grant's tokens, to revoke them",
+			"SELECT t.id FROM oauth_access_tokens_v2 t JOIN oauth_grants_v2 g ON g.id = t.grant_id " +
+				"WHERE g.id = ? AND g.user_id = ?", 2},
+		{"the older grants' tokens a code exchange supersedes",
+			"SELECT t.id FROM oauth_access_tokens_v2 t WHERE t.grant_id IN (SELECT id FROM oauth_grants_v2 WHERE user_id = ?)", 1},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			for _, line := range planOf(t, test.query, test.placeholders) {
+				if strings.HasPrefix(line, "SCAN oauth_access_tokens_v2") || strings.HasPrefix(line, "SCAN t") {
+					t.Errorf("the plan reads every access token: %s", line)
+				}
+			}
+		})
+	}
 }

@@ -247,6 +247,45 @@ func scalar(t *testing.T, query string, args ...any) string {
 	return out.String
 }
 
+// planOf returns the lines of SQLite's query plan for the query, as its detail
+// column words them ("SCAN t", "SEARCH t USING INDEX i (grant_id=?)"). Every
+// placeholder is bound to NULL, because the plan does not depend on the values:
+// n is the number of placeholders the query has.
+func planOf(t *testing.T, query string, n int) []string {
+	t.Helper()
+
+	args := make([]any, n)
+
+	rows, err := database(t).QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("explain %q: %v", query, err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var out []string
+
+	for rows.Next() {
+		var id, parent, unused int
+
+		var detail string
+
+		err = rows.Scan(&id, &parent, &unused, &detail)
+		if err != nil {
+			t.Fatalf("scan the plan of %q: %v", query, err)
+		}
+
+		out = append(out, detail)
+	}
+
+	err = rows.Err()
+	if err != nil {
+		t.Fatalf("explain %q: %v", query, err)
+	}
+
+	return out
+}
+
 // count returns count(*) over "FROM <from>", where from may carry a WHERE.
 func count(t *testing.T, from string, args ...any) string {
 	t.Helper()
@@ -313,8 +352,8 @@ const (
 	tableUsers       = "users"
 	tableInvitations = "invitations"
 
-	tableOAuthGrants = "oauth_grants"
-	tableOAuthAccess = "oauth_access_tokens"
+	tableOAuthGrants = "oauth_grants_v2"
+	tableOAuthAccess = "oauth_access_tokens_v2"
 
 	tableOrgs      = "orgs"
 	tableOrgAdmins = "org_admins"
