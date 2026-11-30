@@ -35,6 +35,11 @@ type CredentialReader interface {
 	ResolveGrant(
 		ctx context.Context, token input.AccessToken, loginResource input.ResourceID, now time.Time,
 	) (store.ActiveGrant, bool, error)
+	// ResolveImpersonation returns the agent agentID if it is userID's, is not
+	// revoked and its sandbox, when it has one, is standing, in one statement.
+	ResolveImpersonation(
+		ctx context.Context, userID string, agentID input.ID, now time.Time,
+	) (store.ImpersonatedAgent, bool, error)
 }
 
 // Why a request was refused. They are causes for the log: the client is told
@@ -108,7 +113,8 @@ func (r *router) credential(call *Call) result.Result[Principal] {
 		MapErr(func(cause error) error { return unauthenticated(cause) }).
 		Then(func(resolve resolver) (Principal, error) {
 			return resolve(call, r).Get()
-		})
+		}).
+		Then(func(who Principal) (Principal, error) { return r.impersonate(call, who).Get() })
 }
 
 // resolver resolves one parsed token in the store, and says who it speaks for.
@@ -330,13 +336,13 @@ func sessionPrincipal(active store.ActiveSession) Principal {
 		UserID:     active.UserID,
 		Role:       active.Role,
 		SecretID:   active.ID,
-		Kind:       KindSession,
+		kind:       KindSession,
 		ExpiresAt:  active.ExpiresAt,
 		OrgID:      active.OrgID,
-		AgentID:    "",
-		SandboxID:  "",
-		Scope:      granted,
-		AgentScope: scope.List{},
+		agentID:    "",
+		sandboxID:  "",
+		scope:      granted,
+		agentScope: scope.List{},
 	}
 }
 
@@ -351,13 +357,13 @@ func keyPrincipal(active store.ActiveAPIKey) Principal {
 		UserID:     active.UserID,
 		Role:       active.Role,
 		SecretID:   active.ID,
-		Kind:       KindAPIKey,
+		kind:       KindAPIKey,
 		ExpiresAt:  active.ExpiresAt,
 		OrgID:      active.OrgID,
-		AgentID:    active.AgentID,
-		SandboxID:  active.SandboxID,
-		Scope:      keyScope,
-		AgentScope: agentScope,
+		agentID:    active.AgentID,
+		sandboxID:  active.SandboxID,
+		scope:      keyScope,
+		agentScope: agentScope,
 	}
 }
 
@@ -380,13 +386,13 @@ func grantPrincipal(active store.ActiveGrant, login resource.Entry) Principal {
 		UserID:     active.UserID,
 		Role:       active.Role,
 		SecretID:   active.ID,
-		Kind:       KindGrant,
+		kind:       KindGrant,
 		ExpiresAt:  active.ExpiresAt,
 		OrgID:      active.OrgID,
-		AgentID:    active.AgentID,
-		SandboxID:  active.SandboxID,
-		Scope:      grantScope(active.Scope, login),
-		AgentScope: scope.Read(active.AgentScopes),
+		agentID:    active.AgentID,
+		sandboxID:  active.SandboxID,
+		scope:      grantScope(active.Scope, login),
+		agentScope: scope.Read(active.AgentScopes),
 	}
 }
 
@@ -417,4 +423,77 @@ func grantScope(stored string, login resource.Entry) scope.List {
 	}
 
 	return kept
+}
+
+// Why an impersonation was refused. They are causes for the log: the client is
+// told only that it is not signed in, because saying whether the agent exists,
+// is another user's or was revoked would be an oracle for agent ids.
+var (
+	errAmbiguousImpersonate = errors.New("more than one " + httpapi.HeaderImpersonate + " header")
+	errNoSuchAgent          = errors.New("no active agent of this user to impersonate")
+)
+
+// CodeImpersonationRefused is the code of a request that sends the impersonation
+// header with a credential that may not use it: one that already is an agent.
+const CodeImpersonationRefused = "impersonation_refused"
+
+// impersonate applies the request's X-Susu-Impersonate header to who, the
+// principal of the credential it presented, after the credential is known to be
+// valid. Without the header it is who, unchanged and costing nothing.
+//
+// With it, the credential must be a user's or a grant's: an OAuth grant always
+// has an agent, the first-party one, but it speaks for the user (it is the
+// person's own sign-in to a product they opened), so it may name another of the
+// user's agents. An agent's API key may not, with 403, so an agent can never
+// reach a sibling. Then the agent must be the credential's own user's and
+// standing, which the store decides in the statement that reads it. Every other failure is
+// the one 401 of any invalid credential: a header that is not an id, one sent
+// twice, an agent that is another user's, revoked, in an expired sandbox or not
+// there.
+//
+// The result is the agent's principal (Principal.Actor is ActorAgent): its id, list
+// and sandbox, with the credential's own list kept, so the one calculation
+// (Authority) narrows the credential's list by the agent's. A grant stays a
+// grant, so a route must still accept one (FromGrants) and the grant's list
+// still bounds what it may do.
+func (r *router) impersonate(call *Call, who Principal) result.Result[Principal] {
+	values := call.Request.Impersonate
+	if len(values) == 0 {
+		return result.Ok(who)
+	}
+
+	if who.agentID != "" && who.kind != KindGrant {
+		return result.Fail[Principal](apierr.New(apierr.Forbidden, CodeImpersonationRefused,
+			"only a user's own credential may act as an agent"))
+	}
+
+	if len(values) > 1 {
+		return result.Fail[Principal](unauthenticated(errAmbiguousImpersonate))
+	}
+
+	return result.Of(input.ParseID(values[0])).
+		MapErr(func(cause error) error { return unauthenticated(cause) }).
+		Then(func(id input.ID) (Principal, error) {
+			agent, found, err := r.creds.ResolveImpersonation(call.Request.Context, who.UserID, id, r.now())
+
+			return resolvedAgent(who, agent, found, err).Get()
+		})
+}
+
+// resolvedAgent is who acting as agent, or the refusal of a read that found none.
+// A failure of the store is 503 and never a 401, as for the credential itself.
+func resolvedAgent(who Principal, agent store.ImpersonatedAgent, found bool, err error) result.Result[Principal] {
+	switch {
+	case err != nil:
+		return result.Fail[Principal](unavailable(err))
+	case !found:
+		return result.Fail[Principal](unauthenticated(errNoSuchAgent))
+	}
+
+	who.agentID = agent.ID
+	who.agentScope = scope.Read(agent.Scopes)
+	who.sandboxID = agent.SandboxID
+	who.impersonating = true
+
+	return result.Ok(who)
 }

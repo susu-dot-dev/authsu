@@ -102,7 +102,16 @@ type Request struct {
 	// carried: a request that sent the header twice is visible as two values,
 	// which a single string could not show.
 	Authorization []string
+	// Impersonate holds every value of the X-Susu-Impersonate header, in order:
+	// the agent a user's credential asks to act as (docs/permissions_design.md).
+	// Like Authorization it is carried whole, so a header sent twice is visible
+	// as two values and can be refused, never resolved by picking one.
+	Impersonate []string
 }
+
+// HeaderImpersonate is the request header that names the agent a user's
+// credential asks to act as.
+const HeaderImpersonate = "X-Susu-Impersonate"
 
 // Response is what a successful handler returns.
 type Response struct {
@@ -366,6 +375,7 @@ func serveWith(
 			Body:          nil,
 			Cookies:       req.Cookies(),
 			Authorization: req.Header.Values("Authorization"),
+			Impersonate:   req.Header.Values(HeaderImpersonate),
 		}
 
 		known := len(methods) == 0 || slices.Contains(methods, req.Method)

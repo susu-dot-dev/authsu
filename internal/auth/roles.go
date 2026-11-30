@@ -71,10 +71,11 @@ func CreatableInvitationType(invitationType string) bool {
 // makes it impossible for a handler to give a grant the override by forgetting a
 // check: the handler has no other role to pass, and the store's write states the
 // override as requiring a non-empty role (store.platformOverride).
+//
+// It is decided by the actor and not by the credential: only the app has none. A
+// grant that acts as one of the user's agents is that agent and not the product,
+// so it is judged as the agent's own key is, which carries RoleAdmin, and the two
+// ways of being the same agent never differ.
 func (p Principal) PlatformRole() string {
-	if p.Kind == KindGrant {
-		return ""
-	}
-
-	return RoleAdmin
+	return ByActor(p, Choices[string]{User: RoleAdmin, Agent: RoleAdmin, App: ""})
 }

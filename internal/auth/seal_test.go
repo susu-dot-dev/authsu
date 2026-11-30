@@ -47,7 +47,7 @@ func TestRecipient(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := auth.Recipient(auth.Principal{Kind: tc.kind}, tc.raw).Get()
+			got, err := auth.Recipient(auth.PrincipalOf(auth.Held{Kind: tc.kind}), tc.raw).Get()
 
 			if tc.code != "" {
 				failure, ok := errors.AsType[*apierr.Error](err)

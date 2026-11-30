@@ -264,6 +264,13 @@ func (f *fakeCredentials) ResolveGrant(
 	return store.ActiveGrant{}, false, nil
 }
 
+// ResolveImpersonation finds no agent: these tests do not present the header.
+func (f *fakeCredentials) ResolveImpersonation(
+	context.Context, string, input.ID, time.Time,
+) (store.ImpersonatedAgent, bool, error) {
+	return store.ImpersonatedAgent{}, false, nil
+}
+
 // harness is one deployment under test: the real auth boundary over the routes,
 // with a fake store, fake keys and a fixed clock.
 type harness struct {

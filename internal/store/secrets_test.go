@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -490,4 +491,122 @@ func TestRevokeSecretStaysWithinTheUsersSecrets(t *testing.T) {
 			t.Errorf("%s updates secrets without scoping them to an owner or a kind:\n%s", name, text)
 		}
 	}
+}
+
+// impersonationRow is the row of an agent a user's credential may act as: its id,
+// its scope list as stored and its sandbox, "" for none.
+func impersonationRow() []any {
+	return row("agent-1", `["agent:read"]`, "")
+}
+
+// mustImpersonatedID is the id of the agent the impersonation tests ask for.
+func mustImpersonatedID(tb testing.TB) input.ID {
+	tb.Helper()
+
+	id, err := input.ParseID(impersonatedID)
+	if err != nil {
+		tb.Fatalf("parse id: %v", err)
+	}
+
+	return id
+}
+
+const impersonatedID = "00000000-0000-7000-8000-0000000000d1"
+
+// TestResolveImpersonationDecoding holds how the row becomes an agent to act as:
+// the agent's own list and sandbox are read, and no row (another user's agent, a
+// revoked agent, an expired sandbox, an agent that is not there) is one answer.
+func TestResolveImpersonationDecoding(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		rows  [][]any
+		want  store.ImpersonatedAgent
+		found bool
+	}{
+		{name: "an ordinary agent", rows: [][]any{impersonationRow()},
+			want: store.ImpersonatedAgent{ID: "agent-1", Scopes: `["agent:read"]`}, found: true},
+		{name: "an agent in a sandbox", rows: [][]any{with(impersonationRow(), 2, "sandbox-1")},
+			want:  store.ImpersonatedAgent{ID: "agent-1", Scopes: `["agent:read"]`, SandboxID: "sandbox-1"},
+			found: true},
+		{name: "not the user's, revoked, in a sandbox that is gone, or unknown", rows: nil},
+		{name: "an empty result", rows: [][]any{}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFake(returning(test.rows...))
+
+			got, found, err := fake.store().ResolveImpersonation(
+				context.Background(), "user-1", mustImpersonatedID(t), now)
+
+			checkErr(t, err, nil)
+
+			if found != test.found || !reflect.DeepEqual(got, test.want) {
+				t.Errorf("agent = %+v, %v, want %+v, %v", got, found, test.want, test.found)
+			}
+		})
+	}
+}
+
+// TestResolveImpersonationDefects is TestResolveAPIKeyDefects for the agent row.
+func TestResolveImpersonationDefects(t *testing.T) {
+	t.Parallel()
+
+	for name, rows := range defectResults(impersonationRow(), "text", "text", "text") {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFake(returning(rows...))
+
+			got, found, err := fake.store().ResolveImpersonation(
+				context.Background(), "user-1", mustImpersonatedID(t), now)
+
+			checkErr(t, err, defectOf(store.CodeSessionVerifyRejected))
+
+			if found || !reflect.DeepEqual(got, store.ImpersonatedAgent{}) {
+				t.Errorf("a defective row returned %+v, %v", got, found)
+			}
+		})
+	}
+}
+
+// TestResolveImpersonationStatement pins what makes an agent one to act as: the
+// owner is in the statement, so another user's agent is not found, and it is not
+// revoked and its sandbox, when it has one, is standing as of now, as for the
+// agent's own key.
+func TestResolveImpersonationStatement(t *testing.T) {
+	t.Parallel()
+
+	fake := newFake(returning())
+
+	_, _, err := fake.store().ResolveImpersonation(context.Background(), "user-1", mustImpersonatedID(t), now)
+	checkErr(t, err, nil)
+
+	checkStatements(t, fake, wantStatement{
+		fragments: []string{
+			"FROM agents a",
+			"WHERE a.id = ?1",
+			"AND a.user_id = ?2",
+			"AND a.revoked_at IS NULL",
+			"COALESCE(a.sandbox_id, '') AS sandbox_id",
+			"AND (a.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g " +
+				"WHERE g.id = a.sandbox_id AND g.kind = a.sandbox_kind AND g.expires_at > ?3))",
+		},
+		args: []any{impersonatedID, "user-1", now.Unix()},
+	})
+}
+
+// TestResolveImpersonationFailures holds how a failed or malformed batch is
+// reported.
+func TestResolveImpersonationFailures(t *testing.T) {
+	t.Parallel()
+
+	runFailures(t, 1, store.CodeSessionVerifyFailed, store.CodeSessionVerifyRejected, sessionsDescription,
+		func(s *store.Store) error {
+			return lastErr2(s.ResolveImpersonation(context.Background(), "user-1", mustImpersonatedID(t), now))
+		})
 }

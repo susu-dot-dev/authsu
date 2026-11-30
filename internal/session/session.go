@@ -98,7 +98,9 @@ func Routes(deps Deps) []auth.Route {
 
 // whoAmI answers GET /api/session from the verified principal. Everything in it
 // was read for this request, so a changed role or a shortened session shows at
-// once.
+// once. Whether to offer the passkey ceremony is whether a person is present
+// (auth.Principal.IsPerson), which is what the routes that need a passkey session
+// (Access.Sessions) ask: a session acting as an agent is not one.
 func whoAmI(call *auth.Call) result.Result[httpapi.Response] {
 	principal := call.Principal
 
@@ -107,7 +109,7 @@ func whoAmI(call *auth.Call) result.Result[httpapi.Response] {
 		Role:         principal.Role,
 		OrgID:        principal.OrgID,
 		ExpiresAt:    principal.ExpiresAt.Unix(),
-		Capabilities: Capabilities{AddPasskey: principal.Kind == auth.KindSession},
+		Capabilities: Capabilities{AddPasskey: principal.IsPerson()},
 	}))
 }
 

@@ -540,6 +540,16 @@ type fakeCredentials struct {
 	// grants are the active OAuth access tokens of the login resource, by the
 	// token's text.
 	grants map[string]store.ActiveGrant
+	// impersonable are the agents a user's credential may act as, by agent id,
+	// as the store reports them after its own conditions (owner, not revoked,
+	// sandbox standing). The fake matches the owner too.
+	impersonable map[string]fakeImpersonable
+}
+
+// fakeImpersonable is an agent that may be acted as, and the user who owns it.
+type fakeImpersonable struct {
+	owner string
+	row   store.ImpersonatedAgent
 }
 
 // ResolveSession answers for an active session.
@@ -568,6 +578,19 @@ func (f *fakeCredentials) ResolveGrant(
 	row, found := f.grants[token.String()]
 
 	return row, found, nil
+}
+
+// ResolveImpersonation answers for an agent of exactly the user asked about, as
+// the store does: another user's agent is not found.
+func (f *fakeCredentials) ResolveImpersonation(
+	_ context.Context, owner string, agent input.ID, _ time.Time,
+) (store.ImpersonatedAgent, bool, error) {
+	held, found := f.impersonable[agent.String()]
+	if !found || held.owner != owner {
+		return store.ImpersonatedAgent{}, false, nil
+	}
+
+	return held.row, true, nil
 }
 
 // sequence is a deterministic source of entropy: each read returns bytes that
@@ -634,7 +657,7 @@ func newRig(t *testing.T) *rig {
 		store: &fakeStore{rows: nil, sandboxes: map[string]fakeSandbox{}, failures: map[string]error{}, calls: nil},
 		creds: &fakeCredentials{
 			sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{},
-			grants: map[string]store.ActiveGrant{},
+			grants: map[string]store.ActiveGrant{}, impersonable: map[string]fakeImpersonable{},
 		},
 		// A fixed instant, in whole seconds: the response carries Unix seconds.
 		now:     time.Date(2030, time.March, 4, 5, 6, 7, 0, time.UTC),
@@ -767,6 +790,8 @@ type request struct {
 	cookies     []*http.Cookie
 	// authorization is sent as the Authorization header when set.
 	authorization string
+	// impersonate is sent as the X-Susu-Impersonate header, one line per value.
+	impersonate []string
 }
 
 // serve sends req and returns the response.
@@ -795,6 +820,10 @@ func (r *rig) serve(req request) *httptest.ResponseRecorder {
 
 	if req.authorization != "" {
 		httpReq.Header.Set("Authorization", req.authorization)
+	}
+
+	for _, value := range req.impersonate {
+		httpReq.Header.Add(httpapi.HeaderImpersonate, value)
 	}
 
 	rec := httptest.NewRecorder()
@@ -1075,4 +1104,28 @@ func (r *rig) signInGrant(spec grantSpec) string {
 	}
 
 	return "Bearer " + issued.Token
+}
+
+// setRevoked sets when the stored agent was revoked, nil for active, behind the
+// request's back: the state the write sees after the boundary passed the agent.
+func (f *fakeStore) setRevoked(id string, at *int64) {
+	for i := range f.rows {
+		if f.rows[i].agent.ID == id {
+			f.rows[i].agent.RevokedAt = at
+		}
+	}
+}
+
+// setOwner hands the stored agent to another user.
+func (f *fakeStore) setOwner(id, owner string) {
+	for i := range f.rows {
+		if f.rows[i].agent.ID == id {
+			f.rows[i].owner = owner
+		}
+	}
+}
+
+// remove deletes the stored agent.
+func (f *fakeStore) remove(id string) {
+	f.rows = slices.DeleteFunc(f.rows, func(row ownedAgent) bool { return row.agent.ID == id })
 }

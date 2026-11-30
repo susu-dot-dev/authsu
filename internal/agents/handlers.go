@@ -185,15 +185,16 @@ func parsePage(query map[string][]string) result.Result[page] {
 // grant reaches, so confining by it would hide exactly those agents. Whether the
 // user administers the sandbox is decided in the statement that reads the agent
 // (store.AdministeredSandboxAgents), not here.
+//
+// The decision is about whose request this is (auth.Principal.Actor), never about
+// which credential carried it: a grant that names one of the user's agents to act
+// as is that agent here, and is confined as the agent's own key is.
 func reach(who auth.Principal) store.AgentReach {
-	switch {
-	case who.Kind == auth.KindGrant:
-		return store.AdministeredSandboxAgents(who.UserID)
-	case who.AgentID == "":
-		return store.OwnAgents(who.UserID)
-	default:
-		return store.SandboxAgents(who.UserID, who.SandboxID)
-	}
+	return auth.ByActor(who, auth.Choices[store.AgentReach]{
+		User:  store.OwnAgents(who.UserID),
+		Agent: store.SandboxAgents(who.UserID, who.Sandbox()),
+		App:   store.AdministeredSandboxAgents(who.UserID),
+	})
 }
 
 func (d Deps) list(call *auth.Call) result.Result[httpapi.Response] {
@@ -469,22 +470,26 @@ func (d Deps) write(call *auth.Call, plan creation) result.Result[creation] {
 // default to that list. The comparison is auth's, so the narrowing rule lives
 // in one place (docs/permissions_design.md).
 func resolveScopes(who auth.Principal, req request) result.Result[request] {
-	if who.Kind == auth.KindGrant {
-		return resolveGrantScopes(who, req)
-	}
+	decide := auth.ByActor(who, auth.Choices[func(auth.Principal, request) result.Result[request]]{
+		User:  func(_ auth.Principal, req request) result.Result[request] { return result.Ok(userScopes(req)) },
+		Agent: resolveAgentScopes,
+		App:   resolveGrantScopes,
+	})
 
-	if who.AgentID == "" {
-		return result.Ok(userScopes(req))
-	}
+	return decide(who, req)
+}
 
+// resolveAgentScopes is a create by an agent: the new agent is a copy of it, so
+// its scopes may not be set, and its key's are bounded by the credential's.
+func resolveAgentScopes(who auth.Principal, req request) result.Result[request] {
 	if req.scopes != nil {
 		return result.Fail[request](scopesInherited())
 	}
 
-	req.scopes = who.AgentScope
+	req.scopes = who.AgentScope()
 
 	if req.keyScopes == nil {
-		req.keyScopes = who.Scope
+		req.keyScopes = who.CredentialScope()
 
 		return result.Ok(req)
 	}
@@ -570,19 +575,29 @@ func keyScopesExceeded() *apierr.Error {
 // is the user's, decided in the write (the user must administer it, and it must
 // not have expired), so a sandbox of another user is a 404 as for the user.
 func resolveSandbox(who auth.Principal, req request) result.Result[request] {
-	if who.Kind == auth.KindGrant {
-		if req.sandbox.String() == "" {
-			return result.Fail[request](grantNeedsSandbox())
-		}
+	decide := auth.ByActor(who, auth.Choices[func(auth.Principal, request) result.Result[request]]{
+		User:  func(_ auth.Principal, req request) result.Result[request] { return result.Ok(req) },
+		Agent: sandboxOfAgent,
+		App:   sandboxOfApp,
+	})
 
-		return result.Ok(req)
+	return decide(who, req)
+}
+
+// sandboxOfApp is a create by the first-party app: it must name a sandbox, which
+// the write then checks the user administers.
+func sandboxOfApp(_ auth.Principal, req request) result.Result[request] {
+	if req.sandbox.String() == "" {
+		return result.Fail[request](grantNeedsSandbox())
 	}
 
-	if who.AgentID == "" {
-		return result.Ok(req)
-	}
+	return result.Ok(req)
+}
 
-	if named := req.sandbox.String(); named != "" && named != who.SandboxID {
+// sandboxOfAgent is a create by an agent: the new agent goes in the agent's own
+// sandbox, so the request may name that one or none and never another.
+func sandboxOfAgent(who auth.Principal, req request) result.Result[request] {
+	if named := req.sandbox.String(); named != "" && named != who.Sandbox() {
 		return result.Fail[request](sandboxInherited())
 	}
 
@@ -696,19 +711,14 @@ func (d Deps) plan(call *auth.Call, req request) result.Result[creation] {
 }
 
 // creator is the agent whose row the write copies the new agent's scopes and
-// sandbox from, or "" when the request's own are used. An agent's key copies its
-// agent's, so what it creates is in its place and no more capable. A grant does
-// not: its agent is the first-party agent, whose row is neither where the new
-// agent goes (the request names a sandbox) nor the bound on its list (the
-// grant's, checked in resolveGrantScopes), so the write takes both from the
-// request, as it does for the user, and checks the user administers the sandbox.
-func creator(who auth.Principal) string {
-	if who.Kind == auth.KindGrant {
-		return ""
-	}
-
-	return who.AgentID
-}
+// sandbox from, or "" when the request's own are used. An agent copies itself, so
+// what it creates is in its place and no more capable. The app and the user do
+// not: the app's agent is a stand-in that is neither where the new agent goes (the
+// request names a sandbox) nor the bound on its list (the grant's, checked in
+// resolveGrantScopes), so the write takes both from the request and checks the
+// user administers the sandbox. auth.Principal.AgentID is "" for both, so there is
+// nothing here to get wrong.
+func creator(who auth.Principal) string { return who.AgentID() }
 
 // respondCreated is the response to a create, built from what was written: the
 // agent's scopes and sandbox are the ones the write returned, and the row is not read back.
