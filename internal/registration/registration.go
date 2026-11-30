@@ -44,6 +44,11 @@
 // limiting (docs/registration_design.md, open questions).
 //
 // All three routes are open (auth.None): the caller has no session yet.
+//
+// Signed-in accounts may add a credential through POST /api/account/passkeys/begin
+// and /finish. Each challenge binds the immutable user handle, account, passkey
+// session and enrollment purpose. The store checks the session's freshness
+// again when it appends the credential.
 package registration
 
 import (
@@ -94,6 +99,11 @@ const (
 
 // Store is the part of the store registration uses. *store.Store satisfies it.
 type Store interface {
+	PasskeyEnrollment(ctx context.Context, userID, sessionID string, now time.Time) (store.EnrollmentAccount, bool, error)
+	AddAccountPasskey(
+		ctx context.Context, userID, sessionID string, key store.NewAccountPasskey, now time.Time,
+	) (bool, error)
+
 	// RedeemableInvitationType returns the type of the invitation the token names
 	// when it is redeemable at now, and false when it is not. firstRun is the
 	// configured first-run token, or nil: a token equal to it is redeemable as
@@ -169,6 +179,14 @@ func Routes(deps Deps) []auth.Route {
 		{
 			Method: http.MethodPost, Path: PathFinish, MaxBody: MaxFinishBody,
 			Credential: auth.None, Handle: handle.finish,
+		},
+		{
+			Method: http.MethodPost, Path: PathEnrollBegin, MaxBody: MaxBeginBody,
+			Credential: auth.Authenticated, Access: auth.Open().Sessions().WithoutAgents(), Handle: handle.enrollBegin,
+		},
+		{
+			Method: http.MethodPost, Path: PathEnrollFinish, MaxBody: MaxFinishBody,
+			Credential: auth.Authenticated, Access: auth.Open().Sessions().WithoutAgents(), Handle: handle.enrollFinish,
 		},
 	}
 }

@@ -86,7 +86,7 @@ func TestSessionRead(t *testing.T) {
 	}
 
 	expected := `{"userId":"` + pk.userID + `","role":"admin","orgId":"` + org + `","expiresAt":` +
-		sesStored(t, "expires_at", id) + `}` + "\n"
+		sesStored(t, "expires_at", id) + `,"capabilities":{"addPasskey":true}}` + "\n"
 	if got.status != http.StatusOK || got.body != expected {
 		t.Errorf("GET /api/session = %d %q, want 200 %q", got.status, got.body, expected)
 	}

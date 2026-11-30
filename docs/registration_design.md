@@ -6,7 +6,7 @@ Related: [invitations_design.md](invitations_design.md), [first_run_design.md](f
 
 ## The problem
 
-authsu accounts are usernameless and passwordless: an account *is* a passkey. Registration turns an [invitation](invitations_design.md) into an account plus its first passkey.
+People sign in to an authsu account by proving possession of one of its passkeys. Registration turns an [invitation](invitations_design.md) into an account plus its first passkey.
 
 The invitation design gives registration one non-negotiable requirement: **there is exactly one moment where the invitation is checked and the account is created, and nothing before that moment leaves anything behind.** No pending users, no reserved ids, no spent-but-unused invitation uses. That is what rules out shadow identities and invitations drained by abandoned attempts.
 
@@ -23,6 +23,14 @@ So there is a two-step protocol and a requirement that step one has no side effe
 - **`finish` decides everything.** It is the only place that checks whether the invitation is usable, enforces its limits and the first-run rule, and creates the account. Those are conditions *of* the write, not checks before it.
 
 The cost of a stateless `begin` is that whatever must stay consistent between the two calls has to travel through the client, which cannot be trusted. Working out what must be carried, and protecting it, is the core of the design.
+
+## Adding a passkey to the same account
+
+Someone who registers on a laptop may later want a passkey on their phone. The account page can ask them to sign in with their existing passkey, then choose where to save the additional passkey in the browser prompt. Both credentials use the original account’s WebAuthn user handle. An application that already gave this person access sees the same subject whichever passkey they use.
+
+The browser session identifies the account. The user ID the account page sends at the start only confirms that the browser is still signed in to the account on screen. The service binds the new ceremony to that session and account and checks the recent login again when it stores the credential. A display name or an email entered at registration establishes no such link. Two people can register the same email address and keep independent accounts.
+
+A person who can only access a newly registered account cannot use this flow to recover access to an older one. Recovery and merging existing accounts need separate proof and policy.
 
 ## Telling the client what an invitation offers
 

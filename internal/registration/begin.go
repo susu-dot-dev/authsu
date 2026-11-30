@@ -103,7 +103,13 @@ type creationOptions struct {
 	PublicKey publicKeyOptions `json:"publicKey"`
 }
 
+type credentialDescriptor struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}
+
 type publicKeyOptions struct {
+	ExcludeCredentials     []credentialDescriptor `json:"excludeCredentials,omitempty"`
 	RP                     rpEntity               `json:"rp"`
 	User                   userEntity             `json:"user"`
 	Challenge              string                 `json:"challenge"`
@@ -198,11 +204,10 @@ func (h *handlers) options(cfg config.Config, cmd ceremony, now time.Time) (crea
 		return creationOptions{}, apierr.Wrap(err, apierr.Internal, CodeChallengeFailed, "could not start registration")
 	}
 
-	// The passkey's username is the email address, which is what a passkey manager lists
-	// the account under. The display name is the person's name.
-	username := cmd.email.String()
-	displayName := cmd.name.String()
+	return optionsFor(cfg, issued, handle, cmd.email.String(), cmd.name.String()), nil
+}
 
+func optionsFor(cfg config.Config, issued, handle []byte, username, displayName string) creationOptions {
 	return creationOptions{PublicKey: publicKeyOptions{
 		RP:        rpEntity{ID: cfg.RP.ID, Name: cfg.RPName},
 		User:      userEntity{ID: b64(handle), Name: username, DisplayName: displayName},
@@ -215,7 +220,7 @@ func (h *handlers) options(cfg config.Config, cmd ceremony, now time.Time) (crea
 			ResidentKey:      "required",
 			UserVerification: "required",
 		},
-	}}, nil
+	}}
 }
 
 // b64 is unpadded base64url, the WebAuthn JSON encoding of binary values.

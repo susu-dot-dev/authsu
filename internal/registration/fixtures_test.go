@@ -1,6 +1,8 @@
 package registration_test
 
 import (
+	"bytes"
+
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -169,6 +171,13 @@ func wantRedeemWith(token, firstRun string, now time.Time) redeemCall {
 // fakeStore is the database as registration sees it. It records every call and
 // can be programmed to return any outcome.
 type fakeStore struct {
+	enrollment store.EnrollmentAccount
+	live       bool
+	readErr    error
+	addErr     error
+	addLive    bool
+	added      []store.NewAccountPasskey
+
 	// invitations maps the token of each redeemable invitation to its type.
 	invitations map[string]string
 	// organizations maps the token of an invitation that names an organization to
@@ -278,12 +287,13 @@ func (c noCredentials) ResolveGrant(
 // rig is one deployment under test: the real boundary and routes over a fake
 // store, with a clock, entropy and ids the test controls.
 type rig struct {
-	t       *testing.T
-	store   *fakeStore
-	env     map[string]string
-	now     time.Time
-	entropy io.Reader
-	ids     int
+	credentials auth.CredentialReader
+	t           *testing.T
+	store       *fakeStore
+	env         map[string]string
+	now         time.Time
+	entropy     io.Reader
+	ids         int
 	// logged records every error the boundary turned into a response.
 	logged []*apierr.Error
 }
@@ -292,7 +302,8 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 
 	return &rig{
-		t: t,
+		credentials: noCredentials{t: t},
+		t:           t,
 		store: &fakeStore{
 			invitations:   map[string]string{testCode: firstRun, otherCode: firstRun},
 			organizations: nil,
@@ -349,7 +360,7 @@ func (r *rig) deps() registration.Deps {
 // handler is the real boundary over the real routes.
 func (r *rig) handler() http.Handler {
 	return auth.Handler(registration.Routes(r.deps()), auth.Deps{
-		Credentials: noCredentials{t: r.t},
+		Credentials: r.credentials,
 		Resources:   resource.Select,
 		Now:         func() time.Time { return r.now },
 		Getenv:      r.getenv,
@@ -360,6 +371,7 @@ func (r *rig) handler() http.Handler {
 // request is one request to send.
 type request struct {
 	method, target, body string
+	bearer               string
 	// contentType defaults to application/json; "-" sends none.
 	contentType string
 	cookies     []*http.Cookie
@@ -381,6 +393,10 @@ func (r *rig) serve(req request) *httptest.ResponseRecorder {
 	case "-":
 	default:
 		httpReq.Header.Set("Content-Type", req.contentType)
+	}
+
+	if req.bearer != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+req.bearer)
 	}
 
 	for _, cookie := range req.cookies {
@@ -490,9 +506,15 @@ func (r *rig) beginWithOrg(orgName any) creationOptions {
 type creationOptions struct {
 	PublicKey struct {
 		User struct {
-			ID string `json:"id"`
+			ID          string `json:"id"`
+			Name        string `json:"name"`
+			DisplayName string `json:"displayName"`
 		} `json:"user"`
-		Challenge string `json:"challenge"`
+		Challenge          string `json:"challenge"`
+		ExcludeCredentials []struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+		} `json:"excludeCredentials"`
 	} `json:"publicKey"`
 }
 
@@ -713,7 +735,7 @@ func (a authenticator) respond(t *testing.T, options creationOptions) jsonBody {
 		memberCode:  testCode,
 		"name":      testName,
 		memberEmail: testEmail,
-		"credential": jsonBody{
+		memberCredential: jsonBody{
 			"id": id, "rawId": id, "type": "public-key",
 			"response": jsonBody{
 				"clientDataJSON":    b64(a.clientData(t, options)),
@@ -975,4 +997,93 @@ func migrationLimits(t *testing.T, pattern string) []int {
 	}
 
 	return limits
+}
+
+func (f *fakeStore) PasskeyEnrollment(
+	_ context.Context, _, _ string, _ time.Time,
+) (store.EnrollmentAccount, bool, error) {
+	return f.enrollment, f.live, f.readErr
+}
+
+func (f *fakeStore) AddAccountPasskey(
+	_ context.Context, _, _ string, key store.NewAccountPasskey, _ time.Time,
+) (bool, error) {
+	f.added = append(f.added, key)
+	return f.addLive, f.addErr
+}
+
+type enrollmentSession struct {
+	principal store.ActiveSession
+}
+
+func (c *enrollmentSession) ResolveSession(
+	context.Context, input.SessionToken, time.Time,
+) (store.ActiveSession, bool, error) {
+	return c.principal, true, nil
+}
+
+const memberCredential = "credential"
+const memberExpectedUser = "expectedUserId"
+const enrollUserID = "0192a1b2-c3d4-7000-8000-0123456789ab"
+
+func (r *rig) enrolling() *enrollmentSession {
+	cred := &enrollmentSession{principal: store.ActiveSession{
+		UserID: enrollUserID, ID: "session-one", Role: auth.RoleMember, ExpiresAt: r.now.Add(time.Hour),
+	}}
+	r.credentials = cred
+	r.store.live, r.store.addLive = true, true
+	r.store.enrollment = store.EnrollmentAccount{
+		UserHandle: []byte("the existing handle"), Name: testName, Email: testEmail,
+		CredentialIDs: [][]byte{[]byte("old-key")},
+	}
+	return cred
+}
+
+func (r *rig) enroll(path string, body jsonBody) *httptest.ResponseRecorder {
+	cookie := requestCookie(auth.CookieName, "susu_ses_"+strings.Repeat("A", 43))
+	return r.serve(request{target: path, body: mustJSON(body), cookies: []*http.Cookie{cookie}})
+}
+
+func (r *rig) enrollOptions() creationOptions {
+	r.t.Helper()
+	reply := r.enroll(registration.PathEnrollBegin, jsonBody{memberExpectedUser: enrollUserID})
+	if reply.Code != http.StatusOK {
+		r.t.Fatalf("begin = %d %s", reply.Code, reply.Body)
+	}
+	var options creationOptions
+	err := json.Unmarshal(reply.Body.Bytes(), &options)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return options
+}
+
+func (r *rig) enrollmentAnswer() jsonBody {
+	r.t.Helper()
+	answer := newAuthenticator(r.t).respond(r.t, r.enrollOptions())
+	return jsonBody{memberCredential: answer[memberCredential]}
+}
+
+func checkSavedPasskey(t *testing.T, key store.NewAccountPasskey, handle, credentialID, digest []byte) {
+	t.Helper()
+	if !bytes.Equal(key.UserHandle, handle) || !bytes.Equal(key.CredentialID, credentialID) ||
+		!bytes.Equal(key.ChallengeHash, digest) || len(key.PublicKey) == 0 || key.CredentialRowID == "" {
+		t.Fatalf("incorrect credential written: %+v", key)
+	}
+}
+
+func (c *enrollmentSession) ResolveAPIKey(
+	context.Context, input.APIKeyToken, time.Time,
+) (store.ActiveAPIKey, bool, error) {
+	return store.ActiveAPIKey{
+		UserID: c.principal.UserID, Role: c.principal.Role, ExpiresAt: c.principal.ExpiresAt,
+	}, true, nil
+}
+
+func (c *enrollmentSession) ResolveGrant(
+	context.Context, input.AccessToken, input.ResourceID, time.Time,
+) (store.ActiveGrant, bool, error) {
+	return store.ActiveGrant{
+		UserID: c.principal.UserID, Role: c.principal.Role, ExpiresAt: c.principal.ExpiresAt,
+	}, true, nil
 }

@@ -795,6 +795,10 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 		"InvitationOffer": func(s *store.Store) {
 			_, _, _ = s.InvitationOffer(ctx, mustInvitationToken(t, 3), nil, farthest)
 		},
+		"PasskeyEnrollment": func(s *store.Store) { _, _, _ = s.PasskeyEnrollment(ctx, "user", "session", farthest) },
+		"AddAccountPasskey": func(s *store.Store) {
+			_, _ = s.AddAccountPasskey(ctx, "user", "session", store.NewAccountPasskey{}, farthest)
+		},
 		"CreateAccount": func(s *store.Store) {
 			_ = s.CreateAccount(ctx, newAccount(t, func(a *store.NewAccount) {
 				a.Flags, a.CreatedAt, a.FirstRunExpiresAt = 0xff, farthest, farthest

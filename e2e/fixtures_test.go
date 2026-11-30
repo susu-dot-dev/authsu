@@ -89,6 +89,7 @@ const (
 	memberScopes         = "scopes"
 	memberEmail          = "email"
 	memberOrgName        = "orgName"
+	memberCredential     = "credential"
 	memberClientData     = "clientDataJSON"
 	memberAttStmt        = "attStmt"
 	memberFmt            = "fmt"
@@ -333,6 +334,9 @@ type creationOptions struct {
 			Name        string `json:"name"`
 			DisplayName string `json:"displayName"`
 		} `json:"user"`
+		ExcludeCredentials []struct {
+			ID string `json:"id"`
+		} `json:"excludeCredentials"`
 		Challenge        string `json:"challenge"`
 		PubKeyCredParams []struct {
 			Alg int `json:"alg"`
@@ -472,6 +476,24 @@ func (a authenticator) finishBodyForOrg(
 ) []byte {
 	t.Helper()
 
+	body := map[string]any{
+		memberInvitationCode: code,
+		memberName:           name,
+		memberEmail:          email,
+		memberCredential:     a.creationCredential(t, options),
+	}
+
+	if orgName != "" {
+		body[memberOrgName] = orgName
+	}
+
+	return mustJSON(t, body)
+}
+
+// creationCredential builds the browser response shared by invitation and account enrollment.
+func (a authenticator) creationCredential(t *testing.T, options creationOptions) map[string]any {
+	t.Helper()
+
 	clientData := mustJSON(t, map[string]any{
 		memberType: typeCreate, memberChallenge: options.PublicKey.Challenge,
 		memberOrigin: a.origin, memberCrossOrigin: false,
@@ -482,25 +504,14 @@ func (a authenticator) finishBodyForOrg(
 
 	id := b64(a.credID)
 
-	body := map[string]any{
-		memberInvitationCode: code,
-		memberName:           name,
-		memberEmail:          email,
-		"credential": map[string]any{
-			"id": id, "rawId": id, memberType: "public-key",
-			"response": map[string]any{
-				memberClientData:    b64(clientData),
-				"attestationObject": b64(a.attestationObject(t)),
-				"transports":        a.transports,
-			},
+	return map[string]any{
+		"id": id, "rawId": id, memberType: "public-key",
+		"response": map[string]any{
+			memberClientData:    b64(clientData),
+			"attestationObject": b64(a.attestationObject(t)),
+			"transports":        a.transports,
 		},
 	}
-
-	if orgName != "" {
-		body[memberOrgName] = orgName
-	}
-
-	return mustJSON(t, body)
 }
 
 // attestationObject is a "none" attestation over the authenticator's key.

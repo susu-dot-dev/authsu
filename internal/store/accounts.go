@@ -320,6 +320,13 @@ type credentialMetadata struct {
 	Transports []string `json:"transports"`
 }
 
+func passkeyMetadata(aaguid string, transports []string) credentialMetadata {
+	if transports == nil {
+		transports = []string{}
+	}
+	return credentialMetadata{Format: attestationFormat, AAGUID: aaguid, Transports: transports}
+}
+
 // attestationFormat is the only attestation registration accepts.
 const attestationFormat = "none"
 
@@ -404,21 +411,12 @@ func (s *Store) CreateAccount(ctx context.Context, account NewAccount) error {
 
 	// The store owns these columns, so it owns their JSON. A nil transport list
 	// is written as [] so the column always holds an array.
-	transports := account.Transports
-	if transports == nil {
-		transports = []string{}
-	}
-
 	profileJSON, err := s.marshal(profile{Name: account.Name.String(), Email: account.Email.String()})
 	if err != nil {
 		return o.defect(fmt.Errorf("encode profile: %w", err))
 	}
 
-	metadataJSON, err := s.marshal(credentialMetadata{
-		Format:     attestationFormat,
-		AAGUID:     account.AAGUID,
-		Transports: transports,
-	})
+	metadataJSON, err := s.marshal(passkeyMetadata(account.AAGUID, account.Transports))
 	if err != nil {
 		return o.defect(fmt.Errorf("encode credential metadata: %w", err))
 	}

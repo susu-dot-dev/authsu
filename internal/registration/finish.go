@@ -89,6 +89,7 @@ func parseFinish(body finishBody) (finishCommand, error) {
 type verified struct {
 	// handle is the user handle the challenge carried.
 	handle     []byte
+	challenge  []byte
 	credential webauthn.Credential
 }
 
@@ -124,7 +125,9 @@ func (h *handlers) finish(call *auth.Call) result.Result[httpapi.Response] {
 		Then(parseFinish).
 		Then(func(cmd finishCommand) (FinishResponse, error) {
 			return result.Of(call.Config()).
-				Then(func(cfg config.Config) (verified, error) { return verifyCeremony(cfg, cmd, now) }).
+				Then(func(cfg config.Config) (verified, error) {
+					return verifyCeremony(cfg, cmd.credential, now, cmd.associatedData()...)
+				}).
 				Then(func(ok verified) (authorized, error) { return h.authorize(call, cmd, ok, now) }).
 				Then(func(ok authorized) (FinishResponse, error) { return h.createAccount(call, cmd, ok, now) }).
 				Get()
@@ -134,24 +137,24 @@ func (h *handlers) finish(call *auth.Call) result.Result[httpapi.Response] {
 
 // verifyCeremony checks the credential's envelope, the passkey and the
 // challenge, none of which needs the database.
-func verifyCeremony(cfg config.Config, cmd finishCommand, now time.Time) (verified, error) {
-	err := checkEnvelope(cmd.credential)
+func verifyCeremony(cfg config.Config, credential credentialBody, now time.Time, ad ...[]byte) (verified, error) {
+	err := checkEnvelope(credential)
 	if err != nil {
 		return verified{}, invalidCredential(err)
 	}
 
 	passkey, err := webauthn.Verify(webauthn.Registration{
-		ID:                cmd.credential.ID,
-		RawID:             cmd.credential.RawID,
-		ClientDataJSON:    cmd.credential.Response.ClientDataJSON,
-		AttestationObject: cmd.credential.Response.AttestationObject,
-		Transports:        cmd.credential.Response.Transports,
+		ID:                credential.ID,
+		RawID:             credential.RawID,
+		ClientDataJSON:    credential.Response.ClientDataJSON,
+		AttestationObject: credential.Response.AttestationObject,
+		Transports:        credential.Response.Transports,
 	}, cfg.RP)
 	if err != nil {
 		return verified{}, invalidCredential(err)
 	}
 
-	handle, err := challenge.Open(cfg.RegistrationKey, passkey.Challenge, now, ChallengeTTL, cmd.associatedData()...)
+	handle, err := challenge.Open(cfg.RegistrationKey, passkey.Challenge, now, ChallengeTTL, ad...)
 	// coverage:ignore: config.Load derives every key at challenge.KeyLen, so this cannot happen
 	if errors.Is(err, challenge.ErrKey) {
 		return verified{}, apierr.Wrap(err, apierr.Internal, CodeChallengeFailed, "could not finish registration")
@@ -162,7 +165,7 @@ func verifyCeremony(cfg config.Config, cmd finishCommand, now time.Time) (verifi
 			"the registration challenge is not valid or has expired")
 	}
 
-	return verified{handle: handle, credential: passkey.Credential}, nil
+	return verified{handle: handle, challenge: passkey.Challenge, credential: passkey.Credential}, nil
 }
 
 // checkEnvelope checks the members of the credential that are not part of the

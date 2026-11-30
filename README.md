@@ -1,6 +1,6 @@
 # authsu
 
-A self-hosted, passkey-only authentication service that runs as a Cloudflare Worker. Accounts have no usernames or passwords: an account is a passkey, and the only way to get one is an invitation from an admin.
+A self-hosted, passkey-only authentication service that runs as a Cloudflare Worker. An invitation creates an account with its first passkey. After signing in, the account owner can add a passkey on another device and keep access to the same apps.
 
 It is written in Go, compiled to WebAssembly with [TinyGo](https://tinygo.org), and run on Cloudflare Workers through [`workers-go`](https://github.com/syumai/workers-go). Data lives in D1 (SQLite).
 

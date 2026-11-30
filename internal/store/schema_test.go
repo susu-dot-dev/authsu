@@ -213,6 +213,9 @@ func schemaBounds(t *testing.T) []bound {
 		// SHA-256 (oauthSchemaBounds names it).
 		{name: "login grant hash", pattern: `typeof\(granted_from\) = 'blob' AND length\(granted_from\) = (\d+)`,
 			lowest: sha256.Size, highest: sha256.Size, exact: true},
+		{name: "completed passkey enrollment hash",
+			pattern: `typeof\(enrollment_challenge\) = 'blob' AND length\(enrollment_challenge\) = (\d+)`,
+			lowest:  sha256.Size, highest: sha256.Size, exact: true},
 	}
 }
 

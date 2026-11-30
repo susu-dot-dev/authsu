@@ -54,6 +54,14 @@ type WhoAmIResponse struct {
 	OrgID string `json:"orgId"`
 	// ExpiresAt is when this session ends, in Unix seconds.
 	ExpiresAt int64 `json:"expiresAt"`
+	// Capabilities tells account UIs which optional ceremonies this issuer supports.
+	Capabilities Capabilities `json:"capabilities"`
+}
+
+// Capabilities describes actions available to this credential kind. Enrollment
+// still requires a recent passkey login and is authorized at the write.
+type Capabilities struct {
+	AddPasskey bool `json:"addPasskey"`
 }
 
 // errRevokedFirst is the cause of a logout that found its session already
@@ -95,10 +103,11 @@ func whoAmI(call *auth.Call) result.Result[httpapi.Response] {
 	principal := call.Principal
 
 	return result.Ok(httpapi.JSON(http.StatusOK, WhoAmIResponse{
-		UserID:    principal.UserID,
-		Role:      principal.Role,
-		OrgID:     principal.OrgID,
-		ExpiresAt: principal.ExpiresAt.Unix(),
+		UserID:       principal.UserID,
+		Role:         principal.Role,
+		OrgID:        principal.OrgID,
+		ExpiresAt:    principal.ExpiresAt.Unix(),
+		Capabilities: Capabilities{AddPasskey: principal.Kind == auth.KindSession},
 	}))
 }
 

@@ -86,7 +86,7 @@ func TestWhoAmI(t *testing.T) {
 
 	want := func(owner, role string, expires time.Time) string {
 		return `{"userId":"` + owner + `","role":"` + role + `","orgId":"` + rigOrg + `","expiresAt":` +
-			strconv.FormatInt(expires.Unix(), 10) + `}`
+			strconv.FormatInt(expires.Unix(), 10)
 	}
 
 	tests := []struct {
@@ -122,8 +122,9 @@ func TestWhoAmI(t *testing.T) {
 
 				rec := rig.serve(req)
 
-				if rec.Code != http.StatusOK || rec.Body.String() != tt.want+"\n" {
-					t.Errorf("response = %d %q, want 200 %q", rec.Code, rec.Body.String(), tt.want)
+				body := tt.want + `,"capabilities":{"addPasskey":` + strconv.FormatBool(!p.key) + "}}\n"
+				if rec.Code != http.StatusOK || rec.Body.String() != body {
+					t.Errorf("response = %d %q, want 200 %q", rec.Code, rec.Body.String(), body)
 				}
 
 				if got := rec.Header().Get("Content-Type"); got != jsonType {
@@ -168,7 +169,8 @@ func TestWhoAmIOrganization(t *testing.T) {
 
 			rec := rig.serve(req)
 
-			want := `{"userId":"` + userID + `","role":"member","orgId":"` + orgID + `","expiresAt":1900000000}`
+			want := `{"userId":"` + userID + `","role":"member","orgId":"` + orgID + `","expiresAt":1900000000,` +
+				`"capabilities":{"addPasskey":` + strconv.FormatBool(!p.key) + `}}`
 			if rec.Code != http.StatusOK || rec.Body.String() != want+"\n" {
 				t.Errorf("response = %d %q, want 200 %q", rec.Code, rec.Body.String(), want)
 			}

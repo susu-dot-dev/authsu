@@ -6,7 +6,7 @@ Related: [registration_design.md](registration_design.md), [secrets_design.md](s
 
 ## The problem
 
-An authsu account *is* a passkey ([registration_design.md](registration_design.md)). There is no username and no password, so login cannot begin with "who are you?". It begins with "prove you hold one of our passkeys", and learns who the user is from the answer.
+Each passkey belongs to one authsu account ([registration_design.md](registration_design.md)). There is no username and no password, so login cannot begin with "who are you?". It begins with "prove you hold one of our passkeys", and learns who the user is from the answer.
 
 Login inherits two requirements from registration and adds one of its own:
 

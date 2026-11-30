@@ -26,6 +26,8 @@ func TestRoutesDeclarations(t *testing.T) {
 		{"pre-register", http.MethodPost, "/api/pre-register", 1 << 10, auth.None},
 		{"begin", http.MethodPost, "/api/register/begin", 16 << 10, auth.None},
 		{"finish", http.MethodPost, "/api/register/finish", 32 << 10, auth.None},
+		{"enroll begin", http.MethodPost, "/api/account/passkeys/begin", 16 << 10, auth.Authenticated},
+		{"enroll finish", http.MethodPost, "/api/account/passkeys/finish", 32 << 10, auth.Authenticated},
 	}
 
 	got := registration.Routes(newRig(t).deps())
@@ -52,8 +54,12 @@ func TestRoutesDeclarations(t *testing.T) {
 				t.Errorf("Credential = %d, want %d", route.Credential, tc.credential)
 			}
 
-			if route.Access != (auth.Access{}) {
-				t.Error("a route with no credential declares an access")
+			var access auth.Access
+			if tc.credential == auth.Authenticated {
+				access = auth.Open().Sessions().WithoutAgents()
+			}
+			if route.Access != access {
+				t.Error("unexpected route access")
 			}
 
 			if route.Handle == nil {
