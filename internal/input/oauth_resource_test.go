@@ -3,48 +3,56 @@ package input_test
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/scope"
+)
+
+// The identifiers of the two tables, spelled out.
+const (
+	prodAuth = "https://auth.susu.dev"
+	prodApp  = "https://app.susu.dev"
+	devAuth  = "http://localhost:8787"
+	devApp   = "http://localhost:9894"
 )
 
 // resourceRows is the table of ParseResourceID, with the outcome in each of the
 // two resource tables.
 func resourceRows() []tableCase {
 	return []tableCase{
-		{"the production resource", resource.ProductionURL, true, false},
-		{"the development resource", resource.DevelopmentURL, false, true},
-		same("a trailing slash", resource.ProductionURL+"/", false),
-		same("a trailing slash on the development one", resource.DevelopmentURL+"/", false),
-		same("an upper-case host", "https://API.susu.dev/mcp", false),
-		same("an upper-case scheme", "HTTPS://auth.susu.dev/mcp", false),
-		same("an upper-case path", "https://auth.susu.dev/MCP", false),
-		same("the default port written out", "https://auth.susu.dev:443/mcp", false),
-		same("a query", resource.ProductionURL+"?a=1", false),
-		same("a fragment", resource.ProductionURL+"#f", false),
-		same("a different path", "https://auth.susu.dev/mcp2", false),
-		same("a prefix of the path", "https://auth.susu.dev/mc", false),
-		same("the origin", "https://auth.susu.dev", false),
-		same("an extended path", "https://auth.susu.dev/mcp/x", false),
-		same("a subdomain", "https://x.auth.susu.dev/mcp", false),
-		same("a lookalike host", "https://auth.susu.dev.evil.com/mcp", false),
-		same("userinfo that hides a host", "https://auth.susu.dev@evil.com/mcp", false),
-		same("an encoded path", "https://auth.susu.dev/%6dcp", false),
-		same("a dot segment", "https://auth.susu.dev/x/../mcp", false),
-		same("http for the production resource", "http://auth.susu.dev/mcp", false),
-		same("https for the development resource", "https://localhost:8788/mcp", false),
-		same("an authsu URL", "https://auth.example.com/", false),
+		{"the production auth resource", prodAuth, true, false},
+		{"the production app resource", prodApp, true, false},
+		{"the development auth resource", devAuth, false, true},
+		{"the development app resource", devApp, false, true},
+		same("a trailing slash", prodAuth+"/", false),
+		same("a trailing slash on the development one", devAuth+"/", false),
+		same("a bare host", "auth.susu.dev", false),
+		same("a bare app host", "app.susu.dev", false),
+		same("an upper-case host", "https://AUTH.susu.dev", false),
+		same("an upper-case scheme", "HTTPS://auth.susu.dev", false),
+		same("the default port written out", "https://auth.susu.dev:443", false),
+		same("a query", prodAuth+"?a=1", false),
+		same("a fragment", prodAuth+"#f", false),
+		same("a path", prodApp+"/mcp", false),
+		same("the old MCP resource", prodAuth+"/mcp", false),
+		same("the old development MCP resource", "http://localhost:8788/mcp", false),
+		same("a subdomain", "https://x.auth.susu.dev", false),
+		same("a lookalike host", "https://auth.susu.dev.evil.com", false),
+		same("userinfo that hides a host", "https://auth.susu.dev@evil.com", false),
+		same("an encoded host", "https://auth%2esusu.dev", false),
+		same("http for the production resource", "http://auth.susu.dev", false),
+		same("https for the development resource", "https://localhost:8787", false),
+		same("an unrelated origin", "https://auth.example.com", false),
 		same("empty", "", false),
-		same("a space", " "+resource.ProductionURL, false),
-		same("a trailing space", resource.ProductionURL+" ", false),
-		same("a trailing newline", resource.ProductionURL+"\n", false),
-		same("NUL", resource.ProductionURL+"\x00", false),
-		same("non-ASCII", "https://auth.susu.dev/mc\u0440", false),
-		same("two resources", resource.ProductionURL+" "+resource.DevelopmentURL, false),
+		same("a space", " "+prodAuth, false),
+		same("a trailing space", prodAuth+" ", false),
+		same("a trailing newline", prodAuth+"\n", false),
+		same("NUL", prodAuth+"\x00", false),
+		same("non-ASCII", "https://auth.susu.d\u0435v", false),
+		same("two resources", prodAuth+" "+prodApp, false),
 		same("a megabyte", strings.Repeat("a", 1<<20), false),
 	}
 }
@@ -52,7 +60,7 @@ func resourceRows() []tableCase {
 func TestParseResourceID(t *testing.T) {
 	t.Parallel()
 
-	parse := func(table resource.Table) func(string) (string, error) {
+	parse := func(table audience.Table) func(string) (string, error) {
 		return strAdapter(withTable(input.ParseResourceID, table), input.ResourceID.String)
 	}
 
@@ -69,36 +77,31 @@ func TestParseResourceID(t *testing.T) {
 	t.Run("the zero table", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := input.ParseResourceID(resource.ProductionURL, resource.Table{})
+		_, err := input.ParseResourceID(prodAuth, audience.Table{})
 		requireRefusal(t, err, input.CodeInvalidResource)
 	})
 }
 
-func TestResourceIDEntry(t *testing.T) {
+func TestResourceIDResource(t *testing.T) {
 	t.Parallel()
 
-	id, err := input.ParseResourceID(resource.ProductionURL, productionTable())
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, tt := range []struct {
+		raw  string
+		kind audience.Kind
+	}{{prodAuth, audience.KindAuth}, {prodApp, audience.KindApp}} {
+		id, err := input.ParseResourceID(tt.raw, productionTable())
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	entry := id.Entry()
-	if entry.URL != resource.ProductionURL || entry.Name != resource.Name || !entry.HasScope(resource.ScopeRead) {
-		t.Errorf("Entry() = %+v", entry)
-	}
-
-	// A caller that changes what it was given changes nothing else.
-	entry.Scopes[0] = "evil:all"
-	entry.Defaults[0] = "evil:all"
-
-	again := id.Entry()
-	if !again.HasScope(resource.ScopeRead) || again.HasScope("evil:all") || again.Defaults[0] != resource.ScopeRead {
-		t.Errorf("Entry() shares storage between calls: %+v", again)
+		if id.Resource().Kind() != tt.kind || id.Resource().String() != tt.raw || id.String() != tt.raw {
+			t.Errorf("%q: Resource() = %v", tt.raw, id.Resource())
+		}
 	}
 }
 
 func FuzzParseResourceID(f *testing.F) {
-	for _, seed := range []string{resource.ProductionURL, resource.DevelopmentURL, "", resource.ProductionURL + "/", "x"} {
+	for _, seed := range []string{prodAuth, prodApp, devAuth, devApp, "", prodAuth + "/", "x"} {
 		f.Add(seed, false)
 		f.Add(seed, true)
 	}
@@ -107,15 +110,15 @@ func FuzzParseResourceID(f *testing.F) {
 	description := probeDescription(probe)
 
 	f.Fuzz(func(t *testing.T, raw string, development bool) {
-		table, want := productionTable(), resource.ProductionURL
+		table, wants := productionTable(), []string{prodAuth, prodApp}
 		if development {
-			table, want = developmentTable(), resource.DevelopmentURL
+			table, wants = developmentTable(), []string{devAuth, devApp}
 		}
 
 		id, err := input.ParseResourceID(raw, table)
 		if err != nil {
-			if raw == want {
-				t.Fatalf("refused the table's own URL: %v", err)
+			if slices.Contains(wants, raw) {
+				t.Fatalf("refused the table's own URI: %v", err)
 			}
 
 			requireFixedRefusal(t, err, input.CodeInvalidResource, description)
@@ -123,8 +126,8 @@ func FuzzParseResourceID(f *testing.F) {
 			return
 		}
 
-		if raw != want || id.String() != raw || id.Entry().URL != raw {
-			t.Fatalf("accepted %q, the table's is %q", raw, want)
+		if !slices.Contains(wants, raw) || id.String() != raw {
+			t.Fatalf("accepted %q, the table's are %q", raw, wants)
 		}
 	})
 }
@@ -141,26 +144,48 @@ type scopeCase struct {
 	openid bool
 }
 
-// scopeCases is the table, against the production resource: scopes mcp:read
-// and mcp:write, both the default.
+// appScopeCases is the table, against the App resource: Pages and MCP scopes, the
+// claims profile and email, defaulting to the Pages scopes. offline_access is
+// read and dropped.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
-func scopeCases() []scopeCase {
+func appScopeCases() []scopeCase {
 	return []scopeCase{
 		// Absent: the defaults, written out.
-		{"absent", "", false, true, "mcp:read mcp:write", false},
-		{"absent, with a value that is ignored", "anything at all", false, true, "mcp:read mcp:write", false},
+		{"absent", "", false, true, "pages:read pages:write", false},
+		{"absent, with a value that is ignored", "anything at all", false, true, "pages:read pages:write", false},
 
 		// Accepted.
-		{"one scope", "mcp:read", true, true, "mcp:read", false},
-		{"the other scope", "mcp:write", true, true, "mcp:write", false},
-		{"both, in the table's order", "mcp:read mcp:write", true, true, "mcp:read mcp:write", false},
-		{"both, in the other order, kept", "mcp:write mcp:read", true, true, "mcp:write mcp:read", false},
+		{"one scope", "pages:read", true, true, "pages:read", false},
+		{"the share scope", "pages:share", true, true, "pages:share", false},
+		{"the mcp scopes", "mcp:read mcp:write", true, true, "mcp:read mcp:write", false},
+		{"every own scope, in the table's order", "pages:read pages:write pages:share mcp:read mcp:write", true, true,
+			"pages:read pages:write pages:share mcp:read mcp:write", false},
+		{"in another order, kept", "mcp:write pages:read", true, true, "mcp:write pages:read", false},
 		{"openid alone", "openid", true, true, "openid", true},
-		{"openid first", "openid mcp:read", true, true, "openid mcp:read", true},
-		{"openid last", "mcp:read openid", true, true, "mcp:read openid", true},
-		{"openid between", "mcp:read openid mcp:write", true, true, "mcp:read openid mcp:write", true},
-		{"all three", "openid mcp:read mcp:write", true, true, "openid mcp:read mcp:write", true},
+		{"openid first", "openid pages:read", true, true, "openid pages:read", true},
+		{"openid last", "pages:read openid", true, true, "pages:read openid", true},
+		{"openid between", "pages:read openid pages:write", true, true, "pages:read openid pages:write", true},
+
+		// The OpenID Connect scopes are the app's, kept as written.
+		{"profile", "profile", true, true, "profile", false},
+		{"email", "email", true, true, "email", false},
+		{"email is not read as profile", "openid email", true, true, "openid email", true},
+		{"email and profile are two", "email profile", true, true, "email profile", false},
+		{"profile then email", "profile email", true, true, "profile email", false},
+		{"the whole OpenID Connect request", "openid email profile pages:read", true, true,
+			"openid email profile pages:read", true},
+
+		// offline_access is read and dropped, wherever it stands.
+		{"offline_access alone", "offline_access", true, true, "", false},
+		{"a scope then offline_access", "pages:read offline_access", true, true, "pages:read", false},
+		{"offline_access then a scope", "offline_access pages:read", true, true, "pages:read", false},
+		{"offline_access between", "pages:read offline_access pages:write", true, true, "pages:read pages:write", false},
+		{"the whole MCP client request", "mcp:read mcp:write offline_access", true, true, "mcp:read mcp:write", false},
+		{"openid and offline_access", "openid offline_access", true, true, "openid", true},
+		{"openid, offline_access and a scope", "openid offline_access pages:write", true, true, "openid pages:write", true},
+		{"openid, email, profile and offline_access", "openid email profile offline_access", true, true,
+			"openid email profile", true},
 
 		// Present and empty.
 		{"present and empty", "", true, false, "", false},
@@ -168,192 +193,259 @@ func scopeCases() []scopeCase {
 		{"two spaces", "  ", true, false, "", false},
 
 		// Separators.
-		{"a leading space", " mcp:read", true, false, "", false},
-		{"a trailing space", "mcp:read ", true, false, "", false},
-		{"a doubled space", "mcp:read  mcp:write", true, false, "", false},
-		{"a tripled space", "mcp:read   mcp:write", true, false, "", false},
-		{"a tab", "mcp:read\tmcp:write", true, false, "", false},
-		{"a trailing tab", "mcp:read\t", true, false, "", false},
-		{"a newline", "mcp:read\nmcp:write", true, false, "", false},
-		{"a carriage return", "mcp:read\rmcp:write", true, false, "", false},
-		{"a vertical tab", "mcp:read\vmcp:write", true, false, "", false},
-		{"a form feed", "mcp:read\fmcp:write", true, false, "", false},
-		{"a comma", "mcp:read,mcp:write", true, false, "", false},
-		{"a comma and a space", "mcp:read, mcp:write", true, false, "", false},
-		{"a plus, which a form decoder turns into a space only on the wire", "mcp:read+mcp:write", true, false, "", false},
-		{"a percent-encoded space", "mcp:read%20mcp:write", true, false, "", false},
-		{"a semicolon", "mcp:read;mcp:write", true, false, "", false},
-		{"a no-break space", "mcp:read\u00a0mcp:write", true, false, "", false},
-		{"an ideographic space", "mcp:read\u3000mcp:write", true, false, "", false},
-		{"a zero-width space", "mcp:read\u200bmcp:write", true, false, "", false},
-		{"NUL", "mcp:read\x00", true, false, "", false},
-		{"NUL as a separator", "mcp:read\x00mcp:write", true, false, "", false},
-		{"a trailing newline", "mcp:read\n", true, false, "", false},
+		{"a leading space", " pages:read", true, false, "", false},
+		{"a trailing space", "pages:read ", true, false, "", false},
+		{"a doubled space", "pages:read  pages:write", true, false, "", false},
+		{"a tab", "pages:read\tpages:write", true, false, "", false},
+		{"a newline", "pages:read\npages:write", true, false, "", false},
+		{"a carriage return", "pages:read\rpages:write", true, false, "", false},
+		{"a vertical tab", "pages:read\vpages:write", true, false, "", false},
+		{"a form feed", "pages:read\fpages:write", true, false, "", false},
+		{"a comma", "pages:read,pages:write", true, false, "", false},
+		{"a comma and a space", "pages:read, pages:write", true, false, "", false},
+		{"a plus", "pages:read+pages:write", true, false, "", false},
+		{"a percent-encoded space", "pages:read%20pages:write", true, false, "", false},
+		{"a semicolon", "pages:read;pages:write", true, false, "", false},
+		{"a no-break space", "pages:read\u00a0pages:write", true, false, "", false},
+		{"an ideographic space", "pages:read\u3000pages:write", true, false, "", false},
+		{"a zero-width space", "pages:read\u200bpages:write", true, false, "", false},
+		{"NUL", "pages:read\x00", true, false, "", false},
+		{"NUL as a separator", "pages:read\x00pages:write", true, false, "", false},
+		{"a trailing newline", "pages:read\n", true, false, "", false},
 
-		// Names.
-		{"an unknown scope", "mcp:admin", true, false, "", false},
-		{"a known and an unknown scope", "mcp:read mcp:admin", true, false, "", false},
-		{"openid and an unknown scope", "openid profile", true, false, "", false},
-		{"profile", "profile", true, false, "", false},
-		{"email", "email", true, false, "", false},
-		{"offline_access", "offline_access", true, false, "", false},
-		{"upper-case scope", "MCP:READ", true, false, "", false},
-		{"a capitalised scope", "Mcp:read", true, false, "", false},
+		// Names the resource does not define.
+		{"an unknown scope", "pages:admin", true, false, "", false},
+		{"a known and an unknown scope", "pages:read pages:admin", true, false, "", false},
+		{"openid and an unknown scope", "openid address", true, false, "", false},
+		{"upper-case scope", "PAGES:READ", true, false, "", false},
+		{"a capitalised scope", "Pages:read", true, false, "", false},
 		{"upper-case openid", "OpenID", true, false, "", false},
-		{"a prefix of a scope", "mcp", true, false, "", false},
-		{"a scope with no action", "mcp:", true, false, "", false},
-		{"a scope with an extra part", "mcp:read:all", true, false, "", false},
-		{"a scope with a suffix", "mcp:read2", true, false, "", false},
+		{"upper-case profile", "Profile", true, false, "", false},
+		{"upper-case email", "EMAIL", true, false, "", false},
+		{"upper-case offline_access", "OFFLINE_ACCESS", true, false, "", false},
+		{"offline-access", "offline-access", true, false, "", false},
+		{"a prefix of a scope", "pages", true, false, "", false},
+		{"a scope with no action", "pages:", true, false, "", false},
+		{"a scope with an extra part", "pages:read:all", true, false, "", false},
+		{"a scope with a suffix", "pages:read2", true, false, "", false},
 		{"a wildcard", "*", true, false, "", false},
-		{"a resource wildcard", "mcp:*", true, false, "", false},
+		{"a resource wildcard", "pages:*", true, false, "", false},
 		{"all", "all", true, false, "", false},
-		{"a Cyrillic lookalike", "mcp:r\u0435ad", true, false, "", false},
-		{"a fullwidth colon", "mcp\uff1aread", true, false, "", false},
-		{"invalid UTF-8", "mcp:read\xff", true, false, "", false},
-		{"an authsu scope", string(scope.UserRead), true, false, "", false},
-		{"an authsu scope with a resource one", "mcp:read " + string(scope.KeyCreate), true, false, "", false},
+		{"a Cyrillic lookalike", "pages:r\u0435ad", true, false, "", false},
+		{"a fullwidth colon", "pages\uff1aread", true, false, "", false},
+		{"invalid UTF-8", "pages:read\xff", true, false, "", false},
+		{"an authsu scope: the other resource's", string(scope.UserRead), true, false, "", false},
+		{"an authsu scope with an app one", "pages:read " + string(scope.OrgRead), true, false, "", false},
+		{"an authsu key scope", string(scope.KeyCreate), true, false, "", false},
 		{"an authsu bundle", scope.DefaultSession, true, false, "", false},
 		{"the admin bundle", scope.DefaultAdmin, true, false, "", false},
-		{"a resource URL", resource.ProductionURL, true, false, "", false},
+		{"a resource URI", prodApp, true, false, "", false},
 
 		// Duplicates.
-		{"a repeated scope", "mcp:read" + " " + "mcp:read", true, false, "", false},
-		{"a repeated scope, not adjacent", "mcp:read mcp:write mcp:read", true, false, "", false},
-		{"a repeated openid", "openid" + " " + "openid", true, false, "", false},
-		{"a repeated openid, not adjacent", "openid mcp:read openid", true, false, "", false},
+		{"a repeated scope", "pages:read pages:read", true, false, "", false},
+		{"a repeated scope, not adjacent", "pages:read pages:write pages:read", true, false, "", false},
+		{"a repeated openid", "openid openid", true, false, "", false},
+		{"a repeated openid, not adjacent", "openid pages:read openid", true, false, "", false},
+		{"a repeated profile", "profile profile", true, false, "", false},
+		{"a repeated email", "email pages:read email", true, false, "", false},
+		{"a repeated offline_access", "offline_access pages:read offline_access", true, false, "", false},
+		{"a repeated offline_access, adjacent", "pages:read offline_access offline_access", true, false, "", false},
 
 		// Size.
-		{"a megabyte", strings.Repeat("mcp:read ", 1<<17), true, false, "", false},
+		{"a megabyte", strings.Repeat("pages:read ", 1<<17), true, false, "", false},
 		{"a megabyte of one scope", strings.Repeat("a", 1<<20), true, false, "", false},
+		{"more names than a request may have",
+			strings.Repeat("offline_access ", input.MaxOAuthScopeEntries+1) + "pages:read", true, false, "", false},
+	}
+}
+
+// authScopeCases is the table against the Auth resource: authsu's own scopes and
+// the claims, defaulting to the claims alone.
+func authScopeCases() []scopeCase {
+	return []scopeCase{
+		{"absent: the claims alone", "", false, true, "profile email", false},
+		{"one scope", "org:read", true, true, "org:read", false},
+		{"several, in the written order", "agent:read org:read sandbox:create", true, true,
+			"agent:read org:read sandbox:create", false},
+		{"every own scope is more than a request may name", strings.Join(wantAuthNames(), " "), true, false, "", false},
+		{"openid and the claims", "openid profile email", true, true, "openid profile email", true},
+		{"openid and a scope", "openid directory:read", true, true, "openid directory:read", true},
+		{"offline_access is dropped", "org:read offline_access", true, true, "org:read", false},
+		{"email is stored as itself", "email org:read", true, true, "email org:read", false},
+		{"an admin scope is a scope of the resource", "user:read", true, true, "user:read", false},
+		{"a key scope is a scope of the resource", "key:create", true, true, "key:create", false},
+		{"a grant scope is a scope of the resource", "grant:revoke", true, true, "grant:revoke", false},
+		{"an app scope: the other resource's", "pages:read", true, false, "", false},
+		{"an mcp scope: the other resource's", "org:read mcp:read", true, false, "", false},
+		{"an unknown scope", "org:delete", true, false, "", false},
+		{"a bundle", scope.DefaultUser, true, false, "", false},
+		{"a repeated scope", "org:read org:read", true, false, "", false},
+		{"a repeated claim", "profile profile", true, false, "", false},
+		{"upper case", "Org:read", true, false, "", false},
+		{"two spaces", "org:read  agent:read", true, false, "", false},
+		{"offline_access alone", "offline_access", true, true, "", false},
+	}
+}
+
+// wantAuthNames is the Auth resource's own scopes as strings, for the one case
+// that names them all: it is longer than a request may be, and so is refused.
+func wantAuthNames() []string {
+	return []string{
+		"agent:read", "agent:create", "agent:update", "agent:revoke", "key:read", "key:create", "key:update",
+		"key:revoke", "grant:read", "grant:revoke", "org:read", "sandbox:create", "org:update", "sandbox:revoke",
+		"directory:read", "member:read", "member:update", "member:revoke", "invitation:read", "invitation:create",
+		"invitation:update", "invitation:revoke", "user:read", "user:revoke",
 	}
 }
 
 func TestParseOAuthScopes(t *testing.T) {
 	t.Parallel()
 
-	entry := resourceEntry(t)
+	resources := map[string]struct {
+		resource audience.Resource
+		cases    []scopeCase
+	}{"app": {appResource(), appScopeCases()}, "auth": {authResource(), authScopeCases()}}
 
-	_, probe := input.ParseOAuthScopes("\x00", true, entry)
-	description := descriptionOf(t, probe, input.CodeInvalidOAuthScope)
+	for name, spec := range resources {
+		_, probe := input.ParseOAuthScopes("\x00", true, spec.resource)
+		description := descriptionOf(t, probe, input.CodeInvalidOAuthScope)
 
-	for _, tc := range scopeCases() {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		for _, tc := range spec.cases {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 
-			got, err := input.ParseOAuthScopes(tc.in, tc.present, entry)
-			if !tc.ok {
-				requireFixedRefusal(t, err, input.CodeInvalidOAuthScope, description)
+				got, err := input.ParseOAuthScopes(tc.in, tc.present, spec.resource)
+				if !tc.ok {
+					requireFixedRefusal(t, err, input.CodeInvalidOAuthScope, description)
 
-				if got.String() != "" || got.OpenID() {
-					t.Errorf("a refused value returned %q", got.String())
+					if got.String() != "" || got.OpenID() {
+						t.Errorf("a refused value returned %q", got.String())
+					}
+
+					return
 				}
 
-				return
-			}
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
 
-			if err != nil {
-				t.Fatalf("refused: %v", err)
-			}
-
-			requireStoredScopes(t, tc, got, entry)
-		})
+				requireStoredScopes(t, tc, got, spec.resource)
+			})
+		}
 	}
 }
 
-// requireStoredScopes checks an accepted value: it is what was sent, or the
-// defaults, and its stored form reads back as itself.
-func requireStoredScopes(t *testing.T, tc scopeCase, got input.OAuthScopes, entry resource.Entry) {
+// requireStoredScopes checks an accepted value: it is what was sent without
+// offline_access, or the defaults, and its stored form reads back as itself.
+func requireStoredScopes(t *testing.T, tc scopeCase, got input.OAuthScopes, target audience.Resource) {
 	t.Helper()
 
-	if got.String() != tc.want || got.OpenID() != tc.openid || (tc.present && got.String() != tc.in) {
-		t.Errorf("String() = %q, OpenID() = %v; want %q, %v", got.String(), got.OpenID(), tc.want, tc.openid)
+	if got.String() != tc.want || got.OpenID() != tc.openid || slices.Contains(got.Names(), input.OfflineAccessScope) {
+		t.Errorf("String() = %q, OpenID() = %v; want %q, %v and no offline_access",
+			got.String(), got.OpenID(), tc.want, tc.openid)
 	}
 
-	again, err := input.ParseOAuthScopes(got.String(), true, entry)
+	if got.String() == "" {
+		return
+	}
+
+	again, err := input.ParseOAuthScopes(got.String(), true, target)
 	if err != nil || again != got {
 		t.Errorf("the stored form %q reads back as %v, %v", got.String(), again, err)
 	}
 }
 
-// TestOAuthScopesBounds: the entry may define any number of scopes, the request
-// may name only so many, and only so long.
+// TestOAuthScopesBounds: the request may name only so many scopes, and only so
+// long. The widest request of a resource is every scope it defines, with openid
+// and offline_access, and it must be refused only for its size and never for what
+// it names.
 func TestOAuthScopesBounds(t *testing.T) {
 	t.Parallel()
 
-	names := make([]string, 40)
-	for i := range names {
-		names[i] = "s" + strconv.Itoa(i)
-	}
-
-	many := resource.Entry{URL: "x", Scopes: names, Defaults: names[:1]}
-
-	long := func(n int) string { return strings.Repeat("a", n) }
-	one := func(n int) resource.Entry { return resource.Entry{Scopes: []string{long(n)}} }
-
-	for _, tc := range []struct {
-		name  string
-		entry resource.Entry
-		in    string
-		ok    bool
-	}{
-		{"the most names", many, strings.Join(names[:input.MaxOAuthScopeEntries], " "), true},
-		{"one name over", many, strings.Join(names[:input.MaxOAuthScopeEntries+1], " "), false},
-		{"all forty names", many, strings.Join(names, " "), false},
-		{"the longest text", one(input.MaxOAuthScopeBytes), long(input.MaxOAuthScopeBytes), true},
-		{"one byte over", one(input.MaxOAuthScopeBytes + 1), long(input.MaxOAuthScopeBytes + 1), false},
-		{
-			"the longest text of two names",
-			resource.Entry{Scopes: []string{long(input.MaxOAuthScopeBytes - 2), "b"}},
-			long(input.MaxOAuthScopeBytes-2) + " b",
-			true,
-		},
-		{
-			"one byte over, of two names",
-			resource.Entry{Scopes: []string{long(input.MaxOAuthScopeBytes - 1), "b"}},
-			long(input.MaxOAuthScopeBytes-1) + " b",
-			false,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for name, target := range map[string]audience.Resource{"app": appResource(), "auth": authResource()} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := input.ParseOAuthScopes(tc.in, true, tc.entry)
-			if tc.ok {
-				if err != nil || got.String() != tc.in {
-					t.Errorf("= %q, %v", got.String(), err)
-				}
+			owned := audience.Allowed(target)
+			names := make([]string, 0, len(owned)+2)
 
-				return
+			for _, s := range owned {
+				names = append(names, string(s))
 			}
 
-			requireRefusal(t, err, input.CodeInvalidOAuthScope)
+			// A prefix of the resource's scopes that is exactly as many as a request
+			// may name, and the same plus one.
+			fits := names[:min(len(names), input.MaxOAuthScopeEntries)]
+			text := strings.Join(fits, " ")
+
+			if len(text) > input.MaxOAuthScopeBytes {
+				t.Fatalf("%d names are %d bytes, over %d", len(fits), len(text), input.MaxOAuthScopeBytes)
+			}
+
+			_, err := input.ParseOAuthScopes(text, true, target)
+			if err != nil {
+				t.Errorf("%d names refused: %v", len(fits), err)
+			}
+
+			if len(names) > input.MaxOAuthScopeEntries {
+				_, err := input.ParseOAuthScopes(strings.Join(names[:input.MaxOAuthScopeEntries+1], " "), true, target)
+				requireRefusal(t, err, input.CodeInvalidOAuthScope)
+			}
+		})
+	}
+
+	long := strings.Repeat("a", input.MaxOAuthScopeBytes+1)
+	_, err := input.ParseOAuthScopes(long, true, appResource())
+	requireRefusal(t, err, input.CodeInvalidOAuthScope)
+}
+
+// TestOAuthScopesDefaultsAreWrittenOut: absent is the resource's defaults, in the
+// table's order and never aliased to it.
+func TestOAuthScopesDefaultsAreWrittenOut(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		resource audience.Resource
+		want     string
+	}{
+		"app": {appResource(), "pages:read pages:write"}, "auth": {authResource(), "profile email"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := input.ParseOAuthScopes("", false, tt.resource)
+			if err != nil || got.String() != tt.want || got.OpenID() {
+				t.Fatalf("= %q, %v, %v", got.String(), got.OpenID(), err)
+			}
+
+			again, err := input.ParseOAuthScopes(got.String(), true, tt.resource)
+			if err != nil || again != got {
+				t.Errorf("the defaults are not accepted as a request: %v", err)
+			}
 		})
 	}
 }
 
-// TestOAuthScopesDefaultsAreWrittenOut: absent is the entry's defaults, whatever
-// they are, in the entry's order and never aliased to it.
-func TestOAuthScopesDefaultsAreWrittenOut(t *testing.T) {
+// TestOAuthScopesOfTheZeroResource: the zero resource defines nothing, so no
+// scope is accepted for it, and the defaults are empty.
+func TestOAuthScopesOfTheZeroResource(t *testing.T) {
 	t.Parallel()
 
-	entry := resource.Entry{URL: "x", Scopes: []string{"a:x", "b:y", "c:z"}, Defaults: []string{"c:z", "a:x"}}
-
-	got, err := input.ParseOAuthScopes("", false, entry)
-	if err != nil || got.String() != "c:z a:x" || got.OpenID() {
-		t.Fatalf("= %q, %v, %v", got.String(), got.OpenID(), err)
+	for _, raw := range []string{"pages:read", "profile", "org:read"} {
+		_, err := input.ParseOAuthScopes(raw, true, audience.Resource{})
+		requireRefusal(t, err, input.CodeInvalidOAuthScope)
 	}
 
-	entry.Defaults[0] = "evil"
-
-	if got.String() != "c:z a:x" {
-		t.Errorf("the value changed with the entry: %q", got.String())
+	got, err := input.ParseOAuthScopes("openid", true, audience.Resource{})
+	if err != nil || !got.OpenID() {
+		t.Errorf("openid for the zero resource = %v, %v", got, err)
 	}
 }
 
 func scopesOf(t *testing.T, raw string) input.OAuthScopes {
 	t.Helper()
 
-	got, err := input.ParseOAuthScopes(raw, true, resourceEntry(t))
+	got, err := input.ParseOAuthScopes(raw, true, appResource())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,487 +497,159 @@ func TestZeroOAuthScopesIsEmpty(t *testing.T) {
 	)
 }
 
-// TestResourceTablesFitTheirBounds: every entry of both tables, written out as
-// the longest scope a request could name, fits the bounds the schema carries,
-// so a legitimate grant never reaches a CHECK. It fails if a table is changed
-// to outgrow them.
+// TestResourceTablesFitTheirBounds: every identifier of both tables fits the
+// bound the schema carries, and the widest request a client can make of either
+// resource (every scope it defines, once, with openid) is either accepted and
+// fits what a grant stores, or is refused for naming more than a request may.
+// A legitimate grant never reaches a CHECK, and a table changed to outgrow the
+// bounds fails here, loudly, and not in a client's login.
 func TestResourceTablesFitTheirBounds(t *testing.T) {
 	t.Parallel()
 
-	for _, table := range []resource.Table{productionTable(), developmentTable()} {
-		for _, entry := range table.Entries() {
-			requireEntryFits(t, entry)
+	for _, table := range []audience.Table{productionTable(), developmentTable()} {
+		for _, target := range table.Resources() {
+			if len(target.String()) > input.MaxResourceBytes {
+				t.Errorf("%s is %d bytes, over MaxResourceBytes %d", target, len(target.String()), input.MaxResourceBytes)
+			}
+
+			requireDefaultsFit(t, target)
 		}
 	}
 }
 
-func requireEntryFits(t *testing.T, entry resource.Entry) {
+// requireDefaultsFit checks that the resource has default scopes, that they are
+// accepted and fit what a grant stores, and that the protocol words are none of
+// the resource's scopes.
+func requireDefaultsFit(t *testing.T, target audience.Resource) {
 	t.Helper()
 
-	if len(entry.URL) > input.MaxResourceBytes {
-		t.Errorf("%s is %d bytes, over MaxResourceBytes %d", entry.URL, len(entry.URL), input.MaxResourceBytes)
+	if len(audience.Defaults(target)) == 0 {
+		t.Errorf("%s has no default scopes", target)
 	}
 
-	requireNoFlaws(t, entry.URL,
-		flaw{entry.HasScope(input.OpenIDScope), "defines openid, which is not the resource's"},
-		flaw{len(entry.Defaults) == 0, "has no default scopes"},
-		flaw{len(entry.Scopes)+1 > input.MaxOAuthScopeEntries, "has more scopes than a request may name"},
-	)
+	defaults, err := input.ParseOAuthScopes("", false, target)
+	if err != nil || len(defaults.String()) > input.MaxOAuthScopeBytes ||
+		len(defaults.Names()) > input.MaxOAuthScopeEntries {
+		t.Errorf("%s: defaults = %q, %v", target, defaults.String(), err)
+	}
 
-	// A third-party resource never defines one of authsu's own scopes. The login
-	// resource defines a fixed list of them, which internal/resource holds.
-	for _, name := range entry.Scopes {
-		_, err := scope.Names([]string{name}).Get()
-		if err == nil && !entry.FirstParty {
-			t.Errorf("%s: %q is one of authsu's own scopes", entry.URL, name)
+	// The two names that no resource defines are tolerated, so a resource may not
+	// define either of them.
+	for _, word := range []string{input.OpenIDScope, input.OfflineAccessScope} {
+		if audience.Has(target, scope.Scope(word)) {
+			t.Errorf("%s defines the protocol word %q", target, word)
 		}
-	}
-
-	// The whole of what the entry can be asked, in the request's own form, is accepted.
-	text := strings.Join(append(slices.Clone(entry.Scopes), input.OpenIDScope), " ")
-
-	got, err := input.ParseOAuthScopes(text, true, entry)
-	if err != nil || got.String() != text || len(text) > input.MaxOAuthScopeBytes {
-		t.Errorf("%s: every scope (%d bytes) is refused: %q, %v", entry.URL, len(text), got.String(), err)
-	}
-
-	defaults, err := input.ParseOAuthScopes("", false, entry)
-	if err != nil || defaults.String() != strings.Join(entry.Defaults, " ") {
-		t.Errorf("%s: defaults = %q, %v", entry.URL, defaults.String(), err)
 	}
 }
 
-// TestLoginResourceFitsWhatAGrantStores: the widest request a client can make of
-// the login resource, every scope it defines plus openid and the two OpenID
-// Connect names it tolerates, fits the bounds a grant is stored under, and so
-// does what is stored from it. A legitimate request therefore never reaches the
-// schema's CHECK, and adding a scope to the resource later fails here, loudly,
-// and not in a client's login.
-func TestLoginResourceFitsWhatAGrantStores(t *testing.T) {
+// TestWidestRequestsFitWhatAGrantStores: the claims plus a resource's own scopes
+// that a third party or the trusted client may ask for together fit the bounds,
+// so the requests the apps make are never refused for their size.
+func TestWidestRequestsFitWhatAGrantStores(t *testing.T) {
 	t.Parallel()
 
-	for name, table := range map[string]resource.Table{"production": productionTable(), "development": developmentTable()} {
+	tests := map[string]struct {
+		resource audience.Resource
+		asked    []string
+	}{
+		"the app asks for everything it defines": {
+			appResource(),
+			[]string{"openid", "profile", "email", "pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write", "offline_access"},
+		},
+		"the trusted client asks for authsu's sandbox and agent scopes": {
+			authResource(),
+			[]string{"openid", "profile", "email", "sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read", "directory:read", "offline_access"},
+		},
+	}
+
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			login, found := table.Login()
-			if !found {
-				t.Fatal("no login resource")
+			text := strings.Join(tt.asked, " ")
+			if len(text) > input.MaxOAuthScopeBytes || len(tt.asked) > input.MaxOAuthScopeEntries {
+				t.Fatalf("%d bytes and %d names, over %d and %d",
+					len(text), len(tt.asked), input.MaxOAuthScopeBytes, input.MaxOAuthScopeEntries)
 			}
 
-			asked := append(slices.Clone(login.Scopes), input.OpenIDScope, input.EmailScope, input.OfflineAccessScope)
-			text := strings.Join(asked, " ")
-
-			if len(text) > input.MaxOAuthScopeBytes || len(asked) > input.MaxOAuthScopeEntries {
-				t.Fatalf("the widest login request is %d bytes and %d names, over %d and %d",
-					len(text), len(asked), input.MaxOAuthScopeBytes, input.MaxOAuthScopeEntries)
-			}
-
-			got, err := input.ParseFirstPartyScopes(text, true, login)
-			if err != nil {
-				t.Fatalf("the widest login request is refused: %v", err)
-			}
-
-			// email and profile are one scope and offline_access is dropped, so what
-			// is stored is every scope of the login, once, and openid, in the order
-			// they were written.
-			want := strings.Join(append(slices.Clone(login.Scopes), input.OpenIDScope), " ")
-			if got.String() != want || len(got.String()) > input.MaxOAuthScopeBytes {
-				t.Errorf("stored %q (%d bytes), want %q within %d", got.String(), len(got.String()), want,
-					input.MaxOAuthScopeBytes)
-			}
-		})
-	}
-}
-
-// clientScopeCases are the lists ParseClientScopes is held to, against the
-// production MCP resource: offline_access is read and dropped, and nothing else
-// is tolerated.
-func clientScopeCases() []scopeCase {
-	return []scopeCase{
-		// Absent: the defaults, written out.
-		{"absent", "", false, true, "mcp:read mcp:write", false},
-		{"absent, with a value that is ignored", "offline_access", false, true, "mcp:read mcp:write", false},
-
-		// Accepted exactly as the strict parser accepts them.
-		{"one scope", "mcp:read", true, true, "mcp:read", false},
-		{"both, in the other order, kept", "mcp:write mcp:read", true, true, "mcp:write mcp:read", false},
-		{"openid with a scope", "openid mcp:read", true, true, "openid mcp:read", true},
-
-		// offline_access is dropped wherever it stands.
-		{"a scope then offline_access", "mcp:read offline_access", true, true, "mcp:read", false},
-		{"offline_access then a scope", "offline_access mcp:read", true, true, "mcp:read", false},
-		{"offline_access between", "mcp:read offline_access mcp:write", true, true, "mcp:read mcp:write", false},
-		{"the whole MCP client request", "mcp:read mcp:write offline_access", true, true, "mcp:read mcp:write", false},
-		{"openid and offline_access with a scope", "openid offline_access mcp:write", true, true, "openid mcp:write", true},
-
-		// Refused: nothing is left, or the strict parser's refusals.
-		{"offline_access alone", "offline_access", true, false, "", false},
-		{"openid and offline_access parses; the caller refuses it", "openid offline_access", true, true, "openid", true},
-		{"present and empty", "", true, false, "", false},
-		{"a leading space", " offline_access mcp:read", true, false, "", false},
-		{"a trailing space", "mcp:read offline_access ", true, false, "", false},
-		{"a doubled space", "mcp:read  offline_access", true, false, "", false},
-		{"a comma", "mcp:read,offline_access", true, false, "", false},
-		{"a tab", "mcp:read\toffline_access", true, false, "", false},
-		{"NUL", "mcp:read offline_access\x00", true, false, "", false},
-		{"a repeated offline_access", "offline_access mcp:read offline_access", true, false, "", false},
-		{"a repeated offline_access, adjacent", "mcp:read offline_access offline_access", true, false, "", false},
-		{"upper-case offline_access", "mcp:read OFFLINE_ACCESS", true, false, "", false},
-		{"offline-access", "mcp:read offline-access", true, false, "", false},
-		{"a prefix of offline_access", "mcp:read offline", true, false, "", false},
-		{"offline_access with a suffix", "mcp:read offline_access2", true, false, "", false},
-		{"an unknown scope", "mcp:read mcp:admin offline_access", true, false, "", false},
-		{"email, which only the login reads", "mcp:read email offline_access", true, false, "", false},
-		{"email alone", "email", true, false, "", false},
-		{"profile, which only the login defines", "mcp:read profile offline_access", true, false, "", false},
-		{"an authsu scope", "mcp:read offline_access " + string(scope.UserRead), true, false, "", false},
-		{"an authsu bundle", "offline_access " + scope.DefaultSession, true, false, "", false},
-		{"a resource URL", "offline_access " + resource.ProductionURL, true, false, "", false},
-		{"a repeated scope", "mcp:read mcp:read offline_access", true, false, "", false},
-		{"a repeated openid", "openid openid offline_access mcp:read", true, false, "", false},
-		{"a megabyte", strings.Repeat("offline_access ", 1<<17), true, false, "", false},
-		{"more names than a request may have",
-			strings.Repeat("offline_access ", input.MaxOAuthScopeEntries+1) + "mcp:read", true, false, "", false},
-	}
-}
-
-// TestParseClientScopes: an MCP resource's scope is read as the strict parser
-// reads it, with offline_access dropped. Nothing else is tolerated.
-func TestParseClientScopes(t *testing.T) {
-	t.Parallel()
-
-	entry := resourceEntry(t)
-
-	_, probe := input.ParseClientScopes("\x00", true, entry)
-	description := descriptionOf(t, probe, input.CodeInvalidOAuthScope)
-
-	for _, tc := range clientScopeCases() {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got, err := input.ParseClientScopes(tc.in, tc.present, entry)
-			if !tc.ok {
-				requireFixedRefusal(t, err, input.CodeInvalidOAuthScope, description)
-
-				if got.String() != "" || got.OpenID() {
-					t.Errorf("a refused value returned %q", got.String())
-				}
-
-				return
-			}
-
+			got, err := input.ParseOAuthScopes(text, true, tt.resource)
 			if err != nil {
 				t.Fatalf("refused: %v", err)
 			}
 
-			requireClientStored(t, tc, got, entry)
+			if len(got.String()) > input.MaxOAuthScopeBytes || strings.Contains(got.String(), "offline_access") {
+				t.Errorf("stored %q", got.String())
+			}
 		})
 	}
 }
 
-// requireClientStored holds what an accepted client scope is stored as: the
-// expected text, no offline_access, and a form the strict parser reads back as
-// it is.
-func requireClientStored(t *testing.T, tc scopeCase, got input.OAuthScopes, entry resource.Entry) {
-	t.Helper()
-
-	if got.String() != tc.want || got.OpenID() != tc.openid || slices.Contains(got.Names(), input.OfflineAccessScope) {
-		t.Errorf("String() = %q, OpenID() = %v, want %q, %v and no offline_access",
-			got.String(), got.OpenID(), tc.want, tc.openid)
+// FuzzParseOAuthScopes asserts that an accepted list holds only names the
+// resource defines or openid, distinct and never offline_access, and that its
+// stored form reads back as itself.
+func FuzzParseOAuthScopes(f *testing.F) {
+	for _, tc := range slices.Concat(appScopeCases(), authScopeCases()) {
+		f.Add(tc.in, true)
+		f.Add(tc.in, false)
 	}
 
-	again, err := input.ParseOAuthScopes(got.String(), true, entry)
-	if err != nil || again != got {
-		t.Errorf("the stored %q is not read back as it is: %v, %v", got.String(), again, err)
-	}
-}
-
-// TestParseClientScopesToleratesOnlyOfflineAccess: the tolerance is one name.
-// email and profile are the login resource's alone and are refused here, and
-// offline_access alone leaves nothing, for the login entry as for an MCP one.
-func TestParseClientScopesToleratesOnlyOfflineAccess(t *testing.T) {
-	t.Parallel()
-
-	for _, raw := range []string{"offline_access", "email", "email offline_access", "openid email"} {
-		for name, entry := range map[string]resource.Entry{"login": loginEntry(t), "mcp": resourceEntry(t)} {
-			t.Run(name+" "+raw, func(t *testing.T) {
-				t.Parallel()
-
-				_, err := input.ParseClientScopes(raw, true, entry)
-				requireRefusal(t, err, input.CodeInvalidOAuthScope)
-			})
-		}
-	}
-}
-
-// FuzzParseClientScopes asserts that an accepted list holds only known, distinct
-// names and never offline_access, and that its stored form reads back.
-func FuzzParseClientScopes(f *testing.F) {
-	for _, tc := range clientScopeCases() {
-		f.Add(tc.in)
-	}
-
-	entry, _ := productionTable().Lookup(resource.ProductionURL)
-
-	_, probe := input.ParseClientScopes("\x00", true, entry)
+	_, probe := input.ParseOAuthScopes("\x00", true, appResource())
 	description := probeDescription(probe)
 
-	f.Fuzz(func(t *testing.T, raw string) {
-		got, err := input.ParseClientScopes(raw, true, entry)
+	f.Fuzz(func(t *testing.T, raw string, app bool) {
+		target := authResource()
+		if app {
+			target = appResource()
+		}
+
+		got, err := input.ParseOAuthScopes(raw, true, target)
 		if err != nil {
 			requireFixedRefusal(t, err, input.CodeInvalidOAuthScope, description)
 
 			return
 		}
 
-		if len(raw) > input.MaxOAuthScopeBytes || got.String() == "" || slices.Contains(got.Names(), input.OfflineAccessScope) {
+		if len(raw) > input.MaxOAuthScopeBytes || slices.Contains(got.Names(), input.OfflineAccessScope) {
 			t.Fatalf("accepted %q as %q", raw, got.String())
 		}
 
-		requireKnownDistinctNames(t, got.String(), got, entry)
+		requireKnownDistinctNames(t, raw, got, target)
 
-		again, err := input.ParseOAuthScopes(got.String(), true, entry)
+		if got.String() == "" {
+			return
+		}
+
+		again, err := input.ParseOAuthScopes(got.String(), true, target)
 		if err != nil || again != got {
 			t.Fatalf("re-parse of %q = %v, %v", got.String(), again, err)
 		}
 	})
 }
 
-func FuzzParseOAuthScopes(f *testing.F) {
-	for _, tc := range scopeCases() {
-		f.Add(tc.in)
-	}
-
-	f.Add("mcp:read mcp:write openid")
-
-	entry, _ := productionTable().Lookup(resource.ProductionURL)
-
-	_, probe := input.ParseOAuthScopes("\x00", true, entry)
-	description := probeDescription(probe)
-
-	f.Fuzz(func(t *testing.T, raw string) {
-		got, err := input.ParseOAuthScopes(raw, true, entry)
-		if err != nil {
-			requireFixedRefusal(t, err, input.CodeInvalidOAuthScope, description)
-
-			return
-		}
-
-		if got.String() != raw || len(raw) > input.MaxOAuthScopeBytes {
-			t.Fatalf("String() = %q, want %q", got.String(), raw)
-		}
-
-		requireKnownDistinctNames(t, raw, got, entry)
-
-		again, err := input.ParseOAuthScopes(got.String(), true, entry)
-		if err != nil || again != got {
-			t.Fatalf("re-parse of %q = %v, %v", raw, again, err)
-		}
-	})
-}
-
 // requireKnownDistinctNames checks an accepted scope: every name is known and
-// appears once, and OpenID says whether openid is one of them.
-func requireKnownDistinctNames(t *testing.T, raw string, got input.OAuthScopes, entry resource.Entry) {
+// appears once, in the order written, and OpenID says whether openid is one.
+func requireKnownDistinctNames(t *testing.T, raw string, got input.OAuthScopes, target audience.Resource) {
 	t.Helper()
 
 	seen := map[string]bool{}
 
 	for name := range strings.SplitSeq(raw, " ") {
-		if seen[name] || (name != "openid" && !entry.HasScope(name)) || !slices.Contains(got.Names(), name) {
-			t.Fatalf("accepted %q with the name %q", raw, name)
+		if seen[name] {
+			t.Fatalf("accepted %q with the name %q twice", raw, name)
 		}
 
 		seen[name] = true
+
+		if name == input.OfflineAccessScope {
+			continue
+		}
+
+		if (name != input.OpenIDScope && !audience.Has(target, scope.Scope(name))) || !slices.Contains(got.Names(), name) {
+			t.Fatalf("accepted %q with the name %q", raw, name)
+		}
 	}
 
 	if got.OpenID() != seen["openid"] {
 		t.Fatalf("OpenID() = %v for %q", got.OpenID(), raw)
 	}
-}
-
-// firstPartyScopeCases is the table of ParseFirstPartyScopes, against the login
-// resource, whose one scope is profile. want is what is stored, and openid
-// whether it asks for an ID token. email is the profile and offline_access is
-// dropped, so neither is ever stored; anything else is as strict as for any
-// resource.
-func firstPartyScopeCases() []scopeCase {
-	return []scopeCase{
-		// Absent: the defaults, written out.
-		{"absent", "", false, true, "profile", false},
-		{"absent, with a value that is ignored", "anything", false, true, "profile", false},
-
-		// Accepted, with the two names read.
-		{"profile", "profile", true, true, "profile", false},
-		{"openid profile", "openid profile", true, true, "openid profile", true},
-		{"the whole OpenID Connect request", "openid email profile offline_access", true, true, "openid profile", true},
-		{"email is the profile", "email", true, true, "profile", false},
-		{"email, kept where it stood", "openid email", true, true, "openid profile", true},
-		{"email then profile is one", "email profile", true, true, "profile", false},
-		{"profile then email is one", "profile email", true, true, "profile", false},
-		{"offline_access is dropped", "profile offline_access", true, true, "profile", false},
-		{"offline_access first", "offline_access openid profile", true, true, "openid profile", true},
-		{"openid alone", "openid", true, true, "openid", true},
-		{"openid and offline_access", "openid offline_access", true, true, "openid", true},
-		{"offline_access alone", "offline_access", true, true, "", false},
-
-		// Refused as for any resource.
-		{"present and empty", "", true, false, "", false},
-		{"a leading space", " profile", true, false, "", false},
-		{"a trailing space", "profile ", true, false, "", false},
-		{"a doubled space", "openid  profile", true, false, "", false},
-		{"a tab", "openid\tprofile", true, false, "", false},
-		{"a comma", "openid,profile", true, false, "", false},
-		{"NUL", "profile\x00", true, false, "", false},
-		{"upper-case profile", "PROFILE", true, false, "", false},
-		{"upper-case email", "Email", true, false, "", false},
-		{"upper-case offline_access", "OFFLINE_ACCESS", true, false, "", false},
-		{"offline-access", "offline-access", true, false, "", false},
-		{"an unknown scope", "openid profile admin", true, false, "", false},
-		{"an MCP scope", "openid profile mcp:read", true, false, "", false},
-		{"an MCP scope with email", "email mcp:write", true, false, "", false},
-		{"an admin authsu scope", string(scope.UserRead), true, false, "", false},
-		{"an authsu scope the login does not define", string(scope.KeyCreate), true, false, "", false},
-		{"an authsu bundle", scope.DefaultUser, true, false, "", false},
-		{"an authsu bundle with profile", "profile " + scope.DefaultSession, true, false, "", false},
-		{"the admin bundle with profile", "profile " + scope.DefaultAdmin, true, false, "", false},
-		{"an authsu scope, which the login defines", "agent:create", true, true, "agent:create", false},
-		{"profile and an authsu scope", "profile agent:create", true, true, "profile agent:create", false},
-		{"email and an authsu scope: email is the profile, not the first scope",
-			"email sandbox:create", true, true, "profile sandbox:create", false},
-		{"an authsu scope then email", "agent:read email", true, true, "agent:read profile", false},
-		{"every scope of the login, with the tolerated names",
-			"openid email profile offline_access sandbox:create sandbox:revoke org:read agent:create agent:read",
-			true, true, "openid profile sandbox:create sandbox:revoke org:read agent:create agent:read", true},
-		{"an authsu scope twice", "agent:read agent:read", true, false, "", false},
-		{"an authsu scope in another case", "Agent:Read", true, false, "", false},
-		{"an authsu scope with a space inside", "agent: read", true, false, "", false},
-		{"address, which is not offered", "openid address", true, false, "", false},
-		{"phone, which is not offered", "phone", true, false, "", false},
-		{"a repeated profile", "profile profile", true, false, "", false},
-		{"a repeated email", "email email", true, false, "", false},
-		{"a repeated offline_access", "offline_access profile offline_access", true, false, "", false},
-		{"a repeated openid", "openid profile openid", true, false, "", false},
-		{"a megabyte", strings.Repeat("profile ", 1<<17), true, false, "", false},
-		{"more names than a request may have", strings.Repeat("a ", input.MaxOAuthScopeEntries) + "profile", true, false, "", false},
-	}
-}
-
-// TestParseFirstPartyScopes: the login resource's scope is read as any
-// resource's, with email read as profile and offline_access dropped. Nothing the
-// resource does not define is stored.
-func TestParseFirstPartyScopes(t *testing.T) {
-	t.Parallel()
-
-	entry := loginEntry(t)
-
-	_, probe := input.ParseFirstPartyScopes("\x00", true, entry)
-	description := descriptionOf(t, probe, input.CodeInvalidOAuthScope)
-
-	for _, tc := range firstPartyScopeCases() {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			got, err := input.ParseFirstPartyScopes(tc.in, tc.present, entry)
-			if !tc.ok {
-				requireFixedRefusal(t, err, input.CodeInvalidOAuthScope, description)
-
-				if got.String() != "" || got.OpenID() {
-					t.Errorf("a refused value returned %q", got.String())
-				}
-
-				return
-			}
-
-			if err != nil {
-				t.Fatalf("refused: %v", err)
-			}
-
-			requireFirstPartyStored(t, tc, got, entry)
-		})
-	}
-}
-
-// requireFirstPartyStored holds what an accepted login scope is stored as: the
-// expected text, neither tolerated name, and a form the strict parser reads back
-// as it is.
-func requireFirstPartyStored(t *testing.T, tc scopeCase, got input.OAuthScopes, entry resource.Entry) {
-	t.Helper()
-
-	if got.String() != tc.want || got.OpenID() != tc.openid ||
-		slices.Contains(got.Names(), input.EmailScope) || slices.Contains(got.Names(), input.OfflineAccessScope) {
-		t.Errorf("String() = %q, OpenID() = %v, want %q, %v and neither email nor offline_access",
-			got.String(), got.OpenID(), tc.want, tc.openid)
-	}
-
-	if got.String() == "" {
-		return
-	}
-
-	again, err := input.ParseOAuthScopes(got.String(), true, entry)
-	if err != nil || again.String() != got.String() {
-		t.Errorf("the stored %q is not read back as it is: %q, %v", got.String(), again.String(), err)
-	}
-}
-
-// TestFirstPartyNamesAreRefusedElsewhere: email and offline_access are the login
-// resource's tolerance alone. The strict parser refuses each, for the login
-// resource and for the MCP resource, and the tolerant one refuses email for an
-// entry with no scope for it to stand for.
-func TestFirstPartyNamesAreRefusedElsewhere(t *testing.T) {
-	t.Parallel()
-
-	for _, raw := range []string{"email", "offline_access", "openid email profile offline_access", "profile email"} {
-		for name, entry := range map[string]resource.Entry{"login": loginEntry(t), "mcp": resourceEntry(t)} {
-			t.Run(name+" "+raw, func(t *testing.T) {
-				t.Parallel()
-
-				_, err := input.ParseOAuthScopes(raw, true, entry)
-				requireRefusal(t, err, input.CodeInvalidOAuthScope)
-			})
-		}
-	}
-
-	_, err := input.ParseFirstPartyScopes("email", true, resource.Entry{})
-	requireRefusal(t, err, input.CodeInvalidOAuthScope)
-}
-
-func FuzzParseFirstPartyScopes(f *testing.F) {
-	for _, tc := range firstPartyScopeCases() {
-		f.Add(tc.in)
-	}
-
-	entry, _ := productionTable().Lookup(resource.ProductionLoginURL)
-
-	_, probe := input.ParseFirstPartyScopes("\x00", true, entry)
-	description := probeDescription(probe)
-
-	f.Fuzz(func(t *testing.T, raw string) {
-		got, err := input.ParseFirstPartyScopes(raw, true, entry)
-		if err != nil {
-			requireFixedRefusal(t, err, input.CodeInvalidOAuthScope, description)
-
-			return
-		}
-
-		if len(raw) > input.MaxOAuthScopeBytes {
-			t.Fatalf("accepted %d bytes", len(raw))
-		}
-
-		// Whatever was accepted is stored as only openid and the entry's scope, once
-		// each, and reads back through the strict parser.
-		for _, name := range got.Names() {
-			if name != input.OpenIDScope && !entry.HasScope(name) {
-				t.Fatalf("stored %q from %q", name, raw)
-			}
-		}
-
-		if len(got.Names()) > 0 {
-			again, err := input.ParseOAuthScopes(got.String(), true, entry)
-			if err != nil || again.String() != got.String() {
-				t.Fatalf("the stored %q does not read back: %v", got.String(), err)
-			}
-		}
-	})
 }

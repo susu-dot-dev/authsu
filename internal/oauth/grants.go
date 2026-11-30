@@ -30,7 +30,8 @@ func grantRoute(
 	}
 }
 
-// AgentRef is the agent that holds a grant, as the user sees it.
+// AgentRef is the agent that holds a grant, as the user sees it. A grant the
+// user holds (a trusted client's) has none, and is shown without one.
 type AgentRef struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -42,8 +43,9 @@ type AgentRef struct {
 type GrantView struct {
 	ID string `json:"id"`
 
-	// Agent is the agent that holds the grant, with its name now.
-	Agent AgentRef `json:"agent"`
+	// Agent is the agent that holds the grant, with its name now. It is absent
+	// for a grant the user holds.
+	Agent *AgentRef `json:"agent,omitempty"`
 
 	// ClientID is the client's metadata URL and ClientName the name its
 	// document gave when the user approved.
@@ -71,8 +73,13 @@ type GrantView struct {
 func presentGrant(stored store.Grant) GrantView {
 	names := strings.Split(stored.Scope, " ")
 
+	var agent *AgentRef
+	if stored.AgentID != "" {
+		agent = &AgentRef{ID: stored.AgentID, Name: stored.AgentName}
+	}
+
 	return GrantView{
-		ID: stored.ID, Agent: AgentRef{ID: stored.AgentID, Name: stored.AgentName},
+		ID: stored.ID, Agent: agent,
 		ClientID: stored.ClientID, ClientName: stored.ClientName, Resource: stored.Resource,
 		Scopes: slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == input.OpenIDScope }),
 		OpenID: slices.Contains(names, input.OpenIDScope), CreatedAt: stored.CreatedAt, ExpiresAt: stored.ExpiresAt,
@@ -145,8 +152,8 @@ func (d Deps) getGrant(call *auth.Call) result.Result[httpapi.Response] {
 // revokeGrant answers DELETE /api/grant/{id}: it revokes the caller's grant, and
 // its refresh token and access token with it, and answers with the grant as the
 // write left it. Revoking a grant that is already revoked succeeds and keeps the
-// earlier time, so the call is idempotent. The agent that holds the grant is not
-// touched.
+// earlier time, so the call is idempotent. The agent that holds the grant, if
+// there is one, is not touched.
 func (d Deps) revokeGrant(call *auth.Call) result.Result[httpapi.Response] {
 	return result.Of(d.Store.RevokeGrant(call.Request.Context, call.Principal.UserID, call.ID(), d.Now())).
 		MapErr(grantNotFound).

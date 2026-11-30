@@ -21,10 +21,10 @@ import (
 
 	"github.com/susu-dot-dev/authsu/internal/agents"
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/seal"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -537,7 +537,7 @@ func sameAgent(a, b store.Agent) bool {
 type fakeCredentials struct {
 	sessions map[string]store.ActiveSession
 	keys     map[string]store.ActiveAPIKey
-	// grants are the active OAuth access tokens of the login resource, by the
+	// grants are the active OAuth access tokens of the Auth resource, by the
 	// token's text.
 	grants map[string]store.ActiveGrant
 }
@@ -561,7 +561,7 @@ func (f *fakeCredentials) ResolveAPIKey(
 }
 
 // ResolveGrant answers for an active access token. The fake holds only tokens of
-// the login resource, which is the only resource the boundary asks for.
+// the Auth resource, which is the only resource the boundary asks for.
 func (f *fakeCredentials) ResolveGrant(
 	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
 ) (store.ActiveGrant, bool, error) {
@@ -644,7 +644,7 @@ func newRig(t *testing.T) *rig {
 
 	rg.handler = auth.Handler(agents.Routes(rg.deps()), auth.Deps{
 		Credentials: rg.creds,
-		Resources:   resource.Select,
+		Resources:   audience.Select,
 		Now:         func() time.Time { return rg.now },
 		Getenv:      func(string) string { return "" },
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { rg.logged = append(rg.logged, failure) },
@@ -1052,10 +1052,13 @@ type grantSpec struct {
 	agentScopes string
 	// role is the account's, defaulting to a member.
 	role string
+	// noAgent is a grant the user holds (a trusted client's): no agent holds it,
+	// so its row has no agent id and no agent list narrows the token's own.
+	noAgent bool
 }
 
 // signInGrant issues an access token as spec describes, stores its row as active
-// for the login resource and returns the Authorization header value.
+// for the Auth resource and returns the Authorization header value.
 func (r *rig) signInGrant(spec grantSpec) string {
 	r.t.Helper()
 
@@ -1069,10 +1072,16 @@ func (r *rig) signInGrant(spec grantSpec) string {
 		role = roleMember
 	}
 
-	r.creds.grants[issued.Token] = store.ActiveGrant{
+	active := store.ActiveGrant{
 		ID: issued.ID, UserID: userA, Role: role, ExpiresAt: issued.ExpiresAt, OrgID: "",
 		AgentID: agentA1, AgentScopes: spec.agentScopes, Scope: spec.scope,
 	}
+
+	if spec.noAgent {
+		active.AgentID, active.AgentScopes = "", ""
+	}
+
+	r.creds.grants[issued.Token] = active
 
 	return "Bearer " + issued.Token
 }

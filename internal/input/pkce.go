@@ -11,7 +11,7 @@ import (
 const (
 	// CodeChallengeLen is the length of a CodeChallenge: the base64url of a
 	// SHA-256, 32 bytes, without padding. It is the schema CHECK
-	// `length(code_challenge) = 43` on oauth_grants_v2.code_challenge that the
+	// `length(code_challenge) = 43` on oauth_grants_v3.code_challenge that the
 	// migration must carry, and its share of the sealed pending request.
 	CodeChallengeLen = 43
 

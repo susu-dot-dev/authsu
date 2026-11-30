@@ -80,7 +80,7 @@ func TestPendingRequestFitsItsPayload(t *testing.T) {
 }
 
 // TestBoundsAreWhatTheMigrationsAreToCarry pins the numbers the schema CHECKs of
-// oauth_grants_v2 are sized to, so a bound cannot change without the migration
+// oauth_grants_v3 are sized to, so a bound cannot change without the migration
 // being changed with it: the test fails and names the column.
 func TestBoundsAreWhatTheMigrationsAreToCarry(t *testing.T) {
 	t.Parallel()
@@ -90,13 +90,13 @@ func TestBoundsAreWhatTheMigrationsAreToCarry(t *testing.T) {
 		got    int
 		want   int
 	}{
-		{"oauth_grants_v2.client_id", input.MaxClientIDBytes, 512},
-		{"oauth_grants_v2.redirect_uri", input.MaxRedirectURIBytes, 512},
-		{"oauth_grants_v2.client_name", input.MaxClientNameBytes, 128},
-		{"oauth_grants_v2.resource", input.MaxResourceBytes, 128},
-		{"oauth_grants_v2.scope", input.MaxOAuthScopeBytes, 256},
-		{"oauth_grants_v2.code_challenge", input.CodeChallengeLen, 43},
-		{"oauth_grants_v2.nonce", input.MaxNonceBytes, 128},
+		{"oauth_grants_v3.client_id", input.MaxClientIDBytes, 512},
+		{"oauth_grants_v3.redirect_uri", input.MaxRedirectURIBytes, 512},
+		{"oauth_grants_v3.client_name", input.MaxClientNameBytes, 128},
+		{"oauth_grants_v3.resource", input.MaxResourceBytes, 128},
+		{"oauth_grants_v3.scope", input.MaxOAuthScopeBytes, 256},
+		{"oauth_grants_v3.code_challenge", input.CodeChallengeLen, 43},
+		{"oauth_grants_v3.nonce", input.MaxNonceBytes, 128},
 		{"the pending request's state", input.MaxStateBytes, 256},
 		{"a document's redirect_uris", input.MaxRedirectURIs, 10},
 		{"a document", input.MaxClientMetadataBytes, 5120},

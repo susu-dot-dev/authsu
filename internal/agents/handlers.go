@@ -503,7 +503,7 @@ func resolveScopes(who auth.Principal, req request) result.Result[request] {
 // two. So the new agent's list and its key's list must each be entries of BOTH
 // lists as written (auth.Principal.MayIssueWithAgent), which keeps what is created
 // inside the intersection however the bundles change. Because the token's list is
-// the access token's scope narrowed to the login resource's concrete names, it
+// the access token's scope narrowed to the Auth resource's concrete names, it
 // holds no bundle and no admin scope, so nothing issued here can either.
 //
 // An absent list defaults to the literal intersection in the token's order

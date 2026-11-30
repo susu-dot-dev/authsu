@@ -26,12 +26,12 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/oauth"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/secret"
@@ -91,7 +91,7 @@ const (
 	loopbackURL  = "http://127.0.0.1/cb"
 	localhostURL = "http://localhost/cb"
 	clientName   = "Example Client"
-	resourceURL  = resource.ProductionURL
+	resourceURL  = audience.ProductionApp
 	challengeVal = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 
 	userA   = "00000000-0000-7000-8000-00000000000a"
@@ -114,7 +114,7 @@ const (
 
 // Causes the tests inject. They are only ever in the log, never in a response.
 var (
-	errDB      = errors.New("INSERT INTO oauth_grants_v2: database is on fire")
+	errDB      = errors.New("INSERT INTO oauth_grants_v3: database is on fire")
 	errEntropy = errors.New("the entropy source is broken")
 	errNet     = errors.New("dial tcp: connection refused")
 )
@@ -146,7 +146,7 @@ type storeCall struct {
 	op  string
 	now time.Time
 
-	grant    store.NewGrant
+	grant    grantData
 	issued   store.ExchangedKey
 	exchange store.CodeExchange
 	refresh  store.RefreshExchange
@@ -162,6 +162,7 @@ type storeCall struct {
 // The operations a storeCall can be.
 const (
 	opCreateGrant = "CreateGrant"
+	opCreateUser  = "CreateUserGrant"
 	opExchange    = "ExchangeCode"
 	opRefresh     = "Refresh"
 	opIntrospect  = "IntrospectAccessToken"
@@ -173,12 +174,27 @@ const (
 	opRevokeGrant = "RevokeGrant"
 )
 
+// grantData is a grant as consent wrote it, of either kind: the part both record
+// (store.GrantRequest, so its fields read as the grant's own), the agent that
+// holds it (empty for a grant the user holds), the agent a consent creates, and
+// whether it was a UserGrant, with the trusted list it was written with.
+type grantData struct {
+	store.GrantRequest
+
+	AgentID  string
+	NewAgent *store.GrantAgent
+
+	// UserHeld is true for a UserGrant, and Trusted is the list it carried.
+	UserHeld bool
+	Trusted  []string
+}
+
 // grantRow is a grant as the fake keeps it: what consent wrote, and what the
 // exchanges and the revocations did to it since. It models the rules the real
 // writes carry (store.rotateCodeQuery and the others), so a flow through the
 // routes behaves as one through the database would.
 type grantRow struct {
-	grant    store.NewGrant
+	grant    grantData
 	authTime time.Time
 
 	// rotated is whether the code was exchanged: the grant's secret then holds
@@ -220,8 +236,8 @@ func (g *grantRow) alive(now time.Time) bool {
 	return (g.revokedAt == nil || g.revokedAt.After(now)) && g.expires().After(now)
 }
 
-// fakeStore is the grant store: it applies the refusals of store.CreateGrant in
-// the order the real write reports them, models the exchanges, introspection
+// fakeStore is the grant store: it applies the refusals of store.CreateUserGrant
+// and store.CreateAgentGrant in the order the real writes report them, models the exchanges, introspection
 // and revocations of the real writes, records every call, and can be programmed
 // to fail. A grant is the single use of its sealed request, so a second call
 // with the same granted_from is a replay.
@@ -241,13 +257,8 @@ type fakeStore struct {
 	revokedAgents map[string]bool
 	agentNames    map[string]string
 
-	// firstPartyAgents is the agent authsu keeps for an owner and a client, by
-	// "owner|client": what agents.first_party_client holds.
-	firstPartyAgents map[string]string
-
 	// agentScopes is agents.scopes by agent id, as a list: what the write sets for
-	// an agent authsu creates for a grant (setAgentScopes) and never for one the
-	// user attached. A missing agent holds none.
+	// an agent a consent creates, as the user chose. A missing agent holds none.
 	agentScopes map[string][]string
 
 	// profiles is users.profile by user id, which an exchange reports.
@@ -269,7 +280,7 @@ type fakeStore struct {
 	keys []store.ExchangedKey
 
 	calls  []storeCall
-	grants []store.NewGrant
+	grants []grantData
 	used   map[string]bool
 	rows   []*grantRow
 }
@@ -284,41 +295,47 @@ func newFakeStore() *fakeStore {
 		authTimes:     map[string]time.Time{},
 		used:          map[string]bool{},
 
-		firstPartyAgents: map[string]string{},
-		agentScopes:      map[string][]string{},
-		profiles:         map[string]string{userA: `{"name":"Alice A","email":"alice@example.com"}`},
-		orgs:             map[string]string{userA: orgA, userB: orgB},
+		agentScopes: map[string][]string{},
+		profiles:    map[string]string{userA: `{"name":"Alice A","email":"alice@example.com"}`},
+		orgs:        map[string]string{userA: orgA, userB: orgB},
 	}
 }
 
-// CreateGrant is the contract of store.CreateGrant.
-func (f *fakeStore) CreateGrant(_ context.Context, grant store.NewGrant) error {
-	f.calls = append(f.calls, storeCall{op: opCreateGrant, grant: grant, now: grant.CreatedAt})
+// CreateUserGrant is the contract of store.CreateUserGrant: the grant of a client
+// that is one of the trusted ids the call carries, held by the user. Any other
+// client creates nothing and is refused with store.ErrClientNotTrusted, the
+// authorization being in the write.
+func (f *fakeStore) CreateUserGrant(_ context.Context, grant store.UserGrant) error {
+	data := grantData{GrantRequest: grant.GrantRequest, UserHeld: true, Trusted: grant.Trusted}
+	f.calls = append(f.calls, storeCall{op: opCreateUser, grant: data, now: grant.CreatedAt})
 
-	err := f.refuse(grant)
+	err := f.refuseUser(grant)
 	if err != nil {
 		return err
 	}
 
-	f.used[hex.EncodeToString(grant.GrantedFrom)] = true
-	f.grants = append(f.grants, grant)
+	f.record(data)
 
-	authTime, known := f.authTimes[grant.SessionID]
-	if !known {
-		authTime = grant.CreatedAt
+	return nil
+}
+
+// CreateAgentGrant is the contract of store.CreateAgentGrant.
+func (f *fakeStore) CreateAgentGrant(_ context.Context, grant store.AgentGrant) error {
+	data := grantData{GrantRequest: grant.GrantRequest, AgentID: grant.AgentID, NewAgent: grant.NewAgent}
+	f.calls = append(f.calls, storeCall{op: opCreateGrant, grant: data, now: grant.CreatedAt})
+
+	err := f.refuseAgentGrant(grant)
+	if err != nil {
+		return err
 	}
 
-	f.rows = append(f.rows, &grantRow{grant: grant, authTime: authTime})
+	f.record(data)
 
 	if grant.NewAgent != nil {
 		f.agents[grant.AgentID] = grant.Owner
 		f.agentNames[grant.AgentID] = grant.NewAgent.Name.String()
 		f.activeAgents[grant.Owner]++
-		f.agentScopes[grant.AgentID] = f.unionScopes(nil, grant)
-	}
-
-	if grant.FirstParty {
-		f.holdFirstParty(grant)
+		f.agentScopes[grant.AgentID] = slices.Clone([]string(grant.NewAgent.Scopes))
 	}
 
 	return nil
@@ -562,6 +579,19 @@ func (f *fakeStore) RevokeGrant(_ context.Context, owner string, id input.ID, no
 	return store.Grant{}, store.ErrNotFound
 }
 
+// record keeps a grant that was written.
+func (f *fakeStore) record(data grantData) {
+	f.used[hex.EncodeToString(data.GrantedFrom)] = true
+	f.grants = append(f.grants, data)
+
+	authTime, known := f.authTimes[data.SessionID]
+	if !known {
+		authTime = data.CreatedAt
+	}
+
+	f.rows = append(f.rows, &grantRow{grant: data, authTime: authTime})
+}
+
 // supersede is the revocation an exchange makes of the older grants of the same
 // user, client and resource (store.supersedeGrantQuery): those consented before the
 // exchanged grant, by id, which is a UUIDv7. A revocation already due keeps its
@@ -584,51 +614,6 @@ func (f *fakeStore) supersede(exchanged *grantRow, now time.Time) {
 	}
 }
 
-// holdFirstParty is the effect of a first-party login's write: the owner's active
-// agent for the client is found, or one is created under the grant's agent id (a
-// revoked one is not found, and no longer counts against the limit), and holds
-// the grant.
-func (f *fakeStore) holdFirstParty(grant store.NewGrant) {
-	key := grant.Owner + "|" + grant.ClientID.String()
-
-	agent, found := f.firstPartyAgents[key]
-	if found && f.revokedAgents[agent] {
-		found = false
-		f.activeAgents[grant.Owner]--
-	}
-
-	if !found {
-		agent = grant.AgentID
-		f.firstPartyAgents[key] = agent
-		f.agents[agent] = grant.Owner
-		f.agentNames[agent] = grant.FirstPartyName.String()
-		f.agentScopes[agent] = []string{}
-		f.activeAgents[grant.Owner]++
-	}
-
-	// The list is set in the same write, to the union of what the agent holds and
-	// what the grant asks for, kept to the allowlist (store.grantFirstPartyScopesQuery).
-	f.agentScopes[agent] = f.unionScopes(f.agentScopes[agent], grant)
-
-	f.rows[len(f.rows)-1].grant.AgentID = agent
-}
-
-// unionScopes is the list an agent authsu writes for a grant ends up with: the
-// allowlist's names, in its order, that the agent holds or the grant asks for.
-// Written as plain Go, apart from the SQL it models, so a test of either checks
-// the other.
-func (f *fakeStore) unionScopes(held []string, grant store.NewGrant) []string {
-	out := []string{}
-
-	for _, name := range grant.Allowlist {
-		if slices.Contains(held, name) || slices.Contains(grant.Scope.Names(), name) {
-			out = append(out, name)
-		}
-	}
-
-	return out
-}
-
 // goodCode reports whether the grant is the exchange's, in everything but the
 // resource.
 func (f *fakeStore) goodCode(g *grantRow, exchange store.CodeExchange, now time.Time) bool {
@@ -644,9 +629,10 @@ func within(asked, granted []string) bool {
 	return !slices.ContainsFunc(asked, func(name string) bool { return !slices.Contains(granted, name) })
 }
 
-// usable reports whether the grant's account and agent are active.
+// usable reports whether the grant's account and agent are active. A grant the
+// user holds has no agent, so there is none to have been revoked.
 func (f *fakeStore) usable(g *grantRow) bool {
-	return !f.inactiveUsers[g.grant.Owner] && !f.revokedAgents[g.grant.AgentID]
+	return !f.inactiveUsers[g.grant.Owner] && (g.grant.AgentID == "" || !f.revokedAgents[g.grant.AgentID])
 }
 
 // exchanged is the grant as a rotation reports it.
@@ -689,8 +675,13 @@ func rotate(g *grantRow, tokens store.NewTokens, scope string, now time.Time) {
 
 // view is the grant as the store lists it.
 func (f *fakeStore) view(g *grantRow) store.Grant {
+	agentName := ""
+	if g.grant.AgentID != "" {
+		agentName = f.agentNames[g.grant.AgentID]
+	}
+
 	out := store.Grant{
-		ID: g.grant.ID, AgentID: g.grant.AgentID, AgentName: f.agentNames[g.grant.AgentID],
+		ID: g.grant.ID, AgentID: g.grant.AgentID, AgentName: agentName,
 		ClientID: g.grant.ClientID.String(), ClientName: g.grant.ClientName, Resource: g.grant.Resource.String(),
 		Scope: g.grant.Scope.String(), ExpiresAt: g.expires().Unix(), CreatedAt: g.grant.CreatedAt.Unix(),
 	}
@@ -719,20 +710,40 @@ func (f *fakeStore) owned(owner string) []*grantRow {
 	return out
 }
 
-// refuse is the refusal of store.CreateGrant, if there is one, in the order the real
-// write reports them.
-func (f *fakeStore) refuse(grant store.NewGrant) error {
-	agent := f.refuseAgent(grant)
-
+// refuseUser is the refusal of store.CreateUserGrant, if there is one, in the
+// order the real write reports them: the account, then the client (the trusted
+// list), the session and the replay.
+func (f *fakeStore) refuseUser(grant store.UserGrant) error {
 	switch {
 	case f.failure != nil:
 		return f.failure
 	case f.inactiveUsers[grant.Owner]:
 		return fmt.Errorf("%w: %w", store.ErrUserInactive, store.ErrConflict)
-	case agent != nil:
-		return fmt.Errorf("%w: %w", agent, store.ErrConflict)
+	case !slices.Contains(grant.Trusted, grant.ClientID.String()):
+		return fmt.Errorf("%w: %w", store.ErrClientNotTrusted, store.ErrConflict)
 	case f.endedSessions[grant.SessionID]:
 		return fmt.Errorf("%w: %w", store.ErrSessionInactive, store.ErrConflict)
+	case f.used[hex.EncodeToString(grant.GrantedFrom)]:
+		return fmt.Errorf("%w: %w", store.ErrGrantReplayed, store.ErrConflict)
+	default:
+		return nil
+	}
+}
+
+// refuseAgentGrant is the refusal of store.CreateAgentGrant, if there is one, in
+// the order the real write reports them: the account, then the session, then the
+// agent (SQLite checks the NOT NULL columns before the grant_held_by CHECK, so a
+// revoked account is reported as the account) and the replay.
+func (f *fakeStore) refuseAgentGrant(grant store.AgentGrant) error {
+	switch {
+	case f.failure != nil:
+		return f.failure
+	case f.inactiveUsers[grant.Owner]:
+		return fmt.Errorf("%w: %w", store.ErrUserInactive, store.ErrConflict)
+	case f.endedSessions[grant.SessionID]:
+		return fmt.Errorf("%w: %w", store.ErrSessionInactive, store.ErrConflict)
+	case f.refuseAgent(grant) != nil:
+		return fmt.Errorf("%w: %w", f.refuseAgent(grant), store.ErrConflict)
 	case f.used[hex.EncodeToString(grant.GrantedFrom)]:
 		return fmt.Errorf("%w: %w", store.ErrGrantReplayed, store.ErrConflict)
 	default:
@@ -743,37 +754,15 @@ func (f *fakeStore) refuse(grant store.NewGrant) error {
 // refuseAgent is the refusal of the grant's agent: the owner is at the limit, for
 // an agent the grant creates, and the agent is not an active agent of the owner,
 // for one it names.
-func (f *fakeStore) refuseAgent(grant store.NewGrant) error {
+func (f *fakeStore) refuseAgent(grant store.AgentGrant) error {
 	switch {
 	case grant.NewAgent != nil && f.activeAgents[grant.Owner] >= grant.NewAgent.MaxActive:
 		return store.ErrAgentLimit
-	case grant.FirstParty:
-		return f.refuseFirstParty(grant)
 	case grant.NewAgent == nil && (f.agents[grant.AgentID] != grant.Owner || f.revokedAgents[grant.AgentID]):
 		return store.ErrAgentUnavailable
 	default:
 		return nil
 	}
-}
-
-// refuseFirstParty is the refusal of a first-party login's agent: an active one
-// that exists is used and is not held to the limit; one that is not there, or is
-// revoked, is created, which the limit refuses when the owner is at it (a revoked
-// one no longer counts against it).
-func (f *fakeStore) refuseFirstParty(grant store.NewGrant) error {
-	agent, found := f.firstPartyAgents[grant.Owner+"|"+grant.ClientID.String()]
-	active := found && !f.revokedAgents[agent]
-
-	used := f.activeAgents[grant.Owner]
-	if found && !active {
-		used--
-	}
-
-	if !active && used >= grant.FirstPartyMaxActive {
-		return store.ErrAgentLimit
-	}
-
-	return nil
 }
 
 // fetchAnswer is what the fake network answers for a URL.
@@ -887,33 +876,42 @@ func (f *fakeCredentials) ResolveAPIKey(
 }
 
 // ResolveGrant is the contract of store.ResolveGrant over the fake store: a live
-// access token of a grant for exactly the login resource found by its hash, with
-// the account, the agent and the agent's list as the consent left them, read now.
-// An access token of another resource, of a revoked agent or of an agent no longer
-// the user's is not found.
+// access token of a grant for exactly the resource found by its hash, with the
+// account, the agent (if any) and the agent's list as the consent left them, read
+// now. An access token of another resource, of a revoked agent or of an agent no
+// longer the user's is not found.
 func (f *fakeCredentials) ResolveGrant(
-	_ context.Context, token input.AccessToken, login input.ResourceID, now time.Time,
+	_ context.Context, token input.AccessToken, target input.ResourceID, now time.Time,
 ) (store.ActiveGrant, bool, error) {
 	for _, g := range f.grants.rows {
 		live := g.rotated && bytes.Equal(g.accessHash, token.Hash()) && !g.accessRevoked &&
 			g.accessExpires.After(now) && g.alive(now) && f.grants.usable(g) &&
-			g.grant.Resource.String() == login.String()
+			g.grant.Resource.String() == target.String()
 		if !live {
 			continue
 		}
 
-		stored, err := json.Marshal(f.grants.agentScopes[g.grant.AgentID])
-		if err != nil {
-			panic(err)
-		}
-
 		return store.ActiveGrant{
 			ID: g.accessID, UserID: g.grant.Owner, Role: roleMember, ExpiresAt: g.accessExpires, OrgID: "org-1",
-			AgentID: g.grant.AgentID, AgentScopes: string(stored), Scope: g.accessScope,
+			AgentID: g.grant.AgentID, AgentScopes: f.agentList(g.grant.AgentID), Scope: g.accessScope,
 		}, true, nil
 	}
 
 	return store.ActiveGrant{}, false, nil
+}
+
+// agentList is the stored scope list of an agent as JSON, empty for no agent.
+func (f *fakeCredentials) agentList(agent string) string {
+	if agent == "" {
+		return ""
+	}
+
+	list, err := json.Marshal(f.grants.agentScopes[agent])
+	if err != nil {
+		panic(err)
+	}
+
+	return string(list)
 }
 
 // grantProbeRoutes are routes of authsu's own API as a feature declares them,
@@ -932,6 +930,7 @@ func grantProbeRoutes() []auth.Route {
 	}
 
 	return []auth.Route{
+		probe("/probe/open", auth.Open().FromGrants()),
 		probe("/probe/"+string(scope.SandboxCreate), auth.Needs(scope.SandboxCreate).FromGrants()),
 		probe("/probe/"+string(scope.SandboxRevoke), auth.Needs(scope.SandboxRevoke).FromGrants()),
 		probe("/probe/"+string(scope.OrgRead), auth.Needs(scope.OrgRead).FromGrants()),
@@ -987,7 +986,7 @@ type rig struct {
 	// tables, when set, selects the resource table for each lookup in the order the
 	// routes make them, so a test can hand the routes a table that changes between
 	// the steps of one request. It is nil for the deployment's own table.
-	tables func(call int, apiOrigin string) resource.Table
+	tables func(call int, apiOrigin string) audience.Table
 	looked int
 
 	// logged records every error the boundary turned into a response and every
@@ -1025,7 +1024,7 @@ func newRigWith(t *testing.T, env map[string]string) *rig {
 
 	rg.handler = auth.Handler(append(oauth.Routes(rg.deps()), grantProbeRoutes()...), auth.Deps{
 		Credentials: rg.creds,
-		Resources:   resource.Select,
+		Resources:   audience.Select,
 		Now:         func() time.Time { return rg.now },
 		Getenv:      func(name string) string { return rg.env[name] },
 		Log:         rg.log,
@@ -1064,9 +1063,9 @@ func (r *rig) deps() oauth.Deps {
 
 // selectTable is the routes' resource table: the deployment's, or the rig's
 // tables hook when a test set one.
-func (r *rig) selectTable(apiOrigin string) resource.Table {
+func (r *rig) selectTable(apiOrigin string) audience.Table {
 	if r.tables == nil {
-		return resource.Select(apiOrigin)
+		return audience.Select(apiOrigin)
 	}
 
 	r.looked++
@@ -1581,7 +1580,7 @@ func hashOfToken(token string) []byte {
 }
 
 // productionTable is the resource table of the deployment under test.
-func productionTable() resource.Table { return resource.Select(apiOrigin) }
+func productionTable() audience.Table { return audience.Select(apiOrigin) }
 
 // signInKeyScoped is signInKey for userA, with a key whose scope list, and the
 // agent's, are the given JSON lists.

@@ -110,7 +110,7 @@ const LocalHost = "localhost"
 // developer's own machine over plain http: the scheme "http" and the host
 // "localhost", compared whole, so "localhost.example.com" is not. It is the one
 // localhost rule: ParseOrigin accepts http origins by it, and everything else
-// that treats localhost differently (resource.Select, which picks the
+// that treats localhost differently (audience.Select, which picks the
 // development resource table, and the CIMD client_id rules) asks it or an
 // Origin's Local, so the allowances cannot drift apart. The caller has already
 // parsed the URL; this decides nothing about its port, path or userinfo.

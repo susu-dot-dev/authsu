@@ -1759,8 +1759,8 @@ func orgExpectSandboxGone(t *testing.T, gone, kept []string) {
 	for _, id := range gone {
 		expectCount(t, "secrets WHERE id = ?", "0", id)
 		expectCount(t, "agents WHERE id = ?", "0", id)
-		expectCount(t, "oauth_grants_v2 WHERE id = ?", "0", id)
-		expectCount(t, "oauth_access_tokens_v2 WHERE id = ?", "0", id)
+		expectCount(t, "oauth_grants_v3 WHERE id = ?", "0", id)
+		expectCount(t, "oauth_access_tokens_v3 WHERE id = ?", "0", id)
 		expectCount(t, "api_keys WHERE id = ?", "0", id)
 	}
 
@@ -1774,8 +1774,8 @@ func orgExpectSandboxGone(t *testing.T, gone, kept []string) {
 
 	expectCount(t, "agents WHERE id IN (?, ?, ?)", "3", idN(famAgent, 3), idN(famAgent, 4), idN(famAgent, 5))
 	expectCount(t, "agent_labels WHERE agent_id IN (?, ?, ?)", "6", idN(famAgent, 3), idN(famAgent, 4), idN(famAgent, 5))
-	expectCount(t, "oauth_grants_v2", "3")
-	expectCount(t, "oauth_access_tokens_v2", "3")
+	expectCount(t, "oauth_grants_v3", "3")
+	expectCount(t, "oauth_access_tokens_v3", "3")
 	expectCount(t, "api_keys", "4")
 
 	// Its administrator was released, and kept everything of their own.
@@ -1788,8 +1788,8 @@ func orgExpectSandboxGone(t *testing.T, gone, kept []string) {
 	// No secret without its row, and no row without its secret.
 	expectNoOrphanSecrets(t)
 	expectCount(t, "api_keys WHERE id NOT IN (SELECT id FROM secrets)", "0")
-	expectCount(t, "oauth_grants_v2 WHERE id NOT IN (SELECT id FROM secrets)", "0")
-	expectCount(t, "oauth_access_tokens_v2 WHERE id NOT IN (SELECT id FROM secrets)", "0")
+	expectCount(t, "oauth_grants_v3 WHERE id NOT IN (SELECT id FROM secrets)", "0")
+	expectCount(t, "oauth_access_tokens_v3 WHERE id NOT IN (SELECT id FROM secrets)", "0")
 	expectCount(t, "agent_labels WHERE agent_id NOT IN (SELECT id FROM agents)", "0")
 }
 
@@ -1821,15 +1821,6 @@ func TestDirectoryLooksUpActiveColleagues(t *testing.T) {
 	exact := `{"memberId":"` + w.second + `"}`
 	lookup(w.memberToken, w.org, search, w.admin, w.second)
 	lookup(w.memberToken, w.org, exact, w.second)
-	client := firstPartyClient(t)
-	grant := grantToken(t, client, w.memberToken, "openid profile directory:read")
-	got := asGrant(t, grant, http.MethodPost, orgItem(w.org)+"/directory", []byte(exact))
-	got.expect(t, "scoped login finds a colleague", http.StatusOK, "")
-	if !strings.Contains(got.body, w.second) {
-		t.Fatalf("scoped directory lookup = %s", got.body)
-	}
-	asGrant(t, grant, http.MethodGet, orgItem(w.org)+"/member", nil).expect(t, "directory grant cannot read the roster", http.StatusForbidden, codeGrantRefused)
-
 	lookup(w.memberToken, w.org, `{"query":"_%"}`)
 	lookup(w.memberToken, w.org, `{"memberId":"`+w.outsider+`"}`)
 	lookup(w.platformToken, w.org, search)
@@ -1844,4 +1835,25 @@ func TestDirectoryLooksUpActiveColleagues(t *testing.T) {
 		lookup(w.memberToken, w.org, `{"query":"river"}`)
 		lookup(w.memberToken, w.org, `{"memberId":"`+w.admin+`"}`)
 	}
+}
+
+// TestDirectoryLookupByAScopedLogin: a trusted app's login narrowed to
+// directory:read finds a colleague and cannot read the roster.
+//
+//nolint:paralleltest // shares one database
+func TestDirectoryLookupByAScopedLogin(t *testing.T) {
+	t.Skip(grantScopesSkip)
+
+	w := orgNewWorld(t)
+	seed(t, "UPDATE users SET profile = ? WHERE org_id IN (?, ?)", `{"name":"River Park","email":"private@example.test"}`, w.org, w.outsiderOrg)
+
+	exact := `{"memberId":"` + w.second + `"}`
+	client := firstPartyClient(t)
+	grant := grantToken(t, client, w.memberToken, "openid profile directory:read")
+	got := asGrant(t, grant, http.MethodPost, orgItem(w.org)+"/directory", []byte(exact))
+	got.expect(t, "scoped login finds a colleague", http.StatusOK, "")
+	if !strings.Contains(got.body, w.second) {
+		t.Fatalf("scoped directory lookup = %s", got.body)
+	}
+	asGrant(t, grant, http.MethodGet, orgItem(w.org)+"/member", nil).expect(t, "directory grant cannot read the roster", http.StatusForbidden, codeGrantRefused)
 }

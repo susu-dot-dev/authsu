@@ -87,13 +87,20 @@ func decodeObject(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 func TestDiscoveryDocuments(t *testing.T) {
 	t.Parallel()
 
-	// The login resource's scopes are profile and the authsu scopes a grant for
-	// it may hold (resource.LoginAuthsuScopes), then email, which the login
-	// resource reads, and offline_access, which every resource tolerates.
+	// openid, then the OpenID Connect scopes both resources define, then the app
+	// resource's own scopes and the Auth resource's, and offline_access, which
+	// every resource tolerates.
 	scopes := []string{
-		"openid", "mcp:read", "mcp:write", "profile",
-		"sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read", "directory:read",
-		"email", "offline_access",
+		"openid", "profile", "email",
+		"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write",
+		"agent:read", "agent:create", "agent:update", "agent:revoke",
+		"key:read", "key:create", "key:update", "key:revoke",
+		"grant:read", "grant:revoke",
+		"org:read", "sandbox:create", "org:update", "sandbox:revoke",
+		"directory:read", "member:read", "member:update", "member:revoke",
+		"invitation:read", "invitation:create", "invitation:update", "invitation:revoke",
+		"user:read", "user:revoke",
+		"offline_access",
 	}
 
 	tests := map[string]struct {

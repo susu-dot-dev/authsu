@@ -5,11 +5,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/result"
 )
 
@@ -59,7 +59,7 @@ func (d Deps) revoke(call *auth.Call) result.Result[httpapi.Response] {
 }
 
 // parseRevocation reads the client and the token.
-func parseRevocation(params httpapi.Params, table resource.Table) result.Result[revocation] {
+func parseRevocation(params httpapi.Params, table audience.Table) result.Result[revocation] {
 	return clientOf(params, table).
 		Then(func(client input.ClientID) (revocation, error) {
 			return required(params, "token").

@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/secret"
@@ -31,9 +31,10 @@ type CredentialReader interface {
 	// when it belongs to one, its agent.
 	ResolveAPIKey(ctx context.Context, token input.APIKeyToken, now time.Time) (store.ActiveAPIKey, bool, error)
 	// ResolveGrant returns the OAuth access token the token names, if it is
-	// active for exactly the login resource, with its account and its agent.
+	// active for exactly resource (the Auth resource, authsu's own API), with
+	// its account and its agent.
 	ResolveGrant(
-		ctx context.Context, token input.AccessToken, loginResource input.ResourceID, now time.Time,
+		ctx context.Context, token input.AccessToken, resource input.ResourceID, now time.Time,
 	) (store.ActiveGrant, bool, error)
 }
 
@@ -47,7 +48,7 @@ var (
 	errBothCredentials = errors.New("both a session cookie and a bearer token")
 	errNotBearer       = errors.New("the Authorization header is not a Bearer token")
 	errNotActive       = errors.New("no active credential")
-	errNoLoginResource = errors.New("the deployment has no first-party login resource")
+	errNoAuthResource  = errors.New("the deployment has no auth resource")
 )
 
 // Unauthenticated is the one answer to a credential that is not valid: 401
@@ -101,8 +102,8 @@ func unavailable(cause error) error {
 // A session or a key needs nothing of the deployment's configuration: a token
 // carries nothing to check, so resolving it is a read of the store and the
 // clock. A grant also needs to know which resource it must be for, the
-// deployment's first-party login resource, which comes from API_ORIGIN
-// (resource.Select), so only a request that presents an access token reads it.
+// deployment's Auth resource (authsu's own API), which comes from API_ORIGIN
+// (audience.Select), so only a request that presents an access token reads it.
 func (r *router) credential(call *Call) result.Result[Principal] {
 	return requestToken(call.Request).
 		MapErr(func(cause error) error { return unauthenticated(cause) }).
@@ -262,46 +263,48 @@ func resolveAPIKey(token input.APIKeyToken) resolver {
 }
 
 // resolveGrant resolves token as an OAuth grant's access token at authsu's own
-// API. The deployment's login resource is read first, from API_ORIGIN: it is the
-// only resource whose tokens are good here, and its scopes are the allowlist the
-// principal is narrowed by at this request. A deployment whose API_ORIGIN does
-// not parse is the production table, as everywhere (resource.Select), so a
-// mistake only selects the stricter one; a table with no login resource
-// resolves nothing, and is a refusal like any inactive token.
+// API. The deployment's Auth resource is read first, from API_ORIGIN, and is the
+// only resource whose tokens are good here: a token is bound to the resource it
+// was issued for, and authsu's API is the Auth resource. A token issued for any
+// other resource (the Pages app's, say) is found nothing, so it is answered
+// exactly as a token that does not exist, 401 unauthenticated. That is the
+// point: if it were resolved and then refused as forbidden, the difference would
+// tell a caller that the token is live. The principal is narrowed at this request
+// to the scopes the Auth resource defines (grantScope).
+//
+// Nothing issues an Auth-resource access token yet (the token endpoint does not
+// until the change that follows), so for now no OAuth access token resolves here
+// at all, which is the intended, fail-closed interim. A deployment whose
+// API_ORIGIN does not parse is the production table, as everywhere
+// (audience.Select), so a mistake only selects the stricter one; a table with no
+// Auth resource resolves nothing, and is a refusal like any inactive token.
 func resolveGrant(token input.AccessToken) resolver {
 	return func(call *Call, r *router) result.Result[Principal] {
-		return login(r.resources(call.Getenv(config.VarAPIOrigin))).
-			Then(func(target loginTarget) (Principal, error) {
-				active, found, err := r.creds.ResolveGrant(call.Request.Context, token, target.id, r.now())
+		return authResource(r.resources(call.Getenv(config.VarAPIOrigin))).
+			Then(func(target input.ResourceID) (Principal, error) {
+				active, found, err := r.creds.ResolveGrant(call.Request.Context, token, target, r.now())
 
-				return resolved(grantPrincipal(active, target.entry), found, err).Get()
+				return resolved(grantPrincipal(active), found, err).Get()
 			})
 	}
 }
 
-// loginTarget is the first-party login resource of a table, as the entry whose
-// scopes are the allowlist and as the parsed id the store is asked for.
-type loginTarget struct {
-	entry resource.Entry
-	id    input.ResourceID
-}
-
-// login finds the first-party login resource of table and parses its URL as a
+// authResource finds the Auth resource of table and parses its identifier as a
 // resource id. A table has none only when it is empty, which is a refusal like
 // any credential that is not active.
-func login(table resource.Table) result.Result[loginTarget] {
-	entry, found := table.Login()
-	if !found {
-		return result.Fail[loginTarget](unauthenticated(errNoLoginResource))
+func authResource(table audience.Table) result.Result[input.ResourceID] {
+	own := table.Auth()
+	if own == (audience.Resource{}) {
+		return result.Fail[input.ResourceID](unauthenticated(errNoAuthResource))
 	}
 
-	id, err := input.ParseResourceID(entry.URL, table)
-	// coverage:ignore: an entry's own URL is exactly the URL Lookup finds it by
+	id, err := input.ParseResourceID(own.String(), table)
+	// coverage:ignore: a table's own resource is exactly what Parse finds it by
 	if err != nil {
-		return result.Fail[loginTarget](unauthenticated(err))
+		return result.Fail[input.ResourceID](unauthenticated(err))
 	}
 
-	return result.Ok(loginTarget{entry: entry, id: id})
+	return result.Ok(id)
 }
 
 // resolved is the outcome of a read of a credential. A failure of the store is
@@ -364,18 +367,16 @@ func keyPrincipal(active store.ActiveAPIKey) Principal {
 // grantPrincipal is who an OAuth grant's access token speaks for at authsu's own
 // API. The token is treated exactly as an API key is, so nothing about it is
 // special in what a request may do (Authority): its own list is the access
-// token's scope, and the agent's list narrows it, both as read now.
+// token's scope, and the agent's list narrows it when an agent holds the grant,
+// both as read now. A grant the user holds has no agent: AgentID is empty, which
+// is "the user acts", and no agent list narrows it.
 //
-// The token's scope is the OAuth scope, space-delimited: the scopes of the login
-// resource that were asked for, which may be narrower than the grant's after a
-// refresh. Only the names that are authsu's own scopes at this request are the
-// credential's list (grantScope): openid and profile are the OAuth flow's and
-// are dropped, and a name no longer in the login resource's allowlist is dropped
-// too, so removing a scope from the allowlist cuts the live grants that hold it
-// on their next request. What is kept is exactly the names, in order, never
-// expanded: a bundle is not a name the allowlist can hold (resource.Entry), so
-// none is ever the list's.
-func grantPrincipal(active store.ActiveGrant, login resource.Entry) Principal {
+// The token's scope is the OAuth scope, space-delimited. Only the names that are
+// authsu's own scopes (grantScope) are the credential's list: openid, profile
+// and email are the OAuth flow's and are dropped, and so is every name of
+// another resource. What is kept is exactly the names, in order, never expanded:
+// a bundle is not a scope of the Auth resource, so none is ever the list's.
+func grantPrincipal(active store.ActiveGrant) Principal {
 	return Principal{
 		UserID:     active.UserID,
 		Role:       active.Role,
@@ -385,33 +386,36 @@ func grantPrincipal(active store.ActiveGrant, login resource.Entry) Principal {
 		OrgID:      active.OrgID,
 		AgentID:    active.AgentID,
 		SandboxID:  active.SandboxID,
-		Scope:      grantScope(active.Scope, login),
+		Scope:      grantScope(active.Scope),
 		AgentScope: scope.Read(active.AgentScopes),
 	}
 }
 
 // grantScope is the credential list of an access token's stored scope text: the
-// names of it that are in the login resource's authsu scopes, in the order
-// written, each once. Everything else is dropped: openid and profile, which are
-// not authsu's; a name that is not in the allowlist, whether it never was or was
-// removed since; a bundle, which is never in it; a repeat; and the empty names
-// that a doubled, leading or trailing space splits into.
+// names of it that are scopes of the Auth resource (audience.OwnOf), in the order
+// written, each once. Everything else is dropped: openid, profile and email,
+// which are not authsu's own; a scope of the app resource, which says nothing at
+// authsu's API (and is never on a token that resolves here, as the token is of
+// the Auth resource); a name that is not a scope at all, whether it never was or was
+// removed since; a bundle, which is never one; a repeat; and the empty names that
+// a doubled, leading or trailing space splits into. The list is therefore
+// only ever names the Auth resource defines.
 //
 // The text is cut on the single space only, and a name is kept only if it is
-// exactly an entry of the allowlist: it is not trimmed or case-folded, and a tab,
-// a newline, a NUL or a non-breaking space is no separator, so "agent:read\tfoo"
-// is one name that matches nothing. That is not the parser's rule
-// (input.OAuthScopes.Names refuses a doubled space and every other separator, and
-// is what writes the text), and this is the more lenient reading of a value the
-// parser could never have written; it errs only towards dropping a name, never
-// towards keeping one the allowlist does not hold, so a damaged value fails
-// closed and can only narrow. TestGrantPrincipal pins each of those outcomes.
-func grantScope(stored string, login resource.Entry) scope.List {
-	allowed := login.AuthsuScopes()
+// exactly a scope of the Auth resource: it is not trimmed or case-folded, and a
+// tab, a newline, a NUL or a non-breaking space is no separator, so
+// "agent:read\tfoo" is one name that matches nothing. That is not the parser's
+// rule (input.OAuthScopes.Names refuses a doubled space and every other
+// separator, and is what writes the text), and this is the more lenient reading
+// of a value the parser could never have written; it errs only towards dropping a
+// name, never towards keeping one the Auth resource does not define, so a damaged
+// value fails closed and can only narrow. TestGrantPrincipal pins each of those
+// outcomes.
+func grantScope(stored string) scope.List {
 	kept := scope.List{}
 
 	for name := range strings.SplitSeq(stored, " ") {
-		if slices.Contains(allowed, name) && !slices.Contains(kept, name) {
+		if slices.Contains(audience.OwnOf(audience.KindAuth), scope.Scope(name)) && !slices.Contains(kept, name) {
 			kept = append(kept, name)
 		}
 	}

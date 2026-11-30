@@ -19,11 +19,11 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/secret"
@@ -43,17 +43,17 @@ var (
 
 const (
 	testSecret = "auth-test-secret-0123456789ABCDEFGHIJKLMNOPQ"
-	// loginResource is the first-party login resource of the production table,
-	// which the rig's API_ORIGIN selects.
-	loginResource = resource.ProductionLoginURL
-	apiOrigin     = "https://auth.example.com"
-	uiOrigin      = "https://example.com"
-	userID        = "00000000-0000-7000-8000-000000000002"
-	otherUserID   = "00000000-0000-7000-8000-0000000000ff"
-	itemID        = "00000000-0000-7000-8000-0000000000aa"
-	otherItemID   = "00000000-0000-7000-8000-0000000000bb"
-	roleMember    = "member"
-	adminText     = "admin" // how the role is stored, spelled out
+	// authResourceURI is the Auth resource of the production table, which the rig's
+	// API_ORIGIN selects: the one resource whose tokens authsu's API accepts.
+	authResourceURI = audience.ProductionAuth
+	apiOrigin       = "https://auth.example.com"
+	uiOrigin        = "https://example.com"
+	userID          = "00000000-0000-7000-8000-000000000002"
+	otherUserID     = "00000000-0000-7000-8000-0000000000ff"
+	itemID          = "00000000-0000-7000-8000-0000000000aa"
+	otherItemID     = "00000000-0000-7000-8000-0000000000bb"
+	roleMember      = "member"
+	adminText       = "admin" // how the role is stored, spelled out
 
 	jsonType = "application/json"
 
@@ -172,7 +172,8 @@ func (f *fakeCredentials) ResolveAPIKey(
 
 // ResolveGrant answers for an active access token of a grant for exactly the
 // resource asked about, as the store does (an access token of another resource
-// is not found), honouring a cancelled request.
+// is not found), honouring a cancelled request. The boundary asks for the Auth
+// resource, so only a token stored for it resolves.
 func (f *fakeCredentials) ResolveGrant(
 	ctx context.Context, token input.AccessToken, login input.ResourceID, now time.Time,
 ) (store.ActiveGrant, bool, error) {
@@ -264,7 +265,7 @@ func (r *rig) with(settings map[string]string) *rig {
 func (r *rig) deps() auth.Deps {
 	return auth.Deps{
 		Credentials: r.creds,
-		Resources:   resource.Select,
+		Resources:   audience.Select,
 		Now:         func() time.Time { return r.now },
 		Getenv: func(name string) string {
 			r.envReads++
@@ -530,9 +531,12 @@ type grantSpec struct {
 	agentScopes string
 	// org is the owner's organization in the stored row, "" for none.
 	org string
-	// resource is the resource the grant is for; "" is the deployment's login
+	// resource is the resource the grant is for; "" is the deployment's Auth
 	// resource.
 	resource string
+	// noAgent is a grant the user holds: no agent holds it, so its row has no
+	// agent id and no agent list.
+	noAgent bool
 	// sandbox is the sandbox of the agent in the stored row, "" for none. The real
 	// statement admits no sandboxed agent, so it is "" in practice; a row that
 	// carried one must be confined as any sandboxed agent is.
@@ -566,17 +570,20 @@ func (r *rig) grant(spec grantSpec) auth.Issued {
 
 	target := spec.resource
 	if target == "" {
-		target = loginResource
+		target = authResourceURI
 	}
 
-	r.creds.grants[issued.Token] = fakeGrant{
-		row: store.ActiveGrant{
-			ID: issued.ID, UserID: userID, Role: role, ExpiresAt: issued.ExpiresAt, OrgID: spec.org,
-			AgentID: agentOne, AgentScopes: spec.agentScopes, Scope: spec.scope,
-			SandboxID: spec.sandbox,
-		},
-		resource: target,
+	row := store.ActiveGrant{
+		ID: issued.ID, UserID: userID, Role: role, ExpiresAt: issued.ExpiresAt, OrgID: spec.org,
+		AgentID: agentOne, AgentScopes: spec.agentScopes, Scope: spec.scope,
+		SandboxID: spec.sandbox,
 	}
+
+	if spec.noAgent {
+		row.AgentID, row.AgentScopes = "", ""
+	}
+
+	r.creds.grants[issued.Token] = fakeGrant{row: row, resource: target}
 
 	return issued
 }

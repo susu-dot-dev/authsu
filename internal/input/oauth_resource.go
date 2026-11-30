@@ -4,47 +4,44 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/susu-dot-dev/authsu/internal/resource"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
 // Bounds of ResourceID and OAuthScopes.
 const (
-	// MaxResourceBytes bounds the URL of a resource, which must be an entry of
-	// the table. It is the schema CHECK
-	// `length(cast(resource AS BLOB)) BETWEEN 1 AND 128` on oauth_grants_v2.resource
+	// MaxResourceBytes bounds the URI of a resource, which must be one of the
+	// table's. It is the schema CHECK
+	// `length(cast(resource AS BLOB)) BETWEEN 1 AND 128` on oauth_grants_v3.resource
 	// that the migration must carry. The parser does not test it, because a
-	// ResourceID is only ever an entry's URL; TestResourceTablesFitTheirBounds
-	// fails if a table entry ever outgrows it.
+	// ResourceID is only ever a table's identifier; TestResourceTablesFitTheirBounds
+	// fails if one ever outgrows it.
 	MaxResourceBytes = 128
 
 	// MaxOAuthScopeBytes bounds the stored form of OAuthScopes, the space-joined
 	// names, in bytes. It is the schema CHECK
-	// `length(cast(scope AS BLOB)) BETWEEN 1 AND 256` on oauth_grants_v2.scope that
+	// `length(cast(scope AS BLOB)) BETWEEN 1 AND 256` on oauth_grants_v3.scope that
 	// the migration must carry, and the scopes' share of the sealed pending
 	// request. The request's own text is held to it before it is split, so a long
 	// value costs one comparison.
 	MaxOAuthScopeBytes = 256
 
 	// MaxOAuthScopeEntries bounds the names of one OAuthScopes. Duplicates are
-	// refused and every name must be one the resource defines (or openid), so
-	// a resource would need that many scopes to reach it.
+	// refused and every name must be one the resource defines (or openid, or
+	// offline_access), so a resource would need that many scopes to reach it.
 	MaxOAuthScopeEntries = 16
 )
 
-// OpenIDScope is the one scope that is not the resource's: it asks for an ID
-// token.
-const OpenIDScope = scope.OpenID
-
-// The two OpenID Connect scope names a client sends that no resource defines.
-// See ParseFirstPartyScopes, and ParseClientScopes for offline_access.
+// The two protocol words a client sends that no resource defines. Neither is a
+// scope of a resource: openid asks for an ID token, and offline_access for a
+// refresh token.
 const (
-	// EmailScope is OpenID Connect's scope for the email claim. authsu has one
-	// profile scope, of which the email is a part, so it is read as that.
-	EmailScope = string(scope.Email)
+	// OpenIDScope asks for an ID token. It is kept in a grant's scope, so the
+	// exchange knows to issue one.
+	OpenIDScope = scope.OpenID
 	// OfflineAccessScope is OpenID Connect's request for a refresh token. authsu
-	// issues one with every code exchange, so it asks for nothing more. Every
-	// resource tolerates it, first-party or not.
+	// issues one with every code exchange, so it asks for nothing more: it is
+	// accepted for every resource and dropped, never stored.
 	OfflineAccessScope = scope.OfflineAccess
 )
 
@@ -55,38 +52,32 @@ const (
 )
 
 const (
-	descInvalidResource   = "resource must be the exact URL of a resource this server issues tokens for"
+	descInvalidResource   = "resource must be the exact URI of a resource this server issues tokens for"
 	descInvalidOAuthScope = "scope must be 1 to 256 characters of known scope names, each given once and " +
 		"separated by a single space, at most 16 of them"
 )
 
-// ResourceID is the URL of a resource server in the table the deployment
-// selected, and the entry it names.
-type ResourceID struct{ e resource.Entry }
+// ResourceID is the identifier of a resource server in the table the deployment
+// selected: an absolute URI (RFC 8707).
+type ResourceID struct{ r audience.Resource }
 
-// ParseResourceID accepts a URL that is exactly the URL of an entry of table
-// (resource.Table.Lookup: no case folding, no trailing slash, no default port)
-// and refuses everything else, an absent table entry included.
-func ParseResourceID(raw string, table resource.Table) (ResourceID, error) {
-	entry, found := table.Lookup(raw)
-	if !found {
+// ParseResourceID accepts a URI that is exactly the identifier of one of the
+// table's resources (audience.Table.Parse: no case folding, no trailing slash,
+// no default port) and refuses everything else.
+func ParseResourceID(raw string, table audience.Table) (ResourceID, error) {
+	parsed, err := table.Parse(raw)
+	if err != nil {
 		return ResourceID{}, refuse(CodeInvalidResource, descInvalidResource)
 	}
 
-	return ResourceID{e: entry}, nil
+	return ResourceID{r: parsed}, nil
 }
 
-// String returns the resource's URL, exactly as the table spells it.
-func (r ResourceID) String() string { return r.e.URL }
+// String returns the resource's identifier, exactly as the table spells it.
+func (r ResourceID) String() string { return r.r.String() }
 
-// Entry returns the table entry the URL names. It is a copy.
-func (r ResourceID) Entry() resource.Entry {
-	entry := r.e
-	entry.Scopes = slices.Clone(entry.Scopes)
-	entry.Defaults = slices.Clone(entry.Defaults)
-
-	return entry
-}
+// Resource returns the resource the identifier names.
+func (r ResourceID) Resource() audience.Resource { return r.r }
 
 // OAuthScopes is the scope of an authorization request: names the resource
 // defines, in the order the client wrote them, and openid if it asked for it.
@@ -95,13 +86,13 @@ type OAuthScopes struct {
 	openid bool
 }
 
-// ParseOAuthScopes reads the "scope" parameter of a request for the resource
-// entry. present is whether the parameter was sent.
+// ParseOAuthScopes reads the "scope" parameter of a request for the resource r.
+// present is whether the parameter was sent.
 //
-// Absent is the resource's default scope list, written out in full: the
-// grant never stores "whatever the default is", so a later change to the
-// defaults does not change what was approved. The value is not a request, so
-// it is not checked.
+// Absent is the resource's default scope list (audience.Defaults), written out
+// in full: the grant never stores "whatever the default is", so a later change
+// to the defaults does not change what was approved. The value is not a
+// request, so it is not checked.
 //
 // A present value is the names of RFC 6749 section 3.3: one or more, separated
 // by a single space (U+0020). It is refused if it:
@@ -112,146 +103,65 @@ type OAuthScopes struct {
 //   - has a leading, trailing or doubled space, or any other separator (a tab,
 //     a comma, a newline, a plus sign): the empty or unknown name it leaves is
 //     refused;
-//   - names a scope that is not openid and not one of entry.Scopes, compared
-//     exactly and case-sensitively. One of authsu's own scopes is no more a
-//     resource scope than any other unknown name;
-//   - names the same scope twice;
+//   - names a scope that is not openid, not offline_access and not one of
+//     audience.Allowed(r), compared exactly and case-sensitively. That includes
+//     a scope of the other resource, and a bundle name, which is never a scope
+//     of either;
+//   - names the same scope twice (offline_access included);
 //   - is longer than MaxOAuthScopeBytes or has more than MaxOAuthScopeEntries names.
 //
-// Order is kept, and it is part of the stored text: "mcp:write mcp:read" and
-// "mcp:read mcp:write" are two spellings of one set that this package does
+// offline_access is read and dropped, because it asks for what is always given:
+// a standard OAuth client (an MCP client among them) sends it to ask for a
+// refresh token, and refusing it would refuse the client for asking for what
+// authsu always gives. It is never stored, so a grant holds the resource's names
+// and openid alone and the stored form is what ParseOAuthScopes accepts.
+//
+// The OpenID Connect scopes profile and email are scopes of both resources
+// (audience.Claims): they are kept as written. There is no mapping between
+// them, so asking for email stores email.
+//
+// Order is kept, and it is part of the stored text: "pages:write pages:read" and
+// "pages:read pages:write" are two spellings of one set that this package does
 // not make into one. Whether a requested list is within a grant's is not decided
 // here: it is a condition of the store's rotation (store.Refresh), where it can
 // be compared with the grant without a read that races it.
 //
-// "openid" alone is a list that parses: this function checks that every name is
-// known, not that the list is a request worth making. A caller that takes a
-// request refuses a list with no name of the resource in it (Resource), because
-// an ID token grants nothing and there would be nothing to approve: the
-// authorization endpoint does, and so does a refresh. Every refusal here is
+// "openid" alone parses: this function checks that every name is known, not
+// that the list is a request worth making. A caller that takes a request refuses
+// a list with no name of the resource in it (Resource), because an ID token
+// grants nothing and there would be nothing to approve: the authorization
+// endpoint does, and so does a refresh. Every refusal here is
 // CodeInvalidOAuthScope, which the token and authorization endpoints report as
 // invalid_scope.
 //
 // The same function reads the stored form of a grant back: String is exactly
 // what it accepts.
-func ParseOAuthScopes(raw string, present bool, entry resource.Entry) (OAuthScopes, error) {
+func ParseOAuthScopes(raw string, present bool, r audience.Resource) (OAuthScopes, error) {
 	if !present {
-		return scopesOf(entry.Defaults), nil
+		return scopesOf(scopeStrings(audience.Defaults(r))), nil
 	}
 
-	names, ok := scopeNames(raw, entry)
+	names, ok := scopeNames(raw, r)
 	if !ok {
 		return OAuthScopes{}, refuse(CodeInvalidOAuthScope, descInvalidOAuthScope)
 	}
 
-	return scopesOf(names), nil
+	return scopesOf(slices.DeleteFunc(names, func(name string) bool { return name == OfflineAccessScope })), nil
 }
 
-// ParseClientScopes reads the "scope" parameter of a request for a resource that
-// is not a first-party login (resource.Entry.FirstParty). It is ParseOAuthScopes
-// with the one OpenID Connect name that no resource defines, OfflineAccessScope,
-// tolerated: a standard OAuth client (an MCP client among them) sends
-// offline_access to ask for a refresh token, and refusing it would refuse the
-// client for asking for what authsu always gives.
-//
-// The tolerance is as narrow as it can be and widens nothing:
-//   - the list is first checked as ParseOAuthScopes checks it, with the one name
-//     allowed, so everything else about it (the bounds, a repeated name, an
-//     unknown one, email, which only the first-party login resource can read as
-//     profile) is refused as it would be there;
-//   - the name offline_access is dropped, because it asks for what is always
-//     given, so a grant never holds it and the stored form is what
-//     ParseOAuthScopes accepts;
-//   - a list that is only offline_access is left with no name, refused as any
-//     list with nothing in it, and the caller refuses a list with no name of the
-//     resource in it as for ParseOAuthScopes.
-//
-// An absent scope is the entry's defaults, as for ParseOAuthScopes.
-func ParseClientScopes(raw string, present bool, entry resource.Entry) (OAuthScopes, error) {
-	if !present {
-		return scopesOf(entry.Defaults), nil
+// scopeStrings is the names of scopes as strings.
+func scopeStrings(scopes []scope.Scope) []string {
+	names := make([]string, len(scopes))
+	for i, s := range scopes {
+		names[i] = string(s)
 	}
 
-	names, ok := scopeNames(raw, entry, OfflineAccessScope)
-	if !ok {
-		return OAuthScopes{}, refuse(CodeInvalidOAuthScope, descInvalidOAuthScope)
-	}
-
-	kept := slices.DeleteFunc(names, func(name string) bool { return name == OfflineAccessScope })
-	if len(kept) == 0 {
-		return OAuthScopes{}, refuse(CodeInvalidOAuthScope, descInvalidOAuthScope)
-	}
-
-	return scopesOf(kept), nil
-}
-
-// ParseFirstPartyScopes reads the "scope" parameter of a request for a first-party
-// login resource (resource.Entry.FirstParty), which only a trusted client may
-// make. It is ParseOAuthScopes with the two OpenID Connect names that a
-// resource does not define, EmailScope and OfflineAccessScope, tolerated: a
-// standard OpenID Connect client sends "openid email profile offline_access"
-// without knowing what authsu calls things, and refusing it would refuse the
-// first-party app.
-//
-// The tolerance is as narrow as it can be and widens nothing:
-//   - the list is first checked as ParseOAuthScopes checks it, with the two names
-//     allowed, so everything else about it (the bounds, a repeated name, an
-//     unknown one, a name of another resource such as an MCP scope) is refused as
-//     it would be there;
-//   - the name offline_access is dropped, because it asks for what is always
-//     given;
-//   - the name email is read as resource.ScopeProfile, named explicitly and not
-//     found by position, because the login resource also defines authsu scopes
-//     and the first of its scopes is not what email stands for. It is neither
-//     stored nor repeated: a list that names both email and profile names profile
-//     once, and the stored list is only names the entry defines, plus openid;
-//   - what is stored is the stored form of the result, so a grant never holds
-//     either name and the schema's bounds are those of ParseOAuthScopes.
-//
-// An absent scope is the entry's defaults, as for ParseOAuthScopes. The caller
-// refuses a list with no name of the entry in it. An entry that does not define
-// the profile scope has nothing for email to stand for, and a list is refused.
-//
-// The names an entry defines are concrete scope names, never bundles: a
-// bundle name ("default:user") is not one the entry defines, so it is refused
-// here as any unknown name is, and a bundle can never be requested for a grant.
-func ParseFirstPartyScopes(raw string, present bool, entry resource.Entry) (OAuthScopes, error) {
-	if !present {
-		return scopesOf(entry.Defaults), nil
-	}
-
-	names, ok := scopeNames(raw, entry, EmailScope, OfflineAccessScope)
-	if !ok || !entry.HasScope(resource.ScopeProfile) {
-		return OAuthScopes{}, refuse(CodeInvalidOAuthScope, descInvalidOAuthScope)
-	}
-
-	kept := make([]string, 0, len(names))
-
-	for _, name := range names {
-		switch name {
-		case OfflineAccessScope:
-		case EmailScope:
-			kept = appendOnce(kept, resource.ScopeProfile)
-		default:
-			kept = appendOnce(kept, name)
-		}
-	}
-
-	return scopesOf(kept), nil
-}
-
-// appendOnce appends name unless the list has it.
-func appendOnce(names []string, name string) []string {
-	if slices.Contains(names, name) {
-		return names
-	}
-
-	return append(names, name)
+	return names
 }
 
 // scopeNames splits raw and reports whether it is a valid list of names: each
-// openid, one the entry defines, or one of tolerated.
-func scopeNames(raw string, entry resource.Entry, tolerated ...string) ([]string, bool) {
+// openid, offline_access, or one the resource defines.
+func scopeNames(raw string, r audience.Resource) ([]string, bool) {
 	if raw == "" || len(raw) > MaxOAuthScopeBytes {
 		return nil, false
 	}
@@ -262,7 +172,7 @@ func scopeNames(raw string, entry resource.Entry, tolerated ...string) ([]string
 	}
 
 	for _, name := range names {
-		if name != OpenIDScope && !entry.HasScope(name) && !slices.Contains(tolerated, name) {
+		if name != OpenIDScope && name != OfflineAccessScope && !audience.Has(r, scope.Scope(name)) {
 			return nil, false
 		}
 	}
@@ -276,7 +186,7 @@ func scopesOf(names []string) OAuthScopes {
 }
 
 // String returns the space-joined names in order: the form stored in
-// oauth_grants_v2.scope and returned in a token response. For a request that
+// oauth_grants_v3.scope and returned in a token response. For a request that
 // sent a scope it is exactly what was sent.
 func (s OAuthScopes) String() string { return s.v }
 

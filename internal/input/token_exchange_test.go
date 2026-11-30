@@ -58,24 +58,87 @@ func FuzzParseClientSecret(f *testing.F) {
 func TestParseExchangeAudience(t *testing.T) {
 	t.Parallel()
 
-	runStringTable(t, []parseCase{
-		{"the auth audience", audience.AuthHost, true},
-		{"the app audience", audience.AppHost, false},
-		{"a url", "https://" + audience.AuthHost, false},
-		{"upper case", "AUTH.SUSU.DEV", false},
-		{"a trailing dot", audience.AuthHost + ".", false},
-		{"a trailing space", audience.AuthHost + " ", false},
-		{"a port", audience.AuthHost + ":443", false},
-		{"empty", "", false},
-		{"another host", "evil.example", false},
-	}, strAdapter(input.ParseExchangeAudience, func(a input.ExchangeAudience) string { return a.Resource().String() }),
-		input.CodeInvalidExchangeAudience)
+	rows := []tableCase{
+		{"the production auth audience", prodAuth, true, false},
+		{"the development auth audience", devAuth, false, true},
+		same("the production app audience", prodApp, false),
+		same("the development app audience", devApp, false),
+		same("a bare host", "auth.susu.dev", false),
+		same("the old bare app host", "app.susu.dev", false),
+		same("a trailing slash", prodAuth+"/", false),
+		same("a path", prodAuth+"/mcp", false),
+		same("upper case", "HTTPS://AUTH.SUSU.DEV", false),
+		same("a trailing dot", prodAuth+".", false),
+		same("a trailing space", prodAuth+" ", false),
+		same("a port", prodAuth+":443", false),
+		same("empty", "", false),
+		same("another host", "https://evil.example", false),
+	}
+
+	adapt := func(table audience.Table) func(string) (string, error) {
+		return strAdapter(withTable(input.ParseExchangeAudience, table),
+			func(a input.ExchangeAudience) string { return a.Resource().String() })
+	}
+
+	t.Run("production", func(t *testing.T) {
+		t.Parallel()
+		runStringTable(t, casesFor(rows, false), adapt(productionTable()), input.CodeInvalidExchangeAudience)
+	})
+
+	t.Run("development", func(t *testing.T) {
+		t.Parallel()
+		runStringTable(t, casesFor(rows, true), adapt(developmentTable()), input.CodeInvalidExchangeAudience)
+	})
+
+	t.Run("the zero table", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := input.ParseExchangeAudience(prodAuth, audience.Table{})
+		requireRefusal(t, err, input.CodeInvalidExchangeAudience)
+	})
 }
 
 func FuzzParseExchangeAudience(f *testing.F) {
-	fuzzString(f, []string{audience.AuthHost, audience.AppHost, "", audience.AuthHost + "."},
-		input.ParseExchangeAudience, func(a input.ExchangeAudience) string { return a.Resource().String() },
-		input.CodeInvalidExchangeAudience, func(s string) bool { return s == audience.AuthHost })
+	for _, seed := range []string{prodAuth, prodApp, devAuth, "", prodAuth + "."} {
+		f.Add(seed, false)
+		f.Add(seed, true)
+	}
+
+	_, probe := input.ParseExchangeAudience("\x00", productionTable())
+	description := probeDescription(probe)
+
+	f.Fuzz(func(t *testing.T, raw string, development bool) {
+		table, want := productionTable(), prodAuth
+		if development {
+			table, want = developmentTable(), devAuth
+		}
+
+		got, err := input.ParseExchangeAudience(raw, table)
+		if err != nil {
+			if raw == want {
+				t.Fatalf("refused the table's own audience: %v", err)
+			}
+
+			requireFixedRefusal(t, err, input.CodeInvalidExchangeAudience, description)
+
+			return
+		}
+
+		if raw != want || got.Resource().String() != raw {
+			t.Fatalf("accepted %q, the table's is %q", raw, want)
+		}
+	})
+}
+
+// exchangeAudience is the audience the scope tests parse against: the production
+// Auth resource.
+func exchangeAudience() input.ExchangeAudience {
+	target, err := input.ParseExchangeAudience(prodAuth, productionTable())
+	if err != nil {
+		panic(err)
+	}
+
+	return target
 }
 
 // exchangeAllowed is the allow-list the scope tests parse against.
@@ -86,7 +149,7 @@ func exchangeAllowed() []scope.Scope {
 // exchangeScopesAdapter parses a present scope against allowed and returns its text.
 func exchangeScopesAdapter(allowed []scope.Scope) func(string) (string, error) {
 	return func(raw string) (string, error) {
-		got, err := input.ParseExchangeScopes(raw, true, allowed)
+		got, err := input.ParseExchangeScopes(raw, true, exchangeAudience(), allowed)
 
 		return got.String(), err
 	}
@@ -122,7 +185,7 @@ func TestParseExchangeScopes(t *testing.T) {
 func TestParseExchangeScopesAbsent(t *testing.T) {
 	t.Parallel()
 
-	got, err := input.ParseExchangeScopes("", false, exchangeAllowed())
+	got, err := input.ParseExchangeScopes("", false, exchangeAudience(), exchangeAllowed())
 	if err != nil || got.String() != "profile email org:read directory:read" ||
 		!slices.Equal(got.Names(), []string{"profile", "email", "org:read", "directory:read"}) {
 		t.Errorf("got %q, %v", got.String(), err)
@@ -158,11 +221,12 @@ func TestParseExchangeScopesCount(t *testing.T) {
 		t.Fatalf("fixture: %d names in %d bytes does not isolate the count", len(short), len(raw))
 	}
 
-	_, err := input.ParseExchangeScopes(raw, true, short)
+	_, err := input.ParseExchangeScopes(raw, true, exchangeAudience(), short)
 	requireRefusal(t, err, input.CodeInvalidExchangeScope)
 
 	// One fewer is within it.
-	_, err = input.ParseExchangeScopes(strings.Join(names[:input.MaxExchangeScopeEntries], " "), true, short)
+	_, err = input.ParseExchangeScopes(
+		strings.Join(names[:input.MaxExchangeScopeEntries], " "), true, exchangeAudience(), short)
 	if err != nil {
 		t.Errorf("%d names refused: %v", input.MaxExchangeScopeEntries, err)
 	}

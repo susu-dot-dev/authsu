@@ -2,8 +2,8 @@ package oauth
 
 import (
 	"net/http"
-	"slices"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
@@ -55,9 +55,10 @@ type openIDDocument struct {
 
 // idTokenClaims are the claims of the ID token (docs/oauth_design.md): who
 // signed in and when, for whom the token is, the request's nonce, the agent
-// acting for the user (act) and the user's organization (oid), and for a
-// first-party login the user's name and email, with email_verified false because
-// authsu does not verify addresses. The token grants nothing.
+// acting for the user (act, when an agent holds the grant) and the user's
+// organization (oid), and the user's name (profile scope) and email (email scope),
+// with email_verified false because authsu does not verify addresses. The token
+// grants nothing.
 func idTokenClaims() []string {
 	return []string{
 		"iss", "sub", "aud", "iat", "exp", "auth_time", "nonce", "act", "oid", "name", "email", "email_verified",
@@ -77,25 +78,21 @@ func (d Deps) document(cfg config.Config) metadataDocument {
 	none := []string{"none"}
 	scopes := []string{input.OpenIDScope}
 
-	for _, entry := range d.table(cfg).Entries() {
-		// Two resources may define a scope of the same name (the MCP resources
-		// both have mcp:read and mcp:write): it is listed once.
-		for _, name := range entry.Scopes {
-			if !slices.Contains(scopes, name) {
-				scopes = append(scopes, name)
-			}
-		}
+	// Both resources define the OpenID Connect scopes and no other scope: the
+	// document lists each name once, the claims first, then the own scopes of
+	// each resource in the table's order.
+	for _, name := range audience.Claims() {
+		scopes = append(scopes, string(name))
+	}
 
-		// A first-party login also accepts email, which a standard client sends
-		// (input.ParseFirstPartyScopes), so the document lists it, once, for a
-		// client that checks.
-		if entry.FirstParty {
-			scopes = append(scopes, input.EmailScope)
+	for _, kind := range []audience.Kind{audience.KindApp, audience.KindAuth} {
+		for _, name := range audience.OwnOf(kind) {
+			scopes = append(scopes, string(name))
 		}
 	}
 
-	// Every resource accepts offline_access (input.ParseClientScopes,
-	// input.ParseFirstPartyScopes), so it is listed once, for every client.
+	// Every resource accepts offline_access (input.ParseOAuthScopes), so it is
+	// listed once, for every client.
 	scopes = append(scopes, input.OfflineAccessScope)
 
 	return metadataDocument{

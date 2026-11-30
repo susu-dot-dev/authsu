@@ -50,9 +50,9 @@ linters:
             - "**/internal/scope/**"
             - "**/internal/secret/**"
             - "**/internal/seal/**"
-            - "**/internal/resource/**"
-            # audience imports scope (the scope vocabulary): both are foundation,
-            # and the dependency runs one way, audience -> scope.
+            # audience imports scope (the scope vocabulary) and config (the one
+            # localhost rule): all are foundation, and the dependencies run one
+            # way, audience -> scope and audience -> config.
             - "**/internal/audience/**"
             - "**/internal/jws/**"
             - "**/internal/fetch/**"
@@ -479,6 +479,11 @@ linters:
             # the state of the Worker's database. TestDatabaseIsOnlyOpenedHere
             # fails if any other e2e file opens a database.
             - "!**/e2e/db_test.go"
+            # The other: internal/store/grants_sqlite_test.go runs the grant writes
+            # and the migrations against a real SQLite, because the fake that the
+            # rest of the package uses can only assume which constraint SQLite
+            # names and in which order. It is the one host test with a database.
+            - "!**/internal/store/grants_sqlite_test.go"
           deny:
             - pkg: database/sql
               desc: "Go product code has no *sql.DB; every statement goes through store.Exec, which only cmd/worker implements"

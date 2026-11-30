@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/orgs"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -286,7 +286,7 @@ func newRig(t *testing.T) *rig {
 		Store: rg.store, Now: func() time.Time { return clockAt }, NewID: func() string { return newID },
 	}), auth.Deps{
 		Credentials: rg.creds,
-		Resources:   resource.Select,
+		Resources:   audience.Select,
 		Now:         func() time.Time { return clockAt },
 		Getenv:      func(string) string { return "" },
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { rg.logged = append(rg.logged, failure) },
@@ -502,6 +502,9 @@ type grantSpec struct {
 	agentScopes scope.List
 	// role is the account's, defaulting to a member.
 	role string
+	// noAgent is a grant the user holds (a trusted client's): no agent holds it,
+	// so its row has no agent id and no agent list narrows the token's own.
+	noAgent bool
 }
 
 // signInGrant issues an access token as spec describes, stores its row as active
@@ -519,10 +522,16 @@ func (r *rig) signInGrant(spec grantSpec) string {
 		role = roleMember
 	}
 
-	r.creds.grants[issued.Token] = store.ActiveGrant{
+	active := store.ActiveGrant{
 		ID: issued.ID, UserID: userID, Role: role, ExpiresAt: issued.ExpiresAt, OrgID: "",
 		AgentID: firstPartyAgent, AgentScopes: spec.agentScopes.JSON(), Scope: spec.scope,
 	}
+
+	if spec.noAgent {
+		active.AgentID, active.AgentScopes = "", ""
+	}
+
+	r.creds.grants[issued.Token] = active
 
 	return "Bearer " + issued.Token
 }

@@ -23,7 +23,7 @@ import (
 
 const (
 	// tokenAgents is the scope text of a login grant that holds the agent scopes,
-	// and tokenAll every authsu scope the login resource defines.
+	// and tokenAll every authsu scope the Auth resource defines.
 	tokenAgents = "profile agent:read agent:create"
 	tokenAll    = "profile sandbox:create sandbox:revoke org:read agent:create agent:read"
 
@@ -78,6 +78,19 @@ func TestGrantReadsRoutes(t *testing.T) {
 		{"list, the agent's list is empty", grantSpec{scope: tokenAgents, agentScopes: `[]`}, collection, http.StatusForbidden, auth.CodeInsufficientScope},
 		{"list, the agent's list is damaged", grantSpec{scope: tokenAgents, agentScopes: damagedList}, collection, http.StatusForbidden, auth.CodeInsufficientScope},
 		{"get, an agent of another user is not found", grantSpec{scope: tokenAgents, agentScopes: agentGrantList()}, itemPrefix + agentB1, http.StatusNotFound, agents.CodeNotFound},
+
+		// A grant the user holds has no agent, so only the token's list judges it.
+		{"list, a user-held grant: the token holds agent:read", grantSpec{scope: tokenAgents, noAgent: true}, collection, http.StatusOK, ""},
+		{"get, a user-held grant: the token holds agent:read", grantSpec{scope: tokenAgents, noAgent: true}, itemPrefix + agentInMine1, http.StatusOK, ""},
+		{"get an ordinary agent of the user, user-held: still not the app's business", grantSpec{scope: tokenAgents, noAgent: true}, itemPrefix + agentA1, http.StatusNotFound, agents.CodeNotFound},
+		{"get an agent in a sandbox the user does not administer, user-held", grantSpec{scope: tokenAgents, noAgent: true}, itemPrefix + agentInDemoted, http.StatusNotFound, agents.CodeNotFound},
+		{"get an agent of another user, user-held", grantSpec{scope: tokenAgents, noAgent: true}, itemPrefix + agentB1, http.StatusNotFound, agents.CodeNotFound},
+		{"list, a user-held grant: the token lacks it", grantSpec{scope: "profile org:read", noAgent: true}, collection, http.StatusForbidden, auth.CodeInsufficientScope},
+		{"get, a user-held grant: the token lacks it", grantSpec{scope: "profile org:read", noAgent: true}, itemPrefix + agentInMine1, http.StatusForbidden, auth.CodeInsufficientScope},
+		{"list, a user-held grant with only the OAuth words", grantSpec{scope: "openid profile email", noAgent: true}, collection, http.StatusForbidden, auth.CodeInsufficientScope},
+		{"list, a user-held grant: agent:create alone does not read", grantSpec{scope: "profile agent:create", noAgent: true}, collection, http.StatusForbidden, auth.CodeInsufficientScope},
+		{"list, a user-held grant: an app scope is not an authsu one", grantSpec{scope: "profile pages:read", noAgent: true}, collection, http.StatusForbidden, auth.CodeInsufficientScope},
+		{"list, a user-held grant of a member naming an admin scope", grantSpec{scope: "profile agent:read user:read", noAgent: true}, collection, http.StatusOK, ""},
 	}
 
 	for _, test := range tests {
@@ -174,7 +187,77 @@ func namedBody(extra map[string]any) map[string]any {
 // agent and sandbox scopes in its token and in its agent, so a list is allowed
 // when each of its entries is an entry of both lists as written.
 func grantCreates() []grantCreate {
-	return slices.Concat(grantCreatesWithinTheGrant(), grantCreatesBoundByTheAgent(), grantCreatesRefused())
+	return slices.Concat(
+		grantCreatesWithinTheGrant(), grantCreatesBoundByTheAgent(), grantCreatesRefused(), grantCreatesUserHeld())
+}
+
+// grantCreatesUserHeld are the creates through a grant the user holds. It has no
+// agent, so no agent list bounds what it issues: the token's own list is the
+// ceiling and the default, and nothing narrows it (auth.Principal.Common is the
+// whole token list, and MayIssueWithAgent asks only the token). The rules that
+// are the grant's, not the agent's, hold all the same: a sandbox must be named
+// and administered, a bundle or an admin scope is never an entry, and the new
+// agent is the user's, with no creating agent.
+func grantCreatesUserHeld() []grantCreate {
+	named := namedBody
+	held := func(tokenScope string) grantSpec { return grantSpec{scope: tokenScope, noAgent: true} }
+	every := []string{"sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read"}
+
+	return []grantCreate{
+		{name: "user-held: lists default to the whole token list, as no agent narrows it", spec: held(tokenAll), body: named(nil),
+			want: http.StatusCreated, agentList: []string{"sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read"},
+			keyList: []string{"sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read"}, sandbox: sandboxMine},
+		{name: "user-held: a token narrower than the login's defaults to its own", spec: held("profile agent:create org:read"), body: named(nil),
+			want: http.StatusCreated, agentList: []string{"agent:create", "org:read"}, keyList: []string{"agent:create", "org:read"}, sandbox: sandboxMine},
+		{name: "user-held: a narrower agent and key list", spec: held(tokenAll),
+			body: named(map[string]any{fieldScopes: []string{"agent:read"}, fieldKeyScopes: []string{"org:read"}}),
+			want: http.StatusCreated, agentList: []string{"agent:read"}, keyList: []string{"org:read"}, sandbox: sandboxMine},
+		{name: "user-held: an empty list holds nothing", spec: held(tokenAll),
+			body: named(map[string]any{fieldScopes: []string{}, fieldKeyScopes: []string{}}),
+			want: http.StatusCreated, agentList: []string{}, keyList: []string{}, sandbox: sandboxMine},
+		{name: "user-held: every entry of the token is allowed together", spec: held(tokenAll),
+			body: named(map[string]any{fieldScopes: every, fieldKeyScopes: every}),
+			want: http.StatusCreated, agentList: every, keyList: every, sandbox: sandboxMine},
+		{name: "user-held: an agent list beyond the token's", spec: held(tokenAgents),
+			body: named(map[string]any{fieldScopes: []string{"org:read"}}),
+			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+		{name: "user-held: a key list beyond the token's", spec: held(tokenAgents),
+			body: named(map[string]any{fieldKeyScopes: []string{"sandbox:create"}}),
+			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+		{name: "user-held: one entry in and one beyond is refused whole", spec: held(tokenAgents),
+			body: named(map[string]any{fieldScopes: []string{"agent:read", "org:read"}}),
+			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+		{name: "user-held: a bundle is not an entry", spec: held(tokenAll),
+			body: named(map[string]any{fieldScopes: []string{scope.DefaultAgent}}),
+			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+		{name: "user-held: the session bundle is not a key entry", spec: held(tokenAll),
+			body: named(map[string]any{fieldKeyScopes: []string{scope.DefaultSession}}),
+			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+		{name: "user-held: an admin scope the token cannot hold", spec: held(tokenAll),
+			body: named(map[string]any{fieldScopes: []string{"user:read"}}),
+			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+		{name: "user-held: an app scope is no scope of the request's, whatever the token says", spec: held("profile pages:read agent:create"),
+			body: named(map[string]any{fieldScopes: []string{"pages:read"}}),
+			want: http.StatusBadRequest, code: "invalid_scopes"},
+		{name: "user-held: no sandbox is refused", spec: held(tokenAll), body: map[string]any{"name": "box"},
+			want: http.StatusForbidden, code: codeGrantNeedsSandbox},
+		{name: "user-held: a null sandbox is no sandbox", spec: held(tokenAll), body: map[string]any{"name": "box", "sandboxId": nil},
+			want: http.StatusForbidden, code: codeGrantNeedsSandbox},
+		{name: "user-held: a sandbox of another user", spec: held(tokenAll), body: map[string]any{"name": "box", "sandboxId": sandboxOther},
+			want: http.StatusNotFound, code: codeSandboxNotFound},
+		{name: "user-held: a sandbox that has expired", spec: held(tokenAll), body: map[string]any{"name": "box", "sandboxId": sandboxExpired},
+			want: http.StatusNotFound, code: codeSandboxNotFound},
+		{name: "user-held: a sandbox that does not exist", spec: held(tokenAll), body: map[string]any{"name": "box", "sandboxId": sandboxNone},
+			want: http.StatusNotFound, code: codeSandboxNotFound},
+		{name: "user-held: the token lacks agent:create", spec: held("profile agent:read"), body: named(nil),
+			want: http.StatusForbidden, code: auth.CodeInsufficientScope},
+		{name: "user-held: a token holding only the sandbox scopes cannot create agents", spec: held("profile sandbox:create"), body: named(nil),
+			want: http.StatusForbidden, code: auth.CodeInsufficientScope},
+		{name: "user-held: the OAuth words alone hold nothing", spec: held("openid profile email"), body: named(nil),
+			want: http.StatusForbidden, code: auth.CodeInsufficientScope},
+		{name: "user-held: no scope at all", spec: held(""), body: named(nil),
+			want: http.StatusForbidden, code: auth.CodeInsufficientScope},
+	}
 }
 
 // grantCreatesWithinTheGrant are the creates the token and its agent both allow,
@@ -347,8 +430,23 @@ func checkGrantCreated(t *testing.T, rg *rig, rec *httptest.ResponseRecorder, te
 func TestGrantCreateSealsTheKey(t *testing.T) {
 	t.Parallel()
 
-	spec := grantSpec{scope: tokenAll, agentScopes: agentGrantList()}
 	body := `{"name":"box","sandboxId":"` + sandboxMine + `"}`
+
+	for who, spec := range map[string]grantSpec{
+		"held by an agent": {scope: tokenAll, agentScopes: agentGrantList()},
+		"held by the user": {scope: tokenAll, noAgent: true},
+	} {
+		t.Run(who, func(t *testing.T) {
+			t.Parallel()
+
+			grantCreateSealsTheKey(t, spec, body)
+		})
+	}
+}
+
+// grantCreateSealsTheKey is TestGrantCreateSealsTheKey for one grant.
+func grantCreateSealsTheKey(t *testing.T, spec grantSpec, body string) {
+	t.Helper()
 
 	t.Run("sealed to the supplied key", func(t *testing.T) {
 		t.Parallel()
@@ -402,24 +500,77 @@ func TestGrantCreateSealsTheKey(t *testing.T) {
 func TestGrantIsRefusedOnTheOtherAgentRoutes(t *testing.T) {
 	t.Parallel()
 
-	spec := grantSpec{scope: tokenAll, agentScopes: scope.List{scope.DefaultSession}.JSON(), role: roleAdmin}
+	specs := map[string]grantSpec{
+		"held by an agent": {scope: tokenAll, agentScopes: scope.List{scope.DefaultSession}.JSON(), role: roleAdmin},
+		"held by the user": {scope: tokenAll, role: roleAdmin, noAgent: true},
+	}
 
-	for _, route := range everyRoute() {
-		if route.name == routeList || route.name == routeCreate || route.name == routeGet {
-			continue
+	for who, spec := range specs {
+		for _, route := range everyRoute() {
+			if route.name == routeList || route.name == routeCreate || route.name == routeGet {
+				continue
+			}
+
+			t.Run(route.name+"/"+who, func(t *testing.T) {
+				t.Parallel()
+
+				rg := grantRig(t)
+				rec := rg.asGrant(spec, route.method, route.target, route.body)
+
+				wantCode(t, rg, rec, http.StatusForbidden, auth.CodeGrantNotAccepted)
+
+				if rg.writes() != 0 {
+					t.Errorf("a refused request wrote: %+v", rg.store.calls)
+				}
+			})
 		}
+	}
+}
 
-		t.Run(route.name, func(t *testing.T) {
+// TestGrantReachIsTheSameWhoHoldsIt: the list a grant reaches is the agents of the
+// sandboxes the user administers, for a grant the user holds as for one an agent
+// holds. With no agent the route's own reach (the user's ordinary agents) must
+// not take over: the question the store is asked is the grant's, never the
+// user's own.
+func TestGrantReachIsTheSameWhoHoldsIt(t *testing.T) {
+	t.Parallel()
+
+	for name, spec := range map[string]grantSpec{
+		"held by an agent": {scope: tokenAgents, agentScopes: agentGrantList()},
+		"held by the user": {scope: tokenAgents, noAgent: true},
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			rg := grantRig(t)
-			rec := rg.asGrant(spec, route.method, route.target, route.body)
+			rg.store.sandboxes[sandboxDemoted] = fakeSandbox{admin: userB, expired: false}
+			rg.seed(userA, withSandbox(stored(agentInDemoted, "in demoted", 700, nil), sandboxDemoted))
 
-			wantCode(t, rg, rec, http.StatusForbidden, auth.CodeGrantNotAccepted)
+			rec := rg.asGrant(spec, http.MethodGet, collection+"?limit=100", "")
 
-			if rg.writes() != 0 {
-				t.Errorf("a refused request wrote: %+v", rg.store.calls)
+			var page agents.ListResponse
+
+			err := json.Unmarshal(rec.Body.Bytes(), &page)
+			if rec.Code != http.StatusOK || err != nil {
+				t.Fatalf("status = %d, body %s (%v)", rec.Code, rec.Body, err)
 			}
+
+			got := make([]string, 0, len(page.Agents))
+			for _, agent := range page.Agents {
+				got = append(got, agent.ID)
+			}
+
+			if want := []string{agentInSecond, agentInMine2, agentInMine1}; !slices.Equal(got, want) {
+				t.Errorf("the list = %v, want %v", got, want)
+			}
+
+			if call := rg.store.calls[len(rg.store.calls)-1]; call.owner != userA || call.confined {
+				t.Errorf("asked as owner %q confined=%t, want the user's, not confined", call.owner, call.confined)
+			}
+
+			// No ordinary agent of the user's is reachable by id either.
+			rec = rg.asGrant(spec, http.MethodGet, itemPrefix+agentA1, "")
+			wantCode(t, rg, rec, http.StatusNotFound, agents.CodeNotFound)
 		})
 	}
 }

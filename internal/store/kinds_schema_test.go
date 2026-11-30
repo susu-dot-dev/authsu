@@ -66,8 +66,8 @@ func deleteTrigger(table string) string {
 // schema is what the migrations leave, so a table that a later migration drops is
 // not one (see schemaAfterDrops).
 const (
-	tableOAuthGrants = "oauth_grants_v2"
-	tableOAuthAccess = "oauth_access_tokens_v2"
+	tableOAuthGrants = "oauth_grants_v3"
+	tableOAuthAccess = "oauth_access_tokens_v3"
 )
 
 // maxDeleteTriggers is how many triggers that delete a secret D1 lets the schema

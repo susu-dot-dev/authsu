@@ -1065,8 +1065,8 @@ const (
 	// grant's access token secret, with its owner's id as user_id, so a condition
 	// can cover "everything this user holds".
 	ownedSecrets = "secrets s JOIN (SELECT id, user_id FROM sessions UNION ALL SELECT id, user_id FROM api_keys " +
-		"UNION ALL SELECT id, user_id FROM oauth_grants_v2 " +
-		"UNION ALL SELECT t.id, g.user_id FROM oauth_access_tokens_v2 t JOIN oauth_grants_v2 g ON g.id = t.grant_id) o " +
+		"UNION ALL SELECT id, user_id FROM oauth_grants_v3 " +
+		"UNION ALL SELECT t.id, g.user_id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id) o " +
 		"ON o.id = s.id"
 )
 
@@ -1229,12 +1229,17 @@ const (
 	// formType is the media type of the OAuth endpoints' request bodies.
 	formType = "application/x-www-form-urlencoded"
 
-	// oauthResource is the resource server of the development table, which is the
+	// oauthResource is the App resource of the development table, which is the
 	// table the Worker under test selects (its API_ORIGIN is http://localhost).
-	oauthResource = "http://localhost:8788/mcp"
-	// oauthScopes is what the tests ask for: both scopes of the resource and an ID
-	// token.
+	oauthResource = "http://localhost:9894"
+	// oauthAuthResource is the development table's Auth resource, authsu's own API.
+	oauthAuthResource = "http://localhost:8787"
+	// oauthScopes is what the tests ask for: both MCP scopes of the App resource and
+	// an ID token. It is a request, not the default.
 	oauthScopes = "mcp:read mcp:write openid"
+	// oauthDefaultScopes is what a request that names no scope is granted at the
+	// App resource (audience.Defaults): its Pages scopes.
+	oauthDefaultScopes = "pages:read pages:write"
 
 	tagOAuthCode    = "code"
 	tagOAuthRefresh = "rt"

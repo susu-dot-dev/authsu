@@ -36,10 +36,12 @@ func oaIssue(t *testing.T, session string, agent map[string]any) oaIssued {
 	return oaIssued{a: a, tokens: issued, grant: grant}
 }
 
-// TestOAuthTokensAsBearers: the tokens of a grant for the MCP resource are never
-// credentials of authsu's own API (only an access token for the first-party login
-// resource is, and only at a route that opts in), a refresh token and a code never
-// are, and no other credential kind opens an OAuth route that wants a session.
+// TestOAuthTokensAsBearers: the tokens of a grant for the app resource are never
+// credentials of authsu's own API (only an access token for the Auth resource is,
+// and only at a route that opts in), a refresh token and a code never are, and no
+// other credential kind opens an OAuth route that wants a session. A token that is
+// not valid at authsu's API is answered exactly as no credential, 401
+// unauthenticated, so the answer is no oracle for whether the token is live.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthTokensAsBearers(t *testing.T) {
@@ -229,8 +231,8 @@ func TestOAuthTokenConfusion(t *testing.T) {
 
 	t.Run("a token is inactive at any other resource", func(t *testing.T) {
 		for _, resource := range []string{
-			"https://auth.susu.dev/mcp", oauthResource + "/", strings.ToUpper(oauthResource), oauthResource + "?x=1",
-			"http://localhost:8788", "http://localhost:8789/mcp", "http://127.0.0.1:8788/mcp", target.apiOrigin, "x", "%00",
+			"https://app.susu.dev", oauthResource + "/", strings.ToUpper(oauthResource), oauthResource + "?x=1",
+			"http://localhost:8788", "http://localhost:8789/mcp", "http://127.0.0.1:9894", target.apiOrigin, "x", "%00",
 		} {
 			expectInactive(t, "the access token at "+resource, issued.tokens.AccessToken, resource)
 		}

@@ -18,7 +18,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/oauth"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -66,7 +65,7 @@ type exchangeCase struct {
 
 // usual is an exchange of the default request, which the cases edit.
 func usual(edit func(*exchangeCase)) exchangeCase {
-	tc := exchangeCase{wantScope: "mcp:read mcp:write", wantRedirect: redirectURL, wantVerifier: verifierVal}
+	tc := exchangeCase{wantScope: "pages:read pages:write", wantRedirect: redirectURL, wantVerifier: verifierVal}
 
 	if edit != nil {
 		edit(&tc)
@@ -671,14 +670,13 @@ func TestTokenCodeOfARevokedAccountOrAgent(t *testing.T) {
 	}
 }
 
-// otherResource is a resource of another table than the production one the rigs
-// use, which no request can name or approve there: a grant that holds it is one
-// the routes cannot create, and is how a test stands for a table with a second
-// entry.
+// otherResource is the table's other resource, the Auth one, which the grants these
+// tests make (of the App resource) are not for: a grant rewritten to hold it is
+// one a request for the App resource is not for.
 func otherResource(t *testing.T) input.ResourceID {
 	t.Helper()
 
-	id, err := input.ParseResourceID(resource.DevelopmentURL, resource.Select("http://localhost:8787"))
+	id, err := input.ParseResourceID(authResourceURL, productionTable())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -805,32 +803,34 @@ type refreshCase struct {
 
 // refreshes are the refreshes that succeed.
 func refreshes() map[string]refreshCase {
-	const both = "mcp:read mcp:write"
+	const both = "pages:read pages:write"
 
 	return map[string]refreshCase{
 		"nothing more, which is the grant's scope": {grant: both, want: both},
 		"a scope equal to the grant's":             {form: setParam("scope", both), grant: both, want: both},
 		"a scope that is narrower, which narrows the token": {
-			form: setParam("scope", "mcp:read"), grant: both, want: "mcp:read",
+			form: setParam("scope", "pages:read"), grant: both, want: "pages:read",
 		},
-		"the other scope alone":    {form: setParam("scope", "mcp:write"), grant: both, want: "mcp:write"},
-		"a scope in another order": {form: setParam("scope", "mcp:write mcp:read"), grant: both, want: "mcp:write mcp:read"},
+		"the other scope alone": {form: setParam("scope", "pages:write"), grant: both, want: "pages:write"},
+		"a scope in another order": {
+			form: setParam("scope", "pages:write pages:read"), grant: both, want: "pages:write pages:read",
+		},
 		"a grant that asked for openid, and no scope": {
-			edit:  func(v url.Values) { v.Set("scope", "openid mcp:read"); v.Set("nonce", "n") },
-			grant: "openid mcp:read", want: "openid mcp:read",
+			edit:  func(v url.Values) { v.Set("scope", "openid pages:read"); v.Set("nonce", "n") },
+			grant: "openid pages:read", want: "openid pages:read",
 		},
 		"the openid scope, which the grant holds and which asks for no new ID token": {
-			edit: setParam("scope", "openid mcp:read"), form: setParam("scope", "openid mcp:read"),
-			grant: "openid mcp:read", want: "openid mcp:read",
+			edit: setParam("scope", "openid pages:read"), form: setParam("scope", "openid pages:read"),
+			grant: "openid pages:read", want: "openid pages:read",
 		},
 		"less than a grant that asked for openid": {
-			edit: setParam("scope", "openid mcp:read"), form: setParam("scope", "mcp:read"),
-			grant: "openid mcp:read", want: "mcp:read",
+			edit: setParam("scope", "openid pages:read"), form: setParam("scope", "pages:read"),
+			grant: "openid pages:read", want: "pages:read",
 		},
 		"the resource named": {form: setParam("resource", resourceURL), grant: both, want: both},
 		"the resource named, and a scope of it": {
-			form:  func(v url.Values) { v.Set("resource", resourceURL); v.Set("scope", "mcp:write") },
-			grant: both, want: "mcp:write",
+			form:  func(v url.Values) { v.Set("resource", resourceURL); v.Set("scope", "pages:write") },
+			grant: both, want: "pages:write",
 		},
 		"parameters of the code grant, which are ignored": {
 			form:  func(v url.Values) { v.Set("code", "x"); v.Set("code_verifier", "y"); v.Set("redirect_uri", "z") },
@@ -1137,13 +1137,13 @@ func TestTokenAGrantThatDoesNotParse(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]func(*store.Exchanged){
-		"a resource that is not in the table": func(g *store.Exchanged) { g.Resource = "https://gone.example.com/mcp" },
-		"a scope that is not the resource's":  func(g *store.Exchanged) { g.Scope = "openid mcp:gone" },
+		"a resource that is not in the table": func(g *store.Exchanged) { g.Resource = "https://gone.example.com" },
+		"a scope that is not the resource's":  func(g *store.Exchanged) { g.Scope = "openid pages:gone" },
+		"a scope of the other resource":       func(g *store.Exchanged) { g.Scope = "openid org:read" },
 		"an auth_time beyond what a client reads exactly": func(g *store.Exchanged) {
 			g.AuthTime = time.Unix(1<<53, 0)
 		},
 		"a user with no organization": func(g *store.Exchanged) { g.OrgID = "" },
-		"a grant with no agent":       func(g *store.Exchanged) { g.AgentID = "" },
 	}
 
 	for name, edit := range tests {
@@ -1151,7 +1151,7 @@ func TestTokenAGrantThatDoesNotParse(t *testing.T) {
 			t.Parallel()
 
 			r := newRig(t)
-			code := r.approve(setParam("scope", "openid mcp:read"))
+			code := r.approve(setParam("scope", "openid pages:read"))
 			r.store.edit = edit
 
 			rec := r.postForm(oauth.PathToken, codeForm(code))
@@ -1174,17 +1174,17 @@ func TestTokenScopeSpelling(t *testing.T) {
 		scope  string
 		status int
 	}{
-		"a plus":              {"mcp%3Aread+mcp%3Awrite", http.StatusOK},
-		"%20":                 {"mcp%3Aread%20mcp%3Awrite", http.StatusOK},
-		"a literal colon":     {"mcp:read+mcp:write", http.StatusOK},
-		"a fully encoded one": {url.QueryEscape("mcp:read") + "%20" + url.QueryEscape("mcp:write"), http.StatusOK},
-		"an encoded plus":     {"mcp%3Aread%2Bmcp%3Awrite", http.StatusBadRequest},
-		"a doubled plus":      {"mcp%3Aread++mcp%3Awrite", http.StatusBadRequest},
-		"a trailing plus":     {"mcp%3Aread+", http.StatusBadRequest},
-		"a leading %20":       {"%20mcp%3Aread", http.StatusBadRequest},
-		"an encoded NUL":      {"mcp%3Aread%00", http.StatusBadRequest},
-		"an invalid UTF-8":    {"mcp%3Aread%ff", http.StatusBadRequest},
-		"a tab":               {"mcp%3Aread%09mcp%3Awrite", http.StatusBadRequest},
+		"a plus":              {"pages%3Aread+pages%3Awrite", http.StatusOK},
+		"%20":                 {"pages%3Aread%20pages%3Awrite", http.StatusOK},
+		"a literal colon":     {"pages:read+pages:write", http.StatusOK},
+		"a fully encoded one": {url.QueryEscape("pages:read") + "%20" + url.QueryEscape("pages:write"), http.StatusOK},
+		"an encoded plus":     {"pages%3Aread%2Bpages%3Awrite", http.StatusBadRequest},
+		"a doubled plus":      {"pages%3Aread++pages%3Awrite", http.StatusBadRequest},
+		"a trailing plus":     {"pages%3Aread+", http.StatusBadRequest},
+		"a leading %20":       {"%20pages%3Aread", http.StatusBadRequest},
+		"an encoded NUL":      {"pages%3Aread%00", http.StatusBadRequest},
+		"an invalid UTF-8":    {"pages%3Aread%ff", http.StatusBadRequest},
+		"a tab":               {"pages%3Aread%09pages%3Awrite", http.StatusBadRequest},
 	}
 
 	for name, tt := range tests {

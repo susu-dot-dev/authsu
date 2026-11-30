@@ -17,7 +17,7 @@ const (
 
 	// MaxClientNameBytes bounds client_name, in bytes. It is the schema CHECK
 	// `length(cast(client_name AS BLOB)) BETWEEN 1 AND 128` on
-	// oauth_grants_v2.client_name that the migration must carry, and its share of
+	// oauth_grants_v3.client_name that the migration must carry, and its share of
 	// the sealed pending request. Bytes, not characters, like AccountName: 128
 	// bytes is 42 characters of the widest script.
 	MaxClientNameBytes = 128

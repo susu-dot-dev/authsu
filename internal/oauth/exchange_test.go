@@ -20,7 +20,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/oauth"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -59,11 +58,11 @@ func newExchangeRig(t *testing.T) *exchangeRig {
 func (r *exchangeRig) exchangeForm() url.Values {
 	return url.Values{
 		"grant_type":         {input.GrantTokenExchange},
-		"client_id":          {audience.AppHost},
+		"client_id":          {audience.AppClientID},
 		"client_secret":      {testAppSecret},
 		"subject_token":      {r.subject},
 		"subject_token_type": {input.TokenTypeAccessToken},
-		"audience":           {audience.AuthHost},
+		"audience":           {authResourceURL},
 	}
 }
 
@@ -143,7 +142,7 @@ func TestExchangeSucceeds(t *testing.T) {
 	key := r.store.keys[writes]
 	if !slices.Equal(key.Hash, hashOfToken(token)) || key.ExpiresAt != r.now.Add(oauth.ExchangeLifetime) ||
 		key.CreatedAt != r.now || key.Name.String() != oauth.ExchangeName || key.Subject.String() != r.subject ||
-		key.Resource.String() != loginResource {
+		key.Resource.String() != appResourceURL {
 		t.Errorf("key = %+v", key)
 	}
 
@@ -167,11 +166,11 @@ func TestExchangeBasicAuthentication(t *testing.T) {
 	form.Del("client_secret")
 	form.Del("client_id")
 
-	wantExchange(t, r.post(form, basic(audience.AppHost, testAppSecret)), allowedScopes)
+	wantExchange(t, r.post(form, basic(audience.AppClientID, testAppSecret)), allowedScopes)
 
 	// client_id may also be named in the body, if it is the same.
-	form.Set("client_id", audience.AppHost)
-	wantExchange(t, r.post(form, basic(audience.AppHost, testAppSecret)), allowedScopes)
+	form.Set("client_id", audience.AppClientID)
+	wantExchange(t, r.post(form, basic(audience.AppClientID, testAppSecret)), allowedScopes)
 }
 
 // TestExchangeBasicSecretIsDecoded: the secret of a Basic header is
@@ -188,10 +187,10 @@ func TestExchangeBasicSecretIsDecoded(t *testing.T) {
 	form := r.exchangeForm()
 	dropAll("client_secret", "client_id")(form)
 
-	wantExchange(t, r.post(form, basic(audience.AppHost, special)), allowedScopes)
+	wantExchange(t, r.post(form, basic(audience.AppClientID, special)), allowedScopes)
 
 	// The same bytes, sent without the encoding, are another secret.
-	raw := "Basic " + base64.StdEncoding.EncodeToString([]byte(audience.AppHost+":"+special))
+	raw := "Basic " + base64.StdEncoding.EncodeToString([]byte(audience.AppClientID+":"+special))
 	wantOAuthError(t, r.post(form, raw), http.StatusUnauthorized, codeInvalidClient)
 }
 
@@ -216,14 +215,14 @@ func TestExchangeBasicIdIsFormDecoded(t *testing.T) {
 
 // TestAppClientIDIsNotTheCodeFlowClient: the app has two clients, and neither is
 // the other's. The exchange's is the confidential name oauth.AppClientID, and the
-// metadata URL of the code flow's (resource.ProductionClientID) is refused at the
+// metadata URL of the code flow's (audience.ProductionClientID) is refused at the
 // exchange (clientAuthenticationFailures, "another client"). Here the other
 // direction: the confidential name is no client of the code or refresh grants,
 // so a secret holder cannot use the exchange's identity for them.
 func TestAppClientIDIsNotTheCodeFlowClient(t *testing.T) {
 	t.Parallel()
 
-	if oauth.AppClientID == resource.ProductionClientID || oauth.AppClientID == clientURL {
+	if oauth.AppClientID == audience.ProductionClientID || oauth.AppClientID == clientURL {
 		t.Fatalf("the exchange client %q is a client of the code flow", oauth.AppClientID)
 	}
 
@@ -262,7 +261,7 @@ func TestExchangeRefusesRepeatedParameters(t *testing.T) {
 		"subject_token":        refuseWith(codeInvalidReq, twice("subject_token")),
 		"subject_token_type":   refuseWith(codeInvalidReq, twice("subject_token_type")),
 		"audience":             refuseWith(codeInvalidReq, twice("audience")),
-		"resource":             refuseWith(codeInvalidReq, both("resource", audience.AuthHost)),
+		"resource":             refuseWith(codeInvalidReq, both("resource", authResourceURL)),
 		"scope":                refuseWith(codeInvalidReq, both("scope", "email")),
 		"requested_token_type": refuseWith(codeInvalidReq, both("requested_token_type", input.TokenTypeAccessToken)),
 		"client_assertion": refuseWith(codeInvalidReq, func(v url.Values) {
@@ -353,7 +352,7 @@ func clientAuthenticationFailures() map[string]clientFailure {
 	wrong := strings.Repeat("x", len(testAppSecret))
 	noIDs := dropAll("client_secret", "client_id")
 	encoded := func(text string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(text)) }
-	valid := basic(audience.AppHost, testAppSecret)
+	valid := basic(audience.AppClientID, testAppSecret)
 
 	return map[string]clientFailure{
 		"no secret at all":      {edit: dropAll("client_secret")},
@@ -366,9 +365,9 @@ func clientAuthenticationFailures() map[string]clientFailure {
 		"a lower-case secret":   {edit: setParam("client_secret", strings.ToLower(testAppSecret))},
 		"another client":        {edit: setParam("client_id", clientURL)},
 		"no client_id in body":  {edit: dropAll("client_id")},
-		"the auth audience":     {edit: setParam("client_id", audience.AuthHost)},
+		"the auth audience":     {edit: setParam("client_id", authResourceURL)},
 		"a long secret":         {edit: setParam("client_secret", strings.Repeat("a", 1<<12))},
-		"basic with wrong":      {edit: noIDs, authorization: basic(audience.AppHost, wrong)},
+		"basic with wrong":      {edit: noIDs, authorization: basic(audience.AppClientID, wrong)},
 		"basic with no colon":   {edit: noIDs, authorization: encoded("x")},
 		"basic not base64":      {edit: noIDs, authorization: "Basic !!!"},
 		"basic of another id":   {edit: noIDs, authorization: basic(clientURL, testAppSecret)},
@@ -379,34 +378,34 @@ func clientAuthenticationFailures() map[string]clientFailure {
 		},
 		"a bearer header": {edit: noIDs, authorization: "Bearer " + testAppSecret},
 		"basic with two spaces": {
-			edit: noIDs, authorization: "Basic  " + encoded(audience.AppHost + ":" + testAppSecret)[len("Basic "):],
+			edit: noIDs, authorization: "Basic  " + encoded(audience.AppClientID + ":" + testAppSecret)[len("Basic "):],
 		},
 		"an upper-case scheme": {
 			edit:          noIDs,
-			authorization: "BASIC " + encoded(audience.AppHost + ":" + testAppSecret)[len("Basic "):],
+			authorization: "BASIC " + encoded(audience.AppClientID + ":" + testAppSecret)[len("Basic "):],
 		},
 		"basic with unpadded base64": {
 			edit:          noIDs,
-			authorization: strings.TrimRight(encoded(audience.AppHost+":"+testAppSecret), "="),
+			authorization: strings.TrimRight(encoded(audience.AppClientID+":"+testAppSecret), "="),
 		},
 		"basic with a trailing space": {
-			edit: noIDs, authorization: encoded(audience.AppHost+":"+testAppSecret) + " ",
+			edit: noIDs, authorization: encoded(audience.AppClientID+":"+testAppSecret) + " ",
 		},
 		"basic with an empty credential": {edit: noIDs, authorization: "Basic "},
 		"basic with the scheme alone":    {edit: noIDs, authorization: "Basic"},
-		"basic with an empty secret":     {edit: noIDs, authorization: encoded(audience.AppHost + ":")},
+		"basic with an empty secret":     {edit: noIDs, authorization: encoded(audience.AppClientID + ":")},
 		"basic with an upper-case id": {
 			edit: noIDs, authorization: encoded("APP.SUSU.DEV:" + testAppSecret),
 		},
 		"basic with the secret and more after a colon": {
-			edit: noIDs, authorization: encoded(audience.AppHost + ":" + testAppSecret + ":x"),
+			edit: noIDs, authorization: encoded(audience.AppClientID + ":" + testAppSecret + ":x"),
 		},
-		"basic with the id of the auth audience": {edit: noIDs, authorization: basic(audience.AuthHost, testAppSecret)},
+		"basic with the id of the auth audience": {edit: noIDs, authorization: basic(authResourceURL, testAppSecret)},
 		"an upper-case id in the body":           {edit: setParam("client_id", "APP.SUSU.DEV")},
-		"the id with a trailing dot":             {edit: setParam("client_id", audience.AppHost+".")},
+		"the id with a trailing dot":             {edit: setParam("client_id", audience.AppClientID+".")},
 		"a lower-case scheme": {
 			edit:          noIDs,
-			authorization: strings.Replace(encoded(audience.AppHost+":"+testAppSecret), "Basic", "basic", 1),
+			authorization: strings.Replace(encoded(audience.AppClientID+":"+testAppSecret), "Basic", "basic", 1),
 		},
 	}
 }
@@ -475,8 +474,8 @@ func TestExchangeRefusesTwoAuthorizationHeaders(t *testing.T) {
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, oauth.PathToken, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", formType)
-	req.Header.Add("Authorization", basic(audience.AppHost, testAppSecret))
-	req.Header.Add("Authorization", basic(audience.AppHost, testAppSecret))
+	req.Header.Add("Authorization", basic(audience.AppClientID, testAppSecret))
+	req.Header.Add("Authorization", basic(audience.AppClientID, testAppSecret))
 
 	rec := httptest.NewRecorder()
 	r.handler.ServeHTTP(rec, req)
@@ -498,20 +497,24 @@ func TestExchangeBasicCredentialsThatAreNotEncodedAreNotTheApp(t *testing.T) {
 	bad := "Basic " + base64.StdEncoding.EncodeToString([]byte("%zz:"+testAppSecret))
 	wantOAuthError(t, r.post(form, bad), http.StatusUnauthorized, codeInvalidClient)
 
-	badSecret := "Basic " + base64.StdEncoding.EncodeToString([]byte(audience.AppHost+":%zz"))
+	badSecret := "Basic " + base64.StdEncoding.EncodeToString([]byte(audience.AppClientID+":%zz"))
 	wantOAuthError(t, r.post(form, badSecret), http.StatusUnauthorized, codeInvalidClient)
 }
 
-// TestExchangeWithoutALoginResource: a deployment whose table has no login
-// resource has no subject to accept, which is the service's defect and not the
-// client's.
-func TestExchangeWithoutALoginResource(t *testing.T) {
+// TestExchangeWithoutAResourceTable: a deployment whose table has no resources
+// names no audience the exchange could issue for, so the audience is refused
+// (invalid_target) before any subject is read.
+func TestExchangeWithoutAResourceTable(t *testing.T) {
 	t.Parallel()
 
 	r := newExchangeRig(t)
-	r.tables = func(_ int, _ string) resource.Table { return resource.Table{} }
+	r.tables = func(_ int, _ string) audience.Table { return audience.Table{} }
 
-	wantOAuthError(t, r.post(r.exchangeForm(), ""), http.StatusInternalServerError, "server_error")
+	wantOAuthError(t, r.post(r.exchangeForm(), ""), http.StatusBadRequest, "invalid_target")
+
+	if len(r.store.keys) != 0 {
+		t.Error("a key was written")
+	}
 }
 
 // TestExchangeClientIsAuthenticatedBeforeTheRequestIsRead: a bad secret is
@@ -648,17 +651,21 @@ func TestExchangeRefusesTheAudience(t *testing.T) {
 
 	const target = "invalid_target"
 
-	named := func(v url.Values) { v.Del("audience"); v.Set("resource", audience.AppHost) }
+	named := func(v url.Values) { v.Del("audience"); v.Set("resource", appResourceURL) }
 
 	runExchangeRefusals(t, map[string]exchangeRefusal{
 		"no audience":            refuseWith(target, drop("audience")),
-		"the app audience":       refuseWith(target, setParam("audience", audience.AppHost)),
-		"a url audience":         refuseWith(target, setParam("audience", "https://"+audience.AuthHost)),
-		"an upper-case audience": refuseWith(target, setParam("audience", "AUTH.SUSU.DEV")),
-		"a trailing dot":         refuseWith(target, setParam("audience", audience.AuthHost+".")),
+		"the app audience":       refuseWith(target, setParam("audience", appResourceURL)),
+		"a bare host":            refuseWith(target, setParam("audience", "auth.susu.dev")),
+		"the old bare app host":  refuseWith(target, setParam("audience", "app.susu.dev")),
+		"a trailing slash":       refuseWith(target, setParam("audience", authResourceURL+"/")),
+		"the old mcp resource":   refuseWith(target, setParam("audience", authResourceURL+"/mcp")),
+		"a url audience":         refuseWith(target, setParam("audience", "HTTPS://auth.susu.dev")),
+		"an upper-case audience": refuseWith(target, setParam("audience", "https://AUTH.susu.dev")),
+		"a trailing dot":         refuseWith(target, setParam("audience", authResourceURL+".")),
 		"a resource of the app":  refuseWith(target, named),
 		"audience and resource differ": refuseWith(target,
-			func(v url.Values) { v.Set("resource", audience.AppHost) }),
+			func(v url.Values) { v.Set("resource", appResourceURL) }),
 		"a repeated audience": refuseWith(codeInvalidReq, twice("audience")),
 	})
 }
@@ -745,13 +752,13 @@ func TestExchangeAllowList(t *testing.T) {
 		t.Errorf("ExchangeScopes() = %v", got)
 	}
 
-	err := audience.Check(audience.Auth(), got)
+	err := audience.Check(audience.Select(apiOrigin).Auth(), got)
 	if err != nil {
 		t.Errorf("the allow-list is not scopes of the Auth resource: %v", err)
 	}
 
 	for _, name := range got {
-		if owner, _ := audience.Owner(name); owner == audience.App() {
+		if owner, _ := audience.Owner(name); owner == audience.KindApp {
 			t.Errorf("%s is a scope of the App resource", name)
 		}
 
@@ -868,7 +875,6 @@ func TestExchangeSubjectMustBeLive(t *testing.T) {
 			r.store.rows[0].revokedAt = &revoked
 		},
 		"the account is revoked": func(r *exchangeRig) { r.store.inactiveUsers[userA] = true },
-		"the agent is revoked":   func(r *exchangeRig) { r.store.revokedAgents[newAgentID] = true },
 	}
 
 	for name, undo := range tests {
@@ -889,38 +895,56 @@ func TestExchangeSubjectMustBeLive(t *testing.T) {
 	}
 }
 
-// TestExchangeSubjectIsAnAccessTokenOfTheLoginOnly: an access token of a grant
-// for another resource (a third-party client's) is no subject.
-func TestExchangeSubjectIsAnAccessTokenOfTheLoginOnly(t *testing.T) {
+// TestExchangeSubjectOfAnAgentMustBeLive: when an agent holds the subject's grant
+// and is revoked, the subject is dead (invalid_grant), and nothing is written; a
+// grant the user holds has no agent to have been revoked.
+func TestExchangeSubjectOfAnAgentMustBeLive(t *testing.T) {
 	t.Parallel()
 
 	r := newExchangeRig(t)
 	form := r.exchangeForm()
 	form.Set("subject_token", r.exchanged(nil).access)
 
+	agent := r.store.rows[1].grant.AgentID
+	if agent == "" {
+		t.Fatal("the ordinary client's grant has no agent")
+	}
+
+	r.store.revokedAgents[agent] = true
+
 	wantOAuthError(t, r.post(form, ""), http.StatusBadRequest, codeInvalidGrant)
+
+	if len(r.store.keys) != 0 {
+		t.Errorf("a dead subject was issued %d keys", len(r.store.keys))
+	}
+
+	// The user's own grant is not an agent's, whichever agent was revoked.
+	if got := r.store.rows[0].grant.AgentID; got != "" {
+		t.Fatalf("the login's grant has agent %q", got)
+	}
+
+	wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
 }
 
-// TestExchangeSubjectAudience states the correct rule: the subject token must be
-// for the App audience, app.susu.dev. It is skipped because the login token is not
-// yet issued for that audience (see Deps.subjectResource).
+// TestExchangeSubjectAudience: the subject token must be for the App resource, the
+// resource of the grant the Pages app holds. A token of the Auth resource is not a
+// subject (invalid_grant), and one of the App resource is accepted, whichever kind
+// of grant holds it. (authsu's own API accepts only Auth-resource tokens, so the
+// subject of an exchange is never itself a bearer there.)
 func TestExchangeSubjectAudience(t *testing.T) {
 	t.Parallel()
 
-	t.Skip("TODO(exchange.go subjectResource): the login access token is issued for the login resource's URL, " +
-		"not audience.App, so a wrong audience cannot be told apart from the right one until the grant flows are reworked")
-
-	t.Run("a token for the wrong audience is invalid_grant", func(t *testing.T) {
+	t.Run("a token for the auth resource is invalid_grant", func(t *testing.T) {
 		t.Parallel()
 
 		r := newExchangeRig(t)
 		form := r.exchangeForm()
-		form.Set("subject_token", r.exchanged(nil).access)
+		form.Set("subject_token", loginTokens(t, r.rig, trustedParams(authResourceURL)).access)
 
 		wantOAuthError(t, r.post(form, ""), http.StatusBadRequest, codeInvalidGrant)
 	})
 
-	t.Run("a token for the app audience is accepted", func(t *testing.T) {
+	t.Run("a token for the app resource is accepted", func(t *testing.T) {
 		t.Parallel()
 
 		r := newExchangeRig(t)
@@ -929,15 +953,36 @@ func TestExchangeSubjectAudience(t *testing.T) {
 	})
 }
 
-// TestExchangeIssuedTokenAudience states the correct rule: the issued token is
-// bound to audience auth.susu.dev and is refused anywhere else. An API key is
-// only honoured at authsu's own API, which is the Auth resource, but nothing
-// records that on it, so it cannot be asserted yet.
-func TestExchangeIssuedTokenAudience(t *testing.T) {
+// TestExchangeOfAGrantTheUserHolds: the subject's grant has no agent, so the key
+// that is issued is the user's own: the write is given the subject and no agent,
+// and the key carries the scope that was asked for.
+func TestExchangeOfAGrantTheUserHolds(t *testing.T) {
 	t.Parallel()
 
-	t.Skip("TODO(exchange.go): tokens carry no audience until the grant flows are reworked; " +
-		"the issued key is accepted at authsu's API alone because it is an API key, which is not the assertion")
+	r := newExchangeRig(t)
+
+	if r.store.rows[0].grant.AgentID != "" {
+		t.Fatalf("the subject's grant has agent %q", r.store.rows[0].grant.AgentID)
+	}
+
+	wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
+
+	if len(r.store.keys) != 1 || r.store.keys[0].Scope != `["org:read","directory:read"]` {
+		t.Errorf("keys = %+v", r.store.keys)
+	}
+}
+
+// TestExchangeOfAnAgentsGrant: a subject token of an ordinary client's grant for
+// the app resource, which an agent holds, is exchanged as well: the exchange does
+// not ask who the client was.
+func TestExchangeOfAnAgentsGrant(t *testing.T) {
+	t.Parallel()
+
+	r := newExchangeRig(t)
+	form := r.exchangeForm()
+	form.Set("subject_token", r.exchanged(nil).access)
+
+	wantExchange(t, r.post(form, ""), allowedScopes)
 }
 
 // TestExchangeIsNotARefreshOrACode: the other grants still do not accept the
@@ -1073,11 +1118,11 @@ func TestExchangedKeyIsBoundedByTheAgent(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
+			// The subject is an ordinary client's token for the app resource, which an
+			// agent holds, so the agent's list narrows the key.
 			r := loginRig(t)
-			params := loginParams()
-			params.Set("scope", "openid email profile offline_access org:read directory:read")
 
-			ex := &exchangeRig{rig: r, subject: loginTokens(t, r, params).access}
+			ex := &exchangeRig{rig: r, subject: r.exchanged(nil).access}
 			form := ex.exchangeForm()
 
 			if tt.ask != "" {

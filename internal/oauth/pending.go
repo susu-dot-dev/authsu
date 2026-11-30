@@ -9,11 +9,11 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/challenge"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/result"
 )
 
@@ -137,17 +137,10 @@ func (w pendingWire) checkBookkeeping() error {
 	}
 }
 
-// parseScopes reads a scope against the entry it is for: the first-party login
-// entry tolerates what a standard OpenID Connect client sends (see
-// input.ParseFirstPartyScopes), every other tolerates offline_access alone (see
-// input.ParseClientScopes).
-func parseScopes(raw string, present bool, entry resource.Entry) (input.OAuthScopes, error) {
-	parse := input.ParseClientScopes
-	if entry.FirstParty {
-		parse = input.ParseFirstPartyScopes
-	}
-
-	scopes, err := parse(raw, present, entry)
+// parseScopes reads a scope against the resource it is for
+// (input.ParseOAuthScopes): the one reading for every client and resource.
+func parseScopes(raw string, present bool, target input.ResourceID) (input.OAuthScopes, error) {
+	scopes, err := input.ParseOAuthScopes(raw, present, target.Resource())
 	if err != nil {
 		return input.OAuthScopes{}, fmt.Errorf("scope: %w", err)
 	}
@@ -155,26 +148,14 @@ func parseScopes(raw string, present bool, entry resource.Entry) (input.OAuthSco
 	return scopes, nil
 }
 
-// firstPartyLogin reports whether the request is a first-party login: it is for
-// a first-party login resource, which only a trusted client can have asked for
-// (admit). Its consent needs no screen and no agent: the grant is held by the
-// agent authsu keeps for this user and client (store.NewGrant.FirstParty), not
-// one the person chose.
-func (p pendingRequest) firstPartyLogin() bool {
-	return p.resource.Entry().FirstParty
-}
-
-// firstPartyName is the name of the agent a first-party login creates: the name
-// the client's own document gave itself, which is already bounded and has already
-// passed ClientName's stricter rules, so it is always a valid AgentName.
-func (p pendingRequest) firstPartyName() input.AgentName {
-	name, err := input.ParseAgentName(p.clientName.String())
-	// coverage:ignore: a client name is at most 128 bytes of text AgentName also accepts
-	if err != nil {
-		panic("oauth: a client name is not an agent name: " + err.Error())
-	}
-
-	return name
+// trustedClient reports whether the request is from the trusted client
+// (audience.Table.Trusted): the one fact about the client that matters, and only
+// when a grant is created. A trusted client's request goes to the UI's login
+// page, which only signs the person in, and its grant is held by the user. Any
+// other client's goes to the consent screen and its grant is held by an agent
+// the person approves.
+func (p pendingRequest) trustedClient(table audience.Table) bool {
+	return table.Trusted(p.clientID.String())
 }
 
 // requireResourceScope refuses a scope that names nothing of the resource, as the
@@ -198,7 +179,7 @@ func requireResourceScope(scope input.OAuthScopes) error {
 //
 // The members do not feed one another, so they are parsed together and the
 // failures joined, which is the shape CONTRIBUTING allows over a chain here.
-func (w pendingWire) parse(table resource.Table) result.Result[pendingRequest] {
+func (w pendingWire) parse(table audience.Table) result.Result[pendingRequest] {
 	clientID, idErr := input.ParseClientID(w.ClientID, table)
 	name, nameErr := input.ParseClientName(w.ClientName)
 	redirectURI, redirectErr := input.ParseRedirectURI(w.RedirectURI)
@@ -206,15 +187,17 @@ func (w pendingWire) parse(table resource.Table) result.Result[pendingRequest] {
 	state, stateErr := optional(w.State, input.ParseState)
 	nonce, nonceErr := optional(w.Nonce, input.ParseNonce)
 	target, targetErr := input.ParseResourceID(w.Resource, table)
-	scopes, scopeErr := parseScopes(w.Scope, true, target.Entry())
+	scopes, scopeErr := parseScopes(w.Scope, true, target)
 
-	// The sealed value is read back as untrusted as any other, so the rule that a
-	// first-party login is for a trusted client is applied again here, against
-	// the table of now: a value sealed before a client stopped being trusted, or
-	// one forged for a first-party resource with another client's id, is refused.
+	// The sealed value is read back as untrusted as any other, so the rule that
+	// bounds what a client that is not trusted may be given is applied again
+	// here, against the table of now: a value sealed before a client stopped
+	// being trusted, or one forged to carry a scope a third party may not have,
+	// is refused.
 	err := errors.Join(
 		idErr, nameErr, redirectErr, codeErr, stateErr, nonceErr, targetErr, scopeErr,
-		requireResourceScope(scopes), w.checkBookkeeping(), admitSealed(table, clientID, target, idErr, targetErr))
+		requireResourceScope(scopes), w.checkBookkeeping(), ceilingOfSealed(table, clientID, target, scopes, errors.Join(
+			idErr, targetErr, scopeErr)))
 	if err != nil {
 		return result.Fail[pendingRequest](invalidPending(err))
 	}
@@ -225,15 +208,18 @@ func (w pendingWire) parse(table resource.Table) result.Result[pendingRequest] {
 	})
 }
 
-// admitSealed applies admit to what a sealed value holds, when both parsed. A
-// member that did not parse is already an error of its own, joined with this one
-// by the caller, so there is nothing more to say about it here.
-func admitSealed(table resource.Table, client input.ClientID, target input.ResourceID, idErr, targetErr error) error {
-	if errors.Join(idErr, targetErr) != nil {
-		return errors.Join(idErr, targetErr)
+// ceilingOfSealed applies the third-party ceiling (ceiling) to what a sealed value
+// holds, when it all parsed. A member that did not parse is already an error of
+// its own, joined with this one by the caller, so there is nothing more to say
+// about it here.
+func ceilingOfSealed(
+	table audience.Table, client input.ClientID, target input.ResourceID, scopes input.OAuthScopes, parseErr error,
+) error {
+	if parseErr != nil {
+		return parseErr
 	}
 
-	return admit(table, client, target)
+	return ceiling(table, client, target, scopes)
 }
 
 // invalidPending is the 400 for a pending request that cannot be used.

@@ -152,7 +152,7 @@ func (a Access) InSandbox() Access {
 // FromGrants returns a copy of a that an OAuth grant's access token may use. It
 // is the route's promise that it is right for a credential an outside service
 // holds: that what the route does is within what Needs says and the scopes of
-// the login resource (resource.LoginAuthsuScopes) can ask of it, and that it
+// the Auth resource's scopes (audience.Own) can ask of it, and that it
 // does not rely on the caller being a person, a session or the user themselves.
 // Without it a grant is refused, on an Open route too, and on a route that
 // allows agents.

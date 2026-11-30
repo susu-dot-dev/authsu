@@ -66,7 +66,7 @@
 // # The OAuth request
 //
 // The values of an OAuth request are parsed here too, and a few depend on the
-// deployment's resource table (internal/resource), which the caller passes in:
+// deployment's resource table (internal/audience), which the caller passes in:
 // ClientID (whether plain http is allowed, for localhost), ResourceID and
 // OAuthScopes. They follow the same rules, with one addition: a URL is never
 // repaired. ClientID and RedirectURI accept only the canonical spelling (what

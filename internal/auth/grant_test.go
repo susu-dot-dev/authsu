@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 )
@@ -149,8 +149,8 @@ func damagedAgentCases() []grantAccessCase {
 		grantAt("an agent list that is damaged still opens an open route", tokenAll, "not json", "/grant-open", allowed))
 }
 
-// scopeTextCases: names the allowlist does not hold are no part of the token's
-// list, however the stored text is spelled.
+// scopeTextCases: names the Auth resource does not define are no part of the
+// token's list, however the stored text is spelled.
 func scopeTextCases() []grantAccessCase {
 	const read = "/grant-agent-read"
 
@@ -158,8 +158,10 @@ func scopeTextCases() []grantAccessCase {
 
 	return []grantAccessCase{
 		grantAt("a name that is no scope", "nope:read", grantAgentList(), read, noScope),
-		grantAt("an authsu scope the login does not define still opens an open route", "key:read", session, "/grant-open", allowed),
-		grantAt("an authsu scope the login does not define is not a scope of the token", "grant:read", session, read, noScope),
+		grantAt("an authsu scope opens an open route", "key:read", session, "/grant-open", allowed),
+		grantAt("an authsu scope that is not the route's is not enough", "grant:read", session, read, noScope),
+		grantAt("an authsu scope the Auth resource defines is the token's list", "agent:read key:read", session, read, allowed),
+		grantAt("openid, profile and email are no authsu scopes", "openid profile email", session, read, noScope),
 		grantAt("a bundle in the token's scope is not expanded", scope.DefaultUser, session, read, noScope),
 		grantAt("the session bundle in the token's scope is not expanded", scope.DefaultSession, session, read, noScope),
 		grantAt("a scope in another case", "Agent:Read", grantAgentList(), read, noScope),
@@ -170,7 +172,8 @@ func scopeTextCases() []grantAccessCase {
 		grantAt("a stored scope with a leading space keeps its names", " agent:read", grantAgentList(), read, allowed),
 		grantAt("a stored scope with a tab is not split by it", "agent:read\torg:read", grantAgentList(), read, noScope),
 		grantAt("a stored scope with a newline is not split by it", "agent:read\nprofile", grantAgentList(), read, noScope),
-		grantAt("a stored scope of the MCP resource", "mcp:read mcp:write", grantAgentList(), read, noScope),
+		grantAt("a stored scope of the app resource", "mcp:read mcp:write", grantAgentList(), read, noScope),
+		grantAt("a stored scope of the app resource beside an authsu one", "pages:read agent:read", grantAgentList(), read, allowed),
 	}
 }
 
@@ -185,8 +188,10 @@ func roleCases() []grantAccessCase {
 	return []grantAccessCase{
 		grantAt("a member with an admin scope on the route is the role's 403", tokenAll, session, "/grant-user-read", forbiddenAccess),
 		{"an admin without the admin scope in a list is the scope's 403", adminToken(tokenAll), "/grant-user-read", noScope},
-		{"an admin's token naming an admin scope gets none from the allowlist, which holds none",
-			adminToken("user:read"), "/grant-user-read", noScope},
+		{"an admin's token naming an admin scope has it, as a key would: the third-party ceiling is applied where a grant is made",
+			adminToken("user:read"), "/grant-user-read", allowed},
+		{"a member's token naming an admin scope is the role's 403",
+			grantSpec{scope: "user:read", agentScopes: session}, "/grant-user-read", forbiddenAccess},
 		grantAt("an opted-in route that refuses agents refuses a grant, which has one", tokenAll, grantAgentList(),
 			"/grant-no-agents", forbiddenAccess),
 		grantAt("an opted-in session route refuses a grant", tokenAll, grantAgentList(), "/grant-sessions", forbiddenAccess),
@@ -201,6 +206,32 @@ func roleCases() []grantAccessCase {
 	}
 }
 
+// userHeldCases: a grant the user holds (a trusted client's) has no agent, so
+// no agent list narrows it and the refusal of agents does not apply to it: it is
+// judged by its own list and the role alone, on a route that opted in.
+func userHeldCases() []grantAccessCase {
+	const read, create = "/grant-agent-read", "/grant-agent-create"
+
+	held := func(name, tokenScope, path string, want scopedOutcome) grantAccessCase {
+		return grantAccessCase{name, grantSpec{scope: tokenScope, noAgent: true}, path, want}
+	}
+
+	return []grantAccessCase{
+		held("a user-held grant has the token's scope and no agent narrows it", "agent:read", read, allowed),
+		held("a user-held grant lacks a scope its token does not name", "org:read", read, noScope),
+		held("a user-held grant with every scope", tokenAll, create, allowed),
+		held("a user-held grant with openid, profile and email only", "openid profile email", read, noScope),
+		held("a user-held grant opens an open route", "profile", "/grant-open", allowed),
+		held("a user-held grant is refused where the route has not opted in", "agent:read", "/agent-read", grantRefused),
+		held("a user-held grant is refused where a session is needed", "agent:read", "/grant-sessions", forbiddenAccess),
+		held("a user-held grant passes a refusal of agents: it has none", "agent:read", "/grant-no-agents", allowed),
+		held("and one that says so", "sandbox:create", "/grant-as-user", allowed),
+		held("a user-held grant naming an admin scope is the member's 403", "user:read", "/grant-user-read", forbiddenAccess),
+		{"a user-held grant of an admin names an admin scope: the role and the list allow it",
+			grantSpec{scope: "user:read", noAgent: true, role: auth.RoleAdmin}, "/grant-user-read", allowed},
+	}
+}
+
 // TestGrantAccessMatrix is the permission table for an OAuth grant: a grant is
 // refused wherever a route has not opted in, and judged like an API key where it
 // has. It drives the real boundary, with the real route declarations.
@@ -209,7 +240,9 @@ func TestGrantAccessMatrix(t *testing.T) {
 
 	names := map[string]bool{}
 
-	for _, test := range slices.Concat(grantRefusalCases(), intersectionCases(), damagedAgentCases(), scopeTextCases(), roleCases()) {
+	for _, test := range slices.Concat(
+		grantRefusalCases(), intersectionCases(), damagedAgentCases(), scopeTextCases(), roleCases(), userHeldCases(),
+	) {
 		if names[test.name] {
 			t.Fatalf("two cases are named %q", test.name)
 		}
@@ -495,13 +528,15 @@ func grantCases() []boundaryCase {
 
 			return carried{headers: []string{bearer(issued)}}
 		}, gone),
-		rowOf("grant: a token of a grant for another resource", "/grant-agent-read", func(r *rig) carried {
-			issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: resource.ProductionURL})
+		// A token of the Pages app is live, but it is not for authsu's API: it is
+		// answered exactly as a token that does not exist, so it is no oracle.
+		rowOf("grant: a token of a grant for the app resource", "/grant-agent-read", func(r *rig) carried {
+			issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: audience.ProductionApp})
 
 			return carried{headers: []string{bearer(issued)}}
 		}, gone),
-		rowOf("grant: a token of a grant for the other deployment's login resource", "/grant-agent-read", func(r *rig) carried {
-			issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: resource.DevelopmentLoginURL})
+		rowOf("grant: a token of a grant for the other deployment's auth resource", "/grant-agent-read", func(r *rig) carried {
+			issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: audience.DevelopmentAuth})
 
 			return carried{headers: []string{bearer(issued)}}
 		}, gone),
@@ -676,6 +711,9 @@ type grantPrincipalCase struct {
 	name string
 	spec grantSpec
 	want principalWant
+	// noAgent is a grant the user holds: the principal has no agent id and no
+	// agent list.
+	noAgent bool
 }
 
 // principalOf is a case: a token with this scope text and agent list (stored),
@@ -688,8 +726,10 @@ func principalOf(name, tokenScope, agentList string, credential, agent, effectiv
 }
 
 // grantPrincipalCases: the credential's list is the authsu names of the token's
-// scope that the login resource allows now, and everything else about who the
+// scope that the Auth resource defines, and everything else about who the
 // token speaks for is the stored row's.
+//
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func grantPrincipalCases() []grantPrincipalCase {
 	every := []string{"sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read"}
 	agentAll := grantAgentList()
@@ -700,6 +740,12 @@ func grantPrincipalCases() []grantPrincipalCase {
 		just("agent:read"), allNames, just("agent:read"))
 	admin.spec.role, admin.spec.org = auth.RoleAdmin, orgOne
 	admin.want.role, admin.want.orgID = auth.RoleAdmin, orgOne
+
+	// A grant the user holds has no agent: the principal has no agent id and no
+	// agent list, so nothing narrows the token's own list, which is all it is.
+	userHeld := principalOf("a grant the user holds has no agent and no agent list",
+		"openid profile agent:read org:read", "", just("agent:read", "org:read"), just(), just("agent:read", "org:read"))
+	userHeld.spec.noAgent, userHeld.noAgent = true, true
 
 	return []grantPrincipalCase{
 		principalOf("the whole login scope: openid and profile are dropped",
@@ -715,11 +761,14 @@ func grantPrincipalCases() []grantPrincipalCase {
 			just("org:read", "agent:read"), allNames, just("agent:read", "org:read")),
 		principalOf("a repeated name is held once", "agent:read agent:read", agentAll,
 			just("agent:read"), allNames, just("agent:read")),
-		principalOf("a name outside the allowlist is dropped, an authsu scope or not",
-			"agent:read key:create user:read nope:x mcp:read", session,
-			just("agent:read"), just(scope.DefaultSession), just("agent:read")),
-		principalOf("a bundle is not a name of the allowlist and is dropped, not expanded",
+		principalOf("a name that is not a scope of the Auth resource is dropped, an app scope or not",
+			"agent:read key:create user:read nope:x mcp:read pages:read", session,
+			just("agent:read", "key:create", "user:read"), just(scope.DefaultSession),
+			just("agent:read", "key:create", "user:read")),
+		principalOf("a bundle is not a scope of the Auth resource and is dropped, not expanded",
 			"default:user agent:read", session, just("agent:read"), just(scope.DefaultSession), just("agent:read")),
+		principalOf("the claims and openid are dropped", "openid profile email agent:read", agentAll,
+			just("agent:read"), allNames, just("agent:read")),
 		principalOf("an empty stored scope is an empty list", "", agentAll, just(), allNames, just()),
 
 		// How the stored text is cut into names (grantScope) is pinned here, as the
@@ -751,6 +800,7 @@ func grantPrincipalCases() []grantPrincipalCase {
 			just(), allNames, just()),
 		principalOf("tokenisation: the order and repeats across doubled spaces", "org:read  agent:read  org:read", agentAll,
 			just("org:read", "agent:read"), allNames, just("agent:read", "org:read")),
+		userHeld,
 		principalOf("an agent list that is damaged is empty, so is the intersection",
 			"agent:read", "not json", just("agent:read"), just(), just()),
 		admin,
@@ -773,6 +823,10 @@ func TestGrantPrincipal(t *testing.T) {
 			want.secretID, want.expiresAt, want.kind = issued.ID, issued.ExpiresAt, auth.KindGrant
 
 			want.agentID = agentOne
+			if test.noAgent {
+				want.agentID = ""
+			}
+
 			if want.role == "" {
 				want.role = roleMember
 			}
@@ -838,36 +892,35 @@ func TestGrantSandboxIsTheRows(t *testing.T) {
 	}
 }
 
-// TestGrantAsksTheLoginResourceOfTheDeployment: the resource a grant is looked
-// up for is the login resource of the table API_ORIGIN selects, and only that
-// one. The token's scope is narrowed by that table's allowlist, so a deployment
-// whose allowlist drops a name cuts the live grants that hold it, the next
-// request.
-func TestGrantAsksTheLoginResourceOfTheDeployment(t *testing.T) {
+// TestGrantAsksTheAuthResourceOfTheDeployment: the resource a grant is looked up
+// for is the Auth resource of the table API_ORIGIN selects, and only that one.
+// Every other resource, the app resource of either table included, is found
+// nothing.
+func TestGrantAsksTheAuthResourceOfTheDeployment(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
 		env  map[string]string
 		want string
 	}{
-		"production": {env: nil, want: resource.ProductionLoginURL},
+		"production": {env: nil, want: audience.ProductionAuth},
 		"a localhost origin selects the development table": {
-			env: map[string]string{config.VarAPIOrigin: "http://localhost:8787"}, want: resource.DevelopmentLoginURL,
+			env: map[string]string{config.VarAPIOrigin: "http://localhost:8787"}, want: audience.DevelopmentAuth,
 		},
 		"a localhost origin without a port": {
-			env: map[string]string{config.VarAPIOrigin: "http://localhost"}, want: resource.DevelopmentLoginURL,
+			env: map[string]string{config.VarAPIOrigin: "http://localhost"}, want: audience.DevelopmentAuth,
 		},
 		"an https localhost is production": {
-			env: map[string]string{config.VarAPIOrigin: "https://localhost"}, want: resource.ProductionLoginURL,
+			env: map[string]string{config.VarAPIOrigin: "https://localhost"}, want: audience.ProductionAuth,
 		},
 		"a lookalike of localhost is production": {
-			env: map[string]string{config.VarAPIOrigin: "http://localhost.evil.com"}, want: resource.ProductionLoginURL,
+			env: map[string]string{config.VarAPIOrigin: "http://localhost.evil.com"}, want: audience.ProductionAuth,
 		},
 		"an origin that does not parse is production": {
-			env: map[string]string{config.VarAPIOrigin: "not an origin"}, want: resource.ProductionLoginURL,
+			env: map[string]string{config.VarAPIOrigin: "not an origin"}, want: audience.ProductionAuth,
 		},
 		"no origin at all is production": {
-			env: map[string]string{config.VarAPIOrigin: ""}, want: resource.ProductionLoginURL,
+			env: map[string]string{config.VarAPIOrigin: ""}, want: audience.ProductionAuth,
 		},
 	}
 
@@ -887,10 +940,10 @@ func TestGrantAsksTheLoginResourceOfTheDeployment(t *testing.T) {
 				t.Errorf("store reads = %+v, want one for the resource %s", r.creds.calls, tt.want)
 			}
 
-			// A token of the other deployment's login resource, the MCP resource's or
-			// of no resource is found nothing.
+			// A token of the other deployment's Auth resource, or of either app
+			// resource, is found nothing.
 			for _, other := range []string{
-				resource.ProductionLoginURL, resource.DevelopmentLoginURL, resource.ProductionURL, resource.DevelopmentURL,
+				audience.ProductionAuth, audience.DevelopmentAuth, audience.ProductionApp, audience.DevelopmentApp,
 			} {
 				if other == tt.want {
 					continue
@@ -901,7 +954,7 @@ func TestGrantAsksTheLoginResourceOfTheDeployment(t *testing.T) {
 
 				rec := r.serveWith(r.grantRoutes(), "/grant-agent-read", []string{bearer(elsewhere)}, nil)
 				if rec.Code != http.StatusUnauthorized {
-					t.Errorf("a token for %s was accepted by a deployment whose login resource is %s: %d", other, tt.want, rec.Code)
+					t.Errorf("a token for %s was accepted by a deployment whose auth resource is %s: %d", other, tt.want, rec.Code)
 				}
 			}
 		})
@@ -937,8 +990,9 @@ func TestGrantIsReadLiveEveryRequest(t *testing.T) {
 		{"a refresh narrows the token", func(g *fakeGrant) { g.row.Scope = "profile" }, "/grant-agent-read", http.StatusForbidden},
 		{"the token is widened by a new grant", func(g *fakeGrant) { g.row.Scope = "agent:read" }, "/grant-agent-read", http.StatusOK},
 		{"the user is promoted", func(g *fakeGrant) { g.row.Role = auth.RoleAdmin }, "/grant-agent-read", http.StatusOK},
-		{"the allowlist never grants the admin scope the role would", func(g *fakeGrant) {
+		{"the role still gates an admin scope the token names", func(g *fakeGrant) {
 			g.row.Scope, g.row.AgentScopes = "user:read", list(scope.DefaultSession).JSON()
+			g.row.Role = roleMember
 		}, "/grant-user-read", http.StatusForbidden},
 		{"the grant is revoked", nil, "/grant-agent-read", http.StatusUnauthorized},
 	}
@@ -977,18 +1031,18 @@ func TestGrantIsNotASession(t *testing.T) {
 	}
 }
 
-// TestGrantNeedsADeploymentWithALoginResource: a grant is looked up only for the
-// login resource of the deployment. A boundary built with a resource table that
+// TestGrantNeedsADeploymentWithAnAuthResource: a grant is looked up only for the
+// Auth resource of the deployment. A boundary built with a resource table that
 // has none resolves nothing, and is a refusal like any inactive credential, never
 // a crash and never a different answer.
-func TestGrantNeedsADeploymentWithALoginResource(t *testing.T) {
+func TestGrantNeedsADeploymentWithAnAuthResource(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
 	issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList()})
 
 	deps := r.deps()
-	deps.Resources = func(string) resource.Table { return resource.Table{} }
+	deps.Resources = func(string) audience.Table { return audience.Table{} }
 
 	rec := r.serveWithDepsCarried(deps, r.grantRoutes(), "/grant-agent-read", []string{bearer(issued)}, nil)
 
@@ -997,10 +1051,10 @@ func TestGrantNeedsADeploymentWithALoginResource(t *testing.T) {
 	}
 
 	if len(r.creds.calls) != 0 {
-		t.Errorf("the store was read %d times for a deployment with no login resource", len(r.creds.calls))
+		t.Errorf("the store was read %d times for a deployment with no auth resource", len(r.creds.calls))
 	}
 
-	if len(r.logged) != 1 || !strings.Contains(chainText(r.logged[0]), "no first-party login resource") {
+	if len(r.logged) != 1 || !strings.Contains(chainText(r.logged[0]), "no auth resource") {
 		t.Errorf("logged = %v", r.logged)
 	}
 }
@@ -1015,10 +1069,10 @@ func TestSessionsAndKeysNeverAskForTheResourceTable(t *testing.T) {
 
 	asked := 0
 	deps := r.deps()
-	deps.Resources = func(string) resource.Table {
+	deps.Resources = func(string) audience.Table {
 		asked++
 
-		return resource.Table{}
+		return audience.Table{}
 	}
 
 	session := r.session()

@@ -9,10 +9,10 @@ import (
 	"strings"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
-	"github.com/susu-dot-dev/authsu/internal/resource"
 	"github.com/susu-dot-dev/authsu/internal/result"
 )
 
@@ -202,7 +202,7 @@ func requiredAs[T any](
 }
 
 // table is the resource table of the deployment: the one for its API_ORIGIN.
-func (d Deps) table(cfg config.Config) resource.Table {
+func (d Deps) table(cfg config.Config) audience.Table {
 	return d.Resources(cfg.API.String)
 }
 

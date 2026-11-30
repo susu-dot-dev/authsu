@@ -607,8 +607,8 @@ func TestRevokeUserStatements(t *testing.T) {
 						// tokens, those of its agents included: a due time is kept.
 						"UPDATE secrets SET revoked_at = ?4",
 						"WHERE id IN (SELECT id FROM sessions WHERE user_id = ?1 UNION ALL SELECT id FROM api_keys " +
-							"WHERE user_id = ?1 UNION ALL SELECT id FROM oauth_grants_v2 WHERE user_id = ?1 " +
-							"UNION ALL SELECT t.id FROM oauth_access_tokens_v2 t JOIN oauth_grants_v2 g ON g.id = t.grant_id " +
+							"WHERE user_id = ?1 UNION ALL SELECT id FROM oauth_grants_v3 WHERE user_id = ?1 " +
+							"UNION ALL SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
 							"WHERE g.user_id = ?1)",
 						"AND (revoked_at IS NULL OR revoked_at > ?4)",
 						exists,

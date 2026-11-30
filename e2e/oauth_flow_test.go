@@ -313,16 +313,16 @@ func TestOAuthFullFlow(t *testing.T) {
 			expectStoredNowhere(t, code)
 
 			if !existing {
-				agentID = scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", grantID)
+				agentID = scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", grantID)
 				if got := scalar(t, "SELECT scopes || '|' || name FROM agents WHERE id = ?", agentID); got != "[]|E2E flow agent" {
 					t.Errorf("the new agent is %q, want no scopes and the chosen name", got)
 				}
-			} else if got := scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", grantID); got != agentID {
+			} else if got := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", grantID); got != agentID {
 				t.Errorf("the grant's agent = %s, want the existing %s", got, agentID)
 			}
 
 			sessionCreated := mustSecretOf(t, holder.session).createdAt
-			if got := scalar(t, "SELECT auth_time FROM oauth_grants_v2 WHERE id = ?", grantID); got != strconv.FormatInt(sessionCreated, 10) {
+			if got := scalar(t, "SELECT auth_time FROM oauth_grants_v3 WHERE id = ?", grantID); got != strconv.FormatInt(sessionCreated, 10) {
 				t.Errorf("auth_time = %s, want the session's created_at %d", got, sessionCreated)
 			}
 
