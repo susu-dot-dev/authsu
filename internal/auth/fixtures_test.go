@@ -102,10 +102,9 @@ type credentialCall struct {
 	kind  string
 	token string
 	now   time.Time
-	// resource and app are the two resources a grant was asked for (the Auth
-	// resource and the App resource), "" for a session or a key.
+	// resource is the resource a grant was asked for (the Auth resource), "" for a
+	// session, a key and a read of a token of any resource (UserInfo's).
 	resource string
-	app      string
 }
 
 // fakeCredentials is the credential store: active sessions and keys by the
@@ -132,8 +131,9 @@ func newFakeCredentials() *fakeCredentials {
 }
 
 // fakeGrant is an active access token and the resource it is for (its own, as
-// the row records it). The real store finds a token only if its resource is one of
-// the two it is asked for, so the fake does too.
+// the row records it). The real store finds a token at the API only if its
+// resource is the one it is asked for, so the fake does too; UserInfo's read finds
+// it whatever the resource.
 type fakeGrant struct {
 	row      store.ActiveGrant
 	resource string
@@ -173,14 +173,14 @@ func (f *fakeCredentials) ResolveAPIKey(
 }
 
 // ResolveGrant answers for an active access token whose own resource is exactly
-// one of the two asked about (the Auth and the App resource), as the store does
-// (an access token of another resource is not found), honouring a cancelled
-// request.
+// the one asked about (the Auth resource), as the store does (an access token of
+// another resource, the App resource's included, is not found), honouring a
+// cancelled request.
 func (f *fakeCredentials) ResolveGrant(
-	ctx context.Context, token input.AccessToken, login, app input.ResourceID, now time.Time,
+	ctx context.Context, token input.AccessToken, login input.ResourceID, now time.Time,
 ) (store.ActiveGrant, bool, error) {
 	f.calls = append(f.calls, credentialCall{
-		kind: auth.KindGrant, token: token.String(), now: now, resource: login.String(), app: app.String(),
+		kind: auth.KindGrant, token: token.String(), now: now, resource: login.String(),
 	})
 
 	err := f.failure(ctx)
@@ -189,7 +189,28 @@ func (f *fakeCredentials) ResolveGrant(
 	}
 
 	held, found := f.grants[token.String()]
-	if !found || (held.resource != login.String() && held.resource != app.String()) {
+	if !found || held.resource != login.String() {
+		return store.ActiveGrant{}, false, nil
+	}
+
+	return held.row, true, nil
+}
+
+// ResolveAccessToken answers for an active access token whatever resource it is
+// for, as the store does for UserInfo, honouring a cancelled request. It is
+// recorded like the other reads, with no resource.
+func (f *fakeCredentials) ResolveAccessToken(
+	ctx context.Context, token input.AccessToken, now time.Time,
+) (store.ActiveGrant, bool, error) {
+	f.calls = append(f.calls, credentialCall{kind: auth.KindGrant, token: token.String(), now: now})
+
+	err := f.failure(ctx)
+	if err != nil {
+		return store.ActiveGrant{}, false, err
+	}
+
+	held, found := f.grants[token.String()]
+	if !found {
 		return store.ActiveGrant{}, false, nil
 	}
 

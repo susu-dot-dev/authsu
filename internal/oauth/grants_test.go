@@ -478,11 +478,10 @@ func grantCredentials() map[string]grantCredential {
 			key(agentA1, `["grant:read","grant:revoke"]`, `["grant:read","grant:revoke"]`), ok, forbidden,
 		},
 		"no credential": {func(*rig, tokenBody) request { return request{} }, unauthorized, unauthorized},
-		// A token of the app resource resolves at authsu's API for now (the change
-		// that follows makes the Auth resource the only one, and this a 401), and
-		// these routes do not opt in to grants, so it is refused as a grant.
+		// A token of the app resource is no credential at authsu's API, which takes only
+		// tokens of the Auth resource: it is answered as a token that does not exist.
 		"an access token as a bearer": {
-			bearer(func(b tokenBody) string { return b.access }), forbidden, forbidden,
+			bearer(func(b tokenBody) string { return b.access }), unauthorized, unauthorized,
 		},
 		"a refresh token as a bearer": {
 			bearer(func(b tokenBody) string { return b.refresh }), unauthorized, unauthorized,

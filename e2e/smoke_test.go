@@ -15,8 +15,8 @@ func TestSmoke(t *testing.T) {
 	pk := newAdmin(t)
 	token := login(t, pk)
 
-	get(t, pathSession, token).expect(t, "GET /api/session", http.StatusOK, "")
+	get(t, pathUserInfo, token).expect(t, "GET /oauth/userinfo", http.StatusOK, "")
 	post(t, pathLogout, nil, token).expect(t, "POST /api/logout", http.StatusNoContent, "")
-	get(t, pathSession, token).expect(t, "GET /api/session after logout", http.StatusUnauthorized, codeUnauthenticated)
+	get(t, pathUserInfo, token).expect(t, "GET /oauth/userinfo after logout", http.StatusUnauthorized, "")
 	expectCount(t, "users", "1")
 }

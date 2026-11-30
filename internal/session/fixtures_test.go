@@ -162,7 +162,16 @@ func (f *fakeCredentials) ResolveAPIKey(
 
 // ResolveGrant finds no grant, and is recorded like the other reads.
 func (f *fakeCredentials) ResolveGrant(
-	_ context.Context, token input.AccessToken, _, _ input.ResourceID, now time.Time,
+	_ context.Context, token input.AccessToken, _ input.ResourceID, now time.Time,
+) (store.ActiveGrant, bool, error) {
+	f.calls = append(f.calls, resolveCall{kind: auth.KindGrant, hash: string(token.Hash()), now: now})
+
+	return store.ActiveGrant{}, false, f.err
+}
+
+// ResolveAccessToken finds no token, and is recorded like the other reads.
+func (f *fakeCredentials) ResolveAccessToken(
+	_ context.Context, token input.AccessToken, now time.Time,
 ) (store.ActiveGrant, bool, error) {
 	f.calls = append(f.calls, resolveCall{kind: auth.KindGrant, hash: string(token.Hash()), now: now})
 
@@ -338,11 +347,11 @@ func (r *rig) activeSession(owner, role string, expiresAt time.Time) (*http.Cook
 	return requestCookie(auth.CookieName, issued.Token), issued.ID
 }
 
-// liveKey issues a real API key of owner with role, stores its row as the
+// liveKey issues a real API key of the rig's user with role, stores its row as the
 // database would hold an active key that expires at expiresAt, and returns the
 // token a client would present and the key's id. agentID is "" for a user's own
 // key.
-func (r *rig) liveKey(owner, role, agentID string, expiresAt time.Time) (string, string) {
+func (r *rig) liveKey(role, agentID string, expiresAt time.Time) (string, string) {
 	r.t.Helper()
 
 	issued, err := auth.IssueAPIKey(r.entropy, r.newID, r.authNow, auth.AgentKeyLifetime)
@@ -354,7 +363,7 @@ func (r *rig) liveKey(owner, role, agentID string, expiresAt time.Time) (string,
 		kind:    auth.KindAPIKey,
 		session: store.ActiveSession{},
 		key: store.ActiveAPIKey{
-			ID: issued.ID, UserID: owner, Role: role, ExpiresAt: expiresAt,
+			ID: issued.ID, UserID: userID, Role: role, ExpiresAt: expiresAt,
 			AgentID: agentID, AgentScopes: "", Scope: `["default:session"]`, OrgID: r.org,
 		},
 	}

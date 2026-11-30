@@ -50,7 +50,7 @@ const (
 	pathRegisterEnd   = "/api/register/finish"
 	pathLoginBegin    = "/api/login/begin"
 	pathLoginEnd      = "/api/login/finish"
-	pathSession       = "/api/session"
+	pathUserInfo      = "/oauth/userinfo"
 	pathLogout        = "/api/logout"
 	pathAgent         = "/api/agent"
 	pathInvitation    = "/api/invitation"

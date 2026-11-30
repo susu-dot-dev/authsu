@@ -37,14 +37,13 @@ func oaIssue(t *testing.T, session string, agent map[string]any) oaIssued {
 }
 
 // TestOAuthTokensAsBearers: the tokens of a grant for the app resource are no
-// credential of authsu's own API that can do anything: for now such an access token
-// resolves there (until the access check of the change that follows makes the Auth
-// resource the only one, and this a 401) but holds no scope of authsu's, so every
-// route here refuses it, as a grant that no route opted in to or as a token without
-// the scope. A refresh token and a code never are credentials, and no other
-// credential kind opens an OAuth route that wants a session. A token that does not
-// resolve is answered exactly as no credential, 401 unauthenticated, so the answer
-// is no oracle for whether the token is live.
+// credential of authsu's own API: the API takes only a token of its own resource
+// (the Auth resource's), so the app resource's access token is answered exactly as a
+// token that does not exist, 401 unauthenticated, and so is every token that does
+// not resolve: a refresh token and a code never are credentials, and no other
+// credential kind opens an OAuth route that wants a session. The answer is no
+// oracle for whether the token is live. The one place the app resource's token is
+// good is UserInfo, which the authorization server answers for every token it issued.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthTokensAsBearers(t *testing.T) {
@@ -55,7 +54,7 @@ func TestOAuthTokensAsBearers(t *testing.T) {
 	pending := approve(t, newOAuthClient(t), holder.session, newAgentChoice("unspent"))
 
 	routes := []struct{ method, path string }{
-		{http.MethodGet, pathSession}, {http.MethodGet, pathAgent}, {http.MethodGet, pathGrant},
+		{http.MethodGet, pathAgent}, {http.MethodGet, pathGrant},
 		{http.MethodGet, pathGrant + "/" + issued.grant}, {http.MethodDelete, pathGrant + "/" + issued.grant},
 		{http.MethodPost, pathAgent}, {http.MethodGet, pathUser}, {http.MethodGet, pathInvitation},
 	}
@@ -79,24 +78,46 @@ func TestOAuthTokensAsBearers(t *testing.T) {
 			}
 		}
 
-		// The app resource's access token resolves for now and can do nothing at any
-		// of these routes: it is refused, never allowed and never treated as no token.
+		// The app resource's access token is no credential here: it is answered as a
+		// token that does not exist, byte for byte, never as forbidden (which would say
+		// it is live).
 		got := send(t, request{
 			method: route.method, path: route.path, bearer: issued.tokens.AccessToken, body: bodyFor(route.method),
 		})
-		if got.status != http.StatusForbidden {
-			t.Errorf("%s %s with the app resource's access token = %d %s, want 403", route.method, route.path, got.status, got.body)
+		got.expect(t, route.method+" "+route.path+" with the app resource's access token", http.StatusUnauthorized, codeUnauthenticated)
+
+		none := send(t, request{method: route.method, path: route.path, body: bodyFor(route.method)})
+		if got.body != none.body {
+			t.Errorf("%s %s with the app resource's access token: %q differs from the answer to no credential, %q",
+				route.method, route.path, got.body, none.body)
 		}
 	}
 
-	// The same tokens as the session cookie.
+	// The same tokens as the session cookie, at UserInfo, which reads the cookie.
 	for _, bearer := range bearers {
-		get(t, pathSession, bearer.token).expect(t, "the cookie holding "+bearer.name, http.StatusUnauthorized, codeUnauthenticated)
+		get(t, pathUserInfo, bearer.token).expectOAuth(t, "the cookie holding "+bearer.name, http.StatusUnauthorized, "invalid_token")
 	}
 
-	get(t, pathSession, issued.tokens.AccessToken).
-		expect(t, "the cookie holding the access token", http.StatusUnauthorized, codeUnauthenticated)
+	get(t, pathUserInfo, issued.tokens.AccessToken).
+		expectOAuth(t, "the cookie holding the access token", http.StatusUnauthorized, "invalid_token")
 
+	// UserInfo is the one place the app resource's access token is good: as a bearer
+	// it is live there for whatever it was issued for. This one was issued with openid
+	// (oauthScopes), so it is answered with the claims of its scope, naming the agent
+	// that holds the grant.
+	got := send(t, request{path: pathUserInfo, bearer: issued.tokens.AccessToken})
+	if got.status != http.StatusOK || !strings.Contains(got.body, `"act":{"sub":"`) ||
+		!strings.Contains(got.body, `"sub":"`+holder.userID+`"`) {
+		t.Errorf("the app resource's access token at UserInfo = %d %s, want 200 for the user, acted for by the agent",
+			got.status, got.body)
+	}
+
+	// One issued without openid is no UserInfo credential: it is refused for its
+	// scope (403 insufficient_scope), not as an unknown token, because it is live.
+	noOpenID := approveWith(t, newOAuthClient(t), holder.session, newAgentChoice("no openid"),
+		func(q url.Values) { q.Set("scope", "mcp:read") }).mustExchange(t)
+	send(t, request{path: pathUserInfo, bearer: noOpenID.AccessToken}).
+		expectOAuth(t, "the app resource's access token at UserInfo without openid", http.StatusForbidden, "insufficient_scope")
 	// Nothing the failed attempts did changed the grant.
 	if got, _ := introspect(t, issued.tokens.AccessToken, oauthResource); !got.Active {
 		t.Errorf("the access token stopped working after being refused as a bearer")

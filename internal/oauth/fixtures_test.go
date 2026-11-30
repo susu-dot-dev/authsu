@@ -166,6 +166,7 @@ const (
 	opExchange    = "ExchangeCode"
 	opRefresh     = "Refresh"
 	opIntrospect  = "IntrospectAccessToken"
+	opUserProfile = "UserProfile"
 	opExchangeKey = "CreateExchangedToken"
 	opRevokeRT    = "RevokeRefreshToken"
 	opRevokeAT    = "RevokeAccessToken"
@@ -461,6 +462,23 @@ func (f *fakeStore) IntrospectAccessToken(
 	}
 
 	return store.ActiveAccessToken{}, false, nil
+}
+
+// UserProfile is the contract of store.UserProfile: the stored profile of an
+// account that is not revoked, and nothing for one that is or is unknown.
+func (f *fakeStore) UserProfile(_ context.Context, id string) (string, bool, error) {
+	f.calls = append(f.calls, storeCall{op: opUserProfile, owner: id})
+
+	if f.failure != nil {
+		return "", false, f.failure
+	}
+
+	profile, known := f.profiles[id]
+	if !known || f.inactiveUsers[id] {
+		return "", false, nil
+	}
+
+	return profile, true, nil
 }
 
 // CreateExchangedToken is the contract of store.CreateExchangedToken: it records
@@ -946,21 +964,37 @@ func (f *fakeCredentials) ResolveAPIKey(
 
 // ResolveGrant is the contract of store.ResolveGrant over the fake store: a live
 // access token (the grant's own or an exchange's) found by its hash, whose own
-// resource is the Auth resource or the App resource, with the account, the agent (if
+// resource is exactly the Auth resource, with the account, the agent (if
 // any) and the agent's list as the consent left them, read now. An access token of
-// another resource, of a revoked agent or of an agent no longer the user's is not
-// found.
+// another resource (the App resource's included), of a revoked agent or of an agent
+// no longer the user's is not found.
 func (f *fakeCredentials) ResolveGrant(
-	_ context.Context, token input.AccessToken, own, app input.ResourceID, now time.Time,
+	ctx context.Context, token input.AccessToken, own input.ResourceID, now time.Time,
+) (store.ActiveGrant, bool, error) {
+	return f.resolve(ctx, token, own.String(), now)
+}
+
+// ResolveAccessToken is the contract of store.ResolveAccessToken over the fake
+// store: ResolveGrant's token whatever resource it is for.
+func (f *fakeCredentials) ResolveAccessToken(
+	ctx context.Context, token input.AccessToken, now time.Time,
+) (store.ActiveGrant, bool, error) {
+	return f.resolve(ctx, token, "", now)
+}
+
+// resolve finds the live access token of the hash, for the resource when one is
+// named and for any when it is "".
+func (f *fakeCredentials) resolve(
+	_ context.Context, token input.AccessToken, resource string, now time.Time,
 ) (store.ActiveGrant, bool, error) {
 	for _, g := range f.grants.rows {
 		held, found := f.grants.liveToken(g, token.Hash(), now)
-		if !found || (held.resource != own.String() && held.resource != app.String()) {
+		if !found || (resource != "" && held.resource != resource) {
 			continue
 		}
 
 		return store.ActiveGrant{
-			ID: held.id, UserID: g.grant.Owner, Role: roleMember, ExpiresAt: held.expires, OrgID: "org-1",
+			ID: held.id, UserID: g.grant.Owner, Role: roleMember, ExpiresAt: held.expires, OrgID: f.grants.orgs[g.grant.Owner],
 			AgentID: g.grant.AgentID, AgentScopes: f.agentList(g.grant.AgentID), Scope: held.scope,
 		}, true, nil
 	}
@@ -1175,7 +1209,7 @@ func (r *rig) signIn(owner string) (*http.Cookie, string) {
 	}
 
 	r.creds.sessions[string(issued.Hash)] = store.ActiveSession{
-		ID: issued.ID, UserID: owner, Role: roleMember, ExpiresAt: issued.ExpiresAt,
+		ID: issued.ID, UserID: owner, Role: roleMember, ExpiresAt: issued.ExpiresAt, OrgID: r.store.orgs[owner],
 	}
 	r.store.authTimes[issued.ID] = r.now
 

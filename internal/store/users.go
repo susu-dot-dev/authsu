@@ -113,6 +113,27 @@ func (s *Store) GetUser(ctx context.Context, id input.ID) (User, error) {
 	return queryOne(ctx, s, o, Statement{Query: getUserQuery, Args: []any{id.String()}}, readUser)
 }
 
+// userProfileQuery reads the profile of an account that is not revoked, for
+// UserInfo: the one read of the claims about a person, keyed on the account and
+// carrying the revocation condition itself, so an account revoked after the
+// credential was resolved is not described. Arguments: id.
+const userProfileQuery = `
+SELECT profile
+FROM users
+WHERE id = ? AND revoked_at IS NULL`
+
+// UserProfile returns users.profile of the account id, as stored: the JSON text
+// of an object that holds the name and the email the person gave at
+// registration. It reports false when there is no such account or it is revoked,
+// so a caller never describes an account that may not act.
+func (s *Store) UserProfile(ctx context.Context, id string) (string, bool, error) {
+	o := op{failed: CodeUserLookupFailed, rejected: CodeUserLookupRejected, description: usersDescription}
+
+	return find(ctx, s, o,
+		Statement{Query: userProfileQuery, Args: []any{id}},
+		func(r *row) string { return r.text() })
+}
+
 // The conditions of revoking an account, as SQL text over tu, the account's row,
 // with ?1 its id, ?2 the caller's id and ?3 the role of a platform administrator
 // (which role administers is defined in a higher layer, so this package only

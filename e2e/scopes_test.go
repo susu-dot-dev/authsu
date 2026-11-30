@@ -529,7 +529,8 @@ func TestCreateRefusesBadScopeLists(t *testing.T) {
 	}
 
 	// A key with no scopes still verifies, and uses only the routes that need none.
-	scBearer(t, http.MethodGet, pathSession, nil, made.Key.Token).expect(t, "an open route", http.StatusOK, "")
+	// The open route is logout, which revokes the key it is given, so it comes last.
 	scBearer(t, http.MethodGet, pathAgent, nil, made.Key.Token).
 		expect(t, "a scoped route", http.StatusForbidden, "insufficient_scope")
+	scBearer(t, http.MethodPost, pathLogout, nil, made.Key.Token).expect(t, "an open route", http.StatusNoContent, "")
 }

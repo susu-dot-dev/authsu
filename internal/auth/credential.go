@@ -31,12 +31,18 @@ type CredentialReader interface {
 	// when it belongs to one, its agent.
 	ResolveAPIKey(ctx context.Context, token input.APIKeyToken, now time.Time) (store.ActiveAPIKey, bool, error)
 	// ResolveGrant returns the OAuth access token the token names, if it is
-	// active and is for the Auth resource (authsu's own API) or the App resource,
-	// the token's own resource being compared, with its account and its agent.
-	// A token that an exchange issued is for the Auth resource; the App resource is
-	// accepted only for now, as the interim the change that follows ends.
+	// active and is for exactly the Auth resource (authsu's own API), the token's
+	// own resource being compared, with its account and its agent. A token that an
+	// exchange issued is for the Auth resource; a grant's own token for the App
+	// resource is not found.
 	ResolveGrant(
-		ctx context.Context, token input.AccessToken, auth, app input.ResourceID, now time.Time,
+		ctx context.Context, token input.AccessToken, auth input.ResourceID, now time.Time,
+	) (store.ActiveGrant, bool, error)
+	// ResolveAccessToken returns the OAuth access token the token names, if it is
+	// active, whichever resource it is for, with its account and its agent. It is
+	// what UserInfo asks about a token, and it is no credential of authsu's own API.
+	ResolveAccessToken(
+		ctx context.Context, token input.AccessToken, now time.Time,
 	) (store.ActiveGrant, bool, error)
 }
 
@@ -51,6 +57,8 @@ var (
 	errNotBearer       = errors.New("the Authorization header is not a Bearer token")
 	errNotActive       = errors.New("no active credential")
 	errNoAuthResource  = errors.New("the deployment has no auth resource")
+	errNotAccessToken  = errors.New("the Authorization header is not an OAuth access token")
+	errCookieNotUsable = errors.New("the route does not take the session cookie")
 )
 
 // Unauthenticated is the one answer to a credential that is not valid: 401
@@ -107,7 +115,7 @@ func unavailable(cause error) error {
 // deployment's Auth resource (authsu's own API), which comes from API_ORIGIN
 // (audience.Select), so only a request that presents an access token reads it.
 func (r *router) credential(call *Call) result.Result[Principal] {
-	return requestToken(call.Request).
+	return requestToken(call.Request, choose).
 		MapErr(func(cause error) error { return unauthenticated(cause) }).
 		Then(func(resolve resolver) (Principal, error) {
 			return resolve(call, r).Get()
@@ -132,7 +140,7 @@ type carriers struct {
 // requestToken reads the one token a request carries and returns how to
 // resolve it: as a session for the cookie, as an API key or an OAuth access
 // token, by its tag, for a bearer token.
-func requestToken(req httpapi.Request) result.Result[resolver] {
+func requestToken(req httpapi.Request, choice chooser) result.Result[resolver] {
 	return cookieValue(req.Cookies).
 		Map(func(c cookie) carriers { return carriers{cookie: c.value, hasCookie: c.present} }).
 		Then(func(held carriers) (carriers, error) {
@@ -144,8 +152,11 @@ func requestToken(req httpapi.Request) result.Result[resolver] {
 				}).
 				Get()
 		}).
-		Then(func(held carriers) (resolver, error) { return choose(held).Get() })
+		Then(func(held carriers) (resolver, error) { return choice(held).Get() })
 }
+
+// chooser picks the carrier a request used, and so how its token is resolved.
+type chooser func(carriers) result.Result[resolver]
 
 // choose picks the carrier the request used, and refuses a request that used
 // both or neither.
@@ -265,71 +276,53 @@ func resolveAPIKey(token input.APIKeyToken) resolver {
 }
 
 // resolveGrant resolves token as an OAuth access token at authsu's own API. The
-// deployment's two resources are read first, from API_ORIGIN: the Auth resource
-// (authsu's own API) and the App resource. The token is bound to the resource it
-// was issued for (its own, not its grant's), and only the token of one of those two
-// is found. A token issued for any other resource is found nothing, so it is
-// answered exactly as a token that does not exist, 401 unauthenticated. That is the
-// point: if it were resolved and then refused as forbidden, the difference would
-// tell a caller that the token is live. The principal is narrowed at this request
-// to the scopes the Auth resource defines (grantScope).
+// deployment's Auth resource (authsu's own API) is read first, from API_ORIGIN.
+// The token is bound to the resource it was issued for (its own, not its grant's),
+// and only a token of exactly that one is found. A token issued for any other
+// resource, the App resource's included, is found nothing, so it is answered
+// exactly as a token that does not exist, 401 unauthenticated. That is the point:
+// if it were resolved and then refused as forbidden, the difference would tell a
+// caller that the token is live. The principal is narrowed at this request to the
+// scopes the Auth resource defines (grantScope).
 //
-// Two kinds of token resolve, for now:
-//
-//   - A token a token exchange issued is for the Auth resource and carries the
-//     exchange's scopes, which are the Auth resource's: it is the credential the
-//     app uses at this API for a person, limited by those scopes, by the agent's
-//     list when an agent holds the grant, by the user's role, and by the grant being
-//     live.
-//   - A grant's own token for the App resource (the Pages app's, or any MCP
-//     client's) resolves as it did before, and has no scope of the Auth resource, so
-//     grantScope leaves it an empty list and it is let in and can do nothing. It is
-//     accepted only so that this change does not alter that answer; the change that
-//     follows makes the Auth resource the only one and this a 401, with the
-//     route-access flags collapsed.
+// What resolves is a token a token exchange issued: it is for the Auth resource
+// and carries the exchange's scopes, which are the Auth resource's: it is the
+// credential the app uses at this API for a person, limited by those scopes, by the
+// agent's list when an agent holds the grant, by the user's role, and by the grant
+// being live. A grant's own token for the App resource is the app's credential at
+// the app, and is no credential here; it is good at UserInfo (identified) and at
+// introspection, and nowhere else of authsu's.
 //
 // A deployment whose API_ORIGIN does not parse is the production table, as
 // everywhere (audience.Select), so a mistake only selects the stricter one; a table
 // with no resources resolves nothing, and is a refusal like any inactive token.
 func resolveGrant(token input.AccessToken) resolver {
 	return func(call *Call, r *router) result.Result[Principal] {
-		return resources(r.resources(call.Getenv(config.VarAPIOrigin))).
-			Then(func(own deploymentResources) (Principal, error) {
-				active, found, err := r.creds.ResolveGrant(call.Request.Context, token, own.auth, own.app, r.now())
+		return authResource(r.resources(call.Getenv(config.VarAPIOrigin))).
+			Then(func(own input.ResourceID) (Principal, error) {
+				active, found, err := r.creds.ResolveGrant(call.Request.Context, token, own, r.now())
 
 				return resolved(grantPrincipal(active), found, err).Get()
 			})
 	}
 }
 
-// deploymentResources are the two resources of a deployment's table, as resource
-// ids: authsu's own API and the Pages app.
-type deploymentResources struct {
-	auth, app input.ResourceID
-}
-
-// resources finds the Auth and the App resource of table and parses their
-// identifiers as resource ids. A table has neither only when it is empty (a table
-// has both or none), which is a refusal like any credential that is not active.
-func resources(table audience.Table) result.Result[deploymentResources] {
-	own, shared := table.Auth(), table.App()
+// authResource finds the Auth resource of table and parses its identifier as a
+// resource id. A table has none only when it is empty (a table has both resources
+// or none), which is a refusal like any credential that is not active.
+func authResource(table audience.Table) result.Result[input.ResourceID] {
+	own := table.Auth()
 	if own == (audience.Resource{}) {
-		return result.Fail[deploymentResources](unauthenticated(errNoAuthResource))
+		return result.Fail[input.ResourceID](unauthenticated(errNoAuthResource))
 	}
 
 	authID, err := input.ParseResourceID(own.String(), table)
 	// coverage:ignore: a table's own resource is exactly what Parse finds it by
 	if err != nil {
-		return result.Fail[deploymentResources](unauthenticated(err))
+		return result.Fail[input.ResourceID](unauthenticated(err))
 	}
 
-	appID, err := input.ParseResourceID(shared.String(), table)
-	// coverage:ignore: a table's own resource is exactly what Parse finds it by
-	if err != nil {
-		return result.Fail[deploymentResources](unauthenticated(err))
-	}
-
-	return result.Ok(deploymentResources{auth: authID, app: appID})
+	return result.Ok(authID)
 }
 
 // resolved is the outcome of a read of a credential. A failure of the store is
@@ -348,6 +341,91 @@ func resolved(who Principal, found bool, err error) result.Result[Principal] {
 	}
 }
 
+// SessionOAuthScope is the OAuth scope a signed-in session holds at UserInfo:
+// openid, profile and email, so a person signed in is described by every claim
+// authsu has about them. It is a word list for UserInfo and not a scope list: a
+// session's authority is SessionScope and the role.
+const SessionOAuthScope = "openid profile email"
+
+// identified authenticates an Identified route: it reads the one credential the
+// request carries, as credential does, and resolves it for UserInfo's question,
+// who it speaks for, and not for authsu's own API.
+//
+// It differs from credential in what is accepted, and only there. The cookie is a
+// session, as always (and is refused outright when bearerOnly, for the route that
+// takes a form: see IdentifiedBearer). The header is an OAuth access token of any
+// resource: the authorization server answers UserInfo for every token it issued
+// (store.ResolveAccessToken), whereas an API key is refused, as is every other
+// kind, by shape and before the store is read, with the one answer a credential
+// that is not accepted gets, 401 unauthenticated. An API key is not accepted
+// because it is not an OAuth credential: it was never issued through an
+// authorization flow, has no client and no scope in OAuth's words, and what
+// UserInfo returns (the claims an access token was issued for) has no meaning for
+// it. It is 401 and not 403, because the credential is not one this endpoint takes
+// at all, as a session cookie is not one the token endpoint takes; 403 is for a
+// credential that is valid here and short of something.
+//
+// The two carriers are exclusive, as they are for credential: both is 401.
+func (r *router) identified(call *Call, bearerOnly bool) result.Result[Principal] {
+	return requestToken(call.Request, identifiedChoice(bearerOnly)).
+		MapErr(func(cause error) error { return unauthenticated(cause) }).
+		Then(func(resolve resolver) (Principal, error) {
+			return resolve(call, r).Get()
+		})
+}
+
+// identifiedChoice is the choice of carrier of an Identified route: the cookie is a
+// session unless the route is bearer-only, and the header is an access token and
+// nothing else.
+func identifiedChoice(bearerOnly bool) chooser {
+	return func(held carriers) result.Result[resolver] {
+		switch {
+		case held.hasCookie && held.hasBearer:
+			return result.Fail[resolver](errBothCredentials)
+		case held.hasCookie && bearerOnly:
+			return result.Fail[resolver](errCookieNotUsable)
+		case held.hasCookie:
+			return result.Of(input.ParseSessionToken(held.cookie)).Map(resolveIdentifiedSession)
+		case held.hasBearer && strings.HasPrefix(held.bearer, secret.Prefix(secret.TagOAuthAccess)):
+			return result.Of(input.ParseAccessToken(held.bearer)).Map(resolveAccessToken)
+		case held.hasBearer:
+			return result.Fail[resolver](errNotAccessToken)
+		default:
+			return result.Fail[resolver](errNoCredential)
+		}
+	}
+}
+
+// resolveIdentifiedSession resolves token as a session, as UserInfo's cookie:
+// the principal is the session's, holding the OAuth scope of a signed-in person.
+func resolveIdentifiedSession(token input.SessionToken) resolver {
+	return func(call *Call, r *router) result.Result[Principal] {
+		active, found, err := r.creds.ResolveSession(call.Request.Context, token, r.now())
+
+		who := sessionPrincipal(active)
+		who.OAuthScope = SessionOAuthScope
+
+		return resolved(who, found, err)
+	}
+}
+
+// resolveAccessToken resolves token as an OAuth access token of any resource, for
+// UserInfo. The principal carries the token's own OAuth scope as stored (never
+// narrowed by the agent or the allow-list: it is what the token was issued for)
+// and the same user, agent and organization as at authsu's API. Nothing here
+// widens what the token may do at authsu's API: it holds no authsu scope as a
+// principal, because the route that asks is Identified and judges no Access.
+func resolveAccessToken(token input.AccessToken) resolver {
+	return func(call *Call, r *router) result.Result[Principal] {
+		active, found, err := r.creds.ResolveAccessToken(call.Request.Context, token, r.now())
+
+		who := grantPrincipal(active)
+		who.Scope, who.OAuthScope = scope.List{}, active.Scope
+
+		return resolved(who, found, err)
+	}
+}
+
 // sessionPrincipal is who a session speaks for. Its scopes are the constant
 // SessionScope, not stored: a session is the user acting in person, limited
 // only by the role. Everything else is the row's, read now.
@@ -359,7 +437,6 @@ func sessionPrincipal(active store.ActiveSession) Principal {
 		Role:       active.Role,
 		SecretID:   active.ID,
 		Kind:       KindSession,
-		ExpiresAt:  active.ExpiresAt,
 		OrgID:      active.OrgID,
 		AgentID:    "",
 		SandboxID:  "",
@@ -380,7 +457,6 @@ func keyPrincipal(active store.ActiveAPIKey) Principal {
 		Role:       active.Role,
 		SecretID:   active.ID,
 		Kind:       KindAPIKey,
-		ExpiresAt:  active.ExpiresAt,
 		OrgID:      active.OrgID,
 		AgentID:    active.AgentID,
 		SandboxID:  active.SandboxID,
@@ -399,16 +475,15 @@ func keyPrincipal(active store.ActiveAPIKey) Principal {
 //
 // The token's scope is the OAuth scope, space-delimited. Only the names that are
 // authsu's own scopes (grantScope) are the credential's list: openid, profile
-// and email are the OAuth flow's and are dropped, and so is every name of
-// another resource. What is kept is exactly the names, in order, never expanded:
-// a bundle is not a scope of the Auth resource, so none is ever the list's.
+// and email are the OAuth flow's and are dropped. What is kept is exactly the
+// names, in order, never expanded: a bundle is not a scope of the Auth resource,
+// so none is ever the list's.
 func grantPrincipal(active store.ActiveGrant) Principal {
 	return Principal{
 		UserID:     active.UserID,
 		Role:       active.Role,
 		SecretID:   active.ID,
 		Kind:       KindGrant,
-		ExpiresAt:  active.ExpiresAt,
 		OrgID:      active.OrgID,
 		AgentID:    active.AgentID,
 		SandboxID:  active.SandboxID,
@@ -418,14 +493,15 @@ func grantPrincipal(active store.ActiveGrant) Principal {
 }
 
 // grantScope is the credential list of an access token's stored scope text: the
-// names of it that are scopes of the Auth resource (audience.OwnOf), in the order
-// written, each once. Everything else is dropped: openid, profile and email,
-// which are not authsu's own; a scope of the app resource, which says nothing at
-// authsu's API (the App resource's own token, which resolves here for now, holds
-// only those, and so is left an empty list); a name that is not a scope at all, whether it never was or was
-// removed since; a bundle, which is never one; a repeat; and the empty names that
-// a doubled, leading or trailing space splits into. The list is therefore
-// only ever names the Auth resource defines.
+// names of it that are scopes of the Auth resource's own (audience.OwnOf), in the
+// order written, each once. A token of the Auth resource holds only its names, so
+// the filter keeps them all but what is not authsu's own: openid, profile and
+// email, which are the OAuth flow's and say nothing a request may do; a name that
+// is not a scope at all, whether it never was or was removed since (an allow-list
+// read now, so a removed name cuts the live tokens that hold it on their next
+// request); a bundle, which is never one; a repeat; and the empty names that a
+// doubled, leading or trailing space splits into. The list is therefore only ever
+// names the Auth resource defines.
 //
 // The text is cut on the single space only, and a name is kept only if it is
 // exactly a scope of the Auth resource: it is not trimmed or case-folded, and a

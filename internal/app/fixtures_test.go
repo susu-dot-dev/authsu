@@ -91,7 +91,12 @@ const (
 const (
 	bodyUnauthenticated = `{"error":{"code":"unauthenticated","message":"not signed in"}}` + "\n"
 	bodyNotFound        = `{"error":{"code":"not_found","message":"no such route"}}` + "\n"
-	bodyInternal        = `{"error":{"code":"internal","message":"internal error"}}` + "\n"
+	// bodyInvalidToken is the 401 of a route in the format of a protected resource
+	// (RFC 6750): UserInfo's.
+	bodyInvalidToken = `{"error":"invalid_token","error_description":"not signed in"}` + "\n"
+	// bodyServerError is the 500 of the same format: a defect is a bare server_error.
+	bodyServerError = `{"error":"server_error","error_description":"internal error"}` + "\n"
+	bodyInternal    = `{"error":{"code":"internal","message":"internal error"}}` + "\n"
 )
 
 // Fragments of the statements the credential reads and writes run, which the
@@ -308,6 +313,19 @@ func (s session) activeSessionStep(role string) step {
 // feed the boundary values D1 could produce but should not.
 func (s session) activeSessionRow(row []any) step {
 	return step{match: readSession, results: []store.Result{{Changes: 0, Rows: [][]any{row}}}, err: nil}
+}
+
+// readProfile is the fragment of UserInfo's read of the account's profile, which
+// follows the session lookup of a request that the cookie authenticates.
+const readProfile = "SELECT profile"
+
+// profileStep is the answer to the profile read: the text of a registered person's
+// profile.
+func profileStep() step {
+	return step{
+		match: readProfile, results: rows([]any{`{"name":"` + registeredName + `","email":"` + registeredEmail + `"}`}),
+		err: nil,
+	}
 }
 
 // apiKey is an API key a test holds: what IssueAPIKey made and the headers

@@ -44,21 +44,22 @@ const ExchangeLifetime = auth.ExchangedTokenLifetime
 // Each is a scope of the Auth resource (audience.Check enforces that), and each
 // only reads:
 //
-//   - profile and email: who the person is, for the app's own display.
 //   - org:read: the organizations the person belongs to or administers, which is
 //     what the app shows beside their name and what it needs to place a Page in
 //     their organization.
 //   - directory:read: finding people in the person's own organization, which is
 //     how the app offers someone to share a Page with.
 //
-// What is left out is on purpose: every create, update and revoke scope (the app
+// What is left out is on purpose: profile and email (who the person is comes from
+// UserInfo, which the app asks with the user's own token, never with an exchanged
+// one), every create, update and revoke scope (the app
 // never changes authsu's state for a person), grant:*, key:* and agent:* (an
 // exchanged token must not be able to issue or end credentials), member:* and the
 // admin scopes (invitation:*, user:*). Whatever is listed, the token is still
 // limited to what the user and the agent behind the subject token may do at
 // every request (docs/permissions_design.md): this list only narrows.
 func ExchangeScopes() []scope.Scope {
-	return []scope.Scope{scope.Profile, scope.Email, scope.OrgRead, scope.DirectoryRead}
+	return []scope.Scope{scope.OrgRead, scope.DirectoryRead}
 }
 
 // AppClientID is the client_id the app client authenticates the exchange with

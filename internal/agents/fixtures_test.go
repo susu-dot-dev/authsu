@@ -563,11 +563,19 @@ func (f *fakeCredentials) ResolveAPIKey(
 // ResolveGrant answers for an active access token. The fake holds only tokens of
 // the Auth resource, which is the only resource the boundary asks for.
 func (f *fakeCredentials) ResolveGrant(
-	_ context.Context, token input.AccessToken, _, _ input.ResourceID, _ time.Time,
+	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
 ) (store.ActiveGrant, bool, error) {
 	row, found := f.grants[token.String()]
 
 	return row, found, nil
+}
+
+// ResolveAccessToken finds no token: these routes never take an Identified
+// credential.
+func (f *fakeCredentials) ResolveAccessToken(
+	context.Context, input.AccessToken, time.Time,
+) (store.ActiveGrant, bool, error) {
+	return store.ActiveGrant{}, false, nil
 }
 
 // sequence is a deterministic source of entropy: each read returns bytes that

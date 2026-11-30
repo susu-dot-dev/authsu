@@ -455,7 +455,7 @@ func TestCORSOnRealResponsesOfEveryKind(t *testing.T) {
 		status int
 	}{
 		{"200 healthz", request{path: "/healthz"}, 200},
-		{"200 session", request{path: pathSession, token: world.adminToken}, 200},
+		{"200 agent list", request{path: pathAgent, token: world.adminToken}, 200},
 		{"200 first-run", request{path: pathFirstRun}, 200},
 		{"401 invalid id, signed out", request{path: "/api/agent/x"}, 401},
 		{
@@ -463,13 +463,13 @@ func TestCORSOnRealResponsesOfEveryKind(t *testing.T) {
 			request{method: http.MethodPost, path: "/api/agent", token: world.adminToken, body: []byte(`{`)},
 			400,
 		},
-		{"401 no session", request{path: pathSession}, 401},
-		{"401 garbage session", request{path: pathSession, token: "garbage"}, 401},
+		{"401 no session", request{path: pathAgent}, 401},
+		{"401 garbage session", request{path: pathAgent, token: "garbage"}, 401},
 		{"403 member on admin route", request{path: "/api/user", token: world.memberToken}, 403},
 		{"404 unknown path", request{path: "/nope"}, 404},
 		{"404 missing agent", request{path: "/api/agent/" + idMissing, token: world.adminToken}, 404},
-		{"405 wrong method", request{method: http.MethodPut, path: pathSession}, 405},
-		{"405 OPTIONS", request{method: http.MethodOptions, path: pathSession}, 405},
+		{"405 wrong method", request{method: http.MethodPut, path: pathLogout}, 405},
+		{"405 OPTIONS", request{method: http.MethodOptions, path: pathLogout}, 405},
 		{"413 too large", request{method: http.MethodPost, path: "/api/login/begin", body: bndBodyOfLen(1025)}, 413},
 		{"415 wrong type", request{method: http.MethodPost, path: "/api/login/begin", noType: true}, 415},
 		{"204 logout", request{method: http.MethodPost, path: pathLogout, token: world.memberToken}, 204},
@@ -540,11 +540,11 @@ func TestCORSForeignOriginsOnRealResponses(t *testing.T) {
 
 	reqs := []request{
 		{path: "/healthz"},
-		{path: pathSession, token: world.adminToken},
+		{path: pathAgent, token: world.adminToken},
 		{path: "/api/agent", token: world.adminToken},
 		{path: "/api/user", token: world.adminToken},
 		{path: "/nope"},
-		{method: http.MethodPut, path: pathSession},
+		{method: http.MethodPut, path: pathLogout},
 	}
 
 	for _, foreign := range corsForeignOrigins() {
@@ -739,7 +739,7 @@ func TestCORSSessionCookieIsNotSetOrReadCrossOrigin(t *testing.T) {
 	t.Run("a stranger's authenticated GET is not readable", func(t *testing.T) {
 		got := send(
 			t,
-			request{path: pathSession, token: world.adminToken, headers: map[string]string{"Origin": "https://evil.example"}},
+			request{path: pathAgent, token: world.adminToken, headers: map[string]string{"Origin": "https://evil.example"}},
 		)
 		got.expect(t, "session", http.StatusOK, "")
 		corsNoACHeaders(t, "stranger's session read", got)
@@ -752,7 +752,7 @@ func TestCORSSessionCookieIsNotSetOrReadCrossOrigin(t *testing.T) {
 		})
 		got.expect(t, "logout", http.StatusUnsupportedMediaType, codeUnsupportedType)
 		bndNoCookies(t, "refused logout", got)
-		get(t, pathSession, world.adminToken).expect(t, "session after the refused logout", http.StatusOK, "")
+		get(t, pathAgent, world.adminToken).expect(t, "session after the refused logout", http.StatusOK, "")
 	})
 
 	t.Run("a stranger's JSON logout is not readable", func(t *testing.T) {

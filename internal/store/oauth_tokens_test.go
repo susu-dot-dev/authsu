@@ -786,17 +786,17 @@ func resolveGrantRow() []any {
 
 // TestResolveGrant holds the statement that resolves an access token as a
 // credential of authsu's own API: every condition that makes the token live, each
-// of which fails the read alone, and the token's own resource, which is either of
-// the two the caller names (the boundary names the Auth and the App resource).
+// of which fails the read alone, and the token's own resource, which is exactly the
+// one the caller names (the boundary names the Auth resource, and no other).
 func TestResolveGrant(t *testing.T) {
 	t.Parallel()
 
 	token := mustAccessToken(t, 3)
-	login, app := mustAuthResourceID(t), mustResourceID(t)
+	login := mustAuthResourceID(t)
 
 	fake := newFake(returning(resolveGrantRow()))
 
-	got, found, err := fake.store().ResolveGrant(context.Background(), token, login, app, now)
+	got, found, err := fake.store().ResolveGrant(context.Background(), token, login, now)
 	checkErr(t, err, nil)
 
 	want := store.ActiveGrant{
@@ -829,16 +829,20 @@ func TestResolveGrant(t *testing.T) {
 			"AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3",
 			"AND gs.kind = ?5 AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3",
 			// The account is not revoked, the agent if there is one is not revoked and is
-			// in no sandbox (a grant the user holds has none), and the TOKEN is for one
-			// of the two resources (its own resource, not its grant's): a token of
-			// another resource has no row.
+			// in no sandbox (a grant the user holds has none), and the TOKEN is for the
+			// Auth resource and no other (its own resource, not its grant's): a token of
+			// another resource, the App resource's included, has no row.
 			"AND u.revoked_at IS NULL AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL)) " +
-				"AND t.resource IN (?4, ?6)",
+				"AND t.resource = ?4",
 		},
 		args: []any{
-			token.Hash(), store.KindOAuthAccess, now.Unix(), oauthAuthResource, store.KindOAuthGrant, oauthAppResource,
+			token.Hash(), store.KindOAuthAccess, now.Unix(), oauthAuthResource, store.KindOAuthGrant,
 		},
 	})
+
+	if strings.Contains(squash(fake.calls[0][0].Query), "IN (") {
+		t.Error("resolution accepts a set of resources")
+	}
 
 	if strings.Contains(squash(fake.calls[0][0].Query), "s.hash AS") {
 		t.Error("resolution selects the token's hash")
@@ -858,6 +862,8 @@ func TestResolveGrant(t *testing.T) {
 // resource, so a token one finds live the other does too except for what is asked.
 // The select lists are pinned in full, so a column dropped from either (the sandbox
 // of the agent, the role) is a visible test change.
+//
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 	t.Parallel()
 
@@ -887,7 +893,13 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 		{"resolution", "resolveGrantQuery",
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
 				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id",
-			" AND t.resource IN (?4, ?6)"},
+			" AND t.resource = ?4"},
+		// UserInfo's read is the resolution's columns and no condition on the resource: it
+		// is asked of the authorization server about every token it issued.
+		{"the read of any resource", "resolveAccessTokenQuery",
+			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
+				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id",
+			" AND (?4 IS NULL OR t.resource = ?4)"},
 	}
 
 	// Both are exactly their select list, that text and their audience, and the text
@@ -899,9 +911,10 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 
 	// The token exchange's write (insertExchangedTokenQuery) reads it once, for the
 	// grant of the subject, so that a token that is not acceptable issues nothing:
-	// the source names the constant in all three statements, three times.
-	if strings.Count(string(source), "` + liveAccessTokenConditions") != 3 {
-		t.Error("introspectQuery, resolveGrantQuery and insertExchangedTokenQuery do not share liveAccessTokenConditions")
+	// the source names the constant in all four statements, four times.
+	if strings.Count(string(source), "` + liveAccessTokenConditions") != 4 {
+		t.Error("introspectQuery, resolveGrantQuery, resolveAccessTokenQuery and insertExchangedTokenQuery " +
+			"do not share liveAccessTokenConditions")
 	}
 
 	for _, test := range tests {
@@ -934,8 +947,7 @@ func TestResolveGrantOutcomes(t *testing.T) {
 	t.Parallel()
 
 	call := func(fake *fakeExec) (store.ActiveGrant, bool, error) {
-		return fake.store().ResolveGrant(
-			context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), mustResourceID(t), now)
+		return fake.store().ResolveGrant(context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), now)
 	}
 
 	t.Run("no row", func(t *testing.T) {
@@ -982,8 +994,7 @@ func TestResolveGrantOfAGrantTheUserHolds(t *testing.T) {
 	row := with(with(with(resolveGrantRow(), 5, nil), 6, nil), 8, nil)
 	fake := newFake(returning(row))
 
-	got, found, err := fake.store().ResolveGrant(
-		context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), mustResourceID(t), now)
+	got, found, err := fake.store().ResolveGrant(context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), now)
 	checkErr(t, err, nil)
 
 	want := store.ActiveGrant{
@@ -1017,6 +1028,101 @@ func TestRotationOfAGrantTheUserHolds(t *testing.T) {
 	}
 }
 
+// TestResolveAccessToken holds UserInfo's read of an access token: the columns of
+// the resolution, the conditions that make a token live (shared with it), and no
+// condition on the token's resource: the audience argument is NULL and the
+// statement accepts a token of every resource.
+func TestResolveAccessToken(t *testing.T) {
+	t.Parallel()
+
+	token := mustAccessToken(t, 3)
+	fake := newFake(returning(resolveGrantRow()))
+
+	got, found, err := fake.store().ResolveAccessToken(context.Background(), token, now)
+	checkErr(t, err, nil)
+
+	want := store.ActiveGrant{
+		ID: "access-1", UserID: grantOwner, Role: "member", ExpiresAt: time.Unix(1_700_000_900, 0), OrgID: "org-1",
+		AgentID: grantAgent, AgentScopes: `["agent:read"]`, Scope: "openid profile agent:read",
+	}
+
+	if !found || !reflect.DeepEqual(got, want) {
+		t.Errorf("token = %+v, %v; want %+v", got, found, want)
+	}
+
+	checkBatch(t, fake, wantStatement{
+		fragments: []string{
+			"u.role AS role", "u.org_id AS org_id", "a.scopes AS agent_scopes", "t.scope AS scope",
+			"FROM secrets s JOIN oauth_access_tokens_v3 t ON t.id = s.id AND t.kind = s.kind",
+			"AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3",
+			"AND gs.kind = ?5 AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3",
+			"AND u.revoked_at IS NULL AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL))",
+			// The audience is optional, and not asked for: NULL names no resource.
+			"AND (?4 IS NULL OR t.resource = ?4)",
+		},
+		args: []any{token.Hash(), store.KindOAuthAccess, now.Unix(), nil, store.KindOAuthGrant},
+	})
+}
+
+// TestResolveAccessTokenOutcomes holds that no row is an inactive token and a
+// malformed row is a defect, as for the resolution at the API.
+//
+//nolint:cyclop // the case table is the test; splitting it would only scatter the cases
+func TestResolveAccessTokenOutcomes(t *testing.T) {
+	t.Parallel()
+
+	call := func(fake *fakeExec) (store.ActiveGrant, bool, error) {
+		return fake.store().ResolveAccessToken(context.Background(), mustAccessToken(t, 3), now)
+	}
+
+	t.Run("no row", func(t *testing.T) {
+		t.Parallel()
+
+		got, found, err := call(newFake(returning()))
+		if err != nil || found || !reflect.DeepEqual(got, store.ActiveGrant{}) {
+			t.Errorf("got %+v, %v, %v; want the zero grant, not found, no error", got, found, err)
+		}
+	})
+
+	t.Run("a grant the user holds", func(t *testing.T) {
+		t.Parallel()
+
+		row := with(with(with(resolveGrantRow(), 5, nil), 6, nil), 8, nil)
+
+		got, found, err := call(newFake(returning(row)))
+		if err != nil || !found || got.AgentID != "" || got.AgentScopes != "" || got.SandboxID != "" {
+			t.Errorf("got %+v, %v, %v; want a grant with no agent", got, found, err)
+		}
+	})
+
+	kinds := []string{"text", "text", "text", "integer", "text", "optText", "optText", "text", "optText"}
+
+	for name, rows := range defectResults(resolveGrantRow(), kinds...) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, found, err := call(newFake(returning(rows...)))
+
+			checkErr(t, err, defectOf(store.CodeSessionVerifyRejected))
+
+			if found || got.ID != "" {
+				t.Errorf("a defective row returned %+v, %v", got, found)
+			}
+		})
+	}
+}
+
+// TestResolveAccessTokenFailures holds how a failed or malformed batch is reported:
+// as the resolution of a session, a key and a grant at the API.
+func TestResolveAccessTokenFailures(t *testing.T) {
+	t.Parallel()
+
+	runFailures(t, 1, store.CodeSessionVerifyFailed, store.CodeSessionVerifyRejected, sessionsDescription,
+		func(s *store.Store) error {
+			return lastErr2(s.ResolveAccessToken(context.Background(), mustAccessToken(t, 3), now))
+		})
+}
+
 // TestResolveGrantFailures holds how a failed or malformed batch is reported:
 // as the resolution of a session or a key, so a client takes an outage for
 // neither a sign-out nor a refusal.
@@ -1025,8 +1131,7 @@ func TestResolveGrantFailures(t *testing.T) {
 
 	runFailures(t, 1, store.CodeSessionVerifyFailed, store.CodeSessionVerifyRejected, sessionsDescription,
 		func(s *store.Store) error {
-			return lastErr2(s.ResolveGrant(
-				context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), mustResourceID(t), now))
+			return lastErr2(s.ResolveGrant(context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), now))
 		})
 }
 
@@ -1202,12 +1307,12 @@ func TestResolveGrantExpiryBoundary(t *testing.T) {
 	t.Parallel()
 
 	token := mustAccessToken(t, 3)
-	login, app := mustAuthResourceID(t), mustResourceID(t)
+	login := mustAuthResourceID(t)
 
 	for _, at := range []time.Time{now, now.Add(time.Second), now.Add(500 * time.Millisecond), now.Add(-time.Second)} {
 		fake := newFake(returning())
 
-		_, _, err := fake.store().ResolveGrant(context.Background(), token, login, app, at)
+		_, _, err := fake.store().ResolveGrant(context.Background(), token, login, at)
 		checkErr(t, err, nil)
 
 		args := fake.calls[0][0].Args
@@ -1249,7 +1354,7 @@ func exchangedToken(t *testing.T) store.ExchangedToken {
 
 	return store.ExchangedToken{
 		Subject: mustAccessToken(t, 3), SubjectResource: mustResourceID(t), Resource: mustAuthResourceID(t),
-		ID: "token-1", Scope: mustExchangeScopes(t, "profile org:read"), Hash: hashOf(4),
+		ID: "token-1", Scope: mustExchangeScopes(t, "directory:read org:read"), Hash: hashOf(4),
 		ExpiresAt: now.Add(5 * time.Minute), CreatedAt: now,
 	}
 }
@@ -1295,7 +1400,7 @@ func TestCreateExchangedToken(t *testing.T) {
 			}, live...),
 			args: []any{
 				token.Subject.Hash(), store.KindOAuthAccess, now.Unix(), oauthAppResource, store.KindOAuthGrant,
-				token.ID, store.KindOAuthAccess, oauthAuthResource, "profile org:read",
+				token.ID, store.KindOAuthAccess, oauthAuthResource, "directory:read org:read",
 			},
 		},
 	)

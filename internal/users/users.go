@@ -22,7 +22,7 @@
 // has of any account, and needs the same user:read scope as reading another: it
 // is the same data, and a key that may read accounts may read its own. It is for
 // administrators, like the rest, since the whole of this package is. A
-// signed-in member who wants their own standing has GET /api/session. The
+// signed-in member who wants to know who they are asks GET /oauth/userinfo. The
 // literal path wins over /api/user/{id}, so "me" is never parsed as an id.
 //
 // Revoking is final and never deletes: the row stays, in its organization, the

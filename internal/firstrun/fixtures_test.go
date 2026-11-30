@@ -150,7 +150,15 @@ func (c *deadCredentials) ResolveAPIKey(
 }
 
 func (c *deadCredentials) ResolveGrant(
-	context.Context, input.AccessToken, input.ResourceID, input.ResourceID, time.Time,
+	context.Context, input.AccessToken, input.ResourceID, time.Time,
+) (store.ActiveGrant, bool, error) {
+	c.calls++
+
+	return store.ActiveGrant{}, false, errCredsRead
+}
+
+func (c *deadCredentials) ResolveAccessToken(
+	context.Context, input.AccessToken, time.Time,
 ) (store.ActiveGrant, bool, error) {
 	c.calls++
 

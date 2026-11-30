@@ -1098,7 +1098,7 @@ func TestOrgRevokeMember(t *testing.T) {
 	expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NOT NULL", "1", world.member)
 	expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NOT NULL", "0", world.second)
 	expectCount(t, "users WHERE revoked_at IS NOT NULL", "1")
-	get(t, pathSession, world.memberToken).expect(t, "the revoked member's session", http.StatusUnauthorized, "")
+	get(t, pathUserInfo, world.memberToken).expect(t, "the revoked member's session", http.StatusUnauthorized, "")
 
 	// Revoking again keeps the first time, for the administrator and for a platform
 	// administrator, and a revoked account is still listed with its organization.
@@ -1501,7 +1501,7 @@ func TestOrgRevokingTheLastAdministratorsAccountIsNotRefused(t *testing.T) {
 	del(t, usrItem(world.admin), world.platformToken).
 		expect(t, "revoking the last administrator's account", http.StatusOK, "")
 
-	get(t, pathSession, world.adminToken).expect(t, "the revoked administrator's session", http.StatusUnauthorized, "")
+	get(t, pathUserInfo, world.adminToken).expect(t, "the revoked administrator's session", http.StatusUnauthorized, "")
 	expectCount(t, "orgs WHERE id = ?", "1", world.org)
 	expectCount(t, "org_admins a JOIN users u ON u.id = a.user_id WHERE a.org_id = ? AND u.revoked_at IS NULL", "0", world.org)
 

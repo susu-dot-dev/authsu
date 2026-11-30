@@ -116,6 +116,26 @@ const (
 	// __Host-session cookie, or an API key or an OAuth access token as a bearer
 	// token.
 	Authenticated
+
+	// Identified is a route that asks who a credential speaks for, and nothing
+	// more: the login session in the cookie, or an OAuth access token as a bearer
+	// token, of any resource, and never an API key. It is OpenID Connect's UserInfo
+	// endpoint (docs/oauth_design.md), which the authorization server answers for
+	// every token it issued, so the token is live but is not required to be for
+	// authsu's own API, as Authenticated needs. The principal it yields has a
+	// Scope that is the OAuth scope of the credential (Principal.OAuthScope) and
+	// no authsu scope, and the route declares no Access: it is the one place a
+	// token of another audience is looked at, and nothing it reads can be used to
+	// act. A route is Identified only if it is a GET.
+	Identified
+
+	// IdentifiedBearer is Identified for a bearer token alone: an OAuth access
+	// token of any resource in the Authorization header, and never the cookie, which
+	// is refused as no credential. It exists for the one route a standard fixes to
+	// a form POST: a form is no defence against a forged cross-site request when a
+	// cookie can authenticate it, so only a credential no browser attaches by
+	// itself may be declared with MediaForm (see Route.Media).
+	IdentifiedBearer
 )
 
 // Principal is who a verified credential speaks for. Every field comes from
@@ -133,8 +153,6 @@ type Principal struct {
 	// Kind is the kind of credential presented (KindSession, KindAPIKey or
 	// KindGrant).
 	Kind string
-	// ExpiresAt is when the credential stops being active.
-	ExpiresAt time.Time
 
 	// OrgID is the standard organization the account belongs to, read with the
 	// account.
@@ -152,6 +170,13 @@ type Principal struct {
 	// names of its access token's scope that the Auth resource defines. A
 	// list that is damaged reads as empty.
 	Scope scope.List
+	// OAuthScope is the OAuth scope of an Identified route's credential,
+	// space-delimited as stored: an access token's own scope, whatever resource it
+	// is for, and for a session the one an account holds by being signed in
+	// (SessionOAuthScope). It is read by UserInfo and by nothing that decides what a
+	// request may do (Authority never looks at it), and is empty for every other
+	// route.
+	OAuthScope string
 	// AgentScope is the acting agent's scope list exactly as stored, read now,
 	// or empty when no agent is acting.
 	//
@@ -178,21 +203,23 @@ type Route struct {
 	// Media is the Content-Type an unsafe request must carry: the zero value,
 	// httpapi.MediaJSON, or httpapi.MediaForm for the standard OAuth endpoints.
 	// A form is a CORS-safelisted type, so it gives no CSRF defence: a route
-	// that declares it must be None, so that no cookie can make a forged
-	// cross-site request mean anything, and must be a method with a body. A GET
-	// or HEAD reads no body and leaves it unset.
+	// that declares it must be None or IdentifiedBearer, so that no cookie can
+	// make a forged cross-site request mean anything, and must be a method with a
+	// body. A GET or HEAD reads no body and leaves it unset.
 	Media httpapi.Media
 	// Errors is the format of every failure of the route, the boundary's
-	// included: the zero value, httpapi.ErrorsAPI, or httpapi.ErrorsOAuth for
-	// the RFC 6749 format (see httpapi.OAuthError).
+	// included: the zero value, httpapi.ErrorsAPI, httpapi.ErrorsOAuth for
+	// the RFC 6749 format (see httpapi.OAuthError), or httpapi.ErrorsBearer for
+	// the RFC 6750 format of a protected resource (see httpapi.BearerError).
 	Errors httpapi.ErrorFormat
 	// Credential says what the caller must present. It must be set.
 	Credential Credential
 	// Access says what an authenticated caller must have to use the route:
 	// Open() for a valid credential and nothing more, or Needs(scope) with
 	// whatever else it requires. It must be declared for an Authenticated
-	// route, and must be left as the zero value for a None route, which has no
-	// caller to ask about.
+	// route, and must be left as the zero value for any other: a None route has
+	// no caller to ask about, and an Identified one asks only who the credential
+	// speaks for, which is not an access to grant.
 	Access Access
 	// Handle answers the request. It runs only after every check has passed,
 	// with Call.Principal set for an Authenticated route.
@@ -292,6 +319,16 @@ type Deps struct {
 	Log httpapi.Logger
 }
 
+// credentials are the kinds of Credential a route may declare.
+func credentials() []Credential {
+	return []Credential{None, Authenticated, Identified, IdentifiedBearer}
+}
+
+// safeMethod reports whether method only reads.
+func safeMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead
+}
+
 // methods are the HTTP methods a route may use. OPTIONS is not among them: it
 // belongs to the CORS preflight, which is answered before routing.
 func methods() []string {
@@ -308,10 +345,11 @@ func methods() []string {
 //
 // Handler validates routes and deps and panics on a programming error: a nil
 // dependency, an unknown method, a path that does not start with "/", a nil
-// Handle, a Credential that is not None or Authenticated (including one that
+// Handle, a Credential that is not one of the four (including one that
 // was never set), an Access that is not declared on an Authenticated route or
-// is set on a None route, a Media or Errors that does not exist, a form Media
-// on a route that is Authenticated or that is a GET or HEAD, a MaxBody that is
+// is set on any other, a Media or Errors that does not exist, a form Media
+// on a route whose credential a cookie can be (Authenticated or Identified) or
+// that is a GET or HEAD, an Identified route that is not a GET or HEAD, a MaxBody that is
 // negative or above
 // httpapi.DefaultMaxBody, the same method and path twice, a wildcard that is
 // not a whole {name} segment or that appears twice in a path, and a path the
@@ -405,8 +443,9 @@ func routeProblem(route Route) string {
 		return "the path must start with /"
 	case route.Handle == nil:
 		return "Handle is nil"
-	case route.Credential != None && route.Credential != Authenticated:
-		return "Credential must be None or Authenticated"
+	case !slices.Contains(credentials(), route.Credential):
+		return "Credential must be None, Authenticated, Identified or IdentifiedBearer"
+
 	case route.MaxBody < 0 || route.MaxBody > httpapi.DefaultMaxBody:
 		return "MaxBody must be from 0 to httpapi.DefaultMaxBody"
 	}
@@ -422,16 +461,21 @@ func mediaProblem(route Route) string {
 	switch {
 	case route.Media != httpapi.MediaJSON && route.Media != httpapi.MediaForm:
 		return "Media must be httpapi.MediaJSON or httpapi.MediaForm"
-	case route.Errors != httpapi.ErrorsAPI && route.Errors != httpapi.ErrorsOAuth:
-		return "Errors must be httpapi.ErrorsAPI or httpapi.ErrorsOAuth"
+	case !slices.Contains(errorFormats(), route.Errors):
+		return "Errors must be httpapi.ErrorsAPI, httpapi.ErrorsOAuth or httpapi.ErrorsBearer"
 	case route.Media != httpapi.MediaForm:
-	case route.Credential != None:
-		return "a form Media is no CSRF defence, so the route must be None"
+	case route.Credential != None && route.Credential != IdentifiedBearer:
+		return "a form Media is no CSRF defence, so the route must be None or IdentifiedBearer"
 	case route.Method == http.MethodGet || route.Method == http.MethodHead:
 		return "a GET or HEAD has no body, so Media does not apply"
 	}
 
 	return accessProblem(route)
+}
+
+// errorFormats are the formats of failure a route may declare.
+func errorFormats() []httpapi.ErrorFormat {
+	return []httpapi.ErrorFormat{httpapi.ErrorsAPI, httpapi.ErrorsOAuth, httpapi.ErrorsBearer}
 }
 
 // accessProblem describes what is wrong with a route's Access, or returns "".
@@ -440,13 +484,26 @@ func mediaProblem(route Route) string {
 // scope that exists, so a typo in a route table fails at start.
 func accessProblem(route Route) string {
 	switch {
-	case route.Credential == None && route.Access != (Access{}):
-		return "Access needs an authenticated caller, and a None route has none"
-	case route.Credential == Authenticated && !route.Access.declared:
+	case route.Credential == Identified && !safeMethod(route.Method):
+		return "an Identified route may be read with a cookie, so it must be a GET or HEAD"
+	case route.Credential != Authenticated && route.Access != (Access{}):
+		return "Access is judged for an Authenticated caller only: any other route declares none"
+	case route.Credential == Authenticated:
+		return authenticatedAccessProblem(route.Access)
+	}
+
+	return ""
+}
+
+// authenticatedAccessProblem describes what is wrong with the Access of an
+// Authenticated route, or returns "".
+func authenticatedAccessProblem(access Access) string {
+	switch {
+	case !access.declared:
 		return "Access must be declared: use auth.Open() or auth.Needs(scope)"
-	case route.Access.Scope != "" && !slices.Contains(scope.Scopes(), route.Access.Scope):
+	case access.Scope != "" && !slices.Contains(scope.Scopes(), access.Scope):
 		return "Access names a scope that does not exist"
-	case route.Access.GrantAsUserOK && (!route.Access.GrantOK || !route.Access.NoAgents):
+	case access.GrantAsUserOK && (!access.GrantOK || !access.NoAgents):
 		return "GrantsAsUser relaxes WithoutAgents for a grant, so it needs FromGrants and WithoutAgents"
 	}
 
@@ -542,16 +599,24 @@ func (c *Call) parseID(wildcards []string) error {
 // authenticate fills call.Principal for credential. A None route has no step:
 // it does not read the cookie, the header or the store.
 func (r *router) authenticate(credential Credential, call *Call) result.Result[*Call] {
-	if credential != Authenticated {
+	var principal result.Result[Principal]
+
+	switch credential { //nolint:exhaustive // a None route has no step, which is the default
+	case Authenticated:
+		principal = r.credential(call)
+	case Identified:
+		principal = r.identified(call, false)
+	case IdentifiedBearer:
+		principal = r.identified(call, true)
+	default:
 		return result.Ok(call)
 	}
 
-	return r.credential(call).
-		Map(func(principal Principal) *Call {
-			call.Principal = principal
+	return principal.Map(func(who Principal) *Call {
+		call.Principal = who
 
-			return call
-		})
+		return call
+	})
 }
 
 // access applies a route's Access. A None route has none.

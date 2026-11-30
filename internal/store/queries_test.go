@@ -258,7 +258,8 @@ func TestQueriesAreFound(t *testing.T) {
 		"insertUserGrantQuery", "insertAgentGrantQuery", "grantListQuery", "grantGetQuery",
 		"grantRevokeQuery", "grantRevokeAccessQuery",
 		"rotateCodeQuery", "rotateRefreshQuery", "replaceAccessQuery", "insertAccessSecretQuery",
-		"insertAccessRowQuery", "introspectQuery", "resolveGrantQuery", "revokeRefreshTokenQuery", "revokeRefreshAccessQuery",
+		"insertAccessRowQuery", "introspectQuery", "resolveGrantQuery", "resolveAccessTokenQuery", "userProfileQuery",
+		"revokeRefreshTokenQuery", "revokeRefreshAccessQuery",
 		"revokeAccessTokenQuery", "supersedeGrantQuery", "supersedeAccessQuery",
 		"insertSandboxQuery", "insertCreatorAdminQuery", "callerStandingQuery", "getOrgQuery",
 		"listOrgsQuery", "renameOrgQuery", "orgStandingQuery", "deleteSandboxQuery",
@@ -885,12 +886,18 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 			_, _, _ = s.IntrospectAccessToken(ctx, mustAccessToken(t, 3), mustResourceID(t), farthest)
 		},
 		"ResolveGrant": func(s *store.Store) {
-			_, _, _ = s.ResolveGrant(ctx, mustAccessToken(t, 3), mustAuthResourceID(t), mustResourceID(t), farthest)
+			_, _, _ = s.ResolveGrant(ctx, mustAccessToken(t, 3), mustAuthResourceID(t), farthest)
+		},
+		"ResolveAccessToken": func(s *store.Store) {
+			_, _, _ = s.ResolveAccessToken(ctx, mustAccessToken(t, 3), farthest)
+		},
+		"UserProfile": func(s *store.Store) {
+			_, _, _ = s.UserProfile(ctx, "user-id")
 		},
 		"CreateExchangedToken": func(s *store.Store) {
 			_ = s.CreateExchangedToken(ctx, store.ExchangedToken{
 				Subject: mustAccessToken(t, 3), SubjectResource: mustResourceID(t), Resource: mustAuthResourceID(t),
-				ID: "token-id", Scope: mustExchangeScopes(t, "profile email org:read directory:read"), Hash: hashOf(1),
+				ID: "token-id", Scope: mustExchangeScopes(t, "org:read directory:read"), Hash: hashOf(1),
 				ExpiresAt: farthest, CreatedAt: farthest,
 			})
 		},

@@ -121,8 +121,9 @@ func NewHandler(platform Platform) http.Handler {
 	// with credentials; the OAuth paths a client calls from a browser on any
 	// origin are the public ones, without (oauth.PublicPaths); and the ones that
 	// are navigated to or called by servers get no CORS at all
-	// (oauth.NoCORSPaths).
-	paths := httpapi.CORSPaths{Public: oauth.PublicPaths(), None: oauth.NoCORSPaths()}
+	// (oauth.NoCORSPaths); and UserInfo is public for a bearer token and the UI's
+	// for the cookie (oauth.SplitPaths).
+	paths := httpapi.CORSPaths{Public: oauth.PublicPaths(), None: oauth.NoCORSPaths(), Split: oauth.SplitPaths()}
 
 	return httpapi.CORS(func() string { return allowedOrigin(platform.Getenv) }, paths, handler)
 }

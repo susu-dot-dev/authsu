@@ -10,9 +10,9 @@ import (
 )
 
 // TestRouteDeclarations pins every route's method, path, credential and
-// requirement. It is the permission-confusion test: both routes need a session
-// and no particular role, because a caller may always read and end their own
-// session; a requirement added to one would lock members out of logging out.
+// requirement. It is the permission-confusion test: the route needs a session
+// or key and no particular role, because a caller may always end their own
+// session; a requirement added to it would lock members out of logging out.
 func TestRouteDeclarations(t *testing.T) {
 	t.Parallel()
 
@@ -23,7 +23,6 @@ func TestRouteDeclarations(t *testing.T) {
 		credential auth.Credential
 		access     auth.Access
 	}{
-		{name: "who am i", method: http.MethodGet, path: "/api/session", credential: auth.Authenticated, access: auth.Open()},
 		{name: "logout", method: http.MethodPost, path: "/api/logout", credential: auth.Authenticated, access: auth.Open()},
 	}
 
@@ -66,8 +65,8 @@ func TestRouteDeclarations(t *testing.T) {
 func TestPathConstants(t *testing.T) {
 	t.Parallel()
 
-	if session.PathSession != "/api/session" || session.PathLogout != "/api/logout" {
-		t.Errorf("paths = %q and %q", session.PathSession, session.PathLogout)
+	if session.PathLogout != "/api/logout" {
+		t.Errorf("path = %q", session.PathLogout)
 	}
 }
 

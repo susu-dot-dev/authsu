@@ -41,19 +41,22 @@ type metadataDocument struct {
 }
 
 // openIDDocument is the same document with what OpenID Connect Discovery 1.0
-// requires on top: the subject types, the ID token's signing algorithm, and the
-// claims the ID token carries.
+// requires on top: the UserInfo endpoint, the subject types, the ID token's
+// signing algorithm, and the claims the ID token and UserInfo carry. The UserInfo
+// endpoint is a member of this document only: RFC 8414 has no such member, and the
+// endpoint is OpenID Connect's.
 //
 //nolint:tagliatelle // OpenID Connect Discovery names the members, in snake case
 type openIDDocument struct {
 	metadataDocument
 
+	UserInfoEndpoint                 string   `json:"userinfo_endpoint"`
 	SubjectTypesSupported            []string `json:"subject_types_supported"`
 	IDTokenSigningAlgValuesSupported []string `json:"id_token_signing_alg_values_supported"`
 	ClaimsSupported                  []string `json:"claims_supported"`
 }
 
-// idTokenClaims are the claims of the ID token (docs/oauth_design.md): who
+// idTokenClaims are the claims of the ID token and of UserInfo (docs/oauth_design.md): who
 // signed in and when, for whom the token is, the request's nonce, the agent
 // acting for the user (act, when an agent holds the grant) and the user's
 // organization (oid), and the user's name (profile scope) and email (email scope),
@@ -132,6 +135,7 @@ func (d Deps) openIDConfiguration(call *auth.Call) result.Result[httpapi.Respons
 		Map(func(cfg config.Config) openIDDocument {
 			return openIDDocument{
 				metadataDocument:                 d.document(cfg),
+				UserInfoEndpoint:                 cfg.API.String + PathUserInfo,
 				SubjectTypesSupported:            []string{"public"},
 				IDTokenSigningAlgValuesSupported: []string{"RS256"},
 				ClaimsSupported:                  idTokenClaims(),

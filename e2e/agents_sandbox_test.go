@@ -850,7 +850,6 @@ func TestSandboxAgentIsRefusedWhereItMayNotGo(t *testing.T) {
 		name, method, path string
 		body               string
 	}{
-		{"who am i", http.MethodGet, pathSession, ""},
 		{"log out", http.MethodPost, pathLogout, ""},
 		{"list keys", http.MethodGet, "/api/key", ""},
 		{"create a key", http.MethodPost, "/api/key", `{"name":"k"}`},
@@ -949,7 +948,7 @@ func TestSandboxKeysDieWithTheirSandbox(t *testing.T) {
 		expect(t, "an expired sandbox's key, a read", http.StatusUnauthorized, codeUnauthenticated)
 	sbAs(t, keyMine, http.MethodPost, pathAgent, []byte(`{"name":"late"}`)).
 		expect(t, "an expired sandbox's key, a create", http.StatusUnauthorized, codeUnauthenticated)
-	sbAs(t, keyMine, http.MethodGet, pathSession, nil).
+	sbAs(t, keyMine, http.MethodGet, "/api/key", nil).
 		expect(t, "an expired sandbox's key on a route it never had", http.StatusUnauthorized, codeUnauthenticated)
 	expectCount(t, "agents WHERE name = 'late'", "0")
 

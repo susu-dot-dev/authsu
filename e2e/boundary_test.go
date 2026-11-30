@@ -110,7 +110,6 @@ func bndSessionInventory() []bndRoute {
 	session := bndAnySession
 
 	return []bndRoute{
-		bndRouteOf("session", http.MethodGet, "/api/session", session, bndDefaultMB, "", ""),
 		bndRouteOf("logout", http.MethodPost, "/api/logout", session, bndDefaultMB, "", revoked),
 		bndRouteOf("agent list", http.MethodGet, "/api/agent", session, 8*bndKiB, "", ""),
 		bndRouteOf("agent create", http.MethodPost, "/api/agent", session, 8*bndKiB, `{"name":"bnd"}`, "agents"),
@@ -578,16 +577,17 @@ func TestBndUnknownPathsAreNotFound(t *testing.T) {
 		{"healthz title", "/Healthz"},
 		{"first-run trailing slash", "/api/first-run/"},
 		{"first-run underscore", "/api/first_run"},
+		{"session was removed", "/api/session"},
 		{"session trailing slash", "/api/session/"},
-		{"session upper", "/api/Session"},
-		{"session upper api", "/API/session"},
-		{"session extra segment", "/api/session/extra"},
-		{"session dot suffix", "/api/session."},
-		{"session semicolon", "/api/session;x=1"},
-		{"session encoded slash suffix", "/api/session%2f"},
-		{"session encoded NUL suffix", "/api/session%00"},
-		{"session dot segment suffix", "/api/session/."},
-		{"session dotdot suffix", "/api/session/.."},
+		{"userinfo trailing slash", "/oauth/userinfo/"},
+		{"userinfo upper", "/oauth/UserInfo"},
+		{"userinfo extra segment", "/oauth/userinfo/extra"},
+		{"userinfo dot suffix", "/oauth/userinfo."},
+		{"userinfo semicolon", "/oauth/userinfo;x=1"},
+		{"userinfo encoded slash suffix", "/oauth/userinfo%2f"},
+		{"userinfo encoded NUL suffix", "/oauth/userinfo%00"},
+		{"userinfo dot segment suffix", "/oauth/userinfo/."},
+		{"userinfo dotdot suffix", "/oauth/userinfo/.."},
 		{"logout trailing slash", "/api/logout/"},
 		{"agent trailing slash", "/api/agent/"},
 		{"agent plural", "/api/agents"},
@@ -694,12 +694,12 @@ func TestBndPathCleaningBehaviour(t *testing.T) {
 			"/api/logout",
 		},
 		{"double slash healthz redirects", "//healthz", http.MethodGet, http.StatusMovedPermanently, "/healthz"},
-		{"dot segment is cleaned", "/api/./session", http.MethodGet, http.StatusOK, ""},
-		{"dotdot segment is cleaned", "/api/x/../session", http.MethodGet, http.StatusOK, ""},
-		{"dotdot out of id cleans to the session route", "/api/agent/../session", http.MethodGet, http.StatusOK, ""},
-		{"encoded dotdot is cleaned too", "/api/agent/%2e%2e/session", http.MethodGet, http.StatusOK, ""},
-		{"encoded dot is cleaned", "/api/%2e/session", http.MethodGet, http.StatusOK, ""},
-		{"encoded slash in the middle is matched on the decoded path", "/api%2fsession", http.MethodGet, http.StatusOK, ""},
+		{"dot segment is cleaned", "/api/./agent", http.MethodGet, http.StatusOK, ""},
+		{"dotdot segment is cleaned", "/api/x/../agent", http.MethodGet, http.StatusOK, ""},
+		{"dotdot out of id cleans to the agent route", "/api/agent/../agent", http.MethodGet, http.StatusOK, ""},
+		{"encoded dotdot is cleaned too", "/api/agent/%2e%2e/agent", http.MethodGet, http.StatusOK, ""},
+		{"encoded dot is cleaned", "/api/%2e/agent", http.MethodGet, http.StatusOK, ""},
+		{"encoded slash in the middle is matched on the decoded path", "/api%2fagent", http.MethodGet, http.StatusOK, ""},
 		{
 			"encoded slash before an id is matched on the decoded path",
 			"/api/agent%2f" + idMissing,
@@ -729,10 +729,10 @@ func TestBndPathCleaningBehaviour(t *testing.T) {
 			http.StatusMovedPermanently,
 			"/api/agent/" + idMissing,
 		},
-		{"encoded letter is decoded", "/api/%73ession", http.MethodGet, http.StatusOK, ""},
-		{"query is not part of the path", "/api/session?x=1", http.MethodGet, http.StatusOK, ""},
-		{"empty query is not part of the path", "/api/session?", http.MethodGet, http.StatusOK, ""},
-		{"encoded question mark is part of the path", "/api/session%3Fx", http.MethodGet, http.StatusNotFound, ""},
+		{"encoded letter is decoded", "/api/%61gent", http.MethodGet, http.StatusOK, ""},
+		{"query is not part of the path", "/api/agent?x=1", http.MethodGet, http.StatusOK, ""},
+		{"empty query is not part of the path", "/api/agent?", http.MethodGet, http.StatusOK, ""},
+		{"encoded question mark is part of the path", "/api/agent%3Fx", http.MethodGet, http.StatusNotFound, ""},
 	}
 
 	for _, tt := range tests {
@@ -934,8 +934,8 @@ func TestBndContentTypeOnEveryUnsafeRoute(t *testing.T) {
 
 	// A refused request must leave the session it carried untouched: the
 	// logout the accepted cases above ran restored it, so it must be usable.
-	get(t, pathSession, world.adminToken).expect(t, "the session after the refusals", http.StatusOK, "")
-	get(t, pathSession, world.memberToken).expect(t, "the member session after the refusals", http.StatusOK, "")
+	get(t, pathUserInfo, world.adminToken).expect(t, "the session after the refusals", http.StatusOK, "")
+	get(t, pathUserInfo, world.memberToken).expect(t, "the member session after the refusals", http.StatusOK, "")
 }
 
 // TestBndContentTypeRuleForSafeMethods: GET and HEAD need no Content-Type, and
@@ -1861,7 +1861,7 @@ func TestBndAuthenticationMatrix(t *testing.T) {
 	})
 
 	// The genuine session survived every attack above (nothing revoked it).
-	get(t, pathSession, world.adminToken).expect(t, "the genuine session afterwards", http.StatusOK, "")
+	get(t, pathUserInfo, world.adminToken).expect(t, "the genuine session afterwards", http.StatusOK, "")
 
 	if after := bndSnapshot(t); after != before {
 		t.Errorf("an unauthenticated request changed the database:\n before %s\n after  %s", before, after)
@@ -1897,8 +1897,8 @@ func TestBndCookieSpellingsThatDoAuthenticate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := bndRaw(t, "GET /api/session HTTP/1.1\r\nHost: x\r\nCookie: "+tt.line+"\r\nConnection: close\r\n\r\n")
-			got.expect(t, "GET /api/session with "+tt.name, http.StatusOK, "")
+			got := bndRaw(t, "GET /oauth/userinfo HTTP/1.1\r\nHost: x\r\nCookie: "+tt.line+"\r\nConnection: close\r\n\r\n")
+			got.expect(t, "GET /oauth/userinfo with "+tt.name, http.StatusOK, "")
 		})
 	}
 }
@@ -1960,7 +1960,7 @@ func TestBndStoredSessionStateMatrix(t *testing.T) {
 			victim := login(t, world.member)
 
 			// Sanity: before the break every session route accepts the token.
-			get(t, pathSession, world.adminToken).expect(t, "before", http.StatusOK, "")
+			get(t, pathUserInfo, world.adminToken).expect(t, "before", http.StatusOK, "")
 
 			id := idOfToken(t, world.adminToken)
 			seedAll(t, sqlStmt(strings.ReplaceAll(stateBreak.sql, "{ID}", id)))
@@ -1976,7 +1976,7 @@ func TestBndStoredSessionStateMatrix(t *testing.T) {
 				}
 			}
 
-			get(t, pathSession, victim).expect(t, "the other user's session", http.StatusOK, "")
+			get(t, pathUserInfo, victim).expect(t, "the other user's session", http.StatusOK, "")
 		})
 	}
 }
@@ -2012,18 +2012,20 @@ func TestBndActiveCredentialsAreAcceptedOnlyInTheirCarrier(t *testing.T) {
 		t.Run(tok.name, func(t *testing.T) {
 			var accepted, refused reply
 
+			// The agent list takes a session and an API key alike (every key here holds
+			// agent:read), and each only in its carrier.
 			if tok.carrier == bndCarrierCookie {
-				accepted = send(t, request{path: pathSession, token: tok.token})
-				refused = send(t, request{path: pathSession, bearer: tok.token})
+				accepted = send(t, request{path: pathAgent, token: tok.token})
+				refused = send(t, request{path: pathAgent, bearer: tok.token})
 			} else {
-				accepted = send(t, request{path: pathSession, bearer: tok.token})
-				refused = send(t, request{path: pathSession, token: tok.token})
+				accepted = send(t, request{path: pathAgent, bearer: tok.token})
+				refused = send(t, request{path: pathAgent, token: tok.token})
 			}
 
-			accepted.expect(t, "GET /api/session in its own carrier", http.StatusOK, "")
+			accepted.expect(t, "GET /api/agent in its own carrier", http.StatusOK, "")
 
 			if refused.status != http.StatusUnauthorized || refused.body != bndErrUnauth {
-				t.Errorf("GET /api/session in the other carrier = %d %q, want the opaque 401", refused.status, refused.body)
+				t.Errorf("GET /api/agent in the other carrier = %d %q, want the opaque 401", refused.status, refused.body)
 			}
 
 			bndNoCookies(t, tok.name, accepted)
@@ -2227,7 +2229,7 @@ func TestBndRoleChangeTakesEffectOnTheNextRequest(t *testing.T) {
 
 	setRole(t, world.admin.userID, roleMember)
 	check(world.adminToken, http.StatusForbidden, "admin demoted mid-session")
-	get(t, pathSession, world.adminToken).expect(t, "demoted admin still has a session", http.StatusOK, "")
+	get(t, pathUserInfo, world.adminToken).expect(t, "demoted admin still has a session", http.StatusOK, "")
 
 	setRole(t, world.admin.userID, roleAdmin)
 	check(world.adminToken, http.StatusOK, "admin restored")
@@ -2236,9 +2238,10 @@ func TestBndRoleChangeTakesEffectOnTheNextRequest(t *testing.T) {
 	setRole(t, world.member.userID, roleAdmin)
 	check(world.memberToken, http.StatusOK, "member promoted mid-session")
 
-	got := get(t, pathSession, world.memberToken)
-	if !strings.Contains(got.body, `"role":"admin"`) {
-		t.Errorf("session after promotion = %s, want role admin", got.body)
+	// The role is no claim of UserInfo: the admin route above is what shows it.
+	got := get(t, pathUserInfo, world.memberToken)
+	if got.status != http.StatusOK || strings.Contains(got.body, "role") {
+		t.Errorf("session after promotion = %d %s, want the user and no role", got.status, got.body)
 	}
 
 	seed(t, "UPDATE users SET revoked_at = strftime('%s','now') - 1 WHERE id = ?", world.member.userID)
@@ -2400,8 +2403,8 @@ func TestBndLogoutBoundary(t *testing.T) {
 	}
 
 	bndNoCookies(t, "second logout", again)
-	get(t, pathSession, world.adminToken).expect(t, "session after logout", http.StatusUnauthorized, codeUnauthenticated)
-	get(t, pathSession, other).expect(t, "another session of the same user", http.StatusOK, "")
+	get(t, pathUserInfo, world.adminToken).expect(t, "session after logout", http.StatusUnauthorized, "")
+	get(t, pathUserInfo, other).expect(t, "another session of the same user", http.StatusOK, "")
 }
 
 // TestBndConcurrentCredentialsDoNotLeakAcrossRequests: the boundary keeps no
@@ -2654,7 +2657,7 @@ func TestBndNoInternalsInErrorBodies(t *testing.T) {
 		status int
 	}{
 		{name: "404", req: request{path: "/nope"}, status: 404},
-		{name: "405", req: request{method: http.MethodPut, path: "/api/session"}, status: 405},
+		{name: "405", req: request{method: http.MethodPut, path: pathLogout}, status: 405},
 		{name: "415", req: request{method: http.MethodPost, path: "/api/login/begin", noType: true}, status: 415},
 		{name: "413", req: request{method: http.MethodPost, path: "/api/login/begin", body: bndBodyOfLen(2000)}, status: 413},
 		{name: "invalid id, signed out", req: request{path: "/api/agent/x"}, status: 401},
@@ -2664,8 +2667,8 @@ func TestBndNoInternalsInErrorBodies(t *testing.T) {
 			name: "invalid id with sql, signed in", status: 400,
 			req: request{path: "/api/agent/%27%20OR%201%3D1--", token: world.adminToken},
 		},
-		{name: "401", req: request{path: pathSession}, status: 401},
-		{name: "401 garbage cookie", req: request{path: pathSession, token: "garbage"}, status: 401},
+		{name: "401", req: request{path: pathAgent}, status: 401},
+		{name: "401 garbage cookie", req: request{path: pathAgent, token: "garbage"}, status: 401},
 		{name: "403", req: request{path: "/api/user", token: world.memberToken}, status: 403},
 		{name: "agent missing", req: request{path: "/api/agent/" + idMissing, token: world.adminToken}, status: 404},
 		{
@@ -2739,7 +2742,7 @@ func TestBndNoInternalsInErrorBodies(t *testing.T) {
 			},
 			status: 201,
 		},
-		{name: "revoked session", req: request{path: pathSession, token: "x.y.z"}, status: 401},
+		{name: "revoked session", req: request{path: pathAgent, token: "x.y.z"}, status: 401},
 		{name: "raw unknown method", raw: "FOO /api/agent HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", status: -1},
 		{name: "raw CONNECT", raw: "CONNECT /api/agent HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", status: -1},
 		{name: "raw lowercase method", raw: "get /api/agent HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", status: -1},

@@ -75,7 +75,7 @@ func TestTokenExchange(t *testing.T) {
 	issued := mustExchange(t, subject)
 
 	if issued.IssuedTokenType != tokenTypeAccess || issued.TokenType != "Bearer" || issued.ExpiresIn != 300 ||
-		issued.Scope != "profile email org:read directory:read" || issued.RefreshToken != "" {
+		issued.Scope != "org:read directory:read" || issued.RefreshToken != "" {
 		t.Errorf("exchange response = %+v", issued)
 	}
 
@@ -89,7 +89,7 @@ func TestTokenExchange(t *testing.T) {
 	stored := scalar(t, "SELECT grant_id || '|' || resource || '|' || exchanged || '|' || scope "+
 		"FROM oauth_access_tokens_v3 WHERE id = ?", row.id)
 
-	if stored != grant+"|"+oauthAuthResource+"|1|profile email org:read directory:read" {
+	if stored != grant+"|"+oauthAuthResource+"|1|org:read directory:read" {
 		t.Errorf("the token = %q, want the login grant's, for the auth resource, exchanged, with the exchange's scope", stored)
 	}
 
@@ -300,7 +300,7 @@ func TestTokenExchangeIsBoundedByTheAgent(t *testing.T) {
 
 	// What the token's own scope names stays as issued: the cut is the agent's.
 	row := mustSecretOf(t, early)
-	if got := scalar(t, "SELECT scope FROM oauth_access_tokens_v3 WHERE id = ?", row.id); got != "profile email org:read directory:read" {
+	if got := scalar(t, "SELECT scope FROM oauth_access_tokens_v3 WHERE id = ?", row.id); got != "org:read directory:read" {
 		t.Errorf("the earlier token's stored scope = %s, want it as issued", got)
 	}
 

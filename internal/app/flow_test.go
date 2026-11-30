@@ -84,7 +84,7 @@ const (
 	pathRegisterFinish = "/api/register/finish"
 	pathLoginBegin     = "/api/login/begin"
 	pathLoginFinish    = "/api/login/finish"
-	pathSession        = "/api/session"
+	pathUserInfo       = "/oauth/userinfo"
 	pathLogout         = "/api/logout"
 
 	readInvitation = "SELECT type FROM ("
@@ -695,17 +695,20 @@ func TestLoginAndSessionFollowRegistration(t *testing.T) {
 	sessionRow := []any{login.secret[secretArgID], login.UserID, "admin", login.secret[secretArgExpires], ""}
 	stored := step{match: readSession, results: rows(sessionRow), err: nil}
 
-	h.expect(stored)
+	h.expect(stored, profileStep())
 
-	rec = h.do(request{method: http.MethodGet, path: pathSession, cookies: []*http.Cookie{login.cookie}})
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"userId":"`+login.UserID+`"`) {
-		t.Fatalf("session = %d %s, want the registered user", rec.Code, rec.Body)
+	rec = h.do(request{
+		method: http.MethodGet, path: pathUserInfo, cookies: []*http.Cookie{login.cookie}, noContentType: true,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"sub":"`+login.UserID+`"`) {
+		t.Fatalf("userinfo = %d %s, want the registered user", rec.Code, rec.Body)
 	}
 
 	// The lookup is by the hash of the token the cookie carries, which is the
 	// hash login stored, as a session, at an instant.
-	if read := h.lastCall()[0].Args; !slices.Equal(asBlob(read[0]), asBlob(login.secret[secretArgHash])) ||
-		read[1] != store.KindSession {
+	// (the profile read follows it, so the session lookup is the second last call).
+	read := h.exec.calls[len(h.exec.calls)-2][0].Args
+	if !slices.Equal(asBlob(read[0]), asBlob(login.secret[secretArgHash])) || read[1] != store.KindSession {
 		t.Errorf("lookup args = %v, want the hash login stored (%x) as a session", read, login.secret[secretArgHash])
 	}
 
@@ -1081,9 +1084,10 @@ func TestAgentCreateWritesWhatTheSchemaAccepts(t *testing.T) {
 	calls := h.exec.callCount()
 
 	rec = h.do(request{
-		method: http.MethodGet, path: pathSession, cookies: []*http.Cookie{requestCookie(auth.CookieName, created.Key.Token)},
+		method: http.MethodGet, path: pathUserInfo, noContentType: true,
+		cookies: []*http.Cookie{requestCookie(auth.CookieName, created.Key.Token)},
 	})
-	if rec.Code != http.StatusUnauthorized || rec.Body.String() != bodyUnauthenticated || h.exec.callCount() != calls {
+	if rec.Code != http.StatusUnauthorized || rec.Body.String() != bodyInvalidToken || h.exec.callCount() != calls {
 		t.Errorf("an api key as a session = %d %s after %d calls, want the one 401 with no read",
 			rec.Code, rec.Body, h.exec.callCount()-calls)
 	}

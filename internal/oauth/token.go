@@ -1,10 +1,8 @@
 package oauth
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/audience"
@@ -14,7 +12,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/jws"
 	"github.com/susu-dot-dev/authsu/internal/result"
-	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -41,41 +38,25 @@ type TokenResponse struct {
 }
 
 // idClaims are the claims of the ID token (OpenID Connect Core section 2): the
-// issuer, the user's id as subject, the client as audience, the issue and expiry
-// times, when the user signed in, the nonce the client sent, if it did, the
-// agent that holds the grant as the actor (act, RFC 8693 section 4.1, whose sub
-// is the agent's id: the user is the subject and the agent acts for them, as in
-// the introspection answer), and the id of the organization the user belongs to
-// (oid, an extension claim, as the introspection answer's). The actor is omitted
-// for a grant the user holds (a trusted client's), which has no agent. The
-// organization is fixed when the account is created and an account always has
-// one, so oid is never empty and is not omitempty: signIDToken refuses to sign a
-// token without it. The grant's profile scope adds the user's name, and its email
-// scope their email with email_verified false, whichever resource the grant is
-// for: they govern the claims and nothing else. Every number is an integer of
-// seconds, which jws.Sign holds to 2^53-1.
+// issuer, the client as audience, the issue and expiry times, when the user signed
+// in and the nonce the client sent, if it did, and then identityClaims, the claims
+// about the person that the ID token and UserInfo carry alike (claims.go): the
+// user's id as subject, the agent that holds the grant as the actor and the id of
+// the organization, and the name and the email the grant's scope asks for. The
+// actor is omitted for a grant the user holds (a trusted client's), which has no
+// agent. The organization is fixed when the account is created and an account
+// always has one, so oid is never empty and is not omitempty: signIDToken refuses
+// to sign a token without it. Every number is an integer of seconds, which
+// jws.Sign holds to 2^53-1.
 type idClaims struct {
+	identityClaims
+
 	Issuer   string  `json:"iss"`
-	Subject  string  `json:"sub"`
 	Audience string  `json:"aud"`
 	IssuedAt int64   `json:"iat"`
 	Expires  int64   `json:"exp"`
 	AuthTime int64   `json:"auth_time"` //nolint:tagliatelle // OpenID Connect Core section 2 names this claim
 	Nonce    *string `json:"nonce,omitempty"`
-	Act      *Actor  `json:"act,omitempty"`
-	OrgID    string  `json:"oid"`
-
-	// Name is the profile claim (OpenID Connect Core section 5.1), present only
-	// when the grant holds the profile scope; Email and EmailVerified are present
-	// only when it holds the email scope. Both are read from the user's stored
-	// profile. authsu does not verify an email address, so EmailVerified is
-	// always false when it is sent: it is a pointer so that false is written and
-	// not omitted, and the relying party is told outright that the address is
-	// unverified.
-	Name  *string `json:"name,omitempty"`
-	Email *string `json:"email,omitempty"`
-	//nolint:tagliatelle // OpenID Connect Core section 5.1 names this claim
-	EmailVerified *bool `json:"email_verified,omitempty"`
 }
 
 // Why a token request was refused, for the log.
@@ -427,67 +408,8 @@ func (d Deps) identify(tc tokenCall, key config.SigningKey, grant store.Exchange
 				return "", nil
 			}
 
-			return signIDToken(tc, key, grant, profileOf(scopes, grant)).Get()
+			return signIDToken(tc, key, grant, scopes).Get()
 		})
-}
-
-// profileClaims are the profile claims of an ID token.
-type profileClaims struct {
-	name, email *string
-}
-
-// storedProfile is users.profile as registration writes it (store.profile): the
-// name and the email the person gave, each kept raw so that one member of the
-// wrong type is left out without costing the other.
-type storedProfile struct {
-	Name  json.RawMessage `json:"name"`
-	Email json.RawMessage `json:"email"`
-}
-
-// text reads a profile member as a string, or nil when it is absent, is JSON
-// null or is not a string: a null decodes to "" without an error, which would
-// otherwise be sent as an empty claim.
-func text(raw json.RawMessage) *string {
-	var value *string
-
-	err := json.Unmarshal(raw, &value)
-	if err != nil {
-		return nil
-	}
-
-	return value
-}
-
-// profileOf is the profile claims for a grant: the name when it holds profile,
-// the email when it holds email, and none of either otherwise, for every client
-// and resource alike (audience.Claims says both resources define them). A grant
-// that holds neither gets no claims at all, nil. A stored profile that does not
-// decode is no profile: the token is issued without the claims and the sign-in is
-// not failed for it.
-func profileOf(scopes input.OAuthScopes, grant store.Exchanged) *profileClaims {
-	held := scopes.Resource()
-	wantName := slices.Contains(held, string(scope.Profile))
-	wantEmail := slices.Contains(held, string(scope.Email))
-
-	if !wantName && !wantEmail {
-		return nil
-	}
-
-	var stored storedProfile
-
-	// An object that does not decode leaves both members empty, and so absent.
-	_ = json.Unmarshal([]byte(grant.Profile), &stored)
-
-	claims := &profileClaims{name: nil, email: nil}
-	if wantName {
-		claims.name = text(stored.Name)
-	}
-
-	if wantEmail {
-		claims.email = text(stored.Email)
-	}
-
-	return claims
 }
 
 // errNoOrganization is the defect of a grant whose user the store reports with no
@@ -497,34 +419,25 @@ var errNoOrganization = errors.New("the grant's user has no organization")
 
 // signIDToken signs the ID token of a grant: see idClaims. It is issued at the
 // exchange only, with the sign-in time the grant recorded at consent and the
-// nonce the client sent at authorization, and the profile claims if profile is
-// not nil. The actor claim is the grant's agent, and is left out when no agent
-// holds the grant (the user does). A grant with no organization is the service's
-// defect (see errNoOrganization), and is refused as server_error.
+// nonce the client sent at authorization, and the claims about the person that
+// the grant's scope asks for (newIdentityClaims, the claims UserInfo returns
+// too). The actor claim is the grant's agent, and is left out when no agent holds
+// the grant (the user does). A grant with no organization is the service's defect
+// (see errNoOrganization), and is refused as server_error.
 func signIDToken(
-	tc tokenCall, key config.SigningKey, grant store.Exchanged, profile *profileClaims,
+	tc tokenCall, key config.SigningKey, grant store.Exchanged, scopes input.OAuthScopes,
 ) result.Result[string] {
 	if grant.OrgID == "" {
 		return result.Fail[string](failure(oauthServerError, errNoOrganization))
 	}
 
 	claims := idClaims{
-		Issuer: tc.cfg.API.String, Subject: grant.UserID, Audience: grant.ClientID,
+		identityClaims: newIdentityClaims(
+			grant.UserID, grant.AgentID, grant.OrgID, scopes.Resource(), grant.Profile),
+		Issuer:   tc.cfg.API.String,
+		Audience: grant.ClientID,
 		IssuedAt: tc.now.Unix(), Expires: tc.now.Add(IDTokenLifetime).Unix(), AuthTime: grant.AuthTime.Unix(),
-		Nonce: grant.Nonce, Act: nil, OrgID: grant.OrgID,
-	}
-
-	if grant.AgentID != "" {
-		claims.Act = &Actor{Sub: grant.AgentID}
-	}
-
-	if profile != nil {
-		claims.Name = profile.name
-
-		if profile.email != nil {
-			unverified := false
-			claims.Email, claims.EmailVerified = profile.email, &unverified
-		}
+		Nonce: grant.Nonce,
 	}
 
 	return result.Of(jws.Sign(key.Private(), key.KeyID(), claims)).MapErr(refusing(oauthServerError))

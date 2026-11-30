@@ -274,10 +274,10 @@ func TestRegistrationThenLogin(t *testing.T) {
 	pk := registerWith(t, "Admin")
 
 	token := login(t, pk)
-	get(t, pathSession, token).expect(t, "GET /api/session", http.StatusOK, "")
+	get(t, pathUserInfo, token).expect(t, "GET /oauth/userinfo", http.StatusOK, "")
 
 	// The session belongs to the account registration created.
-	if got := get(t, pathSession, token); !strings.Contains(got.body, `"userId":"`+pk.userID+`"`) {
+	if got := get(t, pathUserInfo, token); !strings.Contains(got.body, `"sub":"`+pk.userID+`"`) {
 		t.Errorf("session = %s, want the account %s", got.body, pk.userID)
 	}
 

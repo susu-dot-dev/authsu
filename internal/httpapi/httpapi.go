@@ -252,6 +252,11 @@ const (
 	// ErrorsOAuth is RFC 6749 section 5.2: {"error","error_description"},
 	// with the standard status. See OAuthError.
 	ErrorsOAuth
+	// ErrorsBearer is the failure of a protected resource that takes a bearer
+	// token (RFC 6750 section 3): the body of ErrorsOAuth, and a
+	// WWW-Authenticate: Bearer challenge on a 401 or a 403 that names the error.
+	// See BearerError.
+	ErrorsBearer
 )
 
 // MethodRoute is how ServeRoutes answers one method of a path.
@@ -316,7 +321,7 @@ func ServeRoutes(logger Logger, wildcards []string, routes map[string]MethodRout
 
 	for _, method := range methods {
 		route := routes[method]
-		if route.Media > MediaForm || route.Errors > ErrorsOAuth {
+		if route.Media > MediaForm || route.Errors > ErrorsBearer {
 			panic(fmt.Sprintf("httpapi: route %s has an unknown Media or ErrorFormat", method))
 		}
 
@@ -508,6 +513,10 @@ func write(writer http.ResponseWriter, logger Logger, req Request, format ErrorF
 		writer.Header().Set("WWW-Authenticate", OAuthChallenge)
 	}
 
+	if challenge := bearerChallenge(failure, format); challenge != "" {
+		writer.Header().Set("WWW-Authenticate", challenge)
+	}
+
 	writer.WriteHeader(failure.Kind.Status())
 	_, _ = writer.Write(failureBody(failure, format))
 }
@@ -534,8 +543,8 @@ func failureBody(failure *apierr.Error, format ErrorFormat) []byte {
 
 // marshalFailure builds the body of an error response in format.
 func marshalFailure(failure *apierr.Error, format ErrorFormat) ([]byte, error) {
-	if format == ErrorsOAuth {
-		return marshalOAuthError(failure), nil
+	if format == ErrorsOAuth || format == ErrorsBearer {
+		return marshalOAuthError(failure, format), nil
 	}
 
 	return marshalError(failure)

@@ -188,7 +188,15 @@ func (c noCredentials) ResolveAPIKey(
 }
 
 func (c noCredentials) ResolveGrant(
-	context.Context, input.AccessToken, input.ResourceID, input.ResourceID, time.Time,
+	context.Context, input.AccessToken, input.ResourceID, time.Time,
+) (store.ActiveGrant, bool, error) {
+	c.t.Error("an open route resolved an access token")
+
+	return store.ActiveGrant{}, false, nil
+}
+
+func (c noCredentials) ResolveAccessToken(
+	context.Context, input.AccessToken, time.Time,
 ) (store.ActiveGrant, bool, error) {
 	c.t.Error("an open route resolved an access token")
 

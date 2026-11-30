@@ -3,6 +3,7 @@ package app_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -36,11 +37,13 @@ func allowsOnly(header http.Header, origin, method string) bool {
 // preflight every route of the API that has the credentialed policy (answered
 // before routing, which would otherwise answer OPTIONS with 405), and no other
 // origin gets any CORS header. A preflight never reaches the database.
+//
+//nolint:cyclop // the case table is the test; splitting it would only scatter the cases
 func TestCORSPreflight(t *testing.T) {
 	t.Parallel()
 
 	for _, route := range inventory() {
-		if route.public || route.noCORS {
+		if route.public || route.noCORS || route.split {
 			continue
 		}
 
@@ -110,7 +113,7 @@ func TestCORSOnRealResponses(t *testing.T) {
 				headers["Origin"] = tt.origin
 			}
 
-			rec := h.do(request{method: http.MethodGet, path: "/api/session", headers: headers})
+			rec := h.do(request{method: http.MethodGet, path: "/api/agent", headers: headers})
 
 			if rec.Code != http.StatusUnauthorized || rec.Body.String() != bodyUnauthenticated {
 				t.Errorf("= %d %s, want the 401 whatever the origin", rec.Code, rec.Body)
@@ -186,7 +189,7 @@ func TestCORSAllowsALocalhostUI(t *testing.T) {
 	h := newHarness(t, env)
 
 	rec := h.do(request{
-		method: http.MethodOptions, path: "/api/session", noContentType: true,
+		method: http.MethodOptions, path: "/api/agent", noContentType: true,
 		headers: map[string]string{"Origin": local, "Access-Control-Request-Method": http.MethodGet},
 	})
 
@@ -316,7 +319,7 @@ func TestCORSPrivatePathsNextToPublicOnes(t *testing.T) {
 	paths := []string{
 		"/api/oauth/request", "/api/oauth/consent", "/oauth/authorize/", "/oauth/introspect/", "/OAUTH/INTROSPECT",
 		"/oauth/token/", "/OAUTH/TOKEN", "/oauth/token/x", "/.well-known/jwks.json/", "/.well-known/",
-		"/.well-known/jwks.json.", "/.well-known/other", "/api/session",
+		"/.well-known/jwks.json.", "/.well-known/other", "/api/agent", "/oauth/userinfo/",
 	}
 
 	for _, path := range paths {
@@ -347,14 +350,20 @@ func TestCORSPrivatePathsNextToPublicOnes(t *testing.T) {
 // TestCORSPolicySetsMatchTheRoutes: the sets the app passes are exactly the routes
 // the inventory marks, so a route is in one policy and the tests above cover each
 // one that is in a set. A path is never in both.
+//
+//nolint:cyclop // the case table is the test; splitting it would only scatter the cases
 func TestCORSPolicySetsMatchTheRoutes(t *testing.T) {
 	t.Parallel()
 
-	var public, none []string
+	var public, none, split []string
 
 	for _, route := range inventory() {
-		if route.public && route.noCORS {
-			t.Errorf("%s %s is marked both public and with no CORS", route.method, route.path)
+		if (route.public && route.noCORS) || (route.split && (route.public || route.noCORS)) {
+			t.Errorf("%s %s is marked in more than one CORS policy", route.method, route.path)
+		}
+
+		if route.split && !slices.Contains(split, route.path) {
+			split = append(split, route.path)
 		}
 
 		if route.public && !slices.Contains(public, route.path) {
@@ -374,6 +383,138 @@ func TestCORSPolicySetsMatchTheRoutes(t *testing.T) {
 	wantNone := slices.Sorted(slices.Values(oauth.NoCORSPaths()))
 	if got := slices.Sorted(slices.Values(none)); !slices.Equal(got, wantNone) {
 		t.Errorf("routes with no CORS %v, want NoCORSPaths %v", got, wantNone)
+	}
+
+	wantSplit := slices.Sorted(slices.Values(oauth.SplitPaths()))
+	if got := slices.Sorted(slices.Values(split)); !slices.Equal(got, wantSplit) {
+		t.Errorf("split routes %v, want SplitPaths %v", got, wantSplit)
+	}
+}
+
+// userInfoPreflight is a preflight of a call to UserInfo from origin.
+func userInfoPreflight(h *harness, origin, method, requested string) *httptest.ResponseRecorder {
+	return h.do(request{
+		method: http.MethodOptions, path: "/oauth/userinfo", noContentType: true,
+		headers: map[string]string{
+			"Origin": origin, "Access-Control-Request-Method": method, "Access-Control-Request-Headers": requested,
+		},
+	})
+}
+
+// TestCORSUserInfoBearer: UserInfo is called by a script on any origin with a bearer
+// token, through the real stack, and a request that carries an Authorization header
+// (or a preflight that asks to) is answered as a public path is: the wildcard and
+// never credentials, for GET and POST and the Authorization header too. Every
+// response varies on Authorization, so a cache cannot hand one caller's answer to
+// the other.
+//
+//nolint:cyclop // the cases are the test; splitting them would only scatter them
+func TestCORSUserInfoBearer(t *testing.T) {
+	t.Parallel()
+
+	origins := []string{uiOrigin, "https://evil.example", apiOrigin, "null"}
+
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		for _, origin := range origins {
+			t.Run("preflight "+method+" from "+origin, func(t *testing.T) {
+				t.Parallel()
+
+				h := newHarness(t, fullEnv())
+				rec := userInfoPreflight(h, origin, method, "authorization")
+				header := rec.Header()
+
+				if rec.Code != http.StatusNoContent || header.Get("Access-Control-Allow-Origin") != "*" ||
+					header.Get("Access-Control-Allow-Credentials") != "" ||
+					header.Get("Access-Control-Allow-Methods") != method ||
+					header.Get("Access-Control-Allow-Headers") != "Content-Type, Authorization" {
+					t.Errorf("= %d %v, want 204 allowing every origin to send a token, without credentials", rec.Code, header)
+				}
+
+				if got := h.exec.callCount(); got != 0 {
+					t.Errorf("Exec calls = %d, want 0", got)
+				}
+			})
+
+			t.Run("response "+method+" from "+origin, func(t *testing.T) {
+				t.Parallel()
+
+				h := newHarness(t, fullEnv())
+				req := request{
+					method: method, path: "/oauth/userinfo", noContentType: true,
+					headers: map[string]string{"Origin": origin, "Authorization": "Bearer not-a-token"},
+				}
+
+				if method == http.MethodPost {
+					req.headers["Content-Type"] = formType
+				}
+
+				rec := h.do(req)
+				header := rec.Header()
+
+				if rec.Code != http.StatusUnauthorized || header.Get("Access-Control-Allow-Origin") != "*" ||
+					header.Get("Access-Control-Allow-Credentials") != "" ||
+					header.Get("WWW-Authenticate") == "" || !strings.Contains(header.Get("Vary"), "Authorization") {
+					t.Errorf("= %d %v, want the 401 with the wildcard, no credentials and Vary: Authorization", rec.Code, header)
+				}
+			})
+		}
+	}
+}
+
+// TestCORSUserInfoCookie: a request that carries no Authorization header is the
+// session cookie's, and is answered as the credentialed policy is: the UI's origin
+// with credentials, and nothing for any other origin.
+//
+//nolint:cyclop // the cases are the test; splitting them would only scatter them
+func TestCORSUserInfoCookie(t *testing.T) {
+	t.Parallel()
+
+	t.Run("preflight from the UI", func(t *testing.T) {
+		t.Parallel()
+
+		rec := userInfoPreflight(newHarness(t, fullEnv()), uiOrigin, http.MethodGet, "content-type")
+
+		if rec.Code != http.StatusNoContent || !allowsOnly(rec.Header(), uiOrigin, http.MethodGet) {
+			t.Errorf("= %d %v, want the credentialed answer for the UI", rec.Code, rec.Header())
+		}
+	})
+
+	for _, origin := range []string{"https://evil.example", apiOrigin, "null"} {
+		t.Run("preflight from "+origin, func(t *testing.T) {
+			t.Parallel()
+
+			rec := userInfoPreflight(newHarness(t, fullEnv()), origin, http.MethodGet, "content-type")
+
+			if rec.Code < http.StatusBadRequest || len(corsHeaders(rec.Header())) != 0 {
+				t.Errorf("= %d %v, want a refusal with no CORS header", rec.Code, rec.Header())
+			}
+		})
+	}
+
+	for origin, wantAllowed := range map[string]bool{uiOrigin: true, "https://evil.example": false, "": false} {
+		t.Run("response from "+origin, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, fullEnv())
+			headers := map[string]string{}
+
+			if origin != "" {
+				headers["Origin"] = origin
+			}
+
+			rec := h.do(request{method: http.MethodGet, path: "/oauth/userinfo", noContentType: true, headers: headers})
+			header := rec.Header()
+
+			if rec.Code != http.StatusUnauthorized || !strings.Contains(header.Get("Vary"), "Authorization") {
+				t.Errorf("= %d %v, want the 401 varying on Authorization", rec.Code, header)
+			}
+
+			allowed := header.Get("Access-Control-Allow-Origin") == origin && origin != "" &&
+				header.Get("Access-Control-Allow-Credentials") == "true"
+			if allowed != wantAllowed || (!wantAllowed && len(corsHeaders(header)) != 0) {
+				t.Errorf("headers = %v, want credentialed allowance %t", header, wantAllowed)
+			}
+		})
 	}
 }
 

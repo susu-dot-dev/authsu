@@ -205,7 +205,7 @@ func mustExchangeScopes(tb testing.TB, raw string) input.ExchangeScopes {
 		tb.Fatalf("parse audience: %v", err)
 	}
 
-	allowed := []scope.Scope{scope.Profile, scope.Email, scope.OrgRead, scope.DirectoryRead}
+	allowed := []scope.Scope{scope.OrgRead, scope.DirectoryRead}
 
 	scopes, err := input.ParseExchangeScopes(raw, true, target, allowed)
 	if err != nil {

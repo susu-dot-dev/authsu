@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -185,6 +186,30 @@ func form(path string, maxBody int64, handle func(*auth.Call) result.Result[http
 	return auth.Route{
 		Method: http.MethodPost, Path: path, MaxBody: maxBody, Media: httpapi.MediaForm, Errors: httpapi.ErrorsOAuth,
 		Credential: auth.None, Handle: handle,
+	}
+}
+
+// errUserGone is why UserInfo answered 401 to a credential that resolved: the
+// account was revoked between the resolution and the read of its profile.
+var errUserGone = errors.New("the account was revoked while its profile was read")
+
+// identified declares a UserInfo route: a GET that takes the session cookie or an
+// access token of any resource (auth.Identified), or a POST of a form that takes
+// an access token alone (auth.IdentifiedBearer). Both answer failures as a
+// protected resource does (RFC 6750 section 3, httpapi.ErrorsBearer). A POST
+// carries a form, which the OpenID Connect standard fixes (section 5.3.1) and is
+// no CSRF defence, which is why it takes no cookie.
+func identified(
+	method string, credential auth.Credential, maxBody int64, handle func(*auth.Call) result.Result[httpapi.Response],
+) auth.Route {
+	media := httpapi.MediaJSON
+	if method == http.MethodPost {
+		media = httpapi.MediaForm
+	}
+
+	return auth.Route{
+		Method: method, Path: PathUserInfo, MaxBody: maxBody, Media: media, Errors: httpapi.ErrorsBearer,
+		Credential: credential, Handle: handle,
 	}
 }
 

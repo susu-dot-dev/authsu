@@ -30,6 +30,9 @@ type inventoryRoute struct {
 	// public is true when the route is in the credential-less CORS policy:
 	// any origin may call it, and none gets credentials.
 	public bool
+	// split is true when the route's CORS policy depends on the credential: UserInfo,
+	// which any origin may call with a bearer token and only the UI with the cookie.
+	split bool
 	// noCORS is true when the route has no CORS policy at all: it is navigated
 	// to or called by servers, and no origin, the UI's included, is answered
 	// with a CORS header.
@@ -111,6 +114,16 @@ func oauthInventory() []inventoryRoute {
 			method: http.MethodPost, path: "/oauth/introspect", form: true, noCORS: true,
 			wantStatus: http.StatusBadRequest, wantBody: `"error":"invalid_request"`,
 		},
+		// UserInfo takes a session or an access token, the GET with either and the POST of a
+		// form with a token alone. A request with no credential is the bearer challenge's 401.
+		{
+			method: http.MethodGet, path: "/oauth/userinfo", session: true, split: true,
+			wantStatus: http.StatusUnauthorized, wantBody: bodyInvalidToken,
+		},
+		{
+			method: http.MethodPost, path: "/oauth/userinfo", session: true, split: true, form: true,
+			wantStatus: http.StatusUnauthorized, wantBody: bodyInvalidToken,
+		},
 		{
 			method: http.MethodGet, path: "/api/grant", session: true,
 			wantStatus: http.StatusUnauthorized, wantBody: bodyUnauthenticated,
@@ -172,7 +185,6 @@ func coreInventory() []inventoryRoute {
 			method: http.MethodPost, path: "/api/login/finish", body: emptyObject,
 			wantStatus: http.StatusUnauthorized, wantBody: `"error":{"code":"invalid_login"`,
 		},
-		sessionRoute(http.MethodGet, "/api/session"),
 		sessionRoute(http.MethodPost, "/api/account/passkeys/begin"),
 		sessionRoute(http.MethodPost, "/api/account/passkeys/finish"),
 		sessionRoute(http.MethodPost, "/api/logout"),
@@ -266,10 +278,10 @@ func TestSessionRoutesNeedNoConfiguration(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t, map[string]string{})
-			rec := h.do(request{method: route.method, path: route.path})
+			rec := h.do(route.request(nil))
 
-			if rec.Code != http.StatusUnauthorized || rec.Body.String() != bodyUnauthenticated {
-				t.Errorf("= %d %s, want the one 401", rec.Code, rec.Body)
+			if rec.Code != http.StatusUnauthorized || rec.Body.String() != route.wantBody {
+				t.Errorf("= %d %s, want the one 401 %s", rec.Code, rec.Body, route.wantBody)
 			}
 
 			if got := h.exec.callCount(); got != 0 {
@@ -282,10 +294,11 @@ func TestSessionRoutesNeedNoConfiguration(t *testing.T) {
 		t.Parallel()
 
 		signedIn := newSession(t, memberID)
-		h := newHarness(t, map[string]string{}, signedIn.activeSessionStep(roleMember))
+		h := newHarness(t, map[string]string{}, signedIn.activeSessionStep(roleMember), profileStep())
 
-		rec := h.do(request{method: http.MethodGet, path: pathSession, cookies: []*http.Cookie{signedIn.cookie}})
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"userId":"`+memberID+`"`) {
+		rec := h.do(request{method: http.MethodGet, path: pathUserInfo, cookies: []*http.Cookie{signedIn.cookie},
+			noContentType: true})
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"sub":"`+memberID+`"`) {
 			t.Errorf("= %d %s, want 200 for the signed-in user", rec.Code, rec.Body)
 		}
 	})
@@ -344,7 +357,7 @@ func TestUnknownPathsAreNotFound(t *testing.T) {
 	t.Parallel()
 
 	unknown := []string{
-		"/", "/nope", "/healthz/", "/healthz/x", "/api", "/api/", "/api/sessions", "/api/session/",
+		"/", "/nope", "/healthz/", "/healthz/x", "/api", "/api/", "/api/sessions", "/api/session", "/api/session/",
 		"/api/session/x", "/api/agent/", "/api/agents", "/api/agent/" + someID + "/keys",
 		"/api/key/", "/api/keys", "/api/key/" + someID + "/token", "/api/key/" + someID + "/",
 		"/api/user/" + someID + "/", "/api/users", "/api/invitation/" + someID + "/uses",
@@ -501,7 +514,6 @@ func TestBodyLimits(t *testing.T) {
 		"add key finish":    {http.MethodPost, "/api/account/passkeys/finish", 32 << 10, unauth, nil},
 		"login begin":       {http.MethodPost, "/api/login/begin", 1 << 10, http.StatusOK, nil},
 		"login finish":      {http.MethodPost, "/api/login/finish", 16 << 10, http.StatusBadRequest, nil},
-		"session":           {http.MethodGet, "/api/session", defaultCap, unauth, nil},
 		"logout":            {http.MethodPost, "/api/logout", defaultCap, unauth, nil},
 		"agent list":        {http.MethodGet, "/api/agent", 8 << 10, unauth, nil},
 		"agent create":      {http.MethodPost, "/api/agent", 8 << 10, unauth, nil},
@@ -540,6 +552,8 @@ func TestBodyLimits(t *testing.T) {
 		"oauth token":          {http.MethodPost, "/oauth/token", 8 << 10, http.StatusBadRequest, nil},
 		"oauth revoke":         {http.MethodPost, "/oauth/revoke", 4 << 10, http.StatusBadRequest, nil},
 		"oauth introspect":     {http.MethodPost, "/oauth/introspect", 2 << 10, http.StatusBadRequest, nil},
+		"userinfo":             {http.MethodGet, "/oauth/userinfo", 1 << 10, unauth, nil},
+		"userinfo form":        {http.MethodPost, "/oauth/userinfo", 1 << 10, unauth, nil},
 		"grant list":           {http.MethodGet, "/api/grant", 1 << 10, unauth, nil},
 		"grant get":            {http.MethodGet, "/api/grant/" + someID, 1 << 10, unauth, nil},
 		"grant revoke":         {http.MethodDelete, "/api/grant/" + someID, 1 << 10, unauth, nil},

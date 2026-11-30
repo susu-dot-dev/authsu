@@ -1,11 +1,12 @@
-// Package session is the part of the API a signed-in caller uses to ask about
-// and end their own session (docs/login_design.md): who the cookie speaks for,
-// and logout.
+// Package session is the part of the API a signed-in caller uses to end their
+// own session (docs/login_design.md): logout. Who a session speaks for is asked
+// of the OpenID Connect UserInfo endpoint (internal/oauth, GET /oauth/userinfo),
+// which answers for a session cookie as for an access token.
 //
 // It is thin because the boundary does the rest. internal/auth reads the cookie,
-// resolves the token in the store along with its account, and hands each route
-// here a Principal; a request without a valid session never reaches these
-// handlers. Login (internal/login) is what issues a session.
+// resolves the token in the store along with its account, and hands the route
+// here a Principal; a request without a valid session never reaches this
+// handler. Login (internal/login) is what issues a session.
 package session
 
 import (
@@ -19,13 +20,8 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/result"
 )
 
-// Paths of the routes.
-const (
-	// PathSession is the path of GET /api/session.
-	PathSession = "/api/session"
-	// PathLogout is the path of POST /api/logout.
-	PathLogout = "/api/logout"
-)
+// PathLogout is the path of POST /api/logout.
+const PathLogout = "/api/logout"
 
 // Store is the part of the database the session routes write. *store.Store
 // satisfies it. Failures must come back classified, as the store's do, because
@@ -45,25 +41,6 @@ type Deps struct {
 	Now func() time.Time
 }
 
-// WhoAmIResponse is the body of GET /api/session. ExpiresAt is also when the
-// user has to sign in again: a session is never extended.
-type WhoAmIResponse struct {
-	UserID string `json:"userId"`
-	Role   string `json:"role"`
-	// OrgID is the standard organization the account belongs to.
-	OrgID string `json:"orgId"`
-	// ExpiresAt is when this session ends, in Unix seconds.
-	ExpiresAt int64 `json:"expiresAt"`
-	// Capabilities tells account UIs which optional ceremonies this issuer supports.
-	Capabilities Capabilities `json:"capabilities"`
-}
-
-// Capabilities describes actions available to this credential kind. Enrollment
-// still requires a recent passkey login and is authorized at the write.
-type Capabilities struct {
-	AddPasskey bool `json:"addPasskey"`
-}
-
 // errRevokedFirst is the cause of a logout that found its session already
 // revoked by a concurrent request.
 var errRevokedFirst = errors.New("session was revoked by another request")
@@ -72,13 +49,12 @@ var errRevokedFirst = errors.New("session was revoked by another request")
 // dependency is missing: the routes would fail on first use, and a missing
 // dependency is a wiring mistake to find at start, not in a request.
 //
-//   - GET /api/session: who the session cookie speaks for. It never writes.
 //   - POST /api/logout: revoke the presented session or API key now and clear
 //     the cookie. A secret that is already gone is a 401, like any request
 //     without one.
 //
-// Both need a session and no more: a caller may always ask about and end their
-// own, whatever their role.
+// It needs a valid credential and no more: a caller may always end their own,
+// whatever their role.
 func Routes(deps Deps) []auth.Route {
 	if deps.Store == nil || deps.Now == nil {
 		panic("session: Deps.Store and Deps.Now are required")
@@ -86,29 +62,10 @@ func Routes(deps Deps) []auth.Route {
 
 	return []auth.Route{
 		{
-			Method: http.MethodGet, Path: PathSession, MaxBody: 0,
-			Credential: auth.Authenticated, Access: auth.Open(), Handle: whoAmI,
-		},
-		{
 			Method: http.MethodPost, Path: PathLogout, MaxBody: 0,
 			Credential: auth.Authenticated, Access: auth.Open(), Handle: deps.logout,
 		},
 	}
-}
-
-// whoAmI answers GET /api/session from the verified principal. Everything in it
-// was read for this request, so a changed role or a shortened session shows at
-// once.
-func whoAmI(call *auth.Call) result.Result[httpapi.Response] {
-	principal := call.Principal
-
-	return result.Ok(httpapi.JSON(http.StatusOK, WhoAmIResponse{
-		UserID:       principal.UserID,
-		Role:         principal.Role,
-		OrgID:        principal.OrgID,
-		ExpiresAt:    principal.ExpiresAt.Unix(),
-		Capabilities: Capabilities{AddPasskey: principal.Kind == auth.KindSession},
-	}))
 }
 
 // logout answers POST /api/logout: it revokes the secret the request presented

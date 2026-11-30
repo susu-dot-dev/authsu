@@ -187,7 +187,6 @@ func TestGrantRefusedWhereItIsNotAccepted(t *testing.T) {
 		{"the grants", http.MethodGet, "/api/grant", nil},
 		{"the users", http.MethodGet, pathUser, nil},
 		{"the invitations", http.MethodGet, pathInvitation, nil},
-		{"the session", http.MethodGet, pathSession, nil},
 		{"logout", http.MethodPost, pathLogout, nil},
 	}
 

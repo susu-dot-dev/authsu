@@ -143,7 +143,7 @@ func exchangeAudience() input.ExchangeAudience {
 
 // exchangeAllowed is the allow-list the scope tests parse against.
 func exchangeAllowed() []scope.Scope {
-	return []scope.Scope{scope.Profile, scope.Email, scope.OrgRead, scope.DirectoryRead}
+	return []scope.Scope{scope.OrgRead, scope.DirectoryRead}
 }
 
 // exchangeScopesAdapter parses a present scope against allowed and returns its text.
@@ -160,8 +160,9 @@ func TestParseExchangeScopes(t *testing.T) {
 
 	runStringTable(t, []parseCase{
 		{"one", "org:read", true},
-		{"two, in the order asked", "directory:read profile", true},
-		{"all four", "profile email org:read directory:read", true},
+		{"two, in the order asked", "directory:read org:read", true},
+		{"the claims, which are not allowed", "profile", false},
+		{"the claims with a good one", "org:read email", false},
 		{"empty", "", false},
 		{"an app scope", "pages:read", false},
 		{"an app scope with a good one", "org:read pages:read", false},
@@ -172,11 +173,11 @@ func TestParseExchangeScopes(t *testing.T) {
 		{"openid", "openid", false},
 		{"offline_access", "offline_access", false},
 		{"a repeat", strings.Repeat("org:read ", 2)[:17], false},
-		{"a double space", "org:read" + "  " + "email", false},
+		{"a double space", "org:read" + "  " + "directory:read", false},
 		{"a leading space", " org:read", false},
 		{"a trailing space", "org:read ", false},
-		{"a comma", "org:read,email", false},
-		{"a newline", "org:read\nemail", false},
+		{"a comma", "org:read,directory:read", false},
+		{"a newline", "org:read\ndirectory:read", false},
 		{"too long", strings.Repeat("org:read ", 40) + "org:read", false},
 		{"upper case", "ORG:READ", false},
 	}, exchangeScopesAdapter(exchangeAllowed()), input.CodeInvalidExchangeScope)
@@ -186,15 +187,15 @@ func TestParseExchangeScopesAbsent(t *testing.T) {
 	t.Parallel()
 
 	got, err := input.ParseExchangeScopes("", false, exchangeAudience(), exchangeAllowed())
-	if err != nil || got.String() != "profile email org:read directory:read" ||
-		!slices.Equal(got.Names(), []string{"profile", "email", "org:read", "directory:read"}) {
+	if err != nil || got.String() != "org:read directory:read" ||
+		!slices.Equal(got.Names(), []string{"org:read", "directory:read"}) {
 		t.Errorf("got %q, %v", got.String(), err)
 	}
 
 	// Names is a copy.
 	got.Names()[0] = "evil"
 
-	if got.Names()[0] != "profile" {
+	if got.Names()[0] != "org:read" {
 		t.Error("Names shares storage")
 	}
 }

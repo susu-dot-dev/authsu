@@ -4,6 +4,7 @@ package app_test
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -51,11 +52,11 @@ func TestSessionRowSeam(t *testing.T) {
 	}{
 		"member, as D1 produces it": {
 			row:        func(s session) step { return s.activeSessionStep(roleMember) },
-			wantStatus: http.StatusOK, wantBody: `"role":"member"`,
+			wantStatus: http.StatusOK, wantBody: `"oid":"`,
 		},
 		"admin, as D1 produces it": {
 			row:        func(s session) step { return s.activeSessionStep(roleAdmin) },
-			wantStatus: http.StatusOK, wantBody: `"role":"admin"`,
+			wantStatus: http.StatusOK, wantBody: `"sub":"` + adminID + `"`,
 		},
 		"expires_at as float64": {
 			row: func(s session) step {
@@ -63,25 +64,25 @@ func TestSessionRowSeam(t *testing.T) {
 
 				return s.activeSessionRow([]any{s.issued.ID, s.userID, roleMember, expires, ""})
 			},
-			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
+			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
 		},
 		"expires_at as text": {
 			row: func(s session) step {
 				return s.activeSessionRow([]any{s.issued.ID, s.userID, roleMember, "1900000000", ""})
 			},
-			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
+			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
 		},
 		"expires_at NULL": {
 			row: func(s session) step {
 				return s.activeSessionRow([]any{s.issued.ID, s.userID, roleMember, nil, ""})
 			},
-			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
+			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
 		},
 		"role NULL": {
 			row: func(s session) step {
 				return s.activeSessionRow([]any{s.issued.ID, s.userID, nil, s.issued.ExpiresAt.Unix(), ""})
 			},
-			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
+			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
 		},
 		"role as a blob": {
 			row: func(s session) step {
@@ -89,7 +90,7 @@ func TestSessionRowSeam(t *testing.T) {
 					s.issued.ID, s.userID, []byte(roleAdmin), s.issued.ExpiresAt.Unix(), "",
 				})
 			},
-			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
+			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
 		},
 		"id as a blob": {
 			row: func(s session) step {
@@ -97,19 +98,19 @@ func TestSessionRowSeam(t *testing.T) {
 					[]byte(s.issued.ID), s.userID, roleMember, s.issued.ExpiresAt.Unix(), "",
 				})
 			},
-			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
+			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
 		},
 		"user_id as an integer": {
 			row: func(s session) step {
 				return s.activeSessionRow([]any{s.issued.ID, int64(7), roleMember, s.issued.ExpiresAt.Unix(), ""})
 			},
-			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
+			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
 		},
 		"a column short": {
 			row: func(s session) step {
 				return s.activeSessionRow([]any{s.issued.ID, s.userID, roleMember})
 			},
-			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
+			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
 		},
 		"a column too many": {
 			row: func(s session) step {
@@ -117,13 +118,13 @@ func TestSessionRowSeam(t *testing.T) {
 					s.issued.ID, s.userID, roleMember, s.issued.ExpiresAt.Unix(), "", "extra",
 				})
 			},
-			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
+			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
 		},
 		"no row: not active": {
 			row: func(session) step {
 				return step{match: readSession, results: rows(), err: nil}
 			},
-			wantStatus: http.StatusUnauthorized, wantBody: bodyUnauthenticated,
+			wantStatus: http.StatusUnauthorized, wantBody: bodyInvalidToken,
 			wantLogged: []string{auth.CodeUnauthenticated},
 		},
 		"two rows": {
@@ -132,27 +133,27 @@ func TestSessionRowSeam(t *testing.T) {
 
 				return step{match: readSession, results: rows(good, good), err: nil}
 			},
-			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
+			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
 		},
 		"no result at all": {
 			row: func(session) step {
 				return step{match: readSession, results: nil, err: nil}
 			},
-			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
+			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
 		},
 		"database down": {
 			row: func(session) step {
 				return step{match: readSession, results: nil, err: errDB}
 			},
 			wantStatus: http.StatusServiceUnavailable,
-			wantBody:   `{"error":{"code":"session_verify_failed","message":"sessions are temporarily unavailable"}}` + "\n",
+			wantBody:   `{"error":"temporarily_unavailable","error_description":"sessions are temporarily unavailable"}` + "\n",
 			wantLogged: []string{store.CodeSessionVerifyFailed},
 		},
 		"schema rule refused the read": {
 			row: func(session) step {
 				return step{match: readSession, results: nil, err: store.Classify(errCheck)}
 			},
-			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
+			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
 		},
 	}
 
@@ -163,14 +164,24 @@ func TestSessionRowSeam(t *testing.T) {
 			signedIn := newSession(t, adminID)
 			h := newHarness(t, fullEnv(), tt.row(signedIn))
 
-			rec := h.do(request{method: http.MethodGet, path: "/api/session", cookies: []*http.Cookie{signedIn.cookie}})
+			// A session that is believed is described, which reads the profile after it.
+			wantCalls := 1
+			if tt.wantStatus == http.StatusOK {
+				h.expect(profileStep())
+
+				wantCalls = 2
+			}
+
+			rec := h.do(request{
+				method: http.MethodGet, path: pathUserInfo, cookies: []*http.Cookie{signedIn.cookie}, noContentType: true,
+			})
 
 			if rec.Code != tt.wantStatus || !strings.Contains(rec.Body.String(), tt.wantBody) {
 				t.Errorf("= %d %s, want %d containing %q", rec.Code, rec.Body, tt.wantStatus, tt.wantBody)
 			}
 
-			if got := h.exec.callCount(); got != 1 {
-				t.Errorf("Exec calls = %d, want the one session lookup", got)
+			if got := h.exec.callCount(); got != wantCalls {
+				t.Errorf("Exec calls = %d, want %d", got, wantCalls)
 			}
 
 			if got := h.loggedCodes(); !slices.Equal(got, tt.wantLogged) {
@@ -182,7 +193,7 @@ func TestSessionRowSeam(t *testing.T) {
 			}
 
 			if rec.Code == http.StatusOK {
-				assertWhoAmI(t, rec.Body.Bytes(), signedIn)
+				assertUserInfo(t, rec.Body.Bytes(), signedIn)
 			}
 		})
 	}
@@ -344,23 +355,25 @@ func TestAPIKeyRowSeam(t *testing.T) {
 	}
 }
 
-// assertWhoAmI checks the body of GET /api/session against the session.
-func assertWhoAmI(t *testing.T, body []byte, signedIn session) {
+// assertUserInfo checks the body of GET /oauth/userinfo against the session: the
+// user it speaks for, the profile claims the session holds, and no member of
+// authority (no role, no expiry).
+func assertUserInfo(t *testing.T, body []byte, signedIn session) {
 	t.Helper()
 
-	var got struct {
-		UserID    string `json:"userId"`
-		Role      string `json:"role"`
-		ExpiresAt int64  `json:"expiresAt"`
-	}
+	var got map[string]any
 
 	err := json.Unmarshal(body, &got)
 	if err != nil {
 		t.Fatalf("body %q: %v", body, err)
 	}
 
-	if got.UserID != signedIn.userID || got.ExpiresAt != signedIn.issued.ExpiresAt.Unix() {
-		t.Errorf("body = %+v, want user %s expiring %d", got, signedIn.userID, signedIn.issued.ExpiresAt.Unix())
+	want := map[string]any{
+		"sub": signedIn.userID, "oid": "", memberName: registeredName, "email": registeredEmail, "email_verified": false,
+	}
+
+	if !maps.Equal(got, want) {
+		t.Errorf("body = %v, want exactly %v", got, want)
 	}
 }
 
@@ -373,13 +386,17 @@ func TestSessionReadIsScoped(t *testing.T) {
 	signedIn := newSession(t, memberID)
 	h := newHarness(t, fullEnv(), signedIn.activeSessionStep(roleMember))
 
-	rec := h.do(request{method: http.MethodGet, path: "/api/session", cookies: []*http.Cookie{signedIn.cookie}})
+	h.expect(profileStep())
+
+	rec := h.do(request{
+		method: http.MethodGet, path: pathUserInfo, cookies: []*http.Cookie{signedIn.cookie}, noContentType: true,
+	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
 	}
 
-	if len(h.exec.calls) != 1 || len(h.exec.calls[0]) != 1 {
-		t.Fatalf("calls = %v, want one single-statement read", h.exec.calls)
+	if len(h.exec.calls) != 2 || len(h.exec.calls[0]) != 1 {
+		t.Fatalf("calls = %v, want the single-statement session read, then the profile read", h.exec.calls)
 	}
 
 	hash := secret.Hash(signedIn.issued.Token)
@@ -480,9 +497,10 @@ func TestRolesAtTheRoutes(t *testing.T) {
 			after:      []step{{match: "FROM agents", results: rows(), err: nil}},
 			wantStatus: http.StatusOK, wantBody: `"agents":[]`,
 		},
-		"member asks about their session": {
-			role: roleMember, method: http.MethodGet, path: "/api/session",
-			wantStatus: http.StatusOK, wantBody: `"role":"member"`,
+		"member asks who they are": {
+			role: roleMember, method: http.MethodGet, path: pathUserInfo,
+			after:      []step{profileStep()},
+			wantStatus: http.StatusOK, wantBody: `"sub":"` + adminID + `"`,
 		},
 	}
 
@@ -660,9 +678,9 @@ func TestCookieHandling(t *testing.T) {
 
 			// No script: none of these gets as far as the database.
 			h := newHarness(t, fullEnv())
-			rec := h.do(request{method: http.MethodGet, path: "/api/session", cookies: tt.cookies})
+			rec := h.do(request{method: http.MethodGet, path: pathUserInfo, cookies: tt.cookies, noContentType: true})
 
-			if rec.Code != http.StatusUnauthorized || rec.Body.String() != bodyUnauthenticated {
+			if rec.Code != http.StatusUnauthorized || rec.Body.String() != bodyInvalidToken {
 				t.Errorf("= %d %s, want the one 401", rec.Code, rec.Body)
 			}
 

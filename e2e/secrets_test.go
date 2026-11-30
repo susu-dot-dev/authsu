@@ -122,7 +122,7 @@ func TestLogoutOfAnAPIKey(t *testing.T) {
 	other := seedAPIKey(t, idN("0e20", 2), world.b.userID, "")
 	agentKey := agMustCreate(t, world.tokenB, "bystander").Key.Token
 
-	scBearer(t, http.MethodGet, pathSession, nil, own).expect(t, "the key before", http.StatusOK, "")
+	scBearer(t, http.MethodGet, pathAgent, nil, own).expect(t, "the key before", http.StatusOK, "")
 
 	got := scBearer(t, http.MethodPost, pathLogout, nil, own)
 	got.expect(t, "logout by the key", http.StatusNoContent, "")
@@ -132,15 +132,15 @@ func TestLogoutOfAnAPIKey(t *testing.T) {
 		t.Errorf("the key's secret after its logout = %+v, want revoked and kept with its api_keys row", stored)
 	}
 
-	scBearer(t, http.MethodGet, pathSession, nil, own).
+	scBearer(t, http.MethodGet, pathAgent, nil, own).
 		expect(t, "the key after its logout", http.StatusUnauthorized, codeUnauthenticated)
 	scBearer(t, http.MethodPost, pathLogout, nil, own).
 		expect(t, "a second logout by the key", http.StatusUnauthorized, codeUnauthenticated)
 
 	// Nothing else was ended: another key of the user, the agent's key and the session.
-	scBearer(t, http.MethodGet, pathSession, nil, other).expect(t, "another key of the user", http.StatusOK, "")
-	scBearer(t, http.MethodGet, pathSession, nil, agentKey).expect(t, "the agent's key", http.StatusOK, "")
-	get(t, pathSession, world.tokenB).expect(t, "the user's session", http.StatusOK, "")
+	scBearer(t, http.MethodGet, pathAgent, nil, other).expect(t, "another key of the user", http.StatusOK, "")
+	scBearer(t, http.MethodGet, pathAgent, nil, agentKey).expect(t, "the agent's key", http.StatusOK, "")
+	get(t, pathUserInfo, world.tokenB).expect(t, "the user's session", http.StatusOK, "")
 	expectCount(t, "secrets WHERE revoked_at IS NOT NULL", "1")
 }
 
@@ -164,9 +164,9 @@ func TestLogoutRevokesTheSessionAndKeepsItsRows(t *testing.T) {
 		t.Errorf("the session's secret after logout = %+v, was %+v: want it revoked and otherwise as it was", after, before)
 	}
 
-	get(t, pathSession, world.tokenB).expect(t, "the session after logout", http.StatusUnauthorized, codeUnauthenticated)
-	get(t, pathSession, second).expect(t, "another session", http.StatusOK, "")
-	scBearer(t, http.MethodGet, pathSession, nil, key).expect(t, "the agent's key", http.StatusOK, "")
+	get(t, pathUserInfo, world.tokenB).expectOAuth(t, "the session after logout", http.StatusUnauthorized, "invalid_token")
+	get(t, pathUserInfo, second).expect(t, "another session", http.StatusOK, "")
+	scBearer(t, http.MethodGet, pathAgent, nil, key).expect(t, "the agent's key", http.StatusOK, "")
 	expectCount(t, "secrets WHERE revoked_at IS NOT NULL", "1")
 }
 
@@ -197,12 +197,12 @@ func TestUserRevocationEndsEveryCredentialItHolds(t *testing.T) {
 	live := func(what string, want int) {
 		t.Helper()
 
-		if got := get(t, pathSession, owned.session); got.status != want {
+		if got := get(t, pathUserInfo, owned.session); got.status != want {
 			t.Errorf("%s: the member's session = %d %s, want %d", what, got.status, got.body, want)
 		}
 
 		for name, token := range map[string]string{"own key": owned.own, "agent key": owned.agent} {
-			if got := scBearer(t, http.MethodGet, pathSession, nil, token); got.status != want {
+			if got := scBearer(t, http.MethodGet, pathAgent, nil, token); got.status != want {
 				t.Errorf("%s: the member's %s = %d %s, want %d", what, name, got.status, got.body, want)
 			}
 		}
@@ -221,10 +221,10 @@ func TestUserRevocationEndsEveryCredentialItHolds(t *testing.T) {
 	}
 
 	// Nobody else is touched.
-	get(t, pathSession, world.tokenA).expect(t, "the administrator's session", http.StatusOK, "")
-	scBearer(t, http.MethodGet, pathSession, nil, adminKey).expect(t, "the administrator's agent key", http.StatusOK, "")
-	get(t, pathSession, bystander.session).expect(t, "another member's session", http.StatusOK, "")
-	scBearer(t, http.MethodGet, pathSession, nil, bystander.key).expect(t, "another member's key", http.StatusOK, "")
+	get(t, pathUserInfo, world.tokenA).expect(t, "the administrator's session", http.StatusOK, "")
+	scBearer(t, http.MethodGet, pathAgent, nil, adminKey).expect(t, "the administrator's agent key", http.StatusOK, "")
+	get(t, pathUserInfo, bystander.session).expect(t, "another member's session", http.StatusOK, "")
+	scBearer(t, http.MethodGet, pathAgent, nil, bystander.key).expect(t, "another member's key", http.StatusOK, "")
 }
 
 // TestAgentRevocationEndsOnlyItsKeys: revoking an agent ends that agent's keys,
@@ -250,7 +250,7 @@ func TestAgentRevocationEndsOnlyItsKeys(t *testing.T) {
 	}
 
 	for name, token := range bearers {
-		scBearer(t, http.MethodGet, pathSession, nil, token).expect(t, name+" before", http.StatusOK, "")
+		scBearer(t, http.MethodGet, pathAgent, nil, token).expect(t, name+" before", http.StatusOK, "")
 	}
 
 	del(t, agItem(doomed.Agent.ID), world.tokenB).expect(t, "revoke the agent", http.StatusOK, "")
@@ -261,10 +261,10 @@ func TestAgentRevocationEndsOnlyItsKeys(t *testing.T) {
 			want = http.StatusUnauthorized
 		}
 
-		scBearer(t, http.MethodGet, pathSession, nil, token).expect(t, name+" after", want, "")
+		scBearer(t, http.MethodGet, pathAgent, nil, token).expect(t, name+" after", want, "")
 	}
 
-	get(t, pathSession, world.tokenB).expect(t, "the user's session", http.StatusOK, "")
+	get(t, pathUserInfo, world.tokenB).expect(t, "the user's session", http.StatusOK, "")
 
 	// The doomed agent's secrets are revoked and kept; the others are not.
 	expectCount(t, keyRows+" WHERE k.agent_id = ? AND revoked_at IS NOT NULL", "2", doomed.Agent.ID)

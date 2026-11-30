@@ -1054,7 +1054,7 @@ func TestUserRevokeLastAdminGuard(t *testing.T) {
 		expectCount(t, ownedSecrets+" WHERE o.user_id = ? AND s.revoked_at IS NOT NULL", "0", admin.userID)
 		expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NOT NULL", "0", admin.userID)
 
-		if got := get(t, pathSession, token); got.status != http.StatusOK {
+		if got := get(t, pathUserInfo, token); got.status != http.StatusOK {
 			t.Errorf("%s: session = %d %s, want it alive", step, got.status, got.body)
 		}
 	}

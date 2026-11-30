@@ -3,7 +3,6 @@ package session_test
 import (
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -50,132 +49,19 @@ func presenters() []present {
 }
 
 // secretFor stores an active secret of the kind p presents and returns the
-// request that presents it (a cookie or a bearer header), the token and its id.
-func (r *rig) secretFor(p present, owner, role string, expiresAt time.Time) (request, string, string) {
+// request that presents it (a cookie or a bearer header) and its id.
+func (r *rig) secretFor(p present, role string, expiresAt time.Time) (request, string) {
 	r.t.Helper()
 
 	if p.key {
-		token, id := r.liveKey(owner, role, "", expiresAt)
+		token, id := r.liveKey(role, "", expiresAt)
 
-		return request{authorization: []string{bearer(token)}}, token, id
+		return request{authorization: []string{bearer(token)}}, id
 	}
 
-	cookie, id := r.activeSession(owner, role, expiresAt)
+	cookie, id := r.activeSession(userID, role, expiresAt)
 
-	return request{cookies: []*http.Cookie{cookie}}, cookie.Value, id
-}
-
-// kindOf is the kind of secret p presents.
-func (p present) kindOf() string {
-	if p.key {
-		return auth.KindAPIKey
-	}
-
-	return auth.KindSession
-}
-
-// TestWhoAmI checks the body of GET /api/session: every field comes from the
-// verified principal, which is the stored row and not the token, and it is the
-// same shape whether a session or an API key is presented.
-//
-//nolint:funlen // the case table is the test; splitting it would only scatter the cases
-func TestWhoAmI(t *testing.T) {
-	t.Parallel()
-
-	base := time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC)
-
-	want := func(owner, role string, expires time.Time) string {
-		return `{"userId":"` + owner + `","role":"` + role + `","orgId":"` + rigOrg + `","expiresAt":` +
-			strconv.FormatInt(expires.Unix(), 10)
-	}
-
-	tests := []struct {
-		name      string
-		owner     string
-		role      string
-		expiresAt time.Time
-		want      string
-	}{
-		{name: "administrator", owner: userID, role: roleAdmin, expiresAt: base, want: want(userID, "admin", base)},
-		{name: "member", owner: otherUserID, role: roleMember, expiresAt: base, want: want(otherUserID, "member", base)},
-		{
-			// The expiry is in whole Unix seconds, truncated and not rounded.
-			name: "sub-second expiry is truncated", owner: userID, role: roleAdmin,
-			expiresAt: base.Add(999_999_999 * time.Nanosecond), want: want(userID, "admin", base),
-		},
-		{
-			// The stored row says when the secret ends, whatever it was issued
-			// for, so this fails if the handler read anything else.
-			name: "expiry of the stored row", owner: userID, role: roleAdmin,
-			expiresAt: base.AddDate(0, 0, 3), want: want(userID, "admin", base.AddDate(0, 0, 3)),
-		},
-	}
-
-	for _, p := range presenters() {
-		for _, tt := range tests {
-			t.Run(p.name+"/"+tt.name, func(t *testing.T) {
-				t.Parallel()
-
-				rig := newRig(t)
-				req, token, _ := rig.secretFor(p, tt.owner, tt.role, tt.expiresAt)
-				req.method, req.target, req.contentType = http.MethodGet, session.PathSession, "-"
-
-				rec := rig.serve(req)
-
-				body := tt.want + `,"capabilities":{"addPasskey":` + strconv.FormatBool(!p.key) + "}}\n"
-				if rec.Code != http.StatusOK || rec.Body.String() != body {
-					t.Errorf("response = %d %q, want 200 %q", rec.Code, rec.Body.String(), body)
-				}
-
-				if got := rec.Header().Get("Content-Type"); got != jsonType {
-					t.Errorf("Content-Type = %q, want %q", got, jsonType)
-				}
-
-				wantNoCookies(t, rec.Header())
-
-				if len(rig.store.calls) != 0 {
-					t.Errorf("a read wrote: %v", rig.store.calls)
-				}
-
-				wantReads := []resolveCall{{kind: p.kindOf(), hash: tokenHash(token), now: rig.authNow}}
-				if !slices.Equal(rig.creds.calls, wantReads) {
-					t.Errorf("credential reads = %v, want %v", rig.creds.calls, wantReads)
-				}
-
-				if len(rig.logged) != 0 {
-					t.Errorf("logged %v, want nothing", rig.logged)
-				}
-			})
-		}
-	}
-}
-
-// TestWhoAmIOrganization: the organization is the account's, read with the
-// stored row, for a session and a key alike.
-func TestWhoAmIOrganization(t *testing.T) {
-	t.Parallel()
-
-	const orgID = "00000000-0000-7000-8000-0000000000b2"
-
-	for _, p := range presenters() {
-		t.Run(p.name, func(t *testing.T) {
-			t.Parallel()
-
-			rig := newRig(t)
-			rig.org = orgID
-
-			req, _, _ := rig.secretFor(p, userID, roleMember, time.Unix(1_900_000_000, 0))
-			req.method, req.target, req.contentType = http.MethodGet, session.PathSession, "-"
-
-			rec := rig.serve(req)
-
-			want := `{"userId":"` + userID + `","role":"member","orgId":"` + orgID + `","expiresAt":1900000000,` +
-				`"capabilities":{"addPasskey":` + strconv.FormatBool(!p.key) + `}}`
-			if rec.Code != http.StatusOK || rec.Body.String() != want+"\n" {
-				t.Errorf("response = %d %q, want 200 %q", rec.Code, rec.Body.String(), want)
-			}
-		})
-	}
+	return request{cookies: []*http.Cookie{cookie}}, id
 }
 
 // TestLogout checks a logout that takes effect, for a session and for an API
@@ -202,7 +88,7 @@ func TestLogout(t *testing.T) {
 				t.Parallel()
 
 				rig := newRig(t)
-				req, _, id := rig.secretFor(p, userID, tt.role, rig.authNow.Add(time.Hour))
+				req, id := rig.secretFor(p, tt.role, rig.authNow.Add(time.Hour))
 				req.method, req.target, req.contentType, req.body = http.MethodPost, session.PathLogout, tt.contentType, tt.body
 
 				rec := rig.serve(req)
@@ -237,7 +123,7 @@ func TestLogoutByAnAgentsKeyEndsThatKey(t *testing.T) {
 	t.Parallel()
 
 	rig := newRig(t)
-	token, id := rig.liveKey(userID, roleMember, "00000000-0000-7000-8000-0000000000a1", rig.authNow.Add(time.Hour))
+	token, id := rig.liveKey(roleMember, "00000000-0000-7000-8000-0000000000a1", rig.authNow.Add(time.Hour))
 
 	rec := rig.serve(request{
 		method: http.MethodPost, target: session.PathLogout, authorization: []string{bearer(token)},
@@ -273,7 +159,7 @@ func checkLogoutOutcome(t *testing.T, p present, tt logoutOutcome) {
 
 	rig := newRig(t)
 	rig.store.revoked, rig.store.err = tt.revoked, tt.err
-	req, _, id := rig.secretFor(p, userID, roleMember, rig.authNow.Add(time.Hour))
+	req, id := rig.secretFor(p, roleMember, rig.authNow.Add(time.Hour))
 	req.method, req.target = http.MethodPost, session.PathLogout
 
 	rec := rig.serve(req)
@@ -370,7 +256,7 @@ func TestLogoutRaceIsIndistinguishable(t *testing.T) {
 
 			rig := newRig(t)
 			rig.store.revoked = false
-			req, _, _ := rig.secretFor(p, userID, roleMember, rig.authNow.Add(time.Hour))
+			req, _ := rig.secretFor(p, roleMember, rig.authNow.Add(time.Hour))
 			req.method, req.target = http.MethodPost, session.PathLogout
 
 			raced := rig.serve(req)
@@ -398,7 +284,7 @@ func TestLogoutTwice(t *testing.T) {
 			t.Parallel()
 
 			rig := newRig(t)
-			req, _, _ := rig.secretFor(p, userID, roleMember, rig.authNow.Add(time.Hour))
+			req, _ := rig.secretFor(p, roleMember, rig.authNow.Add(time.Hour))
 			req.method, req.target = http.MethodPost, session.PathLogout
 
 			if got := rig.serve(req).Code; got != http.StatusNoContent {
@@ -427,8 +313,8 @@ func TestLogoutRevokesOnlyThePresentedSecret(t *testing.T) {
 
 			rig := newRig(t)
 			other, _ := rig.activeSession(otherUserID, roleAdmin, rig.authNow.Add(time.Hour))
-			otherKey, otherKeyID := rig.liveKey(userID, roleMember, "", rig.authNow.Add(time.Hour))
-			req, _, id := rig.secretFor(p, userID, roleMember, rig.authNow.Add(time.Hour))
+			otherKey, otherKeyID := rig.liveKey(roleMember, "", rig.authNow.Add(time.Hour))
+			req, id := rig.secretFor(p, roleMember, rig.authNow.Add(time.Hour))
 			req.method, req.target = http.MethodPost, session.PathLogout
 
 			if rec := rig.serve(req); rec.Code != http.StatusNoContent {
@@ -459,7 +345,6 @@ func refusedRoutes() []struct {
 		name           string
 		method, target string
 	}{
-		{name: "who am i", method: http.MethodGet, target: session.PathSession},
 		{name: "logout", method: http.MethodPost, target: session.PathLogout},
 	}
 }
@@ -488,7 +373,7 @@ func refusals() []refusal {
 	}
 	valid := func(rig *rig) (*http.Cookie, string) {
 		cookie, _ := rig.activeSession(userID, roleAdmin, rig.authNow.Add(time.Hour))
-		token, _ := rig.liveKey(userID, roleAdmin, "", rig.authNow.Add(time.Hour))
+		token, _ := rig.liveKey(roleAdmin, "", rig.authNow.Add(time.Hour))
 
 		return cookie, token
 	}
@@ -547,7 +432,7 @@ func refusals() []refusal {
 			return request{cookies: []*http.Cookie{cookie}, authorization: []string{bearer(token)}}
 		}),
 		unauthenticated("an API key that is not stored", []string{auth.KindAPIKey}, func(rig *rig) request {
-			token, id := rig.liveKey(userID, roleAdmin, "", rig.authNow.Add(time.Hour))
+			token, id := rig.liveKey(roleAdmin, "", rig.authNow.Add(time.Hour))
 			rig.creds.forget(id)
 
 			return request{authorization: []string{bearer(token)}}
@@ -566,7 +451,7 @@ func refusals() []refusal {
 		{
 			name: "the credential store fails for an API key",
 			arrange: func(rig *rig) request {
-				token, _ := rig.liveKey(userID, roleAdmin, "", rig.authNow.Add(time.Hour))
+				token, _ := rig.liveKey(roleAdmin, "", rig.authNow.Add(time.Hour))
 				rig.creds.err = apierr.Wrap(errDB, apierr.Unavailable, store.CodeSessionVerifyFailed, unavailableText)
 
 				return request{authorization: []string{bearer(token)}}
@@ -622,7 +507,7 @@ func TestRefusedRequests(t *testing.T) {
 }
 
 // TestUnconfiguredDeploymentStillServes: resolving a secret needs no deployment
-// configuration (a token carries nothing to check), so neither route is
+// configuration (a token carries nothing to check), so the route is not
 // affected by a deployment whose settings are missing.
 func TestUnconfiguredDeploymentStillServes(t *testing.T) {
 	t.Parallel()
@@ -631,11 +516,11 @@ func TestUnconfiguredDeploymentStillServes(t *testing.T) {
 	cookie, _ := rig.activeSession(userID, roleAdmin, rig.authNow.Add(time.Hour))
 
 	rec := rig.serve(request{
-		method: http.MethodGet, target: session.PathSession, cookies: []*http.Cookie{cookie}, contentType: "-",
+		method: http.MethodPost, target: session.PathLogout, cookies: []*http.Cookie{cookie},
 	})
 
-	if rec.Code != http.StatusOK {
-		t.Errorf("status = %d (%s), want 200", rec.Code, rec.Body)
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("status = %d (%s), want 204", rec.Code, rec.Body)
 	}
 }
 
@@ -659,9 +544,9 @@ func TestHTTPContract(t *testing.T) {
 			wantStatus: http.StatusMethodNotAllowed, wantAllow: http.MethodPost,
 		},
 		{
-			name:       "POST on session",
-			req:        request{method: http.MethodPost, target: session.PathSession},
-			wantStatus: http.StatusMethodNotAllowed, wantAllow: http.MethodGet,
+			name:       "the route that was removed",
+			req:        request{method: http.MethodGet, target: "/api/session"},
+			wantStatus: http.StatusNotFound, wantAllow: "",
 		},
 		{
 			name:       "DELETE on logout",
