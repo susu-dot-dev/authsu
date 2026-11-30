@@ -462,6 +462,16 @@ type sesLogoutCases struct{ pk passkey }
 func TestLogout(t *testing.T) {
 	c := sesLogoutCases{pk: newAdmin(t)}
 
+	t.Run("checks the account shown before ending the session", func(t *testing.T) {
+		token := login(t, c.pk)
+		req := request{method: http.MethodPost, path: pathLogout, token: token,
+			headers: map[string]string{"Authsu-Expected-User": "00000000-0000-7000-8000-000000000003"}}
+		send(t, req).expect(t, "account changed", http.StatusConflict, "account_changed")
+		get(t, pathSession, token).expect(t, "session still active", http.StatusOK, "")
+		req.headers["Authsu-Expected-User"] = c.pk.userID
+		send(t, req).expect(t, "account confirmed", http.StatusNoContent, "")
+	})
+
 	t.Run("requires a session", c.sesLogoutRequiresASession)
 	t.Run("revokes now and clears the cookie with the same attributes", c.sesLogoutRevokesNowAndClearsTheCookieWithTheSameA)
 	t.Run("only ends the session it was given", c.sesLogoutOnlyEndsTheSessionItWasGiven)
