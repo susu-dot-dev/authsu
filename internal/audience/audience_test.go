@@ -209,9 +209,9 @@ func TestTrusted(t *testing.T) {
 	}
 }
 
-// TestTrustedClientsAreTheDatabasesList: the list code binds into the write is
-// the one the migration's CHECK holds, both tables' clients, production first.
-func TestTrustedClientsAreTheDatabasesList(t *testing.T) {
+// TestTrustedClientsAreBothTablesClients: the list code binds into the write is
+// both tables' clients, production first.
+func TestTrustedClientsAreBothTablesClients(t *testing.T) {
 	t.Parallel()
 
 	want := []string{"https://app.susu.dev/oauth/client.json", "http://localhost:9894/oauth/client.json"}

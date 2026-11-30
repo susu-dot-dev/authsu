@@ -94,7 +94,7 @@ func TestTokenExchange(t *testing.T) {
 	mustExchange(t, subject)
 
 	// Revoking the login's grant ends the subject, so the next exchange is refused.
-	grant := scalar(t, "SELECT id FROM oauth_grants_v2 WHERE user_id = ?", holder.userID)
+	grant := scalar(t, "SELECT id FROM oauth_grants_v3 WHERE user_id = ?", holder.userID)
 	del(t, "/api/grant/"+grant, holder.session).expect(t, "revoke the login grant", http.StatusOK, "")
 
 	postForm(t, pathOAuthToken, exchangeForm(subject)).
@@ -206,7 +206,7 @@ func TestTokenExchangeIsBoundedByTheAgent(t *testing.T) {
 
 	holder := newOAuthHolder(t)
 	subject := loginAccessToken(t, holder)
-	agent := scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE user_id = ?", holder.userID)
+	agent := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE user_id = ?", holder.userID)
 	org := scalar(t, "SELECT org_id FROM users WHERE id = ?", holder.userID)
 	lookup := []byte(`{"memberId":"` + holder.userID + `"}`)
 

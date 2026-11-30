@@ -352,8 +352,8 @@ const (
 	tableUsers       = "users"
 	tableInvitations = "invitations"
 
-	tableOAuthGrants = "oauth_grants_v2"
-	tableOAuthAccess = "oauth_access_tokens_v2"
+	tableOAuthGrants = "oauth_grants_v3"
+	tableOAuthAccess = "oauth_access_tokens_v3"
 
 	tableOrgs      = "orgs"
 	tableOrgAdmins = "org_admins"

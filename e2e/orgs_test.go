@@ -1759,8 +1759,8 @@ func orgExpectSandboxGone(t *testing.T, gone, kept []string) {
 	for _, id := range gone {
 		expectCount(t, "secrets WHERE id = ?", "0", id)
 		expectCount(t, "agents WHERE id = ?", "0", id)
-		expectCount(t, "oauth_grants_v2 WHERE id = ?", "0", id)
-		expectCount(t, "oauth_access_tokens_v2 WHERE id = ?", "0", id)
+		expectCount(t, "oauth_grants_v3 WHERE id = ?", "0", id)
+		expectCount(t, "oauth_access_tokens_v3 WHERE id = ?", "0", id)
 		expectCount(t, "api_keys WHERE id = ?", "0", id)
 	}
 
@@ -1774,8 +1774,8 @@ func orgExpectSandboxGone(t *testing.T, gone, kept []string) {
 
 	expectCount(t, "agents WHERE id IN (?, ?, ?)", "3", idN(famAgent, 3), idN(famAgent, 4), idN(famAgent, 5))
 	expectCount(t, "agent_labels WHERE agent_id IN (?, ?, ?)", "6", idN(famAgent, 3), idN(famAgent, 4), idN(famAgent, 5))
-	expectCount(t, "oauth_grants_v2", "3")
-	expectCount(t, "oauth_access_tokens_v2", "3")
+	expectCount(t, "oauth_grants_v3", "3")
+	expectCount(t, "oauth_access_tokens_v3", "3")
 	expectCount(t, "api_keys", "4")
 
 	// Its administrator was released, and kept everything of their own.
@@ -1788,8 +1788,8 @@ func orgExpectSandboxGone(t *testing.T, gone, kept []string) {
 	// No secret without its row, and no row without its secret.
 	expectNoOrphanSecrets(t)
 	expectCount(t, "api_keys WHERE id NOT IN (SELECT id FROM secrets)", "0")
-	expectCount(t, "oauth_grants_v2 WHERE id NOT IN (SELECT id FROM secrets)", "0")
-	expectCount(t, "oauth_access_tokens_v2 WHERE id NOT IN (SELECT id FROM secrets)", "0")
+	expectCount(t, "oauth_grants_v3 WHERE id NOT IN (SELECT id FROM secrets)", "0")
+	expectCount(t, "oauth_access_tokens_v3 WHERE id NOT IN (SELECT id FROM secrets)", "0")
 	expectCount(t, "agent_labels WHERE agent_id NOT IN (SELECT id FROM agents)", "0")
 }
 

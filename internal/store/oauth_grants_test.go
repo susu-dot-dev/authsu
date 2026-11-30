@@ -458,7 +458,7 @@ func TestListGrantsMoreRowsThanAsked(t *testing.T) {
 // TestGrantVisibilityDoesNotDependOnAccessTokens).
 func grantReadFragments() []string {
 	return []string{
-		"FROM oauth_grants_v2 g",
+		"FROM oauth_grants_v3 g",
 		"JOIN secrets s ON s.id = g.id AND s.kind = g.kind",
 		"LEFT JOIN agents a ON a.id = g.agent_id",
 	}
@@ -660,14 +660,15 @@ func userGrantWant(grant store.UserGrant) []wantStatement {
 		},
 		{
 			fragments: []string{
-				"INSERT INTO oauth_grants_v2 (id, kind, user_id, agent_id, client_id, client_name, redirect_uri, " +
-					"resource, scope, code_challenge, nonce, auth_time, granted_from)",
+				"INSERT INTO oauth_grants_v3 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
+					"redirect_uri, resource, scope, code_challenge, nonce, auth_time, granted_from)",
 				// The account must be active.
 				"(SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL)",
-				// No agent holds the grant, and the client is the presented one only if
-				// it is one of the trusted ids the code bound: that is the write's own
-				// authorization, NULL (and a failed batch) for any other client.
-				"NULL, (SELECT t.value FROM json_each(?15) t WHERE t.value = ?4)",
+				// The user holds the grant and no agent does, and the client is the
+				// presented one only if it is one of the trusted ids the code bound: that
+				// is the write's own authorization, NULL (and a failed batch) for any
+				// other client.
+				"'user', NULL, (SELECT t.value FROM json_each(?15) t WHERE t.value = ?4)",
 				// auth_time is the approving session's secret's creation, and the
 				// session must be the owner's and active now.
 				"(SELECT s.created_at FROM secrets s JOIN sessions x ON x.id = s.id AND x.kind = s.kind " +
@@ -685,7 +686,7 @@ func userGrantWant(grant store.UserGrant) []wantStatement {
 }
 
 // agentGrantWant is the batch an AgentGrant must write: the agent when it is
-// created, the guard that finds the agent, the secret, and the grant row.
+// created, the secret, and the grant row, which finds the agent.
 func agentGrantWant(grant store.AgentGrant) []wantStatement {
 	var nonce any
 	if grant.Nonce != nil {
@@ -716,18 +717,6 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 
 	return append(want,
 		wantStatement{
-			fragments: []string{
-				// The guard fails the batch (a NOT NULL on a column of a table nothing
-				// else writes) exactly when the agent is not the owner's, active and in
-				// no sandbox, while the owner is active.
-				"INSERT INTO agent_labels (agent_id, label) SELECT NULL, 'agent'",
-				"WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = ?2 AND u.revoked_at IS NULL)",
-				"AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id = ?1 AND a.user_id = ?2 AND a.revoked_at IS NULL " +
-					"AND a.sandbox_id IS NULL)",
-			},
-			args: []any{grant.AgentID, grant.Owner},
-		},
-		wantStatement{
 			fragments: []string{"INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)"},
 			args: []any{
 				grant.ID, store.KindOAuthGrant, grant.CodeHash, grant.RetainUntil.Unix(), grant.CreatedAt.Unix(),
@@ -735,12 +724,14 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 		},
 		wantStatement{
 			fragments: []string{
-				"INSERT INTO oauth_grants_v2 (id, kind, user_id, agent_id, client_id, client_name, redirect_uri, " +
-					"resource, scope, code_challenge, nonce, auth_time, granted_from)",
+				"INSERT INTO oauth_grants_v3 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
+					"redirect_uri, resource, scope, code_challenge, nonce, auth_time, granted_from)",
 				"(SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL)",
-				// The agent must be the owner's, active and in no sandbox: one created in
-				// this batch is found. An agent of a sandbox reads as unavailable.
-				"(SELECT a.id FROM agents a WHERE a.id = ?4 AND a.user_id = ?3 AND a.revoked_at IS NULL " +
+				// An agent holds the grant, and its id is NULL (which the grant_held_by
+				// CHECK refuses, failing the batch) unless the agent is the owner's, active
+				// and in no sandbox: one created in this batch is found. An agent of a
+				// sandbox reads as unavailable.
+				"'agent', (SELECT a.id FROM agents a WHERE a.id = ?4 AND a.user_id = ?3 AND a.revoked_at IS NULL " +
 					"AND a.sandbox_id IS NULL)",
 				"(SELECT s.created_at FROM secrets s JOIN sessions x ON x.id = s.id AND x.kind = s.kind " +
 					"WHERE s.id = ?12 AND s.kind = ?13 AND x.user_id = ?3 " +
@@ -757,13 +748,13 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 }
 
 // agentGrantStatements is how many statements an AgentGrant's batch has: the
-// guard, the secret and the grant, and one more for the agent a consent creates.
+// secret and the grant, and one more for the agent a consent creates.
 func agentGrantStatements(newAgent bool) int {
 	if newAgent {
-		return 4
+		return 3
 	}
 
-	return 3
+	return 2
 }
 
 // userGrantStatements is how many statements a UserGrant's batch has: the secret
@@ -795,8 +786,8 @@ func TestCreateUserGrantStatements(t *testing.T) {
 }
 
 // TestCreateAgentGrantStatements pins the batch of an agent's grant: the agent
-// when one is created (with its limit in the write), the guard that finds it, the
-// secret of the code, then the grant row.
+// when one is created (with its limit in the write), the secret of the code, then
+// the grant row that finds the agent.
 func TestCreateAgentGrantStatements(t *testing.T) {
 	t.Parallel()
 
@@ -864,26 +855,29 @@ func notNullFailure(column string) string {
 	return "D1_ERROR: NOT NULL constraint failed: " + column + ": SQLITE_CONSTRAINT_NOTNULL"
 }
 
-const replayedFailure = "D1_ERROR: UNIQUE constraint failed: oauth_grants_v2.granted_from: SQLITE_CONSTRAINT_UNIQUE"
+const replayedFailure = "D1_ERROR: UNIQUE constraint failed: oauth_grants_v3.granted_from: SQLITE_CONSTRAINT_UNIQUE"
 
 // userGrantRefusals are the failures CreateUserGrant names, as D1 reports them.
 func userGrantRefusals() []grantRefusal {
 	return []grantRefusal{
-		{"the account is revoked", notNullFailure("oauth_grants_v2.user_id"), store.ErrUserInactive},
-		{"the client is not a trusted one", notNullFailure("oauth_grants_v2.client_id"), store.ErrClientNotTrusted},
-		{"the session ended", notNullFailure("oauth_grants_v2.auth_time"), store.ErrSessionInactive},
+		{"the account is revoked", notNullFailure("oauth_grants_v3.user_id"), store.ErrUserInactive},
+		{"the client is not a trusted one", notNullFailure("oauth_grants_v3.client_id"), store.ErrClientNotTrusted},
+		{"the session ended", notNullFailure("oauth_grants_v3.auth_time"), store.ErrSessionInactive},
 		{"the consent was used", replayedFailure, store.ErrGrantReplayed},
 	}
 }
 
+// heldByFailure is how SQLite words the failure of the grant's named CHECK, which
+// is how an agent's grant that found no usable agent fails.
+const heldByFailure = "D1_ERROR: CHECK constraint failed: grant_held_by: SQLITE_CONSTRAINT_CHECK"
+
 // agentGrantRefusals are the failures CreateAgentGrant names. A missing agent is
-// read from the guard's column, and is the limit when the batch creates the
-// agent.
+// the grant_held_by CHECK, and is the limit when the batch creates the agent.
 func agentGrantRefusals() []grantRefusal {
 	return []grantRefusal{
-		{"the account is revoked", notNullFailure("oauth_grants_v2.user_id"), store.ErrUserInactive},
-		{"the agent is missing", notNullFailure("agent_labels.agent_id"), store.ErrAgentUnavailable},
-		{"the session ended", notNullFailure("oauth_grants_v2.auth_time"), store.ErrSessionInactive},
+		{"the account is revoked", notNullFailure("oauth_grants_v3.user_id"), store.ErrUserInactive},
+		{"the agent is missing", heldByFailure, store.ErrAgentUnavailable},
+		{"the session ended", notNullFailure("oauth_grants_v3.auth_time"), store.ErrSessionInactive},
 		{"the consent was used", replayedFailure, store.ErrGrantReplayed},
 	}
 }
@@ -975,18 +969,36 @@ func TestCreateAgentGrantRefusals(t *testing.T) {
 	}
 }
 
-// TestAgentGrantAttributesTheFirstFailureInTheOrderOfTheBatch holds the order the
-// refusals are tried in when the database's text names more than one column: the
-// guard's column (the agent) first, then the account, the session and the replay.
-func TestAgentGrantAttributesTheFirstFailureInTheOrderOfTheBatch(t *testing.T) {
+// TestAgentGrantAttributesTheFirstFailureInTheOrderOfTheDatabase holds the order
+// the refusals are tried in when the database's text names more than one
+// constraint: the account, then the session, then the held_by CHECK (the agent),
+// then the replay. It is the order SQLite checks them in, so only the first of
+// them is ever in a real error, and this holds the code to the same order.
+func TestAgentGrantAttributesTheFirstFailureInTheOrderOfTheDatabase(t *testing.T) {
 	t.Parallel()
 
-	grant := agentGrantCases(t)[0].grant
-	text := notNullFailure("oauth_grants_v2.user_id") + " " + notNullFailure("agent_labels.agent_id")
+	tests := []struct {
+		name  string
+		texts []string
+		want  error
+	}{
+		{"the account before the agent",
+			[]string{heldByFailure, notNullFailure("oauth_grants_v3.user_id")}, store.ErrUserInactive},
+		{"the session before the agent",
+			[]string{heldByFailure, notNullFailure("oauth_grants_v3.auth_time")}, store.ErrSessionInactive},
+		{"the agent before the replay", []string{replayedFailure, heldByFailure}, store.ErrAgentUnavailable},
+	}
 
-	fake := newFake(failing(store.Classify(dbError(text))))
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 
-	requireRefusal(t, fake.store().CreateAgentGrant(context.Background(), grant), store.ErrAgentUnavailable, text)
+			text := strings.Join(test.texts, " ")
+			fake := newFake(failing(store.Classify(dbError(text))))
+
+			requireRefusal(t, fake.store().CreateAgentGrant(context.Background(), agentGrantCases(t)[0].grant), test.want, text)
+		})
+	}
 }
 
 // TestCreateGrantUnattributedConflicts holds that a conflict the write cannot
@@ -1000,14 +1012,14 @@ func TestCreateGrantUnattributedConflicts(t *testing.T) {
 		{name: "the code's hash is taken",
 			text: "D1_ERROR: UNIQUE constraint failed: secrets.hash: SQLITE_CONSTRAINT_UNIQUE"},
 		{name: "the id is taken",
-			text: "D1_ERROR: UNIQUE constraint failed: oauth_grants_v2.id: SQLITE_CONSTRAINT_PRIMARYKEY"},
+			text: "D1_ERROR: UNIQUE constraint failed: oauth_grants_v3.id: SQLITE_CONSTRAINT_PRIMARYKEY"},
 		{name: "the new agent's id is taken",
 			text: "D1_ERROR: UNIQUE constraint failed: agents.id: SQLITE_CONSTRAINT_PRIMARYKEY"},
 		{name: "no column is named", text: "D1_ERROR: NOT NULL constraint failed: SQLITE_CONSTRAINT_NOTNULL"},
 		{name: "a column of another table of a similar name",
-			text: "D1_ERROR: NOT NULL constraint failed: oauth_access_tokens_v2.grant_id: SQLITE_CONSTRAINT_NOTNULL"},
-		{name: "another column of the guard's table",
-			text: "D1_ERROR: NOT NULL constraint failed: agent_labels.label: SQLITE_CONSTRAINT_NOTNULL"},
+			text: "D1_ERROR: NOT NULL constraint failed: oauth_access_tokens_v3.grant_id: SQLITE_CONSTRAINT_NOTNULL"},
+		{name: "another column of the guard's old table",
+			text: "D1_ERROR: NOT NULL constraint failed: agent_labels.agent_id: SQLITE_CONSTRAINT_NOTNULL"},
 	}
 
 	creates := map[string]func(*store.Store, context.Context) error{}
@@ -1048,18 +1060,19 @@ func TestCreateGrantUnattributedConflicts(t *testing.T) {
 
 // TestCreateGrantRuleFailureIsADefect holds that a CHECK or FOREIGN KEY refusal
 // is a defect even when it names a column of the grant: it is the code
-// disagreeing with the schema, not the consent being refused. That includes the
-// CHECK that holds an untrusted client's grant to having an agent, which the
-// UserGrant's own write has already refused on client_id.
+// disagreeing with the schema, not the consent being refused. The one CHECK that
+// is the consent's own refusal is the named grant_held_by (see
+// TestHeldByCheckIsTheMissingAgent), and that includes only the failure that
+// names it: the held_by enumeration's own CHECK is a defect.
 func TestCreateGrantRuleFailureIsADefect(t *testing.T) {
 	t.Parallel()
 
 	for _, text := range []string{
-		"D1_ERROR: CHECK constraint failed: oauth_grants_v2.client_id: SQLITE_CONSTRAINT_CHECK",
-		"D1_ERROR: CHECK constraint failed: agent_id IS NOT NULL OR client_id IN ('x'): SQLITE_CONSTRAINT_CHECK",
-		"D1_ERROR: CHECK constraint failed: oauth_grants_v2.agent_id: SQLITE_CONSTRAINT_CHECK",
-		"D1_ERROR: FOREIGN KEY constraint failed: oauth_grants_v2.user_id: SQLITE_CONSTRAINT_FOREIGNKEY",
-		"D1_ERROR: FOREIGN KEY constraint failed: oauth_grants_v2.agent_id: SQLITE_CONSTRAINT_FOREIGNKEY",
+		"D1_ERROR: CHECK constraint failed: oauth_grants_v3.client_id: SQLITE_CONSTRAINT_CHECK",
+		"D1_ERROR: CHECK constraint failed: held_by IN ('user', 'agent'): SQLITE_CONSTRAINT_CHECK",
+		"D1_ERROR: CHECK constraint failed: oauth_grants_v3.agent_id: SQLITE_CONSTRAINT_CHECK",
+		"D1_ERROR: FOREIGN KEY constraint failed: oauth_grants_v3.user_id: SQLITE_CONSTRAINT_FOREIGNKEY",
+		"D1_ERROR: FOREIGN KEY constraint failed: oauth_grants_v3.agent_id: SQLITE_CONSTRAINT_FOREIGNKEY",
 	} {
 		fake := newFake(failing(store.Classify(dbError(text))))
 		checkErr(t, fake.store().CreateAgentGrant(context.Background(), agentGrantCases(t)[0].grant),
@@ -1072,8 +1085,8 @@ func TestCreateGrantRuleFailureIsADefect(t *testing.T) {
 }
 
 // TestCreateGrantFailures holds how a failed or malformed batch is reported, for
-// a user's grant (two statements) and an agent's, with an existing agent (three)
-// and a new one (four).
+// a user's grant (two statements) and an agent's, with an existing agent (two)
+// and a new one (three).
 func TestCreateGrantFailures(t *testing.T) {
 	t.Parallel()
 
@@ -1099,8 +1112,8 @@ func TestCreateGrantFailures(t *testing.T) {
 
 // TestCreateAgentGrantNeverWritesAnAttachedAgent holds that the consent that
 // attaches an agent the user chose has no statement that writes an agent at all:
-// the batch is the guard, the code's secret and the grant row, and the grant row
-// only reads the agent.
+// the batch is the code's secret and the grant row, and the grant row only reads
+// the agent.
 func TestCreateAgentGrantNeverWritesAnAttachedAgent(t *testing.T) {
 	t.Parallel()
 
@@ -1206,7 +1219,7 @@ func revokeGrantStatements() []wantStatement {
 				// A due revocation keeps its time; a later one is brought forward.
 				"WHERE id = ?2 AND (revoked_at IS NULL OR revoked_at > ?1)",
 				// Only the user's own grant, whether or not it was exchanged.
-				"AND id IN (SELECT g.id FROM oauth_grants_v2 g WHERE g.id = ?2 AND g.user_id = ?3)",
+				"AND id IN (SELECT g.id FROM oauth_grants_v3 g WHERE g.id = ?2 AND g.user_id = ?3)",
 			},
 			args: []any{now.Unix(), grantTarget, grantOwner},
 		},
@@ -1215,7 +1228,7 @@ func revokeGrantStatements() []wantStatement {
 				// The grant's access token, under the same conditions on the grant.
 				"UPDATE secrets SET revoked_at = ?1",
 				"WHERE (revoked_at IS NULL OR revoked_at > ?1)",
-				"AND id IN (SELECT t.id FROM oauth_access_tokens_v2 t JOIN oauth_grants_v2 g ON g.id = t.grant_id " +
+				"AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
 					"WHERE g.id = ?2 AND g.user_id = ?3)",
 			},
 			args: []any{now.Unix(), grantTarget, grantOwner},

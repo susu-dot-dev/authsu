@@ -15,10 +15,10 @@ import (
 )
 
 // This file extends the seam of schema_test.go to the OAuth tables, with that
-// file's bound table and checks. Every text column of oauth_grants_v2 bounds BYTES
+// file's bound table and checks. Every text column of oauth_grants_v3 bounds BYTES
 // and refuses NUL, because SQLite's length() on TEXT stops at the first NUL, and
 // each CHECK is tied to the constant beside the parser of the value that is
-// stored there. The patterns name the table, because oauth_grants_v2.scope has the
+// stored there. The patterns name the table, because oauth_grants_v3.scope has the
 // same CHECK as api_keys.scope with a bound of its own.
 
 // oauthWorstClientID is the longest ClientID there is: an https URL of exactly
@@ -132,9 +132,9 @@ func oauthWorstTokens(farthest time.Time) store.NewTokens {
 }
 
 // oauthText is the pattern of the size CHECK of a free-text NOT NULL column of
-// oauth_grants_v2, with its two limits captured.
+// oauth_grants_v3, with its two limits captured.
 func oauthText(column string) string {
-	return fmt.Sprintf(`CREATE TABLE oauth_grants_v2 \(.*? %[1]s TEXT NOT NULL CHECK \(typeof\(%[1]s\) = 'text' `+
+	return fmt.Sprintf(`CREATE TABLE oauth_grants_v3 \(.*? %[1]s TEXT NOT NULL CHECK \(typeof\(%[1]s\) = 'text' `+
 		`AND instr\(%[1]s, char\(0\)\) = 0 AND length\(cast\(%[1]s AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`, column)
 }
 
@@ -147,36 +147,36 @@ func oauthSchemaBounds(t *testing.T) []bound {
 	// parser's constant, which every entry of both tables must fit (see
 	// TestOAuthBoundsAreMeaningful).
 	return []bound{
-		{name: "oauth_grants_v2.client_id bytes", pattern: oauthText("client_id"),
+		{name: "oauth_grants_v3.client_id bytes", pattern: oauthText("client_id"),
 			lowest: 1, highest: len(oauthWorstClientID(t).String()), exact: false},
-		{name: "oauth_grants_v2.client_name bytes", pattern: oauthText("client_name"),
+		{name: "oauth_grants_v3.client_name bytes", pattern: oauthText("client_name"),
 			lowest: 1, highest: len(oauthWorstClientName(t)), exact: false},
-		{name: "oauth_grants_v2.redirect_uri bytes", pattern: oauthText("redirect_uri"),
+		{name: "oauth_grants_v3.redirect_uri bytes", pattern: oauthText("redirect_uri"),
 			lowest: 1, highest: len(oauthWorstRedirectURI(t).String()), exact: false},
-		{name: "oauth_grants_v2.resource bytes", pattern: oauthText("resource"),
+		{name: "oauth_grants_v3.resource bytes", pattern: oauthText("resource"),
 			lowest: 1, highest: input.MaxResourceBytes, exact: false},
-		{name: "oauth_grants_v2.scope bytes", pattern: oauthText("scope"),
+		{name: "oauth_grants_v3.scope bytes", pattern: oauthText("scope"),
 			lowest: 1, highest: input.MaxOAuthScopeBytes, exact: false},
 		// The access token's scope is the grant's, or less, and is bounded as it is.
-		{name: "oauth_access_tokens_v2.scope bytes",
-			pattern: `CREATE TABLE oauth_access_tokens_v2 \(.*? scope TEXT NOT NULL CHECK \(typeof\(scope\) = 'text' ` +
+		{name: "oauth_access_tokens_v3.scope bytes",
+			pattern: `CREATE TABLE oauth_access_tokens_v3 \(.*? scope TEXT NOT NULL CHECK \(typeof\(scope\) = 'text' ` +
 				`AND instr\(scope, char\(0\)\) = 0 AND length\(cast\(scope AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
 			lowest: 1, highest: input.MaxOAuthScopeBytes, exact: false},
 		// The access token's resource is the grant's, or another of the table's, and
 		// is bounded as the grant's is.
-		{name: "oauth_access_tokens_v2.resource bytes",
-			pattern: `CREATE TABLE oauth_access_tokens_v2 \(.*? resource TEXT NOT NULL CHECK \(typeof\(resource\) = 'text' ` +
+		{name: "oauth_access_tokens_v3.resource bytes",
+			pattern: `CREATE TABLE oauth_access_tokens_v3 \(.*? resource TEXT NOT NULL CHECK \(typeof\(resource\) = 'text' ` +
 				`AND instr\(resource, char\(0\)\) = 0 AND length\(cast\(resource AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
 			lowest: 1, highest: input.MaxResourceBytes, exact: false},
-		{name: "oauth_grants_v2.code_challenge bytes",
-			pattern: `CREATE TABLE oauth_grants_v2 \(.*? code_challenge TEXT NOT NULL ` +
+		{name: "oauth_grants_v3.code_challenge bytes",
+			pattern: `CREATE TABLE oauth_grants_v3 \(.*? code_challenge TEXT NOT NULL ` +
 				`CHECK \(typeof\(code_challenge\) = 'text' AND instr\(code_challenge, char\(0\)\) = 0 ` +
 				`AND length\(cast\(code_challenge AS BLOB\)\) = (\d+)\)`,
 			lowest:  len(mustVerifier(t, strings.Repeat("a", input.MinCodeVerifierLen)).Challenge().String()),
 			highest: len(mustVerifier(t, strings.Repeat("a", input.MaxCodeVerifierLen)).Challenge().String()),
 			exact:   true},
-		{name: "oauth_grants_v2.nonce bytes",
-			pattern: `CREATE TABLE oauth_grants_v2 \(.*? nonce TEXT CHECK \(nonce IS NULL OR \(typeof\(nonce\) = 'text' ` +
+		{name: "oauth_grants_v3.nonce bytes",
+			pattern: `CREATE TABLE oauth_grants_v3 \(.*? nonce TEXT CHECK \(nonce IS NULL OR \(typeof\(nonce\) = 'text' ` +
 				`AND instr\(nonce, char\(0\)\) = 0 AND length\(cast\(nonce AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)\)`,
 			lowest: 1, highest: len(oauthWorstNonce(t).String()), exact: false},
 		// The client an agent is kept for is the grant's client_id, so it has that
@@ -186,8 +186,8 @@ func oauthSchemaBounds(t *testing.T) []bound {
 				`AND typeof\(first_party_client\) = 'text' AND instr\(first_party_client, char\(0\)\) = 0 ` +
 				`AND length\(cast\(first_party_client AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)\)`,
 			lowest: 1, highest: len(oauthWorstClientID(t).String()), exact: false},
-		{name: "oauth_grants_v2.granted_from hash",
-			pattern: `CREATE TABLE oauth_grants_v2 \(.*? granted_from BLOB NOT NULL UNIQUE ` +
+		{name: "oauth_grants_v3.granted_from hash",
+			pattern: `CREATE TABLE oauth_grants_v3 \(.*? granted_from BLOB NOT NULL UNIQUE ` +
 				`CHECK \(typeof\(granted_from\) = 'blob' AND length\(granted_from\) = (\d+)\)`,
 			lowest: sha256.Size, highest: sha256.Size, exact: true},
 	}
@@ -333,8 +333,6 @@ func TestOAuthStoredTextFitsItsBounds(t *testing.T) {
 // consent single use and a grant have one access token, the NOT NULL columns
 // that turn a condition that matched nothing into a failed batch and name why,
 // the cascades, the nullable nonce and the indexes the queries rely on.
-//
-//nolint:funlen // the pattern table is the test; splitting it would only scatter the cases
 func TestOAuthMigrationShape(t *testing.T) {
 	t.Parallel()
 
@@ -345,56 +343,55 @@ func TestOAuthMigrationShape(t *testing.T) {
 		pattern string
 	}{
 		{name: "a grant's account is NOT NULL and cascades",
-			pattern: `CREATE TABLE oauth_grants_v2 \(.*? user_id TEXT NOT NULL REFERENCES users \(id\) ON DELETE CASCADE,`},
-		// The agent is nullable, for a trusted client (migrations/0004_oauth_v2.sql),
-		// and a CHECK holds every other client to having one.
+			pattern: `CREATE TABLE oauth_grants_v3 \(.*? user_id TEXT NOT NULL REFERENCES users \(id\) ON DELETE CASCADE,`},
+		// Who holds the grant is a column of its own, and the agent is nullable: a
+		// grant the user holds has none (migrations/0005_oauth_grants_v3.sql).
+		{name: "a grant says who holds it",
+			pattern: `CREATE TABLE oauth_grants_v3 \(.*? held_by TEXT NOT NULL CHECK \(held_by IN \('user', 'agent'\)\),`},
 		{name: "a grant's agent is nullable and cascades",
-			pattern: `CREATE TABLE oauth_grants_v2 \(.*? agent_id TEXT REFERENCES agents \(id\) ON DELETE CASCADE,`},
-		{name: "a grant has an agent unless its client is a trusted one",
+			pattern: `CREATE TABLE oauth_grants_v3 \(.*? agent_id TEXT REFERENCES agents \(id\) ON DELETE CASCADE,`},
+		// The CHECK states the structure and nothing else: it holds no list of
+		// trusted clients, which would need a new table for every client added.
+		// TestGrantHeldByCheck runs it.
+		{name: "a grant held by an agent has one and a grant held by the user has none, by name",
 			pattern: `FOREIGN KEY \(id, kind\) REFERENCES secrets \(id, kind\) ON DELETE CASCADE, ` +
-				`CHECK \(agent_id IS NOT NULL OR client_id IN ` +
-				`\('` + audience.ProductionClientID + `', '` + audience.DevelopmentClientID + `'\)\)`},
-		// The trusted list the code binds is exactly the list the CHECK holds.
-		{name: "the CHECK's trusted list is the code's", pattern: `CHECK \(agent_id IS NOT NULL OR client_id IN \('` +
-			strings.Join(audience.TrustedClients(), `', '`) + `'\)\)`},
+				`CONSTRAINT grant_held_by CHECK \(\(held_by = 'agent' AND agent_id IS NOT NULL\) ` +
+				`OR \(held_by = 'user' AND agent_id IS NULL\)\) \);`},
 		{name: "auth_time is NOT NULL: no session, no grant",
-			pattern: `CREATE TABLE oauth_grants_v2 \(.*? auth_time INTEGER NOT NULL,`},
+			pattern: `CREATE TABLE oauth_grants_v3 \(.*? auth_time INTEGER NOT NULL,`},
 		// A client that is not trusted is read from client_id (the UserGrant's
 		// write leaves it NULL then), which is NOT NULL and comes after user_id
 		// and before auth_time, so the account is reported before the client and
-		// the client before the session.
+		// the client before the session. TestGrantRefusalOrderIsTheDatabases runs it.
 		{name: "the user, the client and auth_time are checked in that order",
-			pattern: `CREATE TABLE oauth_grants_v2 \(.*? user_id TEXT NOT NULL .*? client_id TEXT NOT NULL ` +
+			pattern: `CREATE TABLE oauth_grants_v3 \(.*? user_id TEXT NOT NULL .*? client_id TEXT NOT NULL ` +
 				`.*? auth_time INTEGER NOT NULL`},
-		// A missing agent is read from the guard's column, which nothing else writes.
-		{name: "agent_labels.agent_id is NOT NULL: the guard of an agent grant fails on it",
-			pattern: `CREATE TABLE agent_labels \(\s*agent_id TEXT NOT NULL REFERENCES agents`},
 		{name: "a consent is used once",
-			pattern: `CREATE TABLE oauth_grants_v2 \(.*? granted_from BLOB NOT NULL UNIQUE CHECK`},
-		{name: "the nonce is nullable", pattern: `CREATE TABLE oauth_grants_v2 \(.*? nonce TEXT CHECK \(nonce IS NULL OR`},
+			pattern: `CREATE TABLE oauth_grants_v3 \(.*? granted_from BLOB NOT NULL UNIQUE CHECK`},
+		{name: "the nonce is nullable", pattern: `CREATE TABLE oauth_grants_v3 \(.*? nonce TEXT CHECK \(nonce IS NULL OR`},
 		// An access token's grant is a key with no action, which its grant's trigger
 		// deletes under (no cascade, no trigger of its own: D1). It is no longer
 		// UNIQUE: a grant has one primary token (exchanged = 0) and any number of
 		// exchanged ones.
 		{name: "an access token's grant has no ON DELETE action and the column is not UNIQUE",
-			pattern: `CREATE TABLE oauth_access_tokens_v2 \(.*? grant_id TEXT NOT NULL ` +
-				`REFERENCES oauth_grants_v2 \(id\),`},
+			pattern: `CREATE TABLE oauth_access_tokens_v3 \(.*? grant_id TEXT NOT NULL ` +
+				`REFERENCES oauth_grants_v3 \(id\),`},
 		{name: "a token is for a resource, bounded as a grant's is",
-			pattern: `CREATE TABLE oauth_access_tokens_v2 \(.*? resource TEXT NOT NULL CHECK \(typeof\(resource\) = 'text' `},
+			pattern: `CREATE TABLE oauth_access_tokens_v3 \(.*? resource TEXT NOT NULL CHECK \(typeof\(resource\) = 'text' `},
 		{name: "a token is not exchanged unless it says so, and is one or the other",
-			pattern: `CREATE TABLE oauth_access_tokens_v2 \(.*? exchanged INTEGER NOT NULL DEFAULT 0 ` +
+			pattern: `CREATE TABLE oauth_access_tokens_v3 \(.*? exchanged INTEGER NOT NULL DEFAULT 0 ` +
 				`CHECK \(exchanged IN \(0, 1\)\),`},
 		{name: "a grant has one primary access token",
-			pattern: `CREATE UNIQUE INDEX oauth_access_primary ON oauth_access_tokens_v2 \(grant_id\) WHERE exchanged = 0;`},
+			pattern: `CREATE UNIQUE INDEX oauth_access_primary ON oauth_access_tokens_v3 \(grant_id\) WHERE exchanged = 0;`},
 		// The partial index above serves only the lookups that say exchanged = 0;
 		// every other lookup of a grant's tokens (the grant's delete trigger, the
 		// key's check, the revocations, the supersede) needs this one.
 		{name: "a grant's access tokens are found by grant, whatever they are",
-			pattern: `CREATE INDEX oauth_access_tokens_v2_grant_id ON oauth_access_tokens_v2 \(grant_id\);`},
+			pattern: `CREATE INDEX oauth_access_tokens_v3_grant_id ON oauth_access_tokens_v3 \(grant_id\);`},
 		{name: "a user's grants are listed by id",
-			pattern: `CREATE INDEX oauth_grants_v2_user_id ON oauth_grants_v2 \(user_id, id\);`},
+			pattern: `CREATE INDEX oauth_grants_v3_user_id ON oauth_grants_v3 \(user_id, id\);`},
 		{name: "an agent's grants are found to revoke them",
-			pattern: `CREATE INDEX oauth_grants_v2_agent_id ON oauth_grants_v2 \(agent_id\);`},
+			pattern: `CREATE INDEX oauth_grants_v3_agent_id ON oauth_grants_v3 \(agent_id\);`},
 		// What the first-party login's agent relies on. The flag is 0 for an
 		// ordinary agent, and the unique index is what makes the consent write's ON
 		// CONFLICT DO NOTHING find the agent a user already has for a client, and

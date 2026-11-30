@@ -114,7 +114,7 @@ const (
 
 // Causes the tests inject. They are only ever in the log, never in a response.
 var (
-	errDB      = errors.New("INSERT INTO oauth_grants_v2: database is on fire")
+	errDB      = errors.New("INSERT INTO oauth_grants_v3: database is on fire")
 	errEntropy = errors.New("the entropy source is broken")
 	errNet     = errors.New("dial tcp: connection refused")
 )
@@ -731,19 +731,19 @@ func (f *fakeStore) refuseUser(grant store.UserGrant) error {
 }
 
 // refuseAgentGrant is the refusal of store.CreateAgentGrant, if there is one, in
-// the order the real write reports them: the agent, then the account, the session
-// and the replay (a revoked account is reported as the account, as the real guard
-// does).
+// the order the real write reports them: the account, then the session, then the
+// agent (SQLite checks the NOT NULL columns before the grant_held_by CHECK, so a
+// revoked account is reported as the account) and the replay.
 func (f *fakeStore) refuseAgentGrant(grant store.AgentGrant) error {
 	switch {
 	case f.failure != nil:
 		return f.failure
 	case f.inactiveUsers[grant.Owner]:
 		return fmt.Errorf("%w: %w", store.ErrUserInactive, store.ErrConflict)
-	case f.refuseAgent(grant) != nil:
-		return fmt.Errorf("%w: %w", f.refuseAgent(grant), store.ErrConflict)
 	case f.endedSessions[grant.SessionID]:
 		return fmt.Errorf("%w: %w", store.ErrSessionInactive, store.ErrConflict)
+	case f.refuseAgent(grant) != nil:
+		return fmt.Errorf("%w: %w", f.refuseAgent(grant), store.ErrConflict)
 	case f.used[hex.EncodeToString(grant.GrantedFrom)]:
 		return fmt.Errorf("%w: %w", store.ErrGrantReplayed, store.ErrConflict)
 	default:

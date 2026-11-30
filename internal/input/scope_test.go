@@ -150,7 +150,7 @@ func TestZeroScopeListIsEmpty(t *testing.T) {
 func TestScopeListBoundsFitTheSchema(t *testing.T) {
 	t.Parallel()
 
-	// Each column is found in its own table: oauth_grants_v2.scope has the CHECK of
+	// Each column is found in its own table: oauth_grants_v3.scope has the CHECK of
 	// api_keys.scope with a bound of its own, for the OAuth scopes of a grant.
 	for _, held := range []struct{ table, column string }{{"agents", "scopes"}, {"api_keys", "scope"}} {
 		limits := migrationNumbers(t,

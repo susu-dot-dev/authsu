@@ -255,7 +255,7 @@ func TestQueriesAreFound(t *testing.T) {
 		"listUsersQuery", "getUserQuery", "revokeUserQuery", "revokeUserSecretsQuery", "revokeUserAgentsQuery",
 		"agentRevokeKeysQuery",
 		"keyListQuery", "keyGetQuery", "insertUserKeyQuery", "keyRenameQuery", "keyRevokeQuery",
-		"insertUserGrantQuery", "insertAgentGrantQuery", "agentFoundGuardQuery", "grantListQuery", "grantGetQuery",
+		"insertUserGrantQuery", "insertAgentGrantQuery", "grantListQuery", "grantGetQuery",
 		"grantRevokeQuery", "grantRevokeAccessQuery",
 		"rotateCodeQuery", "rotateRefreshQuery", "replaceAccessQuery", "insertAccessSecretQuery",
 		"insertAccessRowQuery", "introspectQuery", "resolveGrantQuery", "revokeRefreshTokenQuery", "revokeRefreshAccessQuery",

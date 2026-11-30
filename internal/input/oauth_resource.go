@@ -12,7 +12,7 @@ import (
 const (
 	// MaxResourceBytes bounds the URI of a resource, which must be one of the
 	// table's. It is the schema CHECK
-	// `length(cast(resource AS BLOB)) BETWEEN 1 AND 128` on oauth_grants_v2.resource
+	// `length(cast(resource AS BLOB)) BETWEEN 1 AND 128` on oauth_grants_v3.resource
 	// that the migration must carry. The parser does not test it, because a
 	// ResourceID is only ever a table's identifier; TestResourceTablesFitTheirBounds
 	// fails if one ever outgrows it.
@@ -20,7 +20,7 @@ const (
 
 	// MaxOAuthScopeBytes bounds the stored form of OAuthScopes, the space-joined
 	// names, in bytes. It is the schema CHECK
-	// `length(cast(scope AS BLOB)) BETWEEN 1 AND 256` on oauth_grants_v2.scope that
+	// `length(cast(scope AS BLOB)) BETWEEN 1 AND 256` on oauth_grants_v3.scope that
 	// the migration must carry, and the scopes' share of the sealed pending
 	// request. The request's own text is held to it before it is split, so a long
 	// value costs one comparison.
@@ -186,7 +186,7 @@ func scopesOf(names []string) OAuthScopes {
 }
 
 // String returns the space-joined names in order: the form stored in
-// oauth_grants_v2.scope and returned in a token response. For a request that
+// oauth_grants_v3.scope and returned in a token response. For a request that
 // sent a scope it is exactly what was sent.
 func (s OAuthScopes) String() string { return s.v }
 

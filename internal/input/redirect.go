@@ -8,7 +8,7 @@ import (
 // MaxRedirectURIBytes bounds RedirectURI, in bytes. The URI is ASCII, so bytes
 // and characters are the same. It is the schema CHECK
 // `length(cast(redirect_uri AS BLOB)) BETWEEN 1 AND 512` on
-// oauth_grants_v2.redirect_uri that the migration must carry, and the
+// oauth_grants_v3.redirect_uri that the migration must carry, and the
 // redirect_uri's share of the sealed pending request.
 const MaxRedirectURIBytes = 512
 

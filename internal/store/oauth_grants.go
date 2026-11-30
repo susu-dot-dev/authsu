@@ -33,8 +33,8 @@ const grantsDescription = "grants are temporarily unavailable"
 const grantsFirstPage = "g"
 
 // maxGrantStatements is the most statements an AgentGrant runs: the agent, the
-// guard that finds it, the code's secret and the grant.
-const maxGrantStatements = 4
+// code's secret and the grant.
+const maxGrantStatements = 3
 
 // The refusals of CreateUserGrant and CreateAgentGrant. Each is the consent
 // write's own reason for creating nothing, so the feature can answer the person
@@ -71,8 +71,8 @@ var (
 	// other client's is held by an agent (AgentGrant). Nothing was created. The
 	// feature never asks for it (it chooses the kind of grant from the trusted
 	// list itself), so it is a defect of the caller that the write refuses
-	// anyway: the authorization is in the write, and the database's own CHECK on
-	// oauth_grants_v2 is the last line behind it.
+	// anyway: the authorization is in the write, and it is not in the schema (a
+	// trusted client added later must not need a migration).
 	ErrClientNotTrusted = errors.New("the client is not a trusted one, so its grant must be held by an agent")
 )
 
@@ -198,14 +198,17 @@ type AgentGrant struct {
 //   - client_id is the presented client only if it is one of the trusted clients
 //     (?15, a JSON array bound from code), and NULL otherwise. This is the
 //     authorization of the write: a grant with no agent is only for a trusted
-//     client, and it is the write that says so, not a read before it and not the
-//     caller's say-so. The CHECK of migration 0004 holds the same list and is the
-//     last line;
+//     client, and it is the write that says so, not a read before it, not the
+//     caller's say-so and not a CHECK (the schema states only that a grant's
+//     holder and agent agree, so a trusted client added later needs no
+//     migration);
 //   - auth_time is the created_at of the approving session's secret, which must
 //     be that user's session and active at ?13. It is never taken from the
 //     request.
 //
-// agent_id is written NULL: nothing holds the grant but the user.
+// held_by is written 'user' and agent_id NULL: nothing holds the grant but the
+// user, which is the one combination of the two that grant_held_by accepts
+// without an agent, so this write can never fail that constraint.
 //
 // SQLite checks NOT NULL constraints in column order, user_id first, so an
 // account that is revoked is reported as that and not as the client that is also
@@ -221,11 +224,11 @@ type AgentGrant struct {
 // now (unix seconds), ?14 granted_from, ?15 the trusted client ids (a JSON array
 // of strings).
 const insertUserGrantQuery = `
-INSERT INTO oauth_grants_v2 (id, kind, user_id, agent_id, client_id, client_name, redirect_uri, resource, scope,
-                          code_challenge, nonce, auth_time, granted_from)
+INSERT INTO oauth_grants_v3 (id, kind, user_id, held_by, agent_id, client_id, client_name, redirect_uri, resource,
+                          scope, code_challenge, nonce, auth_time, granted_from)
 SELECT ?1, ?2,
        (SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL),
-       NULL,
+       'user', NULL,
        (SELECT t.value FROM json_each(?15) t WHERE t.value = ?4),
        ?5, ?6, ?7, ?8, ?9, ?10,
        (SELECT s.created_at FROM secrets s JOIN sessions x ON x.id = s.id AND x.kind = s.kind
@@ -233,52 +236,28 @@ SELECT ?1, ?2,
           AND (s.revoked_at IS NULL OR s.revoked_at > ?13) AND s.expires_at > ?13),
        ?14`
 
-// agentFoundGuardQuery is the statement of an AgentGrant that turns "the agent
-// is not there" into a failed batch. agent_id is nullable (a trusted client's
-// grant has none), so the grant row's own column can no longer say it by being
-// NOT NULL, and the missing agent is read here instead: it selects a row only
-// when the agent is NOT one the grant may attach to, and that row has a NULL
-// agent_id, which the NOT NULL of agent_labels.agent_id refuses. The batch then
-// fails as a conflict, which rolls everything back (the new agent, the secret),
-// and the column named says why. No other statement of the batch writes
-// agent_labels, so the name cannot be taken for any other refusal.
-//
-// A revoked account is not reported as the missing agent it also caused (the
-// agent insert matches nothing for it): the guard fails only while the owner is
-// active (?2), and the grant row's own user_id then names the account. So the
-// reason the person is told is the account's, as it was when one column said
-// both.
-//
-// The agent it looks for is the owner's (?2), active, in no sandbox, with the id
-// ?1. A grant is a credential an outside service holds, and an agent of a
-// sandbox is confined to it and reaches nothing else, so consent cannot attach
-// one (the agent reads as unavailable, as a revoked one does). For an agent
-// created in this batch the statement finds it, and when the agent insert
-// matched nothing (the account was revoked, or the user was at the limit) it does
-// not. It repeats the condition the grant row's own agent_id foreign key and the
-// exchange will enforce, and is evaluated in the same batch and the same
-// instant, so the statements cannot disagree.
-//
-// Arguments, by number: ?1 the agent's id, ?2 the owner.
-const agentFoundGuardQuery = `
-INSERT INTO agent_labels (agent_id, label)
-SELECT NULL, 'agent'
-WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = ?2 AND u.revoked_at IS NULL)
-  AND NOT EXISTS (SELECT 1 FROM agents a
-                  WHERE a.id = ?1 AND a.user_id = ?2 AND a.revoked_at IS NULL AND a.sandbox_id IS NULL)`
-
-// agentFoundColumn is the column agentFoundGuardQuery fails on, as SQLite names
-// it in "NOT NULL constraint failed: agent_labels.agent_id".
-const agentFoundColumn = "agent_labels.agent_id"
-
 // insertAgentGrantQuery writes the grant row of an AgentGrant, after the agent
-// (when the user chose to create one), the guard that found it
-// (agentFoundGuardQuery) and the code's secret, in the same batch. It is
-// insertUserGrantQuery with the agent: the conditions on the account and the
-// session are the same subselects, and the agent_id is the agent's own id, read
-// from agents in the write (the guard has already failed the batch when it is
-// not usable, so this is never NULL for a row that is written, and the column
-// stays nullable only for the user's grant).
+// (when the user chose to create one) and the code's secret, in the same batch.
+// It is insertUserGrantQuery with the agent: the conditions on the account and
+// the session are the same subselects.
+//
+// held_by is written 'agent', and agent_id is the agent's own id, read from
+// agents in the write: it is NULL unless the agent is the owner's, active and in
+// no sandbox. A grant is a credential an outside service holds, and an agent of
+// a sandbox is confined to it and reaches nothing else, so consent cannot attach
+// one (it reads as unavailable, as a revoked one does). For an agent created in
+// this batch the subselect finds it; when the agent insert matched nothing (the
+// account was revoked, or the user was at the limit) it does not. It is the
+// condition the exchange will enforce, evaluated in the same batch and the same
+// instant, so the two cannot disagree.
+//
+// A NULL agent_id with held_by = 'agent' breaks the table's grant_held_by CHECK,
+// the batch fails as a constraint failure, and everything before it rolls back
+// (the new agent, the secret). The failure's name says why: see
+// grantHeldByConstraint. A revoked account is not reported as the missing agent
+// it also caused: SQLite checks NOT NULL constraints before CHECK constraints,
+// and user_id is NULL for a revoked account, so the grant's own user_id is what
+// the database names, as it is for a UserGrant.
 //
 // Its client is any client: the user's consent chose an agent for it, which is
 // what the person approved. A client that is trusted is not refused here: a
@@ -290,10 +269,11 @@ const agentFoundColumn = "agent_labels.agent_id"
 // code_challenge, ?11 nonce (NULL for none), ?12 the session's secret id, ?13 the
 // session kind, ?14 now (unix seconds), ?15 granted_from.
 const insertAgentGrantQuery = `
-INSERT INTO oauth_grants_v2 (id, kind, user_id, agent_id, client_id, client_name, redirect_uri, resource, scope,
-                          code_challenge, nonce, auth_time, granted_from)
+INSERT INTO oauth_grants_v3 (id, kind, user_id, held_by, agent_id, client_id, client_name, redirect_uri, resource,
+                          scope, code_challenge, nonce, auth_time, granted_from)
 SELECT ?1, ?2,
        (SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL),
+       'agent',
        (SELECT a.id FROM agents a WHERE a.id = ?4 AND a.user_id = ?3 AND a.revoked_at IS NULL
                                         AND a.sandbox_id IS NULL),
        ?5, ?6, ?7, ?8, ?9, ?10, ?11,
@@ -301,6 +281,12 @@ SELECT ?1, ?2,
         WHERE s.id = ?12 AND s.kind = ?13 AND x.user_id = ?3
           AND (s.revoked_at IS NULL OR s.revoked_at > ?14) AND s.expires_at > ?14),
        ?15`
+
+// grantHeldByConstraint is the name of the CHECK an AgentGrant fails when its
+// agent is not usable, as SQLite words it in "CHECK constraint failed:
+// grant_held_by". Only an agent's grant can fail it (a UserGrant writes 'user'
+// and NULL), so the name is unambiguous.
+const grantHeldByConstraint = "grant_held_by"
 
 // CreateUserGrant writes the grant of a trusted client as one batch: the secret
 // of the authorization code, and the grant's own row, held by the user. Either
@@ -341,9 +327,8 @@ func (s *Store) CreateUserGrant(ctx context.Context, grant UserGrant) error {
 }
 
 // CreateAgentGrant writes a grant held by an agent as one batch: the agent when
-// the user chose to create one, the guard that finds the agent, the secret of
-// the authorization code, and the grant's own row. Either all of them exist or
-// none does.
+// the user chose to create one, the secret of the authorization code, and the
+// grant's own row. Either all of them exist or none does.
 //
 // It returns one of the refusals above, wrapping the database's error for the
 // log, when the consent cannot stand:
@@ -356,11 +341,13 @@ func (s *Store) CreateUserGrant(ctx context.Context, grant UserGrant) error {
 //   - ErrGrantReplayed: this consent was already used.
 //
 // Which condition failed is read from the constraint the database names (see
-// agentFoundGuardQuery and insertAgentGrantQuery). Several can hold at once and
-// the first in that order is reported; in particular a consent replayed after it
-// took the user to the agent limit is reported as the limit, not as a replay:
-// either way it creates nothing, and the first request's response is the one
-// that mattered. Any failure it cannot attribute is the bare ErrConflict.
+// insertAgentGrantQuery): an agent that is not usable fails the grant's
+// grant_held_by CHECK. Several can hold at once and the first in that order is
+// reported (a revoked account before the agent it also lost); in particular a
+// consent replayed after it took the user to the agent limit is reported as the
+// limit, not as a replay: either way it creates nothing, and the first request's
+// response is the one that mattered. Any failure it cannot attribute is the bare
+// ErrConflict.
 func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 	o := op{failed: CodeGrantCreateFailed, rejected: CodeGrantCreateRejected, description: grantsDescription}
 
@@ -370,9 +357,8 @@ func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 
 	// A new agent is created with the list and profile the user chose: an INSERT
 	// cannot touch any row but the one it creates, which is the proof that no
-	// agent the user attached is written. The guard then finds the agent, new or
-	// existing, and fails the batch when it is not usable, before the secret and
-	// the grant are written.
+	// agent the user attached is written. The grant row then finds the agent, new
+	// or existing, and fails the batch when it is not usable.
 	if grant.NewAgent != nil {
 		statements = append(statements,
 			agentInsert(grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(), created, grant.Owner,
@@ -380,7 +366,6 @@ func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 	}
 
 	statements = append(statements,
-		Statement{Query: agentFoundGuardQuery, Args: []any{grant.AgentID, grant.Owner}},
 		insertSecret(grant.ID, KindOAuthGrant, grant.CodeHash, grant.RetainUntil.Unix(), created),
 		Statement{Query: insertAgentGrantQuery, Args: []any{
 			grant.ID, KindOAuthGrant, grant.Owner, grant.AgentID, grant.ClientID.String(), grant.ClientName,
@@ -414,17 +399,18 @@ type refusal struct {
 // auth_time (the session), then the consent's own uniqueness.
 func userGrantRefusals() []refusal {
 	return []refusal{
-		{"oauth_grants_v2.user_id", ErrUserInactive},
-		{"oauth_grants_v2.client_id", ErrClientNotTrusted},
-		{"oauth_grants_v2.auth_time", ErrSessionInactive},
-		{"oauth_grants_v2.granted_from", ErrGrantReplayed},
+		{"oauth_grants_v3.user_id", ErrUserInactive},
+		{"oauth_grants_v3.client_id", ErrClientNotTrusted},
+		{"oauth_grants_v3.auth_time", ErrSessionInactive},
+		{"oauth_grants_v3.granted_from", ErrGrantReplayed},
 	}
 }
 
 // agentGrantRefusals are the constraint failures of CreateAgentGrant, in the
-// order the batch reaches them: the guard (agentFoundColumn) first, because it
-// is a statement before the grant row, then the grant row's user_id, auth_time
-// and granted_from. A missing agent is the limit when the batch could create one
+// order the database checks them: the NOT NULL columns user_id and auth_time
+// (SQLite checks those before any CHECK, so a revoked account is the account's
+// refusal and not the agent's), then the grant_held_by CHECK, then the consent's
+// own uniqueness. A missing agent is the limit when the batch could create one
 // (newAgent) and an unavailable agent otherwise.
 func agentGrantRefusals(newAgent bool) []refusal {
 	missingAgent := ErrAgentUnavailable
@@ -433,10 +419,10 @@ func agentGrantRefusals(newAgent bool) []refusal {
 	}
 
 	return []refusal{
-		{agentFoundColumn, missingAgent},
-		{"oauth_grants_v2.user_id", ErrUserInactive},
-		{"oauth_grants_v2.auth_time", ErrSessionInactive},
-		{"oauth_grants_v2.granted_from", ErrGrantReplayed},
+		{"oauth_grants_v3.user_id", ErrUserInactive},
+		{"oauth_grants_v3.auth_time", ErrSessionInactive},
+		{grantHeldByConstraint, missingAgent},
+		{"oauth_grants_v3.granted_from", ErrGrantReplayed},
 	}
 }
 
@@ -459,8 +445,8 @@ func refuseGrant(err error, refusals []refusal) error {
 }
 
 // failedOn reports whether the database's error text names the column
-// ("oauth_grants_v2.user_id"), which is how SQLite says which constraint a write
-// broke: "NOT NULL constraint failed: oauth_grants_v2.user_id". D1 gives nothing
+// ("oauth_grants_v3.user_id"), which is how SQLite says which constraint a write
+// broke: "NOT NULL constraint failed: oauth_grants_v3.user_id". D1 gives nothing
 // but this text to tell constraints apart by, as Classify does.
 func failedOn(err error, column string) bool {
 	return strings.Contains(err.Error(), column)
@@ -538,7 +524,7 @@ const grantListQuery = `
 SELECT g.id AS id, g.agent_id AS agent_id, a.name AS agent_name, g.client_id AS client_id,
        g.client_name AS client_name, g.resource AS resource, g.scope AS scope,
        s.expires_at AS expires_at, s.revoked_at AS revoked_at, s.created_at AS created_at
-FROM oauth_grants_v2 g
+FROM oauth_grants_v3 g
 JOIN secrets s ON s.id = g.id AND s.kind = g.kind
 LEFT JOIN agents a ON a.id = g.agent_id
 WHERE g.user_id = ?1 AND g.id < ?2
@@ -592,7 +578,7 @@ const grantGetQuery = `
 SELECT g.id AS id, g.agent_id AS agent_id, a.name AS agent_name, g.client_id AS client_id,
        g.client_name AS client_name, g.resource AS resource, g.scope AS scope,
        s.expires_at AS expires_at, s.revoked_at AS revoked_at, s.created_at AS created_at
-FROM oauth_grants_v2 g
+FROM oauth_grants_v3 g
 JOIN secrets s ON s.id = g.id AND s.kind = g.kind
 LEFT JOIN agents a ON a.id = g.agent_id
 WHERE g.id = ?1 AND g.user_id = ?2`
@@ -623,7 +609,7 @@ UPDATE secrets
 SET revoked_at = ?1
 WHERE id = ?2
   AND (revoked_at IS NULL OR revoked_at > ?1)
-  AND id IN (SELECT g.id FROM oauth_grants_v2 g
+  AND id IN (SELECT g.id FROM oauth_grants_v3 g
              WHERE g.id = ?2 AND g.user_id = ?3)`
 
 // grantRevokeAccessQuery revokes the secret of the access token of the same
@@ -637,8 +623,8 @@ const grantRevokeAccessQuery = `
 UPDATE secrets
 SET revoked_at = ?1
 WHERE (revoked_at IS NULL OR revoked_at > ?1)
-  AND id IN (SELECT t.id FROM oauth_access_tokens_v2 t
-             JOIN oauth_grants_v2 g ON g.id = t.grant_id
+  AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t
+             JOIN oauth_grants_v3 g ON g.id = t.grant_id
              WHERE g.id = ?2 AND g.user_id = ?3)`
 
 // RevokeGrant revokes one of the user's grants as of now and returns it as the

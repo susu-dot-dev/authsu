@@ -52,9 +52,9 @@
 // created (internal/oauth): a trusted client's grant is held by the user and
 // needs no consent screen, and every other client's is held by an agent the
 // user approves. Nothing downstream of the grant asks who the client was.
-// ProductionClientID and DevelopmentClientID are also the two ids the
-// database's own CHECK on oauth_grants_v2 holds (migration 0004), so a trusted
-// client added here needs a migration there.
+// The database holds no copy of this list: the write of a user's grant carries
+// it (store.UserGrant), so a trusted client added here is a change of code and
+// needs no migration (migrations/0005_oauth_grants_v3.sql explains why).
 //
 // # Disjoint scopes
 //
@@ -235,10 +235,9 @@ func (t Table) Trusted(clientID string) bool {
 	return t.trusted != "" && t.trusted == clientID
 }
 
-// TrustedClients returns the client ids of every table, production's first: the
-// list the database's own CHECK holds a copy of. It is the one place the two are
-// listed together, for the write that must carry the authorization itself
-// (store.UserGrant), and it is not selected by API_ORIGIN.
+// TrustedClients returns the client ids of every table, production's first. It
+// is the one place the two are listed together, for the write that must carry the
+// authorization itself (store.UserGrant), and it is not selected by API_ORIGIN.
 func TrustedClients() []string { return []string{ProductionClientID, DevelopmentClientID} }
 
 // AllowsLocalHTTP reports whether a URL that a client is identified by may be

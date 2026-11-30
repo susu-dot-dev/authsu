@@ -153,7 +153,11 @@ const (
 //
 // The extended result code names which constraint failed, and that decides the
 // sentinel: UNIQUE, PRIMARY KEY and NOT NULL are ErrConflict; CHECK and FOREIGN
-// KEY are ErrRejected. A constraint failure whose code is not one of those (a
+// KEY are ErrRejected. The one exception is the grant's named CHECK
+// (grantHeldByConstraint): an agent's grant write leaves agent_id NULL when its
+// agent is not usable, which is a state the request met and not a size or shape
+// the code should have refused, so it is an ErrConflict as a NOT NULL on that
+// column would be. A constraint failure whose code is not one of those (a
 // different or newer extended code, or a driver that reports only the primary
 // code) is ErrRejected too: the write was refused, and the safe reading of a
 // refusal we cannot attribute to the data is that it is not the client's to
@@ -166,7 +170,7 @@ func Classify(err error) error {
 	text := err.Error()
 
 	switch {
-	case containsAny(text, codeUnique, codePrimaryKey, codeNotNull):
+	case containsAny(text, codeUnique, codePrimaryKey, codeNotNull), isHeldByFailure(text):
 		return errors.Join(ErrConflict, err)
 	case containsAny(text, codeCheck, codeForeignKey, "SQLITE_CONSTRAINT"):
 		// The bare "SQLITE_CONSTRAINT" also matches the primary code of every
@@ -175,6 +179,13 @@ func Classify(err error) error {
 	default:
 		return err
 	}
+}
+
+// isHeldByFailure reports whether text is the failure of the grant's
+// grant_held_by CHECK, as SQLite words it ("CHECK constraint failed:
+// grant_held_by").
+func isHeldByFailure(text string) bool {
+	return strings.Contains(text, "CHECK constraint failed: "+grantHeldByConstraint)
 }
 
 // containsAny reports whether text contains any of the substrings.

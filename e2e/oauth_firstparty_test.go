@@ -139,11 +139,11 @@ func TestFirstPartyLogin(t *testing.T) {
 
 	grantID := idOfToken(t, code)
 
-	if got := scalar(t, "SELECT agent_id IS NULL FROM oauth_grants_v2 WHERE id = ?", grantID); got != "1" {
+	if got := scalar(t, "SELECT agent_id IS NULL FROM oauth_grants_v3 WHERE id = ?", grantID); got != "1" {
 		t.Errorf("the grant has an agent, want one the user holds")
 	}
 
-	if got := scalar(t, "SELECT resource || '|' || scope FROM oauth_grants_v2 WHERE id = ?", grantID); got != loginResource+"|openid email profile pages:read" {
+	if got := scalar(t, "SELECT resource || '|' || scope FROM oauth_grants_v3 WHERE id = ?", grantID); got != loginResource+"|openid email profile pages:read" {
 		t.Errorf("the grant = %q, want the App resource with the scope stored as written, email as itself", got)
 	}
 
@@ -351,7 +351,7 @@ func TestTrustedLoginMakesNoAgent(t *testing.T) {
 	theirs := login(otherSession, loginQuery(client, newPKCE()))
 
 	for _, id := range []string{app1, app2, auth1, theirs} {
-		if got := scalar(t, "SELECT agent_id IS NULL FROM oauth_grants_v2 WHERE id = ?", id); got != "1" {
+		if got := scalar(t, "SELECT agent_id IS NULL FROM oauth_grants_v3 WHERE id = ?", id); got != "1" {
 			t.Errorf("grant %s has an agent", id)
 		}
 	}
@@ -376,7 +376,7 @@ func TestUserGrantIsRefusedForAnUntrustedClient(t *testing.T) {
 	consent(t, holder.session, pending, true, nil).expect(t, "no agent for an ordinary client", http.StatusBadRequest, codeInvalidConsent)
 
 	expectCount(t, tableOAuthGrants, "0")
-	expectCount(t, "oauth_grants_v2 WHERE agent_id IS NULL", "0")
+	expectCount(t, "oauth_grants_v3 WHERE agent_id IS NULL", "0")
 	expectNoOrphanSecrets(t)
 }
 
@@ -476,15 +476,16 @@ func TestThirdPartyCeilingAtTheWorker(t *testing.T) {
 	}
 }
 
-// TestAgentGrantGuardPrecedenceAndFalseAlarms: the guard that turns a missing agent
-// into a failed batch (agentFoundGuardQuery) is read against the real SQLite. A
-// revoked account that names an agent that is not there is the account's refusal
-// and not the agent's; a valid agent does not trip the guard when something else
-// is wrong with the approval (a session that ended is the session's); and a valid
-// agent is attached, with exactly one grant that names it.
+// TestAgentGrantRefusalPrecedenceAndFalseAlarms: the grant_held_by CHECK that
+// turns a missing agent into a failed batch (insertAgentGrantQuery) is read
+// against the real SQLite. A revoked account that names an agent that is not there
+// is the account's refusal and not the agent's (NOT NULL is checked before CHECK);
+// a valid agent does not trip the CHECK when something else is wrong with the
+// approval (a session that ended is the session's); and a valid agent is attached,
+// with exactly one grant that names it.
 //
 //nolint:paralleltest // shares one database
-func TestAgentGrantGuardPrecedenceAndFalseAlarms(t *testing.T) {
+func TestAgentGrantRefusalPrecedenceAndFalseAlarms(t *testing.T) {
 	tests := []struct {
 		name   string
 		act    func(t *testing.T, holder oauthHolder)
@@ -523,7 +524,7 @@ func TestAgentGrantGuardPrecedenceAndFalseAlarms(t *testing.T) {
 				expect(t, test.name, test.status, test.code)
 
 			expectCount(t, tableOAuthGrants, test.grants)
-			expectCount(t, "oauth_grants_v2 WHERE agent_id = ?", test.grants, idAgentA)
+			expectCount(t, "oauth_grants_v3 WHERE agent_id = ?", test.grants, idAgentA)
 			expectNoOrphanSecrets(t)
 		})
 	}
@@ -574,7 +575,7 @@ func TestTrustedConsentRefusals(t *testing.T) {
 			consent(t, holder.session, pending, true, nil).expect(t, test.name, test.status, test.code)
 
 			expectCount(t, tableOAuthGrants, test.grants)
-			expectCount(t, "oauth_grants_v2 WHERE agent_id IS NOT NULL", "0")
+			expectCount(t, "oauth_grants_v3 WHERE agent_id IS NOT NULL", "0")
 			expectCount(t, tableAgents, "0")
 			expectNoOrphanSecrets(t)
 		})
@@ -609,7 +610,7 @@ func TestTrustedConsentRaces(t *testing.T) {
 			}
 
 			expectCount(t, tableOAuthGrants, strconv.Itoa(round+1))
-			expectCount(t, "oauth_grants_v2 WHERE agent_id IS NOT NULL", "0")
+			expectCount(t, "oauth_grants_v3 WHERE agent_id IS NOT NULL", "0")
 			expectCount(t, "secrets WHERE kind = ?", strconv.Itoa(round+1), kindOAuthGrant)
 			expectNoOrphanSecrets(t)
 		}
@@ -626,7 +627,7 @@ func TestTrustedConsentRaces(t *testing.T) {
 
 		oaNo5xx(t, "a trusted consent", replies)
 		expectCount(t, tableOAuthGrants, "1")
-		expectCount(t, "oauth_grants_v2 WHERE agent_id IS NOT NULL", "0")
+		expectCount(t, "oauth_grants_v3 WHERE agent_id IS NOT NULL", "0")
 	})
 
 	t.Run("racing the revocation of the user", func(t *testing.T) {
@@ -652,7 +653,7 @@ func TestTrustedConsentRaces(t *testing.T) {
 				replies[0].expect(t, "the consent that lost", http.StatusUnauthorized, codeUnauthenticated)
 			}
 
-			expectCount(t, "oauth_grants_v2 WHERE user_id = ? AND agent_id IS NOT NULL", "0", id)
+			expectCount(t, "oauth_grants_v3 WHERE user_id = ? AND agent_id IS NOT NULL", "0", id)
 			expectNoOrphanSecrets(t)
 		}
 	})
