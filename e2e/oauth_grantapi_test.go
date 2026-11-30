@@ -471,7 +471,7 @@ func grantLivenessCases() []grantLiveness {
 		dead("the user is revoked", "UPDATE users SET revoked_at = 5 WHERE id = ?", "user"),
 		dead("the agent is revoked", "UPDATE agents SET revoked_at = 5 WHERE id = ?", "agent"),
 		dead("the agent is in a sandbox", "UPDATE agents SET sandbox_id = ? WHERE id = ?", "sandbox", "agent"),
-		dead("the grant is for another resource", "UPDATE oauth_grants SET resource = '"+oauthResource+"' WHERE id = ?", "grant"),
+		dead("the grant is for another resource", "UPDATE oauth_grants_v2 SET resource = '"+oauthResource+"' WHERE id = ?", "grant"),
 		// The role is read now: a demoted administrator is a member from the next request on.
 		{name: "the user was demoted from administrator", update: "UPDATE users SET role = '" + roleMember + "' WHERE id = ?",
 			args: []string{"user"}, status: http.StatusOK},
@@ -493,10 +493,10 @@ func TestGrantLivenessAtTheAPI(t *testing.T) {
 			holder := newOAuthHolder(t)
 			token := grantToken(t, client, holder.session, grantScopesAsked)
 
-			grant := scalar(t, "SELECT id FROM oauth_grants WHERE user_id = ? ORDER BY id DESC LIMIT 1", holder.userID)
+			grant := scalar(t, "SELECT id FROM oauth_grants_v2 WHERE user_id = ? ORDER BY id DESC LIMIT 1", holder.userID)
 			world := map[string]string{
-				"grant": grant, "user": holder.userID, "agent": scalar(t, "SELECT agent_id FROM oauth_grants WHERE id = ?", grant),
-				"access": scalar(t, "SELECT id FROM oauth_access_tokens WHERE grant_id = ?", grant),
+				"grant": grant, "user": holder.userID, "agent": scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", grant),
+				"access": scalar(t, "SELECT id FROM oauth_access_tokens_v2 WHERE grant_id = ?", grant),
 			}
 
 			if test.mcp {

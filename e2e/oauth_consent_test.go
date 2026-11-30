@@ -5,7 +5,7 @@ package e2e_test
 
 // oauth_consent_test.go: the consent write against the real D1. The store tells why
 // a consent was refused by reading the column name out of the database's error
-// text ("NOT NULL constraint failed: oauth_grants.agent_id"), which the host
+// text ("NOT NULL constraint failed: oauth_grants_v2.agent_id"), which the host
 // SQLite tests can only assume D1 words the same way. These tests send every
 // refusal through the real driver and assert the client's answer, so a D1 that
 // worded a constraint differently would show here as a 500 instead of the 401,

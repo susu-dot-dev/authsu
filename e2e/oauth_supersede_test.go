@@ -165,7 +165,7 @@ func TestOAuthSupersedeScopedToUserClientAndResource(t *testing.T) {
 	// of another resource is stood in for by the stored resource of an older grant.
 	elsewhere := consentFor(t, client, holder.session, agentChoiceID(idAgentA))
 	elsewhereID := idOfToken(t, elsewhere.code)
-	seed(t, "UPDATE oauth_grants SET resource = ?, scope = ? WHERE id = ?", "http://localhost:9894", "profile", elsewhereID)
+	seed(t, "UPDATE oauth_grants_v2 SET resource = ?, scope = ? WHERE id = ?", "http://localhost:9894", "profile", elsewhereID)
 
 	// It is the older of the exchange only if it is consented before: its id sorts
 	// below the newest one's, and its resource differs.
@@ -239,7 +239,7 @@ func TestOAuthSupersedeFailedExchangeEndsNothing(t *testing.T) {
 		{name: "a revoked agent", spoil: func(t *testing.T, _ oauthHolder, newer approved) url.Values {
 			t.Helper()
 
-			seed(t, "UPDATE agents SET revoked_at = strftime('%s','now') WHERE id = (SELECT agent_id FROM oauth_grants WHERE id = ?)",
+			seed(t, "UPDATE agents SET revoked_at = strftime('%s','now') WHERE id = (SELECT agent_id FROM oauth_grants_v2 WHERE id = ?)",
 				idOfToken(t, newer.code))
 
 			return newer.codeForm()
@@ -434,8 +434,8 @@ func TestOAuthSupersedeFirstPartyLogins(t *testing.T) {
 		t.Errorf("the new login's grant has revoked_at %s", got)
 	}
 
-	agent := scalar(t, "SELECT agent_id FROM oauth_grants WHERE id = ?", secondID)
-	if agent != scalar(t, "SELECT agent_id FROM oauth_grants WHERE id = ?", firstID) {
+	agent := scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", secondID)
+	if agent != scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", firstID) {
 		t.Fatal("the two logins are held by different agents")
 	}
 

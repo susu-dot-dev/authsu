@@ -128,14 +128,14 @@ func TestFirstPartyLogin(t *testing.T) {
 	}
 
 	grantID := idOfToken(t, code)
-	agentID := scalar(t, "SELECT agent_id FROM oauth_grants WHERE id = ?", grantID)
+	agentID := scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", grantID)
 
 	if got := scalar(t, "SELECT name || '|' || first_party || '|' || first_party_client || '|' || scopes FROM agents WHERE id = ?",
 		agentID); got != "Pages|1|"+trustedClientID+"|[]" {
 		t.Errorf("the agent = %q, want one named for the client, flagged, kept for it and with no authsu scopes (the request named none)", got)
 	}
 
-	if got := scalar(t, "SELECT resource || '|' || scope FROM oauth_grants WHERE id = ?", grantID); got != loginResource+"|openid profile" {
+	if got := scalar(t, "SELECT resource || '|' || scope FROM oauth_grants_v2 WHERE id = ?", grantID); got != loginResource+"|openid profile" {
 		t.Errorf("the grant = %q, want the login resource with openid profile stored", got)
 	}
 
@@ -218,7 +218,7 @@ func TestFirstPartyAgentIsKept(t *testing.T) {
 	}
 
 	// Revoking the agent ends both of its grants.
-	agentID := scalar(t, "SELECT agent_id FROM oauth_grants WHERE id = ?", first)
+	agentID := scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", first)
 	del(t, pathAgent+"/"+agentID, holder.session).expect(t, "revoke the first-party agent", http.StatusOK, "")
 
 	for _, id := range []string{first, second} {
@@ -232,7 +232,7 @@ func TestFirstPartyAgentIsKept(t *testing.T) {
 	// agent and its grants stay as they were.
 	pending := loginPage(t, authorize(t, loginQuery(client, newPKCE())))
 	again := idOfToken(t, consentRedirect(t, consent(t, holder.session, pending, true, nil)).Query().Get("code"))
-	fresh := scalar(t, "SELECT agent_id FROM oauth_grants WHERE id = ?", again)
+	fresh := scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", again)
 
 	if fresh == agentID {
 		t.Errorf("the login after the revocation was held by the revoked agent %s", agentID)
@@ -256,7 +256,7 @@ func TestFirstPartyAgentIsKept(t *testing.T) {
 	pending = loginPage(t, authorize(t, loginQuery(client, newPKCE())))
 	third := idOfToken(t, consentRedirect(t, consent(t, holder.session, pending, true, nil)).Query().Get("code"))
 
-	if got := scalar(t, "SELECT agent_id FROM oauth_grants WHERE id = ?", third); got != fresh {
+	if got := scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", third); got != fresh {
 		t.Errorf("the next login agent = %q, want the fresh agent %q", got, fresh)
 	}
 }
@@ -277,7 +277,9 @@ func TestFirstPartyTwoUsers(t *testing.T) {
 		return idOfToken(t, consentRedirect(t, consent(t, session, pending, true, nil)).Query().Get("code"))
 	}
 
-	agentOf := func(grant string) string { return scalar(t, "SELECT agent_id FROM oauth_grants WHERE id = ?", grant) }
+	agentOf := func(grant string) string {
+		return scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", grant)
+	}
 
 	a1, b1 := agentOf(login(holder.session)), agentOf(login(otherSession))
 
@@ -355,6 +357,94 @@ func TestFirstPartyLoginAtTheAgentLimit(t *testing.T) {
 	consent(t, holder.session, pending, true, nil).expect(t, "a login with a place free after revocation", http.StatusOK, "")
 	expectCount(t, "agents WHERE first_party = 1 AND revoked_at IS NULL", "1")
 	expectCount(t, "agents WHERE revoked_at IS NULL", "25")
+}
+
+// TestFirstPartyConsentNeverStoresAnAgentlessGrant: oauth_grants_v2.agent_id is
+// nullable for a trusted client, and a first-party login is only ever made by a
+// trusted client, so the database no longer refuses the NULL by itself: only the
+// consent write does. Every way the login or a consent of the trusted client can
+// find no agent is refused with what it was refused with before the column was
+// nullable, and writes nothing. The agentless grant it would otherwise store
+// succeeds for the user and can never be seen or exchanged (every read joins
+// agents), so no test of the response alone would show it.
+//
+//nolint:paralleltest // shares one database
+func TestFirstPartyConsentNeverStoresAnAgentlessGrant(t *testing.T) {
+	client := firstPartyClient(t)
+
+	tests := []struct {
+		name string
+		// agents is how many active agents the user has before the consent.
+		agents int
+		// consentOf approves the consent for the holder and returns the reply.
+		consentOf func(t *testing.T, holder oauthHolder) reply
+		status    int
+		code      string
+	}{
+		{
+			name: "a first-party login of a user at the limit with no agent for the client", agents: maxAgents,
+			consentOf: func(t *testing.T, holder oauthHolder) reply {
+				t.Helper()
+
+				return consent(t, holder.session, loginPage(t, authorize(t, loginQuery(client, newPKCE()))), true, nil)
+			},
+			status: http.StatusConflict, code: codeAgentLimit,
+		},
+		{
+			name: "a consent of the trusted client that creates an agent at the limit", agents: maxAgents,
+			consentOf: func(t *testing.T, holder oauthHolder) reply {
+				t.Helper()
+
+				pending := pendingOf(t, authorize(t, client.authorizeQuery(newPKCE())))
+
+				return consent(t, holder.session, pending, true, newAgentChoice("the 26th"))
+			},
+			status: http.StatusConflict, code: codeAgentLimit,
+		},
+		{
+			name: "a consent of the trusted client for an agent that does not exist", agents: 0,
+			consentOf: func(t *testing.T, holder oauthHolder) reply {
+				t.Helper()
+
+				pending := pendingOf(t, authorize(t, client.authorizeQuery(newPKCE())))
+
+				return consent(t, holder.session, pending, true, agentChoiceID(idMissing))
+			},
+			status: http.StatusNotFound, code: codeAgentNotFound,
+		},
+		{
+			name: "a consent of the trusted client for another user's agent", agents: 0,
+			consentOf: func(t *testing.T, holder oauthHolder) reply {
+				t.Helper()
+
+				other, _ := secondUser(t)
+				seedAgent(t, idAgentA, other, "someone else's")
+
+				pending := pendingOf(t, authorize(t, client.authorizeQuery(newPKCE())))
+
+				return consent(t, holder.session, pending, true, agentChoiceID(idAgentA))
+			},
+			status: http.StatusNotFound, code: codeAgentNotFound,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			holder := newOAuthHolder(t)
+
+			for i := range test.agents {
+				seedAgent(t, idN("d210", i+1), holder.userID, "bulk")
+			}
+
+			test.consentOf(t, holder).expect(t, test.name, test.status, test.code)
+
+			expectCount(t, tableOAuthGrants, "0")
+			expectCount(t, "oauth_grants_v2 WHERE agent_id IS NULL", "0")
+			expectCount(t, "secrets WHERE kind = ?", "0", kindOAuthGrant)
+			expectCount(t, "agents WHERE user_id = ?", strconv.Itoa(test.agents), holder.userID)
+			expectNoOrphanSecrets(t)
+		})
+	}
 }
 
 // TestFirstPartyRaces: first-party logins racing each other and a revocation. Whichever
@@ -715,7 +805,7 @@ func TestThirdPartyConsentAgentHoldsNoAuthsuScopes(t *testing.T) {
 	holder := newOAuthHolder(t)
 
 	approved := approve(t, newOAuthClient(t), holder.session, newAgentChoice("tool"))
-	agent := scalar(t, "SELECT agent_id FROM oauth_grants WHERE id = ?", idOfToken(t, approved.code))
+	agent := scalar(t, "SELECT agent_id FROM oauth_grants_v2 WHERE id = ?", idOfToken(t, approved.code))
 
 	if got := scalar(t, "SELECT scopes FROM agents WHERE id = ? AND first_party = 0", agent); got != "[]" {
 		t.Errorf("the new agent holds %s, want the empty list", got)

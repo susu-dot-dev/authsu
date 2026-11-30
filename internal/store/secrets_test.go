@@ -483,8 +483,8 @@ func TestRevokeSecretStaysWithinTheUsersSecrets(t *testing.T) {
 
 		scoped := strings.Contains(text, "id IN (SELECT id FROM sessions") ||
 			strings.Contains(text, "id IN (SELECT id FROM api_keys") ||
-			strings.Contains(text, "id IN (SELECT g.id FROM oauth_grants g") ||
-			strings.Contains(text, "id IN (SELECT t.id FROM oauth_access_tokens t") ||
+			strings.Contains(text, "id IN (SELECT g.id FROM oauth_grants_v2 g") ||
+			strings.Contains(text, "id IN (SELECT t.id FROM oauth_access_tokens_v2 t") ||
 			strings.Contains(text, "WHERE id = ?2 AND kind = ?3")
 		if !scoped {
 			t.Errorf("%s updates secrets without scoping them to an owner or a kind:\n%s", name, text)

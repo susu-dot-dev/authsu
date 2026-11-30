@@ -30,7 +30,7 @@ func kindTables() []struct{ table, kind, trigger string } {
 		{table: "sessions", kind: store.KindSession, trigger: "sessions"},
 		{table: "api_keys", kind: store.KindAPIKey, trigger: "api_keys"},
 		{table: tableOAuthGrants, kind: store.KindOAuthGrant, trigger: tableOAuthGrants},
-		{table: "oauth_access_tokens", kind: store.KindOAuthAccess, trigger: tableOAuthGrants},
+		{table: tableOAuthAccess, kind: store.KindOAuthAccess, trigger: tableOAuthGrants},
 	}
 }
 
@@ -51,7 +51,7 @@ func deleteTrigger(table string) string {
 		text := head + own + test.kind + `';`
 		if table == tableOAuthGrants {
 			text += ` DELETE FROM secrets WHERE kind = '` + store.KindOAuthAccess +
-				`' AND id IN (SELECT id FROM oauth_access_tokens WHERE grant_id = OLD.id);`
+				`' AND id IN (SELECT id FROM ` + tableOAuthAccess + ` WHERE grant_id = OLD.id);`
 		}
 
 		return text + ` END;`
@@ -60,8 +60,15 @@ func deleteTrigger(table string) string {
 	panic("no kind for table " + table)
 }
 
-// tableOAuthGrants is the table whose trigger deletes both OAuth secrets.
-const tableOAuthGrants = "oauth_grants"
+// tableOAuthGrants is the table whose trigger deletes both OAuth secrets, and
+// tableOAuthAccess the access tokens' table. They are the tables of
+// migrations/0004_oauth_v2.sql, which replaced the two of 0001_schema.sql: the
+// schema is what the migrations leave, so a table that a later migration drops is
+// not one (see schemaAfterDrops).
+const (
+	tableOAuthGrants = "oauth_grants_v2"
+	tableOAuthAccess = "oauth_access_tokens_v2"
+)
 
 // maxDeleteTriggers is how many triggers that delete a secret D1 lets the schema
 // have: see kindTables.

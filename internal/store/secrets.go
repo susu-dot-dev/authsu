@@ -17,8 +17,8 @@ const (
 	KindAPIKey     = "api_key"
 
 	// KindOAuthGrant is an OAuth grant: the authorization code, then the refresh
-	// token that replaces it under the same id. KindOAuthAccess is the access
-	// token of a grant, of which a grant has at most one.
+	// token that replaces it under the same id. KindOAuthAccess is an access
+	// token of a grant, of which a grant has at most one primary one.
 	KindOAuthGrant  = "oauth_grant"
 	KindOAuthAccess = "oauth_access"
 )

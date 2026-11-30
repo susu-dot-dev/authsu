@@ -1065,8 +1065,8 @@ const (
 	// grant's access token secret, with its owner's id as user_id, so a condition
 	// can cover "everything this user holds".
 	ownedSecrets = "secrets s JOIN (SELECT id, user_id FROM sessions UNION ALL SELECT id, user_id FROM api_keys " +
-		"UNION ALL SELECT id, user_id FROM oauth_grants " +
-		"UNION ALL SELECT t.id, g.user_id FROM oauth_access_tokens t JOIN oauth_grants g ON g.id = t.grant_id) o " +
+		"UNION ALL SELECT id, user_id FROM oauth_grants_v2 " +
+		"UNION ALL SELECT t.id, g.user_id FROM oauth_access_tokens_v2 t JOIN oauth_grants_v2 g ON g.id = t.grant_id) o " +
 		"ON o.id = s.id"
 )
 

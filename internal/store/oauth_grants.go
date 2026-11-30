@@ -193,9 +193,9 @@ type NewGrant struct {
 //
 // A conditional INSERT ... SELECT that matches nothing is not an error, and the
 // statements before this one in the batch do not depend on it. So each
-// condition is a subselect that is NULL when it fails, for a NOT NULL column:
-// the batch then fails as a constraint failure, which rolls back the agent and
-// the secret with it, and which column failed says why (see CreateGrant):
+// condition is a subselect that is NULL when it fails, for a column that must not
+// be: the batch then fails as a constraint failure, which rolls back the agent and
+// the secret with it, and which constraint failed says why (see CreateGrant):
 //
 //   - user_id is read from users and must be an active account;
 //   - agent_id is read from agents and must be the owner's own, active and in
@@ -213,6 +213,15 @@ type NewGrant struct {
 //     be that user's session and active at ?14. It is never taken from the
 //     request.
 //
+// agent_id is nullable now (a trusted client's grant may have none: see the
+// migration), so a NULL agent is no longer refused by its own column. This chunk
+// changes nothing about what consent writes, so a consent that found no agent
+// must still create nothing: the write puts the agent's id and the client_id from
+// one subselect, found, and client_id (NOT NULL) is NULL exactly when found is,
+// which fails the batch as a NOT NULL constraint on oauth_grants_v2.client_id and
+// is how a missing agent is read (grantAgentColumn). Nothing else writes
+// client_id NULL.
+//
 // SQLite checks NOT NULL constraints in column order, user_id first, so an
 // account that is revoked is reported as that and not as the missing agent it
 // also caused. granted_from is UNIQUE, which is the replay guard: a second
@@ -229,18 +238,20 @@ type NewGrant struct {
 // grant is a first-party login's (1), held by the owner's agent for ?5, or not
 // (0), held by the agent ?4 names.
 const insertGrantQuery = `
-INSERT INTO oauth_grants (id, kind, user_id, agent_id, client_id, client_name, redirect_uri, resource, scope,
+INSERT INTO oauth_grants_v2 (id, kind, user_id, agent_id, client_id, client_name, redirect_uri, resource, scope,
                           code_challenge, nonce, auth_time, granted_from)
-VALUES (?1, ?2,
-        (SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL),
-        (SELECT a.id FROM agents a WHERE a.user_id = ?3 AND a.revoked_at IS NULL AND a.sandbox_id IS NULL
-                                         AND ((?16 = 0 AND a.id = ?4)
-                                              OR (?16 = 1 AND a.first_party_client = ?5))),
-        ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-        (SELECT s.created_at FROM secrets s JOIN sessions x ON x.id = s.id AND x.kind = s.kind
-         WHERE s.id = ?12 AND s.kind = ?13 AND x.user_id = ?3
-           AND (s.revoked_at IS NULL OR s.revoked_at > ?14) AND s.expires_at > ?14),
-        ?15)`
+SELECT ?1, ?2,
+       (SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL),
+       found.id,
+       CASE WHEN found.id IS NOT NULL THEN ?5 END,
+       ?6, ?7, ?8, ?9, ?10, ?11,
+       (SELECT s.created_at FROM secrets s JOIN sessions x ON x.id = s.id AND x.kind = s.kind
+        WHERE s.id = ?12 AND s.kind = ?13 AND x.user_id = ?3
+          AND (s.revoked_at IS NULL OR s.revoked_at > ?14) AND s.expires_at > ?14),
+       ?15
+FROM (SELECT (SELECT a.id FROM agents a WHERE a.user_id = ?3 AND a.revoked_at IS NULL AND a.sandbox_id IS NULL
+                                              AND ((?16 = 0 AND a.id = ?4)
+                                                   OR (?16 = 1 AND a.first_party_client = ?5))) AS id) found`
 
 // insertFirstPartyAgentQuery creates the agent of a first-party login if the
 // owner has none for this client, in the batch of its consent and before the
@@ -354,12 +365,12 @@ WHERE user_id = ?3 AND revoked_at IS NULL AND sandbox_id IS NULL
 //   - ErrGrantReplayed: this consent was already used.
 //
 // Which condition failed is read from the constraint the database names (see
-// insertGrantQuery). Several can hold at once and the first in that order is
-// reported; in particular a consent replayed after it took the user to the agent
-// limit is reported as the limit, not as a replay: either way it creates
-// nothing, and the first request's response is the one that mattered. Any
-// failure it cannot attribute (the generated ids and hash are fresh, so a
-// collision on them is as unlikely as one of 256 random bits) is the bare
+// insertGrantQuery). Several can hold at once and the first in that order is reported; in
+// particular a consent replayed after it took the user to the agent limit is
+// reported as the limit, not as a replay: either way it creates nothing, and the
+// first request's response is the one that mattered. Any failure it cannot
+// attribute (the generated ids and hash are fresh, so a collision on them is as
+// unlikely as one of 256 random bits) is the bare
 // ErrConflict.
 func (s *Store) CreateGrant(ctx context.Context, grant NewGrant) error {
 	o := op{failed: CodeGrantCreateFailed, rejected: CodeGrantCreateRejected, description: grantsDescription}
@@ -439,9 +450,15 @@ func authsuNames(grant NewGrant) []string {
 	})
 }
 
+// grantAgentColumn is the column a refused consent fails on when it found no
+// agent: client_id, which insertGrantQuery writes NULL exactly then, because
+// agent_id itself is nullable (the migration lets a trusted client's grant have
+// none). SQLite words it "NOT NULL constraint failed: oauth_grants_v2.client_id".
+const grantAgentColumn = "oauth_grants_v2.client_id"
+
 // refuseGrant names the refusal a failed CreateGrant batch is: see CreateGrant.
 // newAgent says whether the batch could create an agent (a chosen new one, or a
-// first-party login's), which is what a missing agent_id means.
+// first-party login's), which is what a missing agent means.
 func refuseGrant(err error, newAgent bool) error {
 	if err == nil || !errors.Is(err, ErrConflict) {
 		return err
@@ -449,19 +466,19 @@ func refuseGrant(err error, newAgent bool) error {
 
 	// The first that names its column is the one reported, in the order the
 	// database checks them (user_id first).
-	agentID := ErrAgentUnavailable
+	missingAgent := ErrAgentUnavailable
 	if newAgent {
-		agentID = ErrAgentLimit
+		missingAgent = ErrAgentLimit
 	}
 
 	for _, refusal := range []struct {
 		column string
 		is     error
 	}{
-		{"oauth_grants.user_id", ErrUserInactive},
-		{"oauth_grants.agent_id", agentID},
-		{"oauth_grants.auth_time", ErrSessionInactive},
-		{"oauth_grants.granted_from", ErrGrantReplayed},
+		{"oauth_grants_v2.user_id", ErrUserInactive},
+		{grantAgentColumn, missingAgent},
+		{"oauth_grants_v2.auth_time", ErrSessionInactive},
+		{"oauth_grants_v2.granted_from", ErrGrantReplayed},
 	} {
 		if failedOn(err, refusal.column) {
 			return fmt.Errorf("%w: %w", refusal.is, err)
@@ -472,8 +489,8 @@ func refuseGrant(err error, newAgent bool) error {
 }
 
 // failedOn reports whether the database's error text names the column
-// ("oauth_grants.agent_id"), which is how SQLite says which constraint a write
-// broke: "NOT NULL constraint failed: oauth_grants.agent_id". D1 gives nothing
+// ("oauth_grants_v2.user_id"), which is how SQLite says which constraint a write
+// broke: "NOT NULL constraint failed: oauth_grants_v2.user_id". D1 gives nothing
 // but this text to tell constraints apart by, as Classify does.
 func failedOn(err error, column string) bool {
 	return strings.Contains(err.Error(), column)
@@ -548,7 +565,7 @@ const grantListQuery = `
 SELECT g.id AS id, g.agent_id AS agent_id, a.name AS agent_name, g.client_id AS client_id,
        g.client_name AS client_name, g.resource AS resource, g.scope AS scope,
        s.expires_at AS expires_at, s.revoked_at AS revoked_at, s.created_at AS created_at
-FROM oauth_grants g
+FROM oauth_grants_v2 g
 JOIN secrets s ON s.id = g.id AND s.kind = g.kind
 JOIN agents a ON a.id = g.agent_id
 WHERE g.user_id = ?1 AND g.id < ?2
@@ -602,7 +619,7 @@ const grantGetQuery = `
 SELECT g.id AS id, g.agent_id AS agent_id, a.name AS agent_name, g.client_id AS client_id,
        g.client_name AS client_name, g.resource AS resource, g.scope AS scope,
        s.expires_at AS expires_at, s.revoked_at AS revoked_at, s.created_at AS created_at
-FROM oauth_grants g
+FROM oauth_grants_v2 g
 JOIN secrets s ON s.id = g.id AND s.kind = g.kind
 JOIN agents a ON a.id = g.agent_id
 WHERE g.id = ?1 AND g.user_id = ?2`
@@ -633,7 +650,7 @@ UPDATE secrets
 SET revoked_at = ?1
 WHERE id = ?2
   AND (revoked_at IS NULL OR revoked_at > ?1)
-  AND id IN (SELECT g.id FROM oauth_grants g
+  AND id IN (SELECT g.id FROM oauth_grants_v2 g
              WHERE g.id = ?2 AND g.user_id = ?3)`
 
 // grantRevokeAccessQuery revokes the secret of the access token of the same
@@ -647,8 +664,8 @@ const grantRevokeAccessQuery = `
 UPDATE secrets
 SET revoked_at = ?1
 WHERE (revoked_at IS NULL OR revoked_at > ?1)
-  AND id IN (SELECT t.id FROM oauth_access_tokens t
-             JOIN oauth_grants g ON g.id = t.grant_id
+  AND id IN (SELECT t.id FROM oauth_access_tokens_v2 t
+             JOIN oauth_grants_v2 g ON g.id = t.grant_id
              WHERE g.id = ?2 AND g.user_id = ?3)`
 
 // RevokeGrant revokes one of the user's grants as of now and returns it as the

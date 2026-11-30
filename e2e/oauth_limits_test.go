@@ -247,8 +247,8 @@ func TestOAuthWidestAuthorizeRequest(t *testing.T) {
 	for column, want := range map[string]string{
 		"client_id": longID, "redirect_uri": longRedirect, "client_name": longName, "nonce": query.Get(paramNonce),
 	} {
-		if got := scalar(t, "SELECT "+column+" FROM oauth_grants WHERE id = ?", grant); got != want {
-			t.Errorf("oauth_grants.%s = %d bytes, want the %d that were sent", column, len(got), len(want))
+		if got := scalar(t, "SELECT "+column+" FROM oauth_grants_v2 WHERE id = ?", grant); got != want {
+			t.Errorf("oauth_grants_v2.%s = %d bytes, want the %d that were sent", column, len(got), len(want))
 		}
 	}
 
@@ -267,7 +267,7 @@ func TestOAuthWidestAuthorizeRequest(t *testing.T) {
 
 // TestOAuthRefreshAfterTheAccessSecretIsSwept: a refresh of a grant whose access
 // token's secret is gone issues a new access token and does not fail. Deleting
-// the access token's secret takes its oauth_access_tokens row with it and keeps
+// the access token's secret takes its oauth_access_tokens_v2 row with it and keeps
 // the grant, which is what a sweep of expired secrets does after 15 minutes, so
 // the refresh must insert the access token's row and secret, not only replace
 // them. The scope asked for narrows the grant's, and the token swept away is not
@@ -291,7 +291,7 @@ func TestOAuthRefreshAfterTheAccessSecretIsSwept(t *testing.T) {
 			access := mustSecretOf(t, issued.tokens.AccessToken)
 
 			seed(t, "DELETE FROM secrets WHERE id = ?", access.id)
-			expectCount(t, "oauth_access_tokens WHERE grant_id = ?", "0", issued.grant)
+			expectCount(t, "oauth_access_tokens_v2 WHERE grant_id = ?", "0", issued.grant)
 			expectInactive(t, "the access token whose secret was swept", issued.tokens.AccessToken, oauthResource)
 
 			form := issued.a.refreshForm(issued.tokens.RefreshToken)
@@ -315,7 +315,7 @@ func TestOAuthRefreshAfterTheAccessSecretIsSwept(t *testing.T) {
 
 			expectInactive(t, "the swept access token", issued.tokens.AccessToken, oauthResource)
 
-			expectCount(t, "oauth_access_tokens WHERE grant_id = ?", "1", issued.grant)
+			expectCount(t, "oauth_access_tokens_v2 WHERE grant_id = ?", "1", issued.grant)
 			expectCount(t, "secrets WHERE id = ?", "1", issued.grant)
 			expectNoOrphanSecrets(t)
 

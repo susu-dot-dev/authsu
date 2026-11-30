@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -49,8 +50,11 @@ type bound struct {
 // holding "--", so cutting at it is exact.
 var comment = regexp.MustCompile(`--[^\n]*`)
 
-// migrations returns the text of every migration with its comments removed and
-// whitespace collapsed, so a pattern reads the declarations and never prose.
+// migrations returns the schema the migrations leave, as text, with comments
+// removed and whitespace collapsed, so a pattern reads the declarations and never
+// prose. A table that a later migration drops (DROP TABLE) is no part of it: its
+// CREATE TABLE, and the indexes and triggers made on it, are removed, because a
+// test of the schema must not be satisfied by a declaration that no longer holds.
 func migrations(t *testing.T) string {
 	t.Helper()
 
@@ -58,6 +62,8 @@ func migrations(t *testing.T) string {
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("no migrations found: %v", err)
 	}
+
+	slices.Sort(paths)
 
 	var text strings.Builder
 
@@ -71,7 +77,30 @@ func migrations(t *testing.T) string {
 		text.WriteString("\n")
 	}
 
-	return squash(text.String())
+	return withoutDropped(squash(text.String()))
+}
+
+// dropTable matches a DROP TABLE statement and captures the table.
+var dropTable = regexp.MustCompile(`DROP TABLE (\w+);`)
+
+// withoutDropped removes the declarations of every table the text drops: its
+// CREATE TABLE, and each CREATE INDEX and CREATE TRIGGER on it. A drop removes
+// the declaration made before it, so only the first CREATE TABLE of the name goes
+// (a name a migration creates again keeps its later declaration).
+func withoutDropped(text string) string {
+	for _, drop := range dropTable.FindAllStringSubmatch(text, -1) {
+		table := regexp.QuoteMeta(drop[1])
+
+		for _, declaration := range []*regexp.Regexp{
+			regexp.MustCompile(`CREATE TABLE ` + table + ` \(.*?\n?\) ?;`),
+			regexp.MustCompile(`CREATE (?:UNIQUE )?INDEX \w+ ON ` + table + ` \(.*?\);`),
+			regexp.MustCompile(`CREATE TRIGGER \w+ AFTER DELETE ON ` + table + ` BEGIN .*? END;`),
+		} {
+			text = declaration.ReplaceAllString(text, "")
+		}
+	}
+
+	return text
 }
 
 // worstAccountName is the longest AccountName whose JSON encoding is longest:
