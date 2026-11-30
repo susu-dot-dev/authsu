@@ -26,6 +26,9 @@ const (
 	paramError = "error"
 	paramState = "state"
 	paramCode  = "code"
+
+	// paramClientID is the client_id of every token request.
+	paramClientID = "client_id"
 )
 
 // Error codes of the API routes of this package (the ones under /api, in the

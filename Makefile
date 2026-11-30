@@ -150,7 +150,7 @@ dev: migrate-local ## Run the Worker locally on :8787 (local D1, UI origin on :3
 # See docs/runbook.md, "Secrets and variables". scripts/config.sh does the work.
 
 .PHONY: config-get
-config-get: ## Show API_ORIGIN and UI_ORIGIN, whether AUTH_HMAC_SECRET, OAUTH_SIGNING_KEY and FIRST_RUN_SECRET are set (never their values)
+config-get: ## Show API_ORIGIN and UI_ORIGIN, whether AUTH_HMAC_SECRET, OAUTH_SIGNING_KEY, FIRST_RUN_SECRET and APP_CLIENT_SECRET are set (never their values)
 	@./scripts/config.sh get
 
 .PHONY: config-set-vars
@@ -160,7 +160,7 @@ config-set-vars: ## Write the origins into wrangler.jsonc: API_ORIGIN=... UI_ORI
 	@./scripts/config.sh set-vars "$(API_ORIGIN)" "$(UI_ORIGIN)"
 
 .PHONY: setup-local
-setup-local: ## Create .dev.vars with AUTH_HMAC_SECRET, OAUTH_SIGNING_KEY and FIRST_RUN_SECRET if it is missing
+setup-local: ## Create .dev.vars with AUTH_HMAC_SECRET, OAUTH_SIGNING_KEY, FIRST_RUN_SECRET and APP_CLIENT_SECRET if it is missing
 	@./scripts/config.sh setup-local
 
 .PHONY: config-set-secret
@@ -174,6 +174,10 @@ config-set-signing-key: ## Generate OAUTH_SIGNING_KEY (RSA 2048) and upload it (
 .PHONY: config-set-first-run-secret
 config-set-first-run-secret: ## Generate FIRST_RUN_SECRET (an invitation token), upload it and print it once (ARGS=--local for .dev.vars; CONFIRM_FIRST_RUN_ROTATE=1 to replace)
 	@./scripts/config.sh set-first-run-secret $(ARGS)
+
+.PHONY: config-set-app-client-secret
+config-set-app-client-secret: ## Generate APP_CLIENT_SECRET (app.susu.dev's token exchange secret), upload it and print it once (ARGS=--local for .dev.vars; CONFIRM_APP_CLIENT_ROTATE=1 to replace)
+	@./scripts/config.sh set-app-client-secret $(ARGS)
 
 # ---- end-to-end tests -------------------------------------------------------
 # Runs the real Worker: the prebuilt wasm under `wrangler dev` (workerd with a

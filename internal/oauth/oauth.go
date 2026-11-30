@@ -8,7 +8,7 @@
 //	GET    /oauth/authorize                         starts a request; only ever answers 302
 //	GET    /api/oauth/request?request=              what the consent screen shows
 //	POST   /api/oauth/consent                       the user's answer; returns where to go next
-//	POST   /oauth/token                             authorization code or refresh token for tokens
+//	POST   /oauth/token                             authorization code, refresh token or token exchange for tokens
 //	POST   /oauth/revoke                            RFC 7009 revocation of a refresh or access token
 //	POST   /oauth/introspect                        RFC 7662, for a resource server, audience-bound
 //	GET    /api/grant                               the user's grants, newest first
@@ -202,6 +202,10 @@ type Store interface {
 	// store.ErrInvalidTarget when the scope or the resource asked for is not
 	// within the grant's. A refusal writes nothing and the token stays good.
 	Refresh(ctx context.Context, exchange store.RefreshExchange, now time.Time) (store.Exchanged, error)
+	// CreateExchangedKey writes the short-lived API key of a token exchange, as
+	// the subject access token's agent's, in one batch conditional on that
+	// token being live, or returns store.ErrSubjectInactive and writes nothing.
+	CreateExchangedKey(ctx context.Context, key store.ExchangedKey) error
 	// IntrospectAccessToken reads a live access token for exactly this
 	// resource, and reports false for any other.
 	IntrospectAccessToken(
@@ -257,6 +261,14 @@ type Deps struct {
 	// because a feature does not import another.
 	MaxAgents int
 
+	// AppClientSecret returns the secret the app client (app.susu.dev) shares
+	// with this Worker and authenticates the token exchange with
+	// (config.AppClientSecret over the platform's environment in production).
+	// It is a function because the Worker's environment only exists while a
+	// request is handled. It is required: a deployment that has no usable value
+	// answers the token exchange, and only it, 503 temporarily_unavailable.
+	AppClientSecret func() string
+
 	// Log records a request that was answered with a redirect, with the cause,
 	// which a redirect cannot carry: it is where the reason for an error page
 	// is.
@@ -298,7 +310,7 @@ func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{
 		"Store": deps.Store == nil, "Resources": deps.Resources == nil, "Fetch": deps.Fetch == nil,
 		"Now": deps.Now == nil, "Entropy": deps.Entropy == nil, "NewID": deps.NewID == nil,
-		"MaxAgents": deps.MaxAgents <= 0, "Log": deps.Log == nil,
+		"MaxAgents": deps.MaxAgents <= 0, "AppClientSecret": deps.AppClientSecret == nil, "Log": deps.Log == nil,
 	} {
 		if missing {
 			panic("oauth: Deps." + name + " is required")

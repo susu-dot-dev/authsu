@@ -1249,6 +1249,7 @@ const (
 	paramCode         = "code"
 	paramNonce        = "nonce"
 	paramResource     = "resource"
+	paramScope        = "scope"
 	paramRedirectURI  = "redirect_uri"
 	paramGrantType    = "grant_type"
 	grantTypeCode     = "authorization_code"
@@ -1382,7 +1383,7 @@ func (c *oauthClient) authorizeQuery(p pkce) url.Values {
 		"response_type": {responseTypeCode}, paramClientID: {c.id}, paramRedirectURI: {c.redirect},
 		"code_challenge": {p.challenge}, "code_challenge_method": {"S256"},
 		"state": {"state-" + b64(randomBytes(6))}, paramNonce: {"nonce-" + b64(randomBytes(6))},
-		paramResource: {oauthResource}, "scope": {oauthScopes},
+		paramResource: {oauthResource}, paramScope: {oauthScopes},
 	}
 }
 

@@ -883,6 +883,13 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 		"ResolveGrant": func(s *store.Store) {
 			_, _, _ = s.ResolveGrant(ctx, mustAccessToken(t, 3), mustLoginResourceID(t), farthest)
 		},
+		"CreateExchangedKey": func(s *store.Store) {
+			_ = s.CreateExchangedKey(ctx, store.ExchangedKey{
+				Subject: mustAccessToken(t, 3), Resource: mustLoginResourceID(t), ID: "key-id",
+				Name: mustKeyName(t, strings.Repeat("\U00010000", input.MaxKeyNameRunes)), Scope: "[]", Hash: hashOf(1),
+				ExpiresAt: farthest, CreatedAt: farthest,
+			})
+		},
 		"RevokeRefreshToken": func(s *store.Store) {
 			_ = s.RevokeRefreshToken(ctx, mustRefreshToken(t, 3), oauthWorstClientID(t), farthest)
 		},

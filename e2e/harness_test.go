@@ -73,6 +73,10 @@ const (
 	// with: fixed and throwaway, 43 characters like a generated one.
 	authHMACSecret = "e2e-auth-hmac-secret-0123456789ABCDEFGHIJKLMN"
 
+	// appClientSecret is the APP_CLIENT_SECRET the Worker under test is started
+	// with: the secret the app client authenticates its token exchange with.
+	appClientSecret = "e2e-app-client-secret-0123456789ABCDEFGHIJKL"
+
 	// rpID is the relying party ID: the host of the UI origin, which the Worker
 	// derives from UI_ORIGIN.
 	rpID = "localhost"
@@ -192,6 +196,7 @@ func writeEnvFile(dir, apiOrigin, uiOrigin string) (string, error) {
 
 	contents := "FIRST_RUN_SECRET=" + firstRunSecret + "\n" +
 		"AUTH_HMAC_SECRET=" + authHMACSecret + "\n" +
+		"APP_CLIENT_SECRET=" + appClientSecret + "\n" +
 		"OAUTH_SIGNING_KEY=" + key + "\n" +
 		"API_ORIGIN=" + apiOrigin + "\n" +
 		"UI_ORIGIN=" + uiOrigin + "\n"

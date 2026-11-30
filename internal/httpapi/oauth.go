@@ -15,9 +15,11 @@ const (
 	// OAuthInvalidRequest is a request that is missing a parameter, repeats
 	// one, or is otherwise malformed. 400.
 	OAuthInvalidRequest = "invalid_request"
-	// OAuthInvalidClient is a client_id that is not valid. 400: authsu's
-	// clients are public and never authenticate through the Authorization
-	// header, which is the case RFC 6749 section 5.2 gives 401 to.
+	// OAuthInvalidClient is a client that could not be identified or
+	// authenticated. 400 for a client_id that is not valid: authsu's public
+	// clients never authenticate. A handler may give it the 401 kind instead
+	// (apierr.Unauthorized), for the one confidential client that fails to
+	// authenticate, and the response then carries OAuthChallenge.
 	OAuthInvalidClient = "invalid_client"
 	// OAuthInvalidGrant is an authorization code or refresh token that is
 	// invalid, expired, revoked, or issued to another client or redirect URI,
@@ -43,6 +45,11 @@ const (
 	// database that is down or a deployment that is not configured. 503.
 	OAuthTemporarilyUnavailable = "temporarily_unavailable"
 )
+
+// OAuthChallenge is the WWW-Authenticate value of a 401 on an ErrorsOAuth route
+// (RFC 6749 section 5.2, RFC 7235 section 4.1): the one scheme a client may
+// authenticate with at the token endpoint, HTTP Basic.
+const OAuthChallenge = `Basic realm="authsu", charset="UTF-8"`
 
 // oauthKinds is every error code OAuthError accepts, with the apierr kind that
 // gives its status. It is also the set of codes a failure may carry to be shown
@@ -88,7 +95,8 @@ var errUnknownOAuthCode = errors.New("unknown OAuth error code")
 //     parameter errors of ParseParams, a 413 and a 415 are), Unauthorized is
 //     invalid_client, Forbidden is unauthorized_client, RateLimited and
 //     Unavailable (a store failure, 503 not_configured) are
-//     temporarily_unavailable.
+//     temporarily_unavailable;
+//   - an Unauthorized failure also carries WWW-Authenticate: OAuthChallenge.
 //
 // The detailed apierr code (body_too_large, duplicate_parameter) is in the log,
 // not in this format, which has nowhere to put it.

@@ -30,7 +30,7 @@ const (
 	descInvalidState        = "state must be 1 to 256 printable ASCII characters"
 	descInvalidNonce        = "nonce must be 1 to 128 printable ASCII characters"
 	descInvalidResponseType = "response_type must be code"
-	descInvalidGrantType    = "grant_type must be authorization_code or refresh_token"
+	descInvalidGrantType    = "grant_type must be authorization_code, refresh_token or the token exchange URN"
 )
 
 // isVSChar reports whether c is a VSCHAR (RFC 6749 appendix A): 0x20 to 0x7E,
@@ -94,7 +94,9 @@ func ParseResponseType(raw string) (ResponseType, error) {
 // String returns "code".
 func (r ResponseType) String() string { return r.v }
 
-// The two grant types of the token endpoint.
+// The grant types of the token endpoint. The third, GrantTokenExchange, is the
+// RFC 8693 token exchange, which only the app client may use (see
+// token_exchange.go).
 const (
 	GrantAuthorizationCode = "authorization_code"
 	GrantRefreshToken      = "refresh_token"
@@ -103,10 +105,11 @@ const (
 // GrantType is what a token request asks to be exchanged.
 type GrantType struct{ v string }
 
-// ParseGrantType accepts exactly "authorization_code" or "refresh_token".
-// Client credentials, the password grant and every other value are refused.
+// ParseGrantType accepts exactly "authorization_code", "refresh_token" or the
+// token exchange URN (GrantTokenExchange). Client credentials, the password
+// grant and every other value are refused.
 func ParseGrantType(raw string) (GrantType, error) {
-	if raw != GrantAuthorizationCode && raw != GrantRefreshToken {
+	if raw != GrantAuthorizationCode && raw != GrantRefreshToken && raw != GrantTokenExchange {
 		return GrantType{}, refuse(CodeInvalidGrantType, descInvalidGrantType)
 	}
 
@@ -121,3 +124,6 @@ func (g GrantType) AuthorizationCode() bool { return g.v == GrantAuthorizationCo
 
 // RefreshToken reports whether the grant type is refresh_token.
 func (g GrantType) RefreshToken() bool { return g.v == GrantRefreshToken }
+
+// TokenExchange reports whether the grant type is the RFC 8693 token exchange.
+func (g GrantType) TokenExchange() bool { return g.v == GrantTokenExchange }

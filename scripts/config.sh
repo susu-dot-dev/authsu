@@ -16,9 +16,13 @@
 #                                      token), upload it and print it once
 #   config.sh set-first-run-secret --local
 #                                      write it to .dev.vars instead of Cloudflare
+#   config.sh set-app-client-secret    generate APP_CLIENT_SECRET (the secret app.susu.dev
+#                                      authenticates its token exchange with) and upload it
+#   config.sh set-app-client-secret --local
+#                                      write it to .dev.vars instead of Cloudflare
 #   config.sh setup-local              create .dev.vars with AUTH_HMAC_SECRET,
-#                                      OAUTH_SIGNING_KEY and FIRST_RUN_SECRET, unless
-#                                      it already exists
+#                                      OAUTH_SIGNING_KEY, FIRST_RUN_SECRET and
+#                                      APP_CLIENT_SECRET, unless it already exists
 #
 # A secret is never printed, never put on a command line (where `ps` shows it)
 # and never written to disk unless --local says so. Cloudflare cannot return a
@@ -42,6 +46,7 @@ WRANGLER="${WRANGLER:-npx wrangler}"
 SECRET=AUTH_HMAC_SECRET
 SIGNING_KEY=OAUTH_SIGNING_KEY
 FIRST_RUN=FIRST_RUN_SECRET
+APP_CLIENT=APP_CLIENT_SECRET
 VARS=(API_ORIGIN UI_ORIGIN)
 
 # Registration refuses a secret shorter than this (registration.MinSecretLen).
@@ -178,6 +183,7 @@ cmd_get() {
   report_secret "$SECRET" "make config-set-secret"
   report_secret "$SIGNING_KEY" "make config-set-signing-key"
   report_secret "$FIRST_RUN" "make config-set-first-run-secret; only needed until the first admin registers"
+  report_secret "$APP_CLIENT" "make config-set-app-client-secret; shared with app.susu.dev, which needs it to exchange tokens"
 
   echo
   if [ -f "$DEV_VARS" ]; then
@@ -333,6 +339,39 @@ cmd_set_first_run_secret() {
   echo "  $value"
 }
 
+# cmd_set_app_client_secret generates APP_CLIENT_SECRET and uploads it. It is the
+# secret app.susu.dev authenticates its token exchange with, so the same value
+# must be set on that side: it is printed once, after the upload succeeds, for
+# that, because Cloudflare cannot return it. With --local it goes to $DEV_VARS
+# and is not printed.
+cmd_set_app_client_secret() {
+  local target=remote arg value
+  for arg in "$@"; do
+    case $arg in
+      --local) target=local ;;
+      *) usage ;;
+    esac
+  done
+
+  value="$(generate_secret)"
+
+  if [ "$target" = local ]; then
+    set_local "$APP_CLIENT" "$value" CONFIRM_APP_CLIENT_ROTATE
+    return
+  fi
+
+  if secret_present "$APP_CLIENT" && [ -z "${CONFIRM_APP_CLIENT_ROTATE:-}" ]; then
+    die "$APP_CLIENT is already set. Replacing it stops app.susu.dev exchanging tokens until it is given the new value. Re-run with CONFIRM_APP_CLIENT_ROTATE=1 if that is intended."
+  fi
+
+  # The value goes over stdin, so it is never in argv or the process list.
+  printf '%s\n' "$value" | $WRANGLER secret put "$APP_CLIENT"
+  echo "$APP_CLIENT uploaded. Setting a secret deploys a new version of the Worker."
+  echo
+  echo "Give app.susu.dev the same value. It is shown only now:"
+  echo "  $value"
+}
+
 # set_local NAME VALUE CONFIRM_VAR -> writes NAME into $DEV_VARS, replacing a
 # line already there and leaving every other line alone. The file is created
 # 0600. An existing NAME is replaced only when the variable CONFIRM_VAR is set.
@@ -359,20 +398,24 @@ cmd_setup_local() {
     echo "$DEV_VARS already exists; leaving it alone (delete it to regenerate)."
     grep -q -E "^$SIGNING_KEY=" "$DEV_VARS" ||
       echo "It has no $SIGNING_KEY, which the Worker needs: make config-set-signing-key ARGS=--local"
+    grep -q -E "^$APP_CLIENT=" "$DEV_VARS" ||
+      echo "It has no $APP_CLIENT, which the token exchange needs: make config-set-app-client-secret ARGS=--local"
     return
   fi
 
   # FIRST_RUN_SECRET is a complete invitation token: "susu_inv_" and the same
   # 43 base64url characters a secret has (input.ParseInvitationToken).
-  local hmac first key
+  local hmac first key app
   hmac="$(generate_secret)"
   first="$(generate_first_run_secret)"
+  app="$(generate_secret)"
   key="$(generate_signing_key)"
   [ "${#key}" -ge "$MIN_SIGNING_KEY_LEN" ] || die "openssl did not produce a signing key"
 
   umask 077
-  printf '%s=%s\n%s=%s\n%s=%s\n' "$SECRET" "$hmac" "$SIGNING_KEY" "$key" FIRST_RUN_SECRET "$first" >"$DEV_VARS"
-  echo "$DEV_VARS created (git-ignored) with $SECRET, $SIGNING_KEY and FIRST_RUN_SECRET."
+  printf '%s=%s\n%s=%s\n%s=%s\n%s=%s\n' "$SECRET" "$hmac" "$SIGNING_KEY" "$key" FIRST_RUN_SECRET "$first" \
+    "$APP_CLIENT" "$app" >"$DEV_VARS"
+  echo "$DEV_VARS created (git-ignored) with $SECRET, $SIGNING_KEY, FIRST_RUN_SECRET and $APP_CLIENT."
 }
 
 main() {
@@ -384,6 +427,7 @@ main() {
     set-secret) cmd_set_secret "$@" ;;
     set-signing-key) cmd_set_signing_key "$@" ;;
     set-first-run-secret) cmd_set_first_run_secret "$@" ;;
+    set-app-client-secret) cmd_set_app_client_secret "$@" ;;
     setup-local) cmd_setup_local ;;
     -h | --help | help) usage 0 ;;
     *) usage ;;

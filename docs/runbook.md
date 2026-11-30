@@ -21,7 +21,7 @@ Which names exist, what each is for and what happens when one is missing is part
 
 ### Helper commands
 
-`scripts/config.sh`, through `make`, manages the deployment's own configuration. `make config-get` shows what is set (secret names only: their values cannot be read back), `AUTH_HMAC_SECRET`, `OAUTH_SIGNING_KEY` and `FIRST_RUN_SECRET` alike.
+`scripts/config.sh`, through `make`, manages the deployment's own configuration. `make config-get` shows what is set (secret names only: their values cannot be read back), `AUTH_HMAC_SECRET`, `OAUTH_SIGNING_KEY`, `FIRST_RUN_SECRET` and `APP_CLIENT_SECRET` alike.
 
 | Command | What it does |
 |---|---|
@@ -32,7 +32,9 @@ Which names exist, what each is for and what happens when one is missing is part
 | `make config-set-signing-key ARGS=--local` | The same, but writes `.dev.vars` (mode 0600) for `make dev` |
 | `make config-set-first-run-secret` | Generates a `FIRST_RUN_SECRET` in the invitation token shape (`susu_inv_` and 43 base64url characters), uploads it with `wrangler secret put`, which deploys a new version, and prints it once, after the upload succeeds. It is the token the first admin registers with and Cloudflare cannot return it, so save it. Refuses to replace an existing one unless `CONFIRM_FIRST_RUN_ROTATE=1` |
 | `make config-set-first-run-secret ARGS=--local` | The same, but writes `.dev.vars` (mode 0600) for `make dev`, and prints nothing |
-| `make setup-local` | Creates `.dev.vars` (mode 0600) with a generated `AUTH_HMAC_SECRET`, a generated `OAUTH_SIGNING_KEY` and a `FIRST_RUN_SECRET` in the invitation token shape (`susu_inv_` and 43 base64url characters), only if the file does not exist. An existing file is never read or changed: delete it to regenerate, or add a missing key with `make config-set-signing-key ARGS=--local` |
+| `make config-set-app-client-secret` | Generates 32 random bytes (43 base64url characters), uploads them as `APP_CLIENT_SECRET` with `wrangler secret put`, which deploys a new version, and prints the value once, after the upload succeeds. It is the secret app.susu.dev authenticates its token exchange with, so the same value must be given to that app, and Cloudflare cannot return it. Refuses to replace an existing one unless `CONFIRM_APP_CLIENT_ROTATE=1` (see [The app client secret](#the-app-client-secret)) |
+| `make config-set-app-client-secret ARGS=--local` | The same, but writes `.dev.vars` (mode 0600) for `make dev`, and prints nothing |
+| `make setup-local` | Creates `.dev.vars` (mode 0600) with a generated `AUTH_HMAC_SECRET`, a generated `OAUTH_SIGNING_KEY`, a `FIRST_RUN_SECRET` in the invitation token shape (`susu_inv_` and 43 base64url characters) and a generated `APP_CLIENT_SECRET`, only if the file does not exist. An existing file is never read or changed: delete it to regenerate, or add a missing key with `make config-set-signing-key ARGS=--local` or `make config-set-app-client-secret ARGS=--local` |
 | `make config-set-secret ARGS=--stdin` | Uploads a secret you supply on stdin instead of generating one |
 
 A secret is passed to Wrangler on stdin, so it is never on a command line, never printed and never written to disk (except by `--local`, which is the point).
@@ -42,6 +44,7 @@ These changes cannot be undone, so the helpers refuse them unless you opt in:
 - Replacing an existing `AUTH_HMAC_SECRET` (`CONFIRM_SECRET_ROTATE=1`). Ceremonies begun but not finished, and authorization requests waiting for approval, are invalidated.
 - Replacing an existing `OAUTH_SIGNING_KEY` (`CONFIRM_SIGNING_KEY_ROTATE=1`, for `--local` too). Every ID token already issued stops verifying.
 - Replacing an existing `FIRST_RUN_SECRET` (`CONFIRM_FIRST_RUN_ROTATE=1`, for `--local` too). Before the first registration it replaces the token you would register with; after the first invitation exists it does nothing at all ([first_run_design.md](first_run_design.md#closing-the-hole)).
+- Replacing an existing `APP_CLIENT_SECRET` (`CONFIRM_APP_CLIENT_ROTATE=1`, for `--local` too). Until app.susu.dev is given the new value its token exchanges are refused with `invalid_client`; nothing else is affected.
 - Changing the host of a non-`localhost` `UI_ORIGIN` (`CONFIRM_RP_ID_CHANGE=1`). The relying party ID is that host and a passkey is bound to it, so this invalidates every registered passkey. Changing `API_ORIGIN` invalidates neither passkeys nor credentials.
 
 `set-vars` also checks that both values are bare origins (an `https://` origin with no path, query or user info, lower case; `http` only for localhost). Set them before the first registration, and never leave a value in `wrangler.jsonc` that you do not control.
@@ -57,6 +60,15 @@ Local runs never use the committed values: `make dev` overrides them with `local
 - **Rotating.** There is no overlap: the key set publishes one key, so rotating invalidates every ID token already issued. They are short-lived (five minutes) and clients read them once, so the effect is a client that is mid-flow, and it succeeds when it starts again. Prefer a quiet moment, as for the other secret. Access and refresh tokens are not signed and are not affected.
 - **Locally.** `make setup-local` creates one, so `make dev` works at once. A `.dev.vars` that predates it needs `make config-set-signing-key ARGS=--local`.
 - **Which resource.** The OAuth resource a deployment issues tokens for is chosen by `API_ORIGIN`: an `http://localhost` origin selects the development resource, every other value the production one. No setting is involved beyond the origin.
+
+### The app client secret
+
+`APP_CLIENT_SECRET` is the symmetric secret shared between app.susu.dev and this Worker. app.susu.dev presents it at `POST /oauth/token` to exchange a user's token for one that works at this Worker's API (RFC 8693; [oauth_design.md](oauth_design.md#token-exchange)), and no other client can use that grant type. This Worker compares it in constant time.
+
+- **Format.** 32 to 256 printable ASCII characters with no space; `make config-set-app-client-secret` generates 43 base64url characters, like `AUTH_HMAC_SECRET`. A secret that is missing or does not fit makes the token exchange, and only it, answer 503 `temporarily_unavailable`; every other route works. If the app's exchanges fail with 503, check `make config-get`.
+- **Both sides.** The same value must be set on app.susu.dev (as its own secret, never in its repository or a `vars` entry). The app sends it as HTTP Basic (`client_id` `app.susu.dev`, form-urlencoded, then base64) or as the `client_secret` body parameter with `client_id=app.susu.dev`.
+- **Rotating.** There is no overlap: the new value replaces the old at once, so set it on the app straight after. Exchanges between the two are refused with 401 `invalid_client`; the user's own sessions and tokens are unaffected. A secret that may have leaked should be rotated at once: with it alone nothing can be issued, because an exchange also needs a live user token, but it is half of what one needs.
+- **Locally.** `make setup-local` creates one, so `make dev` works at once; a `.dev.vars` that predates it needs `make config-set-app-client-secret ARGS=--local`. The e2e harness writes its own fixed value into its environment file.
 
 ### Frontend on another origin
 

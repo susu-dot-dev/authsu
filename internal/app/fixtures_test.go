@@ -116,8 +116,12 @@ func fullEnv() map[string]string {
 		config.SecretOAuthSigningKey: testSigningKey,
 		config.VarAPIOrigin:          apiOrigin,
 		config.VarUIOrigin:           uiOrigin,
+		config.SecretAppClient:       testAppSecret,
 	}
 }
+
+// testAppSecret is the app client's shared secret under test.
+const testAppSecret = "app-client-secret-0123456789ABCDEFGHIJKLMNOPQ" //nolint:gosec // a throwaway secret of the tests
 
 // getenv reads from env, as the Worker's environment is read: "" for unset.
 func getenv(env map[string]string) func(string) string {

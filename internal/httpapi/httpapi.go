@@ -499,6 +499,15 @@ func write(writer http.ResponseWriter, logger Logger, req Request, format ErrorF
 	// Internal error, and nothing has been written yet because send encodes
 	// before it writes.
 	writer.Header().Set("Content-Type", "application/json")
+
+	if format == ErrorsOAuth && failure.Kind == apierr.Unauthorized {
+		// RFC 6749 section 5.2: a 401 invalid_client answers a client that used
+		// the Authorization header with the scheme it may retry with, and the
+		// challenge is harmless to one that sent its secret in the body. The
+		// only scheme the token endpoint accepts is Basic.
+		writer.Header().Set("WWW-Authenticate", OAuthChallenge)
+	}
+
 	writer.WriteHeader(failure.Kind.Status())
 	_, _ = writer.Write(failureBody(failure, format))
 }

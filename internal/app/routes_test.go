@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -774,6 +775,48 @@ func TestNoneRoutes(t *testing.T) {
 
 			if strings.Contains(rec.Body.String(), errDB.Error()) {
 				t.Errorf("body leaks the cause: %s", rec.Body)
+			}
+		})
+	}
+}
+
+// TestTokenExchangeReadsTheAppSecretFromTheEnvironment: the app is wired to read
+// APP_CLIENT_SECRET from the Worker's environment on every request, which the
+// token exchange authenticates the app client with. With a wrong secret it is a
+// 401 invalid_client, and with none configured it is a 503: neither reaches the
+// database, so the fake Exec has nothing scripted.
+func TestTokenExchangeReadsTheAppSecretFromTheEnvironment(t *testing.T) {
+	t.Parallel()
+
+	form := "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&client_id=app.susu.dev&client_secret="
+
+	for name, tt := range map[string]struct {
+		env    map[string]string
+		secret string
+		status int
+		code   string
+	}{
+		"a wrong secret": {fullEnv(), strings.Repeat("x", 43), http.StatusUnauthorized, "invalid_client"},
+		"no secret is configured": {
+			map[string]string{
+				config.SecretHMAC: testSecret, config.SecretOAuthSigningKey: testSigningKey,
+				config.VarAPIOrigin: apiOrigin, config.VarUIOrigin: uiOrigin,
+			},
+			testAppSecret, http.StatusServiceUnavailable, "temporarily_unavailable",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, tt.env)
+
+			rec := h.do(request{
+				method: http.MethodPost, path: "/oauth/token", body: form + tt.secret,
+				headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+			})
+
+			if rec.Code != tt.status || !strings.Contains(rec.Body.String(), `"error":"`+tt.code+`"`) {
+				t.Errorf("= %d %s, want %d %s", rec.Code, rec.Body, tt.status, tt.code)
 			}
 		})
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -1035,3 +1036,116 @@ func (s *Store) RevokeAccessToken(
 
 	return rejectGrantConflict(o, err)
 }
+
+// Error codes of the token exchange operation. They are stable: clients and
+// dashboards may match on them.
+const (
+	CodeOAuthExchangeKeyFailed   = "oauth_exchange_key_failed"
+	CodeOAuthExchangeKeyRejected = "oauth_exchange_key_rejected"
+)
+
+// ErrSubjectInactive means the access token an exchange was asked to act on is
+// not live: it is unknown, of another kind, expired or revoked, or its grant,
+// account or agent is, or it is not the login resource's. The write cannot tell
+// which and the answer must not, so the feature maps it to invalid_grant (RFC
+// 8693 section 2.2.2). Nothing was written.
+var ErrSubjectInactive = errors.New("the subject token is not a live access token")
+
+// insertExchangedKeyQuery writes the row of the key a token exchange issues,
+// after its secret (insertSecretQuery, in the same batch). The key's subject is
+// the subject token's, and so is its actor: user_id and agent_id are read, in
+// this write, from the grant the presented access token belongs to under
+// liveAccessTokenConditions, the same conditions that decide whether an access
+// token is live anywhere else, so a token that was revoked, expired or whose
+// account or agent is revoked between the request's authentication and here
+// issues nothing. Nothing the caller read before is trusted: the owner and agent
+// are never arguments, so the exchange cannot name another user's.
+//
+// A conditional INSERT ... SELECT that matches nothing is not an error, and the
+// secret that precedes it in the batch does not depend on the subject. So the
+// key's user_id is a subselect that is NULL when the subject token is not live,
+// user_id is NOT NULL, and the whole batch fails as a conflict, which rolls the
+// secret back with it. Without this the batch would commit a secret with no key.
+//
+// The key belongs to the grant's agent: every grant has one, so an exchanged
+// token is always an agent's, with the agent as the actor, and the agent's own
+// scope list narrows it at every request as it narrows every key
+// (docs/permissions_design.md). The agent is not in a sandbox (the conditions
+// require it), so the key is not a sandboxed one.
+//
+// The subject access token's own scope (t.scope) is deliberately not read: it
+// says what the subject may do, and the key's scope is the exchange's own, from
+// its allow-list (docs/oauth_design.md, "Token exchange").
+//
+// The parameters ?1 to ?5 are liveAccessTokenConditions' own, shared by both
+// subselects, and ?6 to ?9 are this statement's. Arguments, by number: ?1 the
+// subject token's hash, ?2 the access kind, ?3 now (unix seconds), ?4 the
+// resource the subject token must be for, ?5 the grant kind, ?6 key id, ?7 key
+// kind, ?8 name, ?9 scope (a JSON array).
+const insertExchangedKeyQuery = `
+INSERT INTO api_keys (id, kind, user_id, agent_id, name, scope)
+VALUES (?6, ?7,
+        (SELECT g.user_id ` + liveAccessTokenConditions + `),
+        (SELECT g.agent_id ` + liveAccessTokenConditions + `),
+        ?8, ?9)`
+
+// ExchangedKey is the key a token exchange issues: a short-lived API key of the
+// subject token's own user and agent. The caller has already issued the token
+// (auth.IssueAPIKey): the store only records its hash.
+type ExchangedKey struct {
+	// Subject is the access token the exchange was presented, whose user and agent
+	// the key is made for, and Resource the resource it must be for (the login
+	// resource of the deployment).
+	Subject  input.AccessToken
+	Resource input.ResourceID
+
+	// ID is the key's id, which is also its secret's id. Name is the label it is
+	// listed under: the user's keys are not listed here (an agent's key is never
+	// one of theirs), so the name is for the audit trail. Scope is the key's scope
+	// list as JSON, authoritative, which nothing updates.
+	ID    string
+	Name  input.KeyName
+	Scope string
+
+	// Hash is the SHA-256 of the key's token (32 bytes): the token itself is never
+	// stored. ExpiresAt is when it stops working, and CreatedAt is when it was
+	// issued and the instant "live" is judged at.
+	Hash      []byte
+	ExpiresAt time.Time
+	CreatedAt time.Time
+}
+
+// CreateExchangedKey writes the key of a token exchange, its secret then its own
+// row, as one batch: either both exist or neither does. The key is the subject
+// token's user's and agent's, read in the write, and the write is conditional on
+// the subject token being live as of CreatedAt (see insertExchangedKeyQuery).
+//
+// It returns ErrSubjectInactive when it is not (nothing was written): the write
+// cannot tell an unknown token from a revoked one, an expired one or one whose
+// account or agent was revoked, and neither may the answer. A conflict that does
+// not name the key's user is a defect: the id is fresh and the hash is that of
+// 256 random bits, so nothing else can collide.
+func (s *Store) CreateExchangedKey(ctx context.Context, key ExchangedKey) error {
+	o := op{failed: CodeOAuthExchangeKeyFailed, rejected: CodeOAuthExchangeKeyRejected, description: tokensDescription}
+
+	created := key.CreatedAt.Unix()
+
+	_, err := s.run(ctx, o,
+		insertSecret(key.ID, KindAPIKey, key.Hash, key.ExpiresAt.Unix(), created),
+		Statement{Query: insertExchangedKeyQuery, Args: []any{
+			key.Subject.Hash(), KindOAuthAccess, created, key.Resource.String(), KindOAuthGrant,
+			key.ID, KindAPIKey, key.Name.String(), key.Scope,
+		}},
+	)
+
+	if errors.Is(err, ErrConflict) && failedOn(err, exchangedKeyUserColumn) {
+		return fmt.Errorf("%w: %w", ErrSubjectInactive, err)
+	}
+
+	return rejectGrantConflict(o, err)
+}
+
+// exchangedKeyUserColumn is the column a refused exchange fails on: the key's
+// user, which is NULL when the subject token is not live. No other statement of
+// the batch writes it.
+const exchangedKeyUserColumn = "api_keys.user_id"

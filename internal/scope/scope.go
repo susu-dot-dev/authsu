@@ -1,10 +1,30 @@
-// Package scope is the vocabulary of permissions described in
-// docs/permissions_design.md: the scopes a credential may name, the bundles
-// that group them, and the set operations the request boundary applies.
+// Package scope is the one place that names every scope string, and the
+// vocabulary of permissions described in docs/permissions_design.md: the
+// scopes a credential may name, the bundles that group authsu's own, and the
+// set operations the request boundary applies.
+//
+// # The vocabulary
+//
+// Scope is the type of every scope name, and every scope constant is defined
+// here, directly. They fall into four groups:
+//
+//   - authsu's internal scopes, "resource:action" (agent:read, org:read, ...):
+//     what a credential may do at authsu's own API. These are what Scopes lists
+//     and what the bundles group.
+//   - the OpenID Connect scopes, Profile and Email.
+//   - the Pages application's scopes, PagesRead, PagesWrite, PagesShare, MCPRead
+//     and MCPWrite.
+//   - the protocol words, OpenID and OfflineAccess, which are names a client
+//     sends but not scopes of any resource, and so are untyped.
+//
+// This package says what the names are and, for the internal scopes, what they
+// group into. Which resource defines which scope is not decided here: it is the
+// table of internal/audience, which depends on this package. Bundles hold only
+// internal scopes, so the OpenID Connect and Pages scopes are in none of them.
 //
 // # Names
 //
-// A scope names one thing a credential may do, as "resource:action": both
+// An internal scope names one thing a credential may do, as "resource:action": both
 // halves are lower-case ASCII words (underscores between words), the resource
 // is a singular noun matching the API path (/api/agent is "agent"), and the
 // action is one of Read (list and get alike), Create, Update or Revoke. There is
@@ -16,7 +36,7 @@
 // A bundle is a named set of scopes, written "default:<name>". Bundles never
 // contain other bundles: each lists its scopes, so reading its definition says
 // everything it grants. Every name, scope or bundle, has the one "a:b" shape.
-// DefaultSession lists every scope there is, and is what a login session is
+// DefaultSession lists every internal scope, and is what a login session is
 // created with. DefaultAdmin is what a platform administrator may do, for an API
 // key that stands in for an administrator; it is the same list today and a
 // separate name so it can change on its own.
@@ -51,19 +71,22 @@
 // agent's.
 package scope
 
-import (
-	"slices"
-)
+import "slices"
 
 // MaxNameBytes is the longest a scope or bundle name may be, in bytes. It
 // bounds each entry of a list a client sends (input.ParseScopeList), and is far
 // above the longest name there is: a new name must fit.
 const MaxNameBytes = 63
 
-// Scope is one thing a credential may do.
+// Scope is one scope name: one thing a credential may do, or a standard name a
+// client may ask for. It is a string type because a Scope constant is how a
+// route declares what it needs; a value read from a client is never converted
+// to one without being checked (internal/audience.CheckNames, List.Expand).
 type Scope string
 
-// The scopes. Each is "resource:action".
+// The internal scopes: what a credential may do at authsu's own API
+// (docs/permissions_design.md). Each is "resource:action". These, and only
+// these, are what Scopes lists and what the bundles group.
 const (
 	// AgentRead lists and reads the caller's agents.
 	AgentRead Scope = "agent:read"
@@ -122,6 +145,43 @@ const (
 	UserRead Scope = "user:read"
 	// UserRevoke revokes an account. Admin only.
 	UserRevoke Scope = "user:revoke"
+)
+
+// The OpenID Connect scopes: standard names for what an ID token carries. They
+// are not authsu scopes (no bundle holds them and Scopes does not list them),
+// and which resource honours them is internal/audience's table.
+const (
+	// Profile asks for the user's name and email in the ID token.
+	Profile Scope = "profile"
+	// Email is OpenID Connect's scope for the email claim.
+	Email Scope = "email"
+)
+
+// The scopes of the Pages application and its MCP endpoint. Like the OpenID
+// Connect scopes they are vocabulary only: which resource defines them is
+// internal/audience's table.
+const (
+	// PagesRead reads Pages.
+	PagesRead Scope = "pages:read"
+	// PagesWrite creates and changes Pages.
+	PagesWrite Scope = "pages:write"
+	// PagesShare changes who a Page is shared with.
+	PagesShare Scope = "pages:share"
+	// MCPRead reads through the Pages MCP endpoint.
+	MCPRead Scope = "mcp:read"
+	// MCPWrite writes through the Pages MCP endpoint.
+	MCPWrite Scope = "mcp:write"
+)
+
+// The protocol words. They are names a client sends but not scopes of any
+// resource: openid asks for an ID token and offline_access for a refresh token.
+// They are untyped, so they cannot be mistaken for a Scope, and are handled by
+// the OAuth request parser (internal/input) beside a resource's own scopes.
+const (
+	// OpenID asks for an ID token.
+	OpenID = "openid"
+	// OfflineAccess asks for a refresh token, which authsu always issues.
+	OfflineAccess = "offline_access"
 )
 
 // Names of the bundles. They are written in lists as they are here.

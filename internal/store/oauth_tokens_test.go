@@ -815,7 +815,9 @@ func TestResolveGrant(t *testing.T) {
 }
 
 // TestTheTwoReadsOfAnAccessTokenShareOneLiveness holds that the introspection and
-// the resolution of an access token cannot drift: both statements are their own
+// the resolution of an access token (and the write of a token exchange, which
+// reads the same conditions in its own statement, see TestCreateExchangedKey)
+// cannot drift: both statements are their own
 // select list followed by liveAccessTokenConditions, the one constant (the tables
 // and every condition, the resource as ?4), so a token one finds live the other
 // does too except for what is asked. The select lists are pinned in full, so a
@@ -854,8 +856,12 @@ func TestTheTwoReadsOfAnAccessTokenShareOneLiveness(t *testing.T) {
 		t.Fatalf("read the source: %v", err)
 	}
 
-	if strings.Count(string(source), "` + liveAccessTokenConditions") != 2 {
-		t.Error("introspectQuery and resolveGrantQuery are not both built from liveAccessTokenConditions")
+	// The token exchange's write (insertExchangedKeyQuery) reads it twice, once for
+	// the key's user and once for its agent, so that a token that is not live
+	// issues nothing: the source names the constant in all three statements, four
+	// times.
+	if strings.Count(string(source), "` + liveAccessTokenConditions") != 4 {
+		t.Error("introspectQuery, resolveGrantQuery and insertExchangedKeyQuery are not built from liveAccessTokenConditions")
 	}
 
 	for _, test := range tests {
@@ -1144,4 +1150,108 @@ func newFakeQuery(t *testing.T, name string) string {
 	}
 
 	return text
+}
+
+// exchangedKey is a key a token exchange writes.
+func exchangedKey(t *testing.T) store.ExchangedKey {
+	t.Helper()
+
+	return store.ExchangedKey{
+		Subject: mustAccessToken(t, 3), Resource: mustLoginResourceID(t), ID: "key-1", Name: mustKeyName(t, "token exchange"),
+		Scope: `["org:read"]`, Hash: hashOf(4), ExpiresAt: now.Add(5 * time.Minute), CreatedAt: now,
+	}
+}
+
+// TestCreateExchangedKey holds the two statements of an exchange's write: the
+// key's secret, then its row, whose owner and agent are read in the write from the
+// subject token's grant under the same conditions that make an access token live
+// anywhere else, and are no argument.
+func TestCreateExchangedKey(t *testing.T) {
+	t.Parallel()
+
+	key := exchangedKey(t)
+	fake := newFake(applied(2))
+
+	checkErr(t, fake.store().CreateExchangedKey(context.Background(), key), nil)
+
+	live := []string{
+		"FROM secrets s JOIN oauth_access_tokens t ON t.id = s.id AND t.kind = s.kind",
+		"JOIN oauth_grants g ON g.id = t.grant_id",
+		"JOIN secrets gs ON gs.id = g.id AND gs.kind = g.kind",
+		"JOIN users u ON u.id = g.user_id",
+		"JOIN agents a ON a.id = g.agent_id",
+		"WHERE s.hash = ?1 AND s.kind = ?2",
+		"AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3",
+		"AND gs.kind = ?5 AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3",
+		"AND u.revoked_at IS NULL AND a.revoked_at IS NULL AND a.sandbox_id IS NULL AND g.resource = ?4",
+	}
+
+	checkBatch(t, fake,
+		wantStatement{
+			fragments: []string{"INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)"},
+			args:      []any{key.ID, store.KindAPIKey, key.Hash, key.ExpiresAt.Unix(), now.Unix()},
+		},
+		wantStatement{
+			fragments: append([]string{
+				"INSERT INTO api_keys (id, kind, user_id, agent_id, name, scope)",
+				"VALUES (?6, ?7, (SELECT g.user_id ", "(SELECT g.agent_id ", "?8, ?9)",
+			}, live...),
+			args: []any{
+				key.Subject.Hash(), store.KindOAuthAccess, now.Unix(), resource.ProductionLoginURL, store.KindOAuthGrant,
+				key.ID, store.KindAPIKey, "token exchange", `["org:read"]`,
+			},
+		},
+	)
+
+	query := squash(fake.calls[0][1].Query)
+
+	// The subject's user and agent are read in the write, so neither is a
+	// parameter, and the statement names no kind as a literal.
+	for _, banned := range []string{"user_id = ?", "'api_key'", "'oauth_access'", "'oauth_grant'"} {
+		if strings.Contains(query, banned) {
+			t.Errorf("the key's statement contains %q", banned)
+		}
+	}
+}
+
+// TestCreateExchangedKeyOutcomes holds how a refused write is told: a conflict
+// that names the key's user is a subject that is not live (ErrSubjectInactive,
+// with the conflict still in its chain); a conflict that names anything else, or
+// nothing, is a defect, as for the other writes that can violate no constraint of
+// the data.
+func TestCreateExchangedKeyOutcomes(t *testing.T) {
+	t.Parallel()
+
+	notNull := func(column string) error {
+		return store.Classify(dbError("D1_ERROR: NOT NULL constraint failed: " + column + ": SQLITE_CONSTRAINT_NOTNULL"))
+	}
+
+	t.Run("the subject is not live", func(t *testing.T) {
+		t.Parallel()
+
+		err := newFake(failing(notNull("api_keys.user_id"))).store().
+			CreateExchangedKey(context.Background(), exchangedKey(t))
+
+		if !errors.Is(err, store.ErrSubjectInactive) || !errors.Is(err, store.ErrConflict) {
+			t.Errorf("error = %v, want ErrSubjectInactive with the conflict in its chain", err)
+		}
+	})
+
+	t.Run("another column is a defect", func(t *testing.T) {
+		t.Parallel()
+
+		err := newFake(failing(notNull("api_keys.agent_id"))).store().
+			CreateExchangedKey(context.Background(), exchangedKey(t))
+
+		checkErr(t, err, defectOf(store.CodeOAuthExchangeKeyRejected))
+
+		if errors.Is(err, store.ErrSubjectInactive) {
+			t.Error("a conflict on another column was read as an inactive subject")
+		}
+	})
+
+	runDefectFailures(t, 2, store.CodeOAuthExchangeKeyFailed, store.CodeOAuthExchangeKeyRejected, tokensUnavailable,
+		func(s *store.Store) error {
+			return passErr(s.CreateExchangedKey(context.Background(), exchangedKey(t)))
+		})
 }
