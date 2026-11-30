@@ -124,39 +124,6 @@ func post() call {
 	return call{method: http.MethodPost, target: "/x", body: "", contentType: nil}
 }
 
-// TestServeCarriesTheImpersonationHeaderWhole: every line of the header reaches
-// the handler, in order, so a header sent twice is visible and can be refused.
-func TestServeCarriesTheImpersonationHeaderWhole(t *testing.T) {
-	t.Parallel()
-
-	for name, lines := range map[string][]string{"none": nil, "one": {"a"}, "two": {"a", "b"}} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			var got httpapi.Request
-
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/x", strings.NewReader(helloBody))
-			setContentType(req, nil)
-
-			for _, line := range lines {
-				req.Header.Add(httpapi.HeaderImpersonate, line)
-			}
-
-			handler := func(r httpapi.Request) result.Result[httpapi.Response] {
-				got = r
-
-				return result.Ok(httpapi.Response{Status: http.StatusNoContent, Body: nil})
-			}
-
-			serve(http.MethodPost, func(httpapi.Request, *apierr.Error) {}, handler).ServeHTTP(httptest.NewRecorder(), req)
-
-			if !slices.Equal(got.Impersonate, lines) {
-				t.Errorf("Impersonate = %v, want %v", got.Impersonate, lines)
-			}
-		})
-	}
-}
-
 func TestServeSuccess(t *testing.T) {
 	t.Parallel()
 

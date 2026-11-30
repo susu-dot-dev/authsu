@@ -121,26 +121,6 @@ const (
 // Principal is who a verified credential speaks for. Every field comes from
 // the stored rows read for the request, never from the token, which carries
 // nothing.
-//
-// # Why the fields are private
-//
-// Two different questions are answered from a request, and they used to be
-// answered from the same exported fields:
-//
-//   - What is the credential? (a session, an API key, an OAuth grant.) That decides
-//     which routes accept it and what its own scope list is. Only the boundary
-//     asks it, and it is private to this package.
-//   - Whose request is this? (the user, one of their agents, or the first-party
-//     app signed in on the user's behalf.) That decides what a request reaches and
-//     creates. Handlers ask it, through Actor.
-//
-// A credential that names an agent to act as (X-Susu-Impersonate) keeps its
-// credential and changes who is acting, so the two answers come apart. When both
-// were exported fields, every handler that branched on the credential's kind
-// ("is this a grant?") silently answered the wrong question for that request. The
-// fields that make up the answer are therefore not exported: a handler cannot
-// read a kind, an agent id or a sandbox, and the one thing it can ask, Actor, is
-// computed once, here, from all of them.
 type Principal struct {
 	// UserID is the account. It is the user whose authority is being used,
 	// even when an agent is acting.
@@ -150,43 +130,36 @@ type Principal struct {
 	// SecretID is the id of the session, API key or access token presented: the
 	// identifier it is listed and revoked by.
 	SecretID string
+	// Kind is the kind of credential presented (KindSession, KindAPIKey or
+	// KindGrant).
+	Kind string
 	// ExpiresAt is when the credential stops being active.
 	ExpiresAt time.Time
+
 	// OrgID is the standard organization the account belongs to, read with the
 	// account.
 	OrgID string
-
-	// kind is the kind of credential presented (KindSession, KindAPIKey or
-	// KindGrant). It is about the credential and never about who is acting.
-	kind string
-	// agentID is the agent acting, or "" when the user is. For an OAuth grant it
-	// is the first-party agent the grant is held by, unless the request
-	// impersonates another.
-	agentID string
-	// sandboxID is the sandbox the acting agent is confined to, read with the
+	// AgentID is the agent acting, or "" when the user is.
+	AgentID string
+	// SandboxID is the sandbox the acting agent is confined to, read with the
 	// agent, or "" for a user, a session and an ordinary agent. A request with
 	// one is refused by every route that does not opt in with
 	// Access.InSandbox, and a route that does must confine what it reads and
 	// writes to this sandbox.
-	sandboxID string
-	// scope is the credential's own scope list: SessionScope for a session, the
+	SandboxID string
+	// Scope is the credential's own scope list: SessionScope for a session, the
 	// key row's list exactly as stored for an API key, and for a grant the authsu
 	// names of its access token's scope that the login resource allows now. A
 	// list that is damaged reads as empty.
-	scope scope.List
-	// agentScope is the acting agent's scope list exactly as stored, read now,
+	Scope scope.List
+	// AgentScope is the acting agent's scope list exactly as stored, read now,
 	// or empty when no agent is acting.
 	//
-	// scope, agentScope, agentID and Role are the inputs of what the request
+	// Scope, AgentScope, AgentID and Role are the inputs of what the request
 	// may do, and Authority is the one place they are combined: nothing reads
 	// them to decide that on its own, so no second, narrower or wider rule can
 	// drift from it.
-	agentScope scope.List
-	// impersonating is whether the request is a user's credential acting as one
-	// of that user's agents (docs/permissions_design.md). agentID, agentScope and
-	// sandboxID are then the agent's, and scope is still the credential's, so the
-	// lists are combined as for the agent's own key. kind stays the credential's.
-	impersonating bool
+	AgentScope scope.List
 }
 
 // Route is one method of one path, with everything the boundary enforces for

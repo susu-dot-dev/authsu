@@ -121,7 +121,7 @@ type handlers struct {
 
 // serve answers POST /mcp: an API key's JSON-RPC message.
 func (h *handlers) serve(call *auth.Call) result.Result[httpapi.Response] {
-	if !call.Principal.IsAPIKey() {
+	if call.Principal.Kind != auth.KindAPIKey {
 		return result.Fail[httpapi.Response](
 			apierr.New(apierr.Forbidden, CodeAPIKeyRequired, "the MCP endpoint is called with an API key"))
 	}

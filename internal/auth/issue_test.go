@@ -167,7 +167,7 @@ func issueCases() []issueCase {
 	}
 
 	return []issueCase{
-		{nameSession, auth.IssueSession, auth.SessionLifetime, secret.TagSession, vectorSession, vectorSessionHash, false},
+		{"a session", auth.IssueSession, auth.SessionLifetime, secret.TagSession, vectorSession, vectorSessionHash, false},
 		keyCase("a key of the agent lifetime", key, auth.AgentKeyLifetime),
 		keyCase("a key of the longest lifetime", key, auth.MaxAgentKeyLifetime),
 		keyCase("a key of one nanosecond", key, time.Nanosecond),
@@ -396,7 +396,7 @@ type keyIssuer struct {
 func keyIssuers() []keyIssuer {
 	return []keyIssuer{
 		{"an agent's key", auth.IssueAPIKey, auth.MaxAgentKeyLifetime},
-		{nameUserKey, auth.IssueUserAPIKey, auth.MaxUserKeyLifetime},
+		{"a user's key", auth.IssueUserAPIKey, auth.MaxUserKeyLifetime},
 	}
 }
 

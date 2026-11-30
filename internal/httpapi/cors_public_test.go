@@ -183,8 +183,6 @@ func preflightCases() map[string]preflightCase {
 		"public with the Authorization header is refused": publicPreflight(
 			pathExchange, evilOrigin, post, "content-type, authorization", post, ""),
 		"public with a custom header is refused": publicPreflight(pathExchange, evilOrigin, post, "x-evil", post, ""),
-		"public with the impersonation header is refused": publicPreflight(
-			pathExchange, evilOrigin, post, httpapi.HeaderImpersonate, post, ""),
 		"private from the UI origin": {
 			"/x", uiOrigin, post, lowerCT, http.StatusNoContent,
 			map[string]string{

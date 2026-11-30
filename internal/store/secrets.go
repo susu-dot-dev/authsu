@@ -245,54 +245,6 @@ func (s *Store) ResolveAPIKey(
 		})
 }
 
-// resolveImpersonationQuery reads the agent a user's credential asks to act as.
-// The owner is part of the match, in the statement itself: another user's agent
-// is not found, whatever else it is, and neither is a revoked agent or one in a
-// sandbox that has expired or is gone (the condition of resolveAPIKeyQuery), so
-// the three, and an id that names nothing, are indistinguishable.
-//
-// Arguments, by number: ?1 agent id, ?2 user id, ?3 now (unix seconds).
-const resolveImpersonationQuery = `
-SELECT a.id AS id, a.scopes AS scopes, COALESCE(a.sandbox_id, '') AS sandbox_id
-FROM agents a
-WHERE a.id = ?1
-  AND a.user_id = ?2
-  AND a.revoked_at IS NULL
-  AND (a.sandbox_id IS NULL
-       OR EXISTS (SELECT 1 FROM orgs g
-                  WHERE g.id = a.sandbox_id AND g.kind = a.sandbox_kind AND g.expires_at > ?3))`
-
-// ImpersonatedAgent is an agent a user's credential may act as, read now.
-type ImpersonatedAgent struct {
-	// ID is the agent's id.
-	ID string
-
-	// Scopes is the agent's scope list as stored, read now.
-	Scopes string
-
-	// SandboxID is the sandbox the agent is confined to, or "" for an ordinary
-	// agent.
-	SandboxID string
-}
-
-// ResolveImpersonation reads the agent agentID if it is the user's, is not
-// revoked and, when it has a sandbox, that sandbox is standing at now. It
-// reports false otherwise, so another user's agent, a revoked agent, an agent
-// of an expired sandbox and an agent that does not exist are indistinguishable.
-func (s *Store) ResolveImpersonation(
-	ctx context.Context, userID string, agentID input.ID, now time.Time,
-) (ImpersonatedAgent, bool, error) {
-	o := op{failed: CodeSessionVerifyFailed, rejected: CodeSessionVerifyRejected,
-		description: sessionsDescription}
-
-	return find(ctx, s, o,
-		Statement{Query: resolveImpersonationQuery, Args: []any{agentID.String(), userID, now.Unix()}},
-		func(r *row) ImpersonatedAgent {
-			// Struct fields are evaluated in order, which is the column order.
-			return ImpersonatedAgent{ID: r.text(), Scopes: r.text(), SandboxID: r.text()}
-		})
-}
-
 // revokeSecretQuery ends a session or an API key of one user, now.
 //
 // The secret must be the user's, in the write itself: the caller's verified

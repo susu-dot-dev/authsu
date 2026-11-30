@@ -245,7 +245,7 @@ func TestQueriesAreFound(t *testing.T) {
 	queries := packageQueries(t)
 
 	for _, name := range []string{
-		"insertSecretQuery", "resolveSessionQuery", "resolveAPIKeyQuery", "resolveImpersonationQuery", "revokeSecretQuery",
+		"insertSecretQuery", "resolveSessionQuery", "resolveAPIKeyQuery", "revokeSecretQuery",
 		"updateFlagsQuery", "insertSessionQuery",
 		"invitationQuery", "preRegisterQuery", "insertUserQuery", "insertCredentialQuery", "credentialQuery",
 		"firstRunStateQuery", "insertFirstRunSecretQuery", "insertFirstRunInvitationQuery",
@@ -879,9 +879,6 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 		},
 		"IntrospectAccessToken": func(s *store.Store) {
 			_, _, _ = s.IntrospectAccessToken(ctx, mustAccessToken(t, 3), mustResourceID(t), farthest)
-		},
-		"ResolveImpersonation": func(s *store.Store) {
-			_, _, _ = s.ResolveImpersonation(ctx, "user-1", mustImpersonatedID(t), farthest)
 		},
 		"ResolveGrant": func(s *store.Store) {
 			_, _, _ = s.ResolveGrant(ctx, mustAccessToken(t, 3), mustLoginResourceID(t), farthest)

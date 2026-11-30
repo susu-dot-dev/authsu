@@ -880,13 +880,6 @@ func (f *fakeCredentials) ResolveGrant(
 	return store.ActiveGrant{}, false, nil
 }
 
-// ResolveImpersonation finds no agent: these tests do not present the header.
-func (f *fakeCredentials) ResolveImpersonation(
-	context.Context, string, input.ID, time.Time,
-) (store.ImpersonatedAgent, bool, error) {
-	return store.ImpersonatedAgent{}, false, nil
-}
-
 // grantProbeRoutes are routes of authsu's own API as a feature declares them,
 // stood in for here: each opts in to grants with FromGrants and needs one scope,
 // and answers 204 when the boundary lets the request through. They are the real

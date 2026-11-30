@@ -30,9 +30,7 @@ type LocalResponse struct {
 // Only what the caller passes is on the request: the method, the path, the
 // body, and the Authorization header values. The Content-Type is always JSON.
 // No cookie, no Origin and no other header is carried, so a credential the
-// caller did not present on purpose is never forwarded. That includes
-// X-Susu-Impersonate: an MCP tool acts as the credential it was called with,
-// never as an agent the model names.
+// caller did not present on purpose is never forwarded.
 //
 // The function returns an error only for a request that cannot be built, which
 // is a method or path that is not a request: a programming error and Internal.

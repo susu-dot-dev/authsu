@@ -59,8 +59,6 @@ func (o outcome) viaGrant() outcome {
 type carried struct {
 	headers []string
 	cookies []*http.Cookie
-	// impersonate are X-Susu-Impersonate header values.
-	impersonate []string
 }
 
 // carryFn builds what a request presents after the rig exists, so it may store

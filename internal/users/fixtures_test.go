@@ -211,15 +211,6 @@ func (f *fakeCredentials) ResolveGrant(
 	return store.ActiveGrant{}, false, f.err
 }
 
-// ResolveImpersonation finds no agent: these tests do not present the header.
-func (f *fakeCredentials) ResolveImpersonation(
-	context.Context, string, input.ID, time.Time,
-) (store.ImpersonatedAgent, bool, error) {
-	f.reads++
-
-	return store.ImpersonatedAgent{}, false, f.err
-}
-
 // sequence is deterministic entropy: each read returns bytes that differ from
 // every other read's, so each issued token is distinct.
 type sequence struct{ reads uint64 }
