@@ -277,7 +277,7 @@ func (c noCredentials) ResolveAPIKey(
 }
 
 func (c noCredentials) ResolveGrant(
-	context.Context, input.AccessToken, input.ResourceID, time.Time,
+	context.Context, input.AccessToken, input.ResourceID, input.ResourceID, time.Time,
 ) (store.ActiveGrant, bool, error) {
 	c.t.Error("an open route resolved an access token")
 
@@ -1081,7 +1081,7 @@ func (c *enrollmentSession) ResolveAPIKey(
 }
 
 func (c *enrollmentSession) ResolveGrant(
-	context.Context, input.AccessToken, input.ResourceID, time.Time,
+	context.Context, input.AccessToken, input.ResourceID, input.ResourceID, time.Time,
 ) (store.ActiveGrant, bool, error) {
 	return store.ActiveGrant{
 		UserID: c.principal.UserID, Role: c.principal.Role, ExpiresAt: c.principal.ExpiresAt,

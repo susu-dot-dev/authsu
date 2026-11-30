@@ -885,12 +885,12 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 			_, _, _ = s.IntrospectAccessToken(ctx, mustAccessToken(t, 3), mustResourceID(t), farthest)
 		},
 		"ResolveGrant": func(s *store.Store) {
-			_, _, _ = s.ResolveGrant(ctx, mustAccessToken(t, 3), mustResourceID(t), farthest)
+			_, _, _ = s.ResolveGrant(ctx, mustAccessToken(t, 3), mustAuthResourceID(t), mustResourceID(t), farthest)
 		},
-		"CreateExchangedKey": func(s *store.Store) {
-			_ = s.CreateExchangedKey(ctx, store.ExchangedKey{
-				Subject: mustAccessToken(t, 3), Resource: mustResourceID(t), ID: "key-id",
-				Name: mustKeyName(t, strings.Repeat("\U00010000", input.MaxKeyNameRunes)), Scope: "[]", Hash: hashOf(1),
+		"CreateExchangedToken": func(s *store.Store) {
+			_ = s.CreateExchangedToken(ctx, store.ExchangedToken{
+				Subject: mustAccessToken(t, 3), SubjectResource: mustResourceID(t), Resource: mustAuthResourceID(t),
+				ID: "token-id", Scope: mustExchangeScopes(t, "profile email org:read directory:read"), Hash: hashOf(1),
 				ExpiresAt: farthest, CreatedAt: farthest,
 			})
 		},

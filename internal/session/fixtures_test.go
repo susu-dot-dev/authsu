@@ -162,7 +162,7 @@ func (f *fakeCredentials) ResolveAPIKey(
 
 // ResolveGrant finds no grant, and is recorded like the other reads.
 func (f *fakeCredentials) ResolveGrant(
-	_ context.Context, token input.AccessToken, _ input.ResourceID, now time.Time,
+	_ context.Context, token input.AccessToken, _, _ input.ResourceID, now time.Time,
 ) (store.ActiveGrant, bool, error) {
 	f.calls = append(f.calls, resolveCall{kind: auth.KindGrant, hash: string(token.Hash()), now: now})
 

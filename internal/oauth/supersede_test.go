@@ -424,9 +424,10 @@ func TestSupersessionNeverRevokesTheAgent(t *testing.T) {
 // TestSupersessionOfTrustedLogins: a person signing in again at the trusted client
 // ends the earlier login's grant and its access token at the exchange. The new
 // login's access token is active at the app resource, which is where it is for,
-// and the old one is not; and neither resolves as a bearer at authsu's own API,
-// which accepts only tokens of the Auth resource (an app token is answered as no
-// token at all). Both grants are held by the user, and no agent is made.
+// and the old one is not; and the new one resolves as a bearer at authsu's own API
+// for now (the change that makes it accept only tokens of the Auth resource makes
+// that a 401) and holds no scope there (it is let in at a route that needs none),
+// while the superseded one is no credential at all. Both grants are held by the user, and no agent is made.
 func TestSupersessionOfTrustedLogins(t *testing.T) {
 	t.Parallel()
 
@@ -454,9 +455,11 @@ func TestSupersessionOfTrustedLogins(t *testing.T) {
 		t.Error("the earlier login's access token is still active")
 	}
 
-	for name, token := range map[string]string{"new": second.access, "earlier": first.access} {
-		if got := probe(token); got != http.StatusUnauthorized {
-			t.Errorf("the %s login's app-resource access token at authsu's API = %d, want 401", name, got)
+	// The access check that follows makes both a 401.
+	for name, want := range map[string]int{"new": http.StatusNoContent, "earlier": http.StatusUnauthorized} {
+		token := map[string]string{"new": second.access, "earlier": first.access}[name]
+		if got := probe(token); got != want {
+			t.Errorf("the %s login's app-resource access token at authsu's API = %d, want %d", name, got, want)
 		}
 	}
 

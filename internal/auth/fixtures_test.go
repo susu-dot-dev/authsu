@@ -102,8 +102,10 @@ type credentialCall struct {
 	kind  string
 	token string
 	now   time.Time
-	// resource is the resource a grant was asked for, "" for a session or a key.
+	// resource and app are the two resources a grant was asked for (the Auth
+	// resource and the App resource), "" for a session or a key.
 	resource string
+	app      string
 }
 
 // fakeCredentials is the credential store: active sessions and keys by the
@@ -129,9 +131,9 @@ func newFakeCredentials() *fakeCredentials {
 	}
 }
 
-// fakeGrant is an active access token and the resource its grant is for. The
-// real store finds a token only for the resource it is asked for, so the fake
-// does too.
+// fakeGrant is an active access token and the resource it is for (its own, as
+// the row records it). The real store finds a token only if its resource is one of
+// the two it is asked for, so the fake does too.
 type fakeGrant struct {
 	row      store.ActiveGrant
 	resource string
@@ -170,15 +172,16 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row, found, nil
 }
 
-// ResolveGrant answers for an active access token of a grant for exactly the
-// resource asked about, as the store does (an access token of another resource
-// is not found), honouring a cancelled request. The boundary asks for the Auth
-// resource, so only a token stored for it resolves.
+// ResolveGrant answers for an active access token whose own resource is exactly
+// one of the two asked about (the Auth and the App resource), as the store does
+// (an access token of another resource is not found), honouring a cancelled
+// request.
 func (f *fakeCredentials) ResolveGrant(
-	ctx context.Context, token input.AccessToken, login input.ResourceID, now time.Time,
+	ctx context.Context, token input.AccessToken, login, app input.ResourceID, now time.Time,
 ) (store.ActiveGrant, bool, error) {
-	f.calls = append(f.calls,
-		credentialCall{kind: auth.KindGrant, token: token.String(), now: now, resource: login.String()})
+	f.calls = append(f.calls, credentialCall{
+		kind: auth.KindGrant, token: token.String(), now: now, resource: login.String(), app: app.String(),
+	})
 
 	err := f.failure(ctx)
 	if err != nil {
@@ -186,7 +189,7 @@ func (f *fakeCredentials) ResolveGrant(
 	}
 
 	held, found := f.grants[token.String()]
-	if !found || held.resource != login.String() {
+	if !found || (held.resource != login.String() && held.resource != app.String()) {
 		return store.ActiveGrant{}, false, nil
 	}
 

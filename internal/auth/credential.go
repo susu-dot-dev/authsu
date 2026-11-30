@@ -31,10 +31,12 @@ type CredentialReader interface {
 	// when it belongs to one, its agent.
 	ResolveAPIKey(ctx context.Context, token input.APIKeyToken, now time.Time) (store.ActiveAPIKey, bool, error)
 	// ResolveGrant returns the OAuth access token the token names, if it is
-	// active for exactly resource (the Auth resource, authsu's own API), with
-	// its account and its agent.
+	// active and is for the Auth resource (authsu's own API) or the App resource,
+	// the token's own resource being compared, with its account and its agent.
+	// A token that an exchange issued is for the Auth resource; the App resource is
+	// accepted only for now, as the interim the change that follows ends.
 	ResolveGrant(
-		ctx context.Context, token input.AccessToken, resource input.ResourceID, now time.Time,
+		ctx context.Context, token input.AccessToken, auth, app input.ResourceID, now time.Time,
 	) (store.ActiveGrant, bool, error)
 }
 
@@ -262,49 +264,72 @@ func resolveAPIKey(token input.APIKeyToken) resolver {
 	}
 }
 
-// resolveGrant resolves token as an OAuth grant's access token at authsu's own
-// API. The deployment's Auth resource is read first, from API_ORIGIN, and is the
-// only resource whose tokens are good here: a token is bound to the resource it
-// was issued for, and authsu's API is the Auth resource. A token issued for any
-// other resource (the Pages app's, say) is found nothing, so it is answered
-// exactly as a token that does not exist, 401 unauthenticated. That is the
+// resolveGrant resolves token as an OAuth access token at authsu's own API. The
+// deployment's two resources are read first, from API_ORIGIN: the Auth resource
+// (authsu's own API) and the App resource. The token is bound to the resource it
+// was issued for (its own, not its grant's), and only the token of one of those two
+// is found. A token issued for any other resource is found nothing, so it is
+// answered exactly as a token that does not exist, 401 unauthenticated. That is the
 // point: if it were resolved and then refused as forbidden, the difference would
 // tell a caller that the token is live. The principal is narrowed at this request
 // to the scopes the Auth resource defines (grantScope).
 //
-// Nothing issues an Auth-resource access token yet (the token endpoint does not
-// until the change that follows), so for now no OAuth access token resolves here
-// at all, which is the intended, fail-closed interim. A deployment whose
-// API_ORIGIN does not parse is the production table, as everywhere
-// (audience.Select), so a mistake only selects the stricter one; a table with no
-// Auth resource resolves nothing, and is a refusal like any inactive token.
+// Two kinds of token resolve, for now:
+//
+//   - A token a token exchange issued is for the Auth resource and carries the
+//     exchange's scopes, which are the Auth resource's: it is the credential the
+//     app uses at this API for a person, limited by those scopes, by the agent's
+//     list when an agent holds the grant, by the user's role, and by the grant being
+//     live.
+//   - A grant's own token for the App resource (the Pages app's, or any MCP
+//     client's) resolves as it did before, and has no scope of the Auth resource, so
+//     grantScope leaves it an empty list and it is let in and can do nothing. It is
+//     accepted only so that this change does not alter that answer; the change that
+//     follows makes the Auth resource the only one and this a 401, with the
+//     route-access flags collapsed.
+//
+// A deployment whose API_ORIGIN does not parse is the production table, as
+// everywhere (audience.Select), so a mistake only selects the stricter one; a table
+// with no resources resolves nothing, and is a refusal like any inactive token.
 func resolveGrant(token input.AccessToken) resolver {
 	return func(call *Call, r *router) result.Result[Principal] {
-		return authResource(r.resources(call.Getenv(config.VarAPIOrigin))).
-			Then(func(target input.ResourceID) (Principal, error) {
-				active, found, err := r.creds.ResolveGrant(call.Request.Context, token, target, r.now())
+		return resources(r.resources(call.Getenv(config.VarAPIOrigin))).
+			Then(func(own deploymentResources) (Principal, error) {
+				active, found, err := r.creds.ResolveGrant(call.Request.Context, token, own.auth, own.app, r.now())
 
 				return resolved(grantPrincipal(active), found, err).Get()
 			})
 	}
 }
 
-// authResource finds the Auth resource of table and parses its identifier as a
-// resource id. A table has none only when it is empty, which is a refusal like
-// any credential that is not active.
-func authResource(table audience.Table) result.Result[input.ResourceID] {
-	own := table.Auth()
+// deploymentResources are the two resources of a deployment's table, as resource
+// ids: authsu's own API and the Pages app.
+type deploymentResources struct {
+	auth, app input.ResourceID
+}
+
+// resources finds the Auth and the App resource of table and parses their
+// identifiers as resource ids. A table has neither only when it is empty (a table
+// has both or none), which is a refusal like any credential that is not active.
+func resources(table audience.Table) result.Result[deploymentResources] {
+	own, shared := table.Auth(), table.App()
 	if own == (audience.Resource{}) {
-		return result.Fail[input.ResourceID](unauthenticated(errNoAuthResource))
+		return result.Fail[deploymentResources](unauthenticated(errNoAuthResource))
 	}
 
-	id, err := input.ParseResourceID(own.String(), table)
+	authID, err := input.ParseResourceID(own.String(), table)
 	// coverage:ignore: a table's own resource is exactly what Parse finds it by
 	if err != nil {
-		return result.Fail[input.ResourceID](unauthenticated(err))
+		return result.Fail[deploymentResources](unauthenticated(err))
 	}
 
-	return result.Ok(id)
+	appID, err := input.ParseResourceID(shared.String(), table)
+	// coverage:ignore: a table's own resource is exactly what Parse finds it by
+	if err != nil {
+		return result.Fail[deploymentResources](unauthenticated(err))
+	}
+
+	return result.Ok(deploymentResources{auth: authID, app: appID})
 }
 
 // resolved is the outcome of a read of a credential. A failure of the store is
@@ -364,12 +389,13 @@ func keyPrincipal(active store.ActiveAPIKey) Principal {
 	}
 }
 
-// grantPrincipal is who an OAuth grant's access token speaks for at authsu's own
-// API. The token is treated exactly as an API key is, so nothing about it is
-// special in what a request may do (Authority): its own list is the access
-// token's scope, and the agent's list narrows it when an agent holds the grant,
-// both as read now. A grant the user holds has no agent: AgentID is empty, which
-// is "the user acts", and no agent list narrows it.
+// grantPrincipal is who an OAuth access token speaks for at authsu's own API: the
+// user of its grant, and the agent that holds the grant if one does. The token is
+// treated exactly as an API key is, so nothing about it is special in what a
+// request may do (Authority): its own list is the access token's scope (for a token
+// a token exchange issued, the exchange's), and the agent's list narrows it when an
+// agent holds the grant, both as read now. A grant the user holds has no agent:
+// AgentID is empty, which is "the user acts", and no agent list narrows it.
 //
 // The token's scope is the OAuth scope, space-delimited. Only the names that are
 // authsu's own scopes (grantScope) are the credential's list: openid, profile
@@ -395,8 +421,8 @@ func grantPrincipal(active store.ActiveGrant) Principal {
 // names of it that are scopes of the Auth resource (audience.OwnOf), in the order
 // written, each once. Everything else is dropped: openid, profile and email,
 // which are not authsu's own; a scope of the app resource, which says nothing at
-// authsu's API (and is never on a token that resolves here, as the token is of
-// the Auth resource); a name that is not a scope at all, whether it never was or was
+// authsu's API (the App resource's own token, which resolves here for now, holds
+// only those, and so is left an empty list); a name that is not a scope at all, whether it never was or was
 // removed since; a bundle, which is never one; a repeat; and the empty names that
 // a doubled, leading or trailing space splits into. The list is therefore
 // only ever names the Auth resource defines.

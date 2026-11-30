@@ -236,7 +236,7 @@ func (f *fakeCredentials) ResolveAPIKey(
 // ResolveGrant answers for an active access token. The fake holds only tokens of
 // the login resource, which is the only resource the boundary asks for.
 func (f *fakeCredentials) ResolveGrant(
-	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
+	_ context.Context, token input.AccessToken, _, _ input.ResourceID, _ time.Time,
 ) (store.ActiveGrant, bool, error) {
 	row, found := f.grants[token.String()]
 

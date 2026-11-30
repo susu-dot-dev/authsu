@@ -12,11 +12,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"modernc.org/sqlite" // pure Go: the host tests' real SQLite, as the e2e side channel uses
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/susu-dot-dev/authsu/internal/audience"
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -962,4 +964,732 @@ func TestMigrationsFromEmptyKeepTheTriggerBudget(t *testing.T) {
 	}
 
 	db.foreignKeysAreClean()
+}
+
+// --- the token exchange, on the real schema ---
+
+// Ids and hashes of the grants these tests make. Each grant is made as the service
+// makes one (CreateUserGrant, CreateAgentGrant, ExchangeCode), so its secret, row
+// and tokens are what the writes leave and not what a test imagines.
+const (
+	exUserGrant  = "01900000-0000-7000-8000-000000000c01"
+	exAgentGrant = "01900000-0000-7000-8000-000000000c02"
+	exAgent      = grantAgent
+	exSandbox    = "01900000-0000-7000-8000-000000000c0f"
+)
+
+// exchangeWorld is a seeded world with two live grants of the one account, each
+// for the app resource and each with its own access token: the trusted client's
+// (held by the user) and an ordinary client's (held by the agent). The tokens are
+// the ones the access statements write at the code exchange.
+type exchangeWorld struct {
+	testDB
+
+	// userToken and agentToken are the grants' own access tokens, userRefresh and
+	// agentRefresh their refresh tokens, as the code exchange wrote them.
+	userToken, agentToken     input.AccessToken
+	userRefresh, agentRefresh input.RefreshToken
+}
+
+// newExchangeWorld makes the world.
+func newExchangeWorld(t *testing.T) exchangeWorld {
+	t.Helper()
+
+	db := openDB(t, "")
+	db.seedWorld()
+
+	world := exchangeWorld{testDB: db}
+	world.userToken, world.userRefresh = world.makeGrant(t, 20, exUserGrant, true)
+	world.agentToken, world.agentRefresh = world.makeGrant(t, 30, exAgentGrant, false)
+
+	return world
+}
+
+// makeGrant writes a grant for the app resource, held by the user or by the agent,
+// exchanges its code and returns the access and refresh token the exchange wrote.
+// seed distinguishes the hashes of the grants.
+func (d testDB) makeGrant(t *testing.T, seed byte, id string, byUser bool) (input.AccessToken, input.RefreshToken) {
+	t.Helper()
+
+	code := mustAuthorizationCode(t, seed+1)
+	access, refresh := mustAccessToken(t, seed+2), mustRefreshToken(t, seed+3)
+
+	request := ownedBy(grantRequestOf(t))
+	request.ID, request.GrantedFrom, request.CodeHash = id, hashOf(seed), code.Hash()
+	request.RetainUntil = farFuture
+
+	client := oauthClient
+	if byUser {
+		client = oauthTrustedClient
+	}
+
+	request.ClientID = mustClientID(t, client, oauthTable)
+
+	var err error
+
+	if byUser {
+		err = d.store().CreateUserGrant(t.Context(), store.UserGrant{GrantRequest: request, Trusted: trustedList()})
+	} else {
+		err = d.store().CreateAgentGrant(t.Context(),
+			store.AgentGrant{GrantRequest: request, AgentID: exAgent, NewAgent: nil})
+	}
+
+	if err != nil {
+		t.Fatalf("create grant %s: %v", id, err)
+	}
+
+	tokens := store.NewTokens{
+		RefreshHash: refresh.Hash(), RefreshExpiresAt: farFuture, AccessID: grantIDAt(int(seed) + 900),
+		AccessHash: access.Hash(), AccessExpiresAt: now.Add(15 * time.Minute),
+	}
+
+	_, err = d.store().ExchangeCode(t.Context(), store.CodeExchange{
+		Code: code, ClientID: request.ClientID, RedirectURI: request.RedirectURI,
+		Verifier: mustVerifier(t, strings.Repeat("a", 43)), Resource: nil, CodeLifetime: time.Minute, Tokens: tokens,
+	}, now)
+	if err != nil {
+		t.Fatalf("exchange the code of %s: %v", id, err)
+	}
+
+	return access, refresh
+}
+
+// exchange runs the exchange of subject for a token with the id, for the app
+// resource's subject and the Auth resource's token, at at.
+func (d testDB) exchange(
+	t *testing.T, subject input.AccessToken, subjectResource, issuedResource input.ResourceID, seed byte, at time.Time,
+) (input.AccessToken, error) {
+	t.Helper()
+
+	issued := mustAccessToken(t, seed)
+
+	err := d.store().CreateExchangedToken(t.Context(), store.ExchangedToken{
+		Subject: subject, SubjectResource: subjectResource, Resource: issuedResource, ID: grantIDAt(int(seed) + 700),
+		Scope: mustExchangeScopes(t, "profile org:read"), Hash: issued.Hash(),
+		ExpiresAt: at.Add(5 * time.Minute), CreatedAt: at,
+	})
+	if err != nil {
+		return issued, fmt.Errorf("exchange: %w", err)
+	}
+
+	return issued, nil
+}
+
+// live reports whether the token resolves at authsu's API, as the Auth or the App
+// resource's, at at.
+func (d testDB) live(t *testing.T, token input.AccessToken, at time.Time) bool {
+	t.Helper()
+
+	_, found, err := d.store().ResolveGrant(t.Context(), token, mustAuthResourceID(t), mustResourceID(t), at)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+
+	return found
+}
+
+// introspected reports whether the token is active for the resource at at.
+func (d testDB) introspected(t *testing.T, token input.AccessToken, target input.ResourceID, at time.Time) bool {
+	t.Helper()
+
+	_, found, err := d.store().IntrospectAccessToken(t.Context(), token, target, at)
+	if err != nil {
+		t.Fatalf("introspect: %v", err)
+	}
+
+	return found
+}
+
+// mustIDOf parses an id.
+func mustIDOf(t *testing.T, raw string) input.ID {
+	t.Helper()
+
+	id, err := input.ParseID(raw)
+	if err != nil {
+		t.Fatalf("parse id %q: %v", raw, err)
+	}
+
+	return id
+}
+
+// exchangedCounts is how many rows the exchange wrote: exchanged tokens and their
+// secrets.
+type exchangedCounts struct{ rows, secrets int }
+
+// exchanged counts the rows the exchange wrote: exchanged tokens and their secrets.
+func (d testDB) exchanged() exchangedCounts {
+	return exchangedCounts{
+		rows: d.count("SELECT count(*) FROM oauth_access_tokens_v3 WHERE exchanged = 1"),
+		secrets: d.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens_v3 t ON t.id = s.id " +
+			"WHERE t.exchanged = 1"),
+	}
+}
+
+// exchangeScenario is a subject, what the exchange accepts of it, a change to the
+// world before the exchange, when it is made, and the outcome.
+type exchangeScenario struct {
+	name    string
+	subject func(exchangeWorld) input.AccessToken
+	// resource is what the exchange accepts as the subject's resource.
+	resource func(testing.TB) input.ResourceID
+	change   func(*testing.T, exchangeWorld)
+	at       time.Time
+	want     error
+}
+
+// exchangeScenarios are the subjects the exchange refuses and the ones it accepts.
+func exchangeScenarios(t *testing.T) []exchangeScenario {
+	t.Helper()
+
+	same := func(w exchangeWorld) input.AccessToken { return w.userToken }
+	agents := func(w exchangeWorld) input.AccessToken { return w.agentToken }
+	app, authsu := mustResourceID, mustAuthResourceID
+	refused := store.ErrSubjectInactive
+
+	revoke := func(id string) func(*testing.T, exchangeWorld) {
+		return func(_ *testing.T, w exchangeWorld) {
+			w.must("UPDATE secrets SET revoked_at = ? WHERE id = ?", now.Unix()-1, id)
+		}
+	}
+	setRevoked := func(id string, at int64) func(*testing.T, exchangeWorld) {
+		return func(_ *testing.T, w exchangeWorld) { w.must("UPDATE secrets SET revoked_at = ? WHERE id = ?", at, id) }
+	}
+	inSandbox := func(_ *testing.T, w exchangeWorld) {
+		w.must("INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at) "+
+			"VALUES (?, 'sandbox', 's', ?, ?, ?)", exSandbox, sqOwner, farFuture.Unix(), now.Unix())
+		w.must("UPDATE agents SET sandbox_id = ? WHERE id = ?", exSandbox, grantAgent)
+	}
+	nobody := func(exchangeWorld) input.AccessToken { return mustAccessToken(t, 99) }
+	userAccess, access := grantIDAt(20+900), 15*time.Minute
+
+	return []exchangeScenario{
+		{"a live token of a grant the user holds", same, app, nil, now, nil},
+		{"a live token of a grant an agent holds", agents, app, nil, now, nil},
+		{"the access token is revoked", same, app, revoke(userAccess), now, refused},
+		{"the access token is revoked later", same, app, setRevoked(userAccess, now.Unix()+60), now, nil},
+		{"the access token is expired", same, app, nil, now.Add(access + time.Minute), refused},
+		{"the access token expires this second", same, app, nil, now.Add(access), refused},
+		{"the access token has one second left", same, app, nil, now.Add(access - time.Second), nil},
+		{"the grant is revoked", same, app, revoke(exUserGrant), now, refused},
+		{"the grant of an agent is revoked", agents, app, revoke(exAgentGrant), now, refused},
+		{"the grant is revoked this second", same, app, setRevoked(exUserGrant, now.Unix()), now, refused},
+		{"the grant's secret expired", same, app, func(_ *testing.T, w exchangeWorld) {
+			w.must("UPDATE secrets SET expires_at = ? WHERE id = ?", now.Unix(), exUserGrant)
+		}, now, refused},
+		{"the account is revoked", same, app, func(_ *testing.T, w exchangeWorld) { w.revokeAccount() }, now, refused},
+		{"the agent is revoked", agents, app, func(_ *testing.T, w exchangeWorld) { w.revokeAgent() }, now, refused},
+		{"the agent is revoked and the grant is the user's", same, app,
+			func(_ *testing.T, w exchangeWorld) { w.revokeAgent() }, now, nil},
+		{"the agent is in a sandbox", agents, app, inSandbox, now, refused},
+		{"a token for the other resource is no subject", same, authsu, nil, now, refused},
+		{"a token that does not exist", nobody, app, nil, now, refused},
+	}
+}
+
+// TestExchangeOnTheRealSchema runs the exchange write for each subject that is
+// refused and each that is accepted, against the real database, and holds the
+// outcome and that a refusal leaves nothing behind: not the token's row and not its
+// secret, which the same batch wrote first. The conditions are all in the write
+// (the batch reads nothing first), so each is a change to the world before it.
+func TestExchangeOnTheRealSchema(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range exchangeScenarios(t) {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			world := newExchangeWorld(t)
+
+			if test.change != nil {
+				test.change(t, world)
+			}
+
+			before := world.exchanged()
+
+			_, err := world.exchange(t, test.subject(world), test.resource(t), mustAuthResourceID(t), 60, test.at)
+			if !errors.Is(err, test.want) || (test.want == nil && err != nil) {
+				t.Fatalf("error = %v, want %v", err, test.want)
+			}
+
+			wantWritten := 0
+			if test.want == nil {
+				wantWritten = 1
+			}
+
+			world.holdsWritten(before, wantWritten)
+		})
+	}
+}
+
+// holdsWritten holds how much one exchange wrote after the counts before it: the
+// token's row and its secret, both or neither, and that the grants' own tokens are
+// as they began.
+func (d testDB) holdsWritten(before exchangedCounts, want int) {
+	d.t.Helper()
+
+	after := d.exchanged()
+	if after.rows-before.rows != want || after.secrets-before.secrets != want {
+		d.t.Errorf("wrote %d token rows and %d secrets, want %d of each",
+			after.rows-before.rows, after.secrets-before.secrets, want)
+	}
+
+	// A refusal rolls the secret back with the row: no secret is left over.
+	if got := d.count("SELECT count(*) FROM secrets s WHERE s.kind = 'oauth_access' " +
+		"AND s.id NOT IN (SELECT id FROM oauth_access_tokens_v3)"); got != 0 {
+		d.t.Errorf("%d access token secrets have no row: a refusal must roll the secret back", got)
+	}
+
+	// The grant's own token is never replaced or changed by an exchange.
+	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v3 WHERE exchanged = 0"); got != 2 {
+		d.t.Errorf("%d primary tokens, want the 2 the grants began with", got)
+	}
+
+	d.foreignKeysAreClean()
+}
+
+// TestExchangedTokenIsNotASubject holds, on the real schema, that the token an
+// exchange issued is no subject of another: it is for the Auth resource, and it is
+// not the grant's primary token, so each condition refuses it alone. The first is
+// shown by asking the exchange to accept the Auth resource as a subject's, which
+// would admit it were the second not there.
+func TestExchangedTokenIsNotASubject(t *testing.T) {
+	t.Parallel()
+
+	world := newExchangeWorld(t)
+
+	first, err := world.exchange(t, world.userToken, mustResourceID(t), mustAuthResourceID(t), 60, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, subjectResource := range map[string]input.ResourceID{
+		"as the app's subject": mustResourceID(t), "as authsu's own subject": mustAuthResourceID(t),
+	} {
+		_, err = world.exchange(t, first, subjectResource, mustAuthResourceID(t), 61, now)
+		if !errors.Is(err, store.ErrSubjectInactive) {
+			t.Errorf("an exchanged token %s: error = %v, want it refused", name, err)
+		}
+	}
+
+	if got := world.exchanged().rows; got != 1 {
+		t.Errorf("%d exchanged rows, want the 1 the first exchange wrote", got)
+	}
+}
+
+// TestExchangedTokenAtTheAPIAndIntrospection holds, on the real schema, where an
+// exchanged token is live and where it is not: it resolves at authsu's API (its own
+// resource is the Auth resource) with the exchange's scope and its grant's user and
+// agent; introspected for the Auth resource it is active, and for the App resource
+// it is not, whatever its grant is for; and the grant's own token, for the app, is
+// the other way round at introspection and still resolves at the API for now.
+func TestExchangedTokenAtTheAPIAndIntrospection(t *testing.T) {
+	t.Parallel()
+
+	for name, grant := range map[string]struct {
+		subject func(exchangeWorld) input.AccessToken
+		agent   string
+	}{
+		"a grant the user holds": {func(w exchangeWorld) input.AccessToken { return w.userToken }, ""},
+		"a grant an agent holds": {func(w exchangeWorld) input.AccessToken { return w.agentToken }, exAgent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			world := newExchangeWorld(t)
+			subject := grant.subject(world)
+
+			issued, err := world.exchange(t, subject, mustResourceID(t), mustAuthResourceID(t), 60, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			world.holdsResolution(t, issued, grant.agent)
+			world.holdsAudiences(t, issued, subject, grant.agent)
+		})
+	}
+}
+
+// holdsResolution holds what the exchanged token resolves to at authsu's API: its
+// grant's user and agent, the exchange's scope, and the agent's list as the row
+// holds it now, which narrows it there.
+func (d testDB) holdsResolution(t *testing.T, issued input.AccessToken, agent string) {
+	t.Helper()
+
+	active, found, err := d.store().ResolveGrant(t.Context(), issued, mustAuthResourceID(t), mustResourceID(t), now)
+	if err != nil || !found {
+		t.Fatalf("resolve = %+v, %v, %v", active, found, err)
+	}
+
+	if active.UserID != sqOwner || active.AgentID != agent || active.Scope != "profile org:read" ||
+		active.ID != grantIDAt(60+700) || active.SandboxID != "" {
+		t.Errorf("resolved %+v, want the grant's user and agent and the exchange's scope", active)
+	}
+
+	if agent != "" && active.AgentScopes != "mcp:read" {
+		t.Errorf("agent scopes = %q, want the agent's row", active.AgentScopes)
+	}
+}
+
+// holdsAudiences holds where each of the grant's two tokens is live: the exchanged
+// one for the Auth resource only, the grant's own for the App resource only at
+// introspection, both at the API for now, and neither for a resource that is not
+// the deployment's.
+func (d testDB) holdsAudiences(t *testing.T, issued, subject input.AccessToken, agent string) {
+	t.Helper()
+
+	for _, want := range []struct {
+		what   string
+		token  input.AccessToken
+		target input.ResourceID
+		active bool
+	}{
+		{"the exchanged token for the Auth resource", issued, mustAuthResourceID(t), true},
+		{"the exchanged token for the App resource", issued, mustResourceID(t), false},
+		{"the grant's own token for the App resource", subject, mustResourceID(t), true},
+		{"the grant's own token for the Auth resource", subject, mustAuthResourceID(t), false},
+	} {
+		if got := d.introspected(t, want.token, want.target, now); got != want.active {
+			t.Errorf("%s: active %t, want %t", want.what, got, want.active)
+		}
+	}
+
+	read, _, err := d.store().IntrospectAccessToken(t.Context(), issued, mustAuthResourceID(t), now)
+	if err != nil || read.Resource != oauthAuthResource || read.Scope != "profile org:read" || read.AgentID != agent {
+		t.Errorf("introspected %+v, %v: want the token's own resource and scope", read, err)
+	}
+
+	if !d.live(t, subject, now) {
+		t.Error("the grant's own token does not resolve at the API for now")
+	}
+
+	d.holdsNotForOtherResources(t, issued)
+}
+
+// holdsNotForOtherResources holds that a token resolves for neither of two resources
+// that are not its own, whatever its grant is for.
+func (d testDB) holdsNotForOtherResources(t *testing.T, token input.AccessToken) {
+	t.Helper()
+
+	other, err := input.ParseResourceID(audience.DevelopmentAuth, audience.Select("http://localhost:8787"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, found, err := d.store().ResolveGrant(t.Context(), token, other, other, now)
+	if err != nil || found {
+		t.Errorf("an exchanged token resolved for resources it is not for: %v, %v", found, err)
+	}
+}
+
+// revocationEnding is a way a grant ends, the subject whose grant it ends, and
+// whether it revokes the secrets of the grant's tokens (the revocation statements do,
+// a bare change of the account's or the agent's row does not: the read refuses them
+// all the same).
+type revocationEnding struct {
+	name           string
+	subject        func(exchangeWorld) input.AccessToken
+	do             func(*testing.T, exchangeWorld)
+	revokesSecrets bool
+}
+
+// revocationEndings are the ways a grant, its agent or its account end.
+func revocationEndings() []revocationEnding {
+	user := func(w exchangeWorld) input.AccessToken { return w.userToken }
+	agent := func(w exchangeWorld) input.AccessToken { return w.agentToken }
+	late := now.Add(time.Second)
+
+	fatal := func(t *testing.T, err error) {
+		t.Helper()
+
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return []revocationEnding{
+		{"the user revokes the grant", user, func(t *testing.T, w exchangeWorld) {
+			t.Helper()
+
+			_, err := w.store().RevokeGrant(t.Context(), sqOwner, mustIDOf(t, exUserGrant), late)
+			fatal(t, err)
+		}, true},
+		{"the user revokes the agent's grant", agent, func(t *testing.T, w exchangeWorld) {
+			t.Helper()
+
+			_, err := w.store().RevokeGrant(t.Context(), sqOwner, mustIDOf(t, exAgentGrant), late)
+			fatal(t, err)
+		}, true},
+		{"the client revokes its refresh token", agent, func(t *testing.T, w exchangeWorld) {
+			t.Helper()
+
+			fatal(t, w.store().RevokeRefreshToken(t.Context(), w.agentRefresh, mustClientID(t, oauthClient, oauthTable), late))
+		}, true},
+		{"the agent is revoked", agent, func(t *testing.T, w exchangeWorld) {
+			t.Helper()
+
+			_, err := w.store().RevokeAgent(t.Context(), sqOwner, mustIDOf(t, exAgent), late)
+			fatal(t, err)
+		}, true},
+		{"the agent row is revoked without the cascade", agent, func(_ *testing.T, w exchangeWorld) {
+			w.must("UPDATE agents SET revoked_at = ? WHERE id = ?", late.Unix(), exAgent)
+		}, false},
+		{"the account is revoked", user, func(_ *testing.T, w exchangeWorld) {
+			w.must("UPDATE users SET revoked_at = ? WHERE id = ?", late.Unix(), sqOwner)
+		}, false},
+	}
+}
+
+// TestRevocationReachesExchangedTokens holds, on the real schema, that everything
+// that ends a grant ends the tokens an exchange issued from it: the user's revoking
+// the grant, the client's revoking its refresh token, the agent's and the account's
+// revocation. It is held both ways: the tokens resolve and are introspected as live
+// before, and neither after, and, where the statements revoke the secrets, every
+// exchanged token's secret is revoked with them.
+func TestRevocationReachesExchangedTokens(t *testing.T) {
+	t.Parallel()
+
+	late := now.Add(time.Second)
+
+	for _, test := range revocationEndings() {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			world := newExchangeWorld(t)
+			issued := world.exchangeTwice(t, test.subject(world))
+
+			for _, token := range issued {
+				if !world.live(t, token, late) || !world.introspected(t, token, mustAuthResourceID(t), late) {
+					t.Fatal("an exchanged token is not live before the revocation")
+				}
+			}
+
+			test.do(t, world)
+
+			for _, token := range issued {
+				if world.live(t, token, late.Add(time.Second)) ||
+					world.introspected(t, token, mustAuthResourceID(t), late.Add(time.Second)) {
+					t.Error("an exchanged token outlived the revocation")
+				}
+			}
+
+			if test.revokesSecrets {
+				world.holdsExchangedSecretsRevoked()
+			}
+		})
+	}
+}
+
+// holdsExchangedSecretsRevoked holds that every exchanged token's secret is
+// revoked, so the table is honest and not just the read.
+func (d testDB) holdsExchangedSecretsRevoked() {
+	d.t.Helper()
+
+	if got := d.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens_v3 t ON t.id = s.id " +
+		"WHERE t.exchanged = 1 AND s.revoked_at IS NULL"); got != 0 {
+		d.t.Errorf("%d exchanged tokens' secrets were not revoked", got)
+	}
+}
+
+// exchangeTwice exchanges the subject for two tokens of the Auth resource, at now.
+func (d testDB) exchangeTwice(t *testing.T, subject input.AccessToken) []input.AccessToken {
+	t.Helper()
+
+	issued := make([]input.AccessToken, 0, 2)
+
+	for _, seed := range []byte{60, 61} {
+		token, err := d.exchange(t, subject, mustResourceID(t), mustAuthResourceID(t), seed, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		issued = append(issued, token)
+	}
+
+	return issued
+}
+
+// TestRevokingOneExchangedTokenIsOnlyIt holds, on the real schema, that RFC 7009's
+// revocation of an exchanged access token ends that token and nothing else: not the
+// grant's own token, another exchanged token, the refresh token or the grant, and
+// that another client's revocation of it ends nothing.
+func TestRevokingOneExchangedTokenIsOnlyIt(t *testing.T) {
+	t.Parallel()
+
+	world := newExchangeWorld(t)
+	issued := world.exchangeTwice(t, world.agentToken)
+	first, second := issued[0], issued[1]
+
+	at := now.Add(2 * time.Second)
+	revokedAt := now.Add(time.Second)
+
+	// Another client's revocation finds nothing.
+	err := world.store().RevokeAccessToken(t.Context(), first, mustClientID(t, oauthTrustedClient, oauthTable), revokedAt)
+	if err != nil || !world.live(t, first, at) {
+		t.Fatalf("another client's revocation: %v, live %t", err, world.live(t, first, at))
+	}
+
+	err = world.store().RevokeAccessToken(t.Context(), first, mustClientID(t, oauthClient, oauthTable), revokedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if world.live(t, first, at) {
+		t.Error("the revoked exchanged token still resolves")
+	}
+
+	if !world.live(t, second, at) || !world.live(t, world.agentToken, at) ||
+		!world.introspected(t, world.agentToken, mustResourceID(t), at) {
+		t.Error("revoking one exchanged token ended another token of the grant")
+	}
+
+	if got := world.count("SELECT count(*) FROM secrets WHERE id = ? AND revoked_at IS NULL", exAgentGrant); got != 1 {
+		t.Error("revoking an exchanged token revoked the grant")
+	}
+}
+
+// TestRefreshLeavesExchangedTokensOnTheRealSchema holds that a refresh replaces the
+// grant's own token in place, once, and leaves every exchanged token as it was: the
+// same rows, hashes and expiries, still live, while the grant's own old token stops.
+func TestRefreshLeavesExchangedTokensOnTheRealSchema(t *testing.T) {
+	t.Parallel()
+
+	world := newExchangeWorld(t)
+
+	issued, err := world.exchange(t, world.agentToken, mustResourceID(t), mustAuthResourceID(t), 60, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before := world.count("SELECT count(*) FROM oauth_access_tokens_v3")
+	secretBefore := world.count("SELECT count(*) FROM secrets WHERE hash = ?", issued.Hash())
+	replaced := mustAccessToken(t, 70)
+
+	refreshed, err := world.store().Refresh(t.Context(), store.RefreshExchange{
+		Token: world.agentRefresh, ClientID: mustClientID(t, oauthClient, oauthTable), Scope: nil, Resource: nil,
+		Tokens: store.NewTokens{
+			RefreshHash: hashOf(71), RefreshExpiresAt: farFuture, AccessID: grantIDAt(970), AccessHash: replaced.Hash(),
+			AccessExpiresAt: now.Add(30 * time.Minute),
+		},
+	}, now.Add(time.Second))
+	if err != nil || refreshed.AgentID != exAgent {
+		t.Fatalf("refresh: %+v, %v", refreshed, err)
+	}
+
+	at := now.Add(2 * time.Second)
+
+	if world.live(t, world.agentToken, at) || !world.live(t, replaced, at) {
+		t.Error("the refresh did not replace the grant's own token in place")
+	}
+
+	if !world.live(t, issued, at) || !world.introspected(t, issued, mustAuthResourceID(t), at) {
+		t.Error("the refresh ended an exchanged token")
+	}
+
+	world.holdsRowsAsTheyWere(before, issued, secretBefore)
+}
+
+// holdsRowsAsTheyWere holds that a refresh added and removed no access token row,
+// left the exchanged token's secret as it was, and left the grant one primary token
+// (the unique index).
+func (d testDB) holdsRowsAsTheyWere(before int, issued input.AccessToken, secretBefore int) {
+	d.t.Helper()
+
+	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v3"); got != before {
+		d.t.Errorf("%d access token rows, want the %d there were: a refresh adds and removes none", got, before)
+	}
+
+	if got := d.count("SELECT count(*) FROM secrets WHERE hash = ?", issued.Hash()); got != secretBefore {
+		d.t.Error("the refresh changed the exchanged token's secret")
+	}
+
+	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v3 WHERE grant_id = ? AND exchanged = 0",
+		exAgentGrant); got != 1 {
+		d.t.Errorf("%d primary tokens for the grant, want 1", got)
+	}
+}
+
+// TestSupersessionReachesExchangedTokens holds that a new grant's code exchange
+// revokes the older grants' tokens of both kinds, on the real schema: the older
+// grant of the same user, client and resource ends with its own token and the ones
+// an exchange issued from it, while a grant of another client is untouched.
+func TestSupersessionReachesExchangedTokens(t *testing.T) {
+	t.Parallel()
+
+	world := newExchangeWorld(t)
+
+	issued, err := world.exchange(t, world.agentToken, mustResourceID(t), mustAuthResourceID(t), 60, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	untouched, err := world.exchange(t, world.userToken, mustResourceID(t), mustAuthResourceID(t), 61, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A newer grant of the same user, client and resource: its id sorts after the
+	// older's, and its code exchange supersedes it.
+	code := mustAuthorizationCode(t, 81)
+	newer := ownedBy(grantRequestOf(t))
+	newer.ID, newer.GrantedFrom, newer.CodeHash = "01900000-0000-7000-8000-000000000c09", hashOf(80), code.Hash()
+	newer.RetainUntil = farFuture
+
+	err = world.store().CreateAgentGrant(t.Context(),
+		store.AgentGrant{GrantRequest: newer, AgentID: exAgent, NewAgent: nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = world.store().ExchangeCode(t.Context(), store.CodeExchange{
+		Code: code, ClientID: newer.ClientID, RedirectURI: newer.RedirectURI,
+		Verifier: mustVerifier(t, strings.Repeat("a", 43)), Resource: nil, CodeLifetime: time.Minute,
+		Tokens: store.NewTokens{
+			RefreshHash: hashOf(82), RefreshExpiresAt: farFuture, AccessID: grantIDAt(980),
+			AccessHash: hashOf(83), AccessExpiresAt: now.Add(15 * time.Minute),
+		},
+	}, now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("exchange the newer grant: %v", err)
+	}
+
+	at := now.Add(2 * time.Second)
+
+	if world.live(t, issued, at) || world.live(t, world.agentToken, at) {
+		t.Error("a superseded grant's tokens, the exchanged one included, still resolve")
+	}
+
+	if !world.live(t, untouched, at) || !world.live(t, world.userToken, at) {
+		t.Error("the supersession reached a grant of another client")
+	}
+
+	if got := world.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens_v3 t ON t.id = s.id " +
+		"WHERE t.grant_id = '" + exAgentGrant + "' AND s.revoked_at IS NULL"); got != 0 {
+		t.Errorf("%d tokens' secrets of the superseded grant are not revoked", got)
+	}
+}
+
+// TestDeletingAGrantDeletesItsExchangedTokens holds that the grant's delete
+// trigger, which names the grant's access tokens by grant_id alone, takes the
+// exchanged tokens' secrets with it: no exchanged token outlives its grant's row.
+func TestDeletingAGrantDeletesItsExchangedTokens(t *testing.T) {
+	t.Parallel()
+
+	world := newExchangeWorld(t)
+
+	_, err := world.exchange(t, world.agentToken, mustResourceID(t), mustAuthResourceID(t), 60, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	world.must("DELETE FROM oauth_grants_v3 WHERE id = ?", exAgentGrant)
+
+	if got := world.count("SELECT count(*) FROM oauth_access_tokens_v3 WHERE grant_id = ?", exAgentGrant); got != 0 {
+		t.Errorf("%d tokens of a deleted grant remain", got)
+	}
+
+	if got := world.count("SELECT count(*) FROM secrets WHERE id = ?", grantIDAt(60+700)); got != 0 {
+		t.Error("an exchanged token's secret outlived its grant")
+	}
+
+	world.foreignKeysAreClean()
 }

@@ -36,12 +36,15 @@ func oaIssue(t *testing.T, session string, agent map[string]any) oaIssued {
 	return oaIssued{a: a, tokens: issued, grant: grant}
 }
 
-// TestOAuthTokensAsBearers: the tokens of a grant for the app resource are never
-// credentials of authsu's own API (only an access token for the Auth resource is,
-// and only at a route that opts in), a refresh token and a code never are, and no
-// other credential kind opens an OAuth route that wants a session. A token that is
-// not valid at authsu's API is answered exactly as no credential, 401
-// unauthenticated, so the answer is no oracle for whether the token is live.
+// TestOAuthTokensAsBearers: the tokens of a grant for the app resource are no
+// credential of authsu's own API that can do anything: for now such an access token
+// resolves there (until the access check of the change that follows makes the Auth
+// resource the only one, and this a 401) but holds no scope of authsu's, so every
+// route here refuses it, as a grant that no route opted in to or as a token without
+// the scope. A refresh token and a code never are credentials, and no other
+// credential kind opens an OAuth route that wants a session. A token that does not
+// resolve is answered exactly as no credential, 401 unauthenticated, so the answer
+// is no oracle for whether the token is live.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthTokensAsBearers(t *testing.T) {
@@ -58,7 +61,6 @@ func TestOAuthTokensAsBearers(t *testing.T) {
 	}
 
 	bearers := []struct{ name, token string }{
-		{"the access token", issued.tokens.AccessToken},
 		{"the refresh token", issued.tokens.RefreshToken},
 		{"an unspent code", pending.code},
 		{"a made-up access token", newToken(tagOAuthAccess)},
@@ -76,12 +78,24 @@ func TestOAuthTokensAsBearers(t *testing.T) {
 				t.Errorf("%s %s with %s: %q differs from the answer to no credential, %q", route.method, route.path, bearer.name, got.body, none.body)
 			}
 		}
+
+		// The app resource's access token resolves for now and can do nothing at any
+		// of these routes: it is refused, never allowed and never treated as no token.
+		got := send(t, request{
+			method: route.method, path: route.path, bearer: issued.tokens.AccessToken, body: bodyFor(route.method),
+		})
+		if got.status != http.StatusForbidden {
+			t.Errorf("%s %s with the app resource's access token = %d %s, want 403", route.method, route.path, got.status, got.body)
+		}
 	}
 
 	// The same tokens as the session cookie.
 	for _, bearer := range bearers {
 		get(t, pathSession, bearer.token).expect(t, "the cookie holding "+bearer.name, http.StatusUnauthorized, codeUnauthenticated)
 	}
+
+	get(t, pathSession, issued.tokens.AccessToken).
+		expect(t, "the cookie holding the access token", http.StatusUnauthorized, codeUnauthenticated)
 
 	// Nothing the failed attempts did changed the grant.
 	if got, _ := introspect(t, issued.tokens.AccessToken, oauthResource); !got.Active {
