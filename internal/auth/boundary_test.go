@@ -13,6 +13,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
+	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -883,6 +884,38 @@ func TestExpectedAccount(t *testing.T) {
 			}
 			if tt.code != "" && (len(r.logged) != 1 || r.logged[0].Code != tt.code) {
 				t.Errorf("want refusal %q, got %s", tt.code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestExpectedAccountUsesTheAuthenticatedPrincipal(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name   string
+		path   string
+		key    bool
+		status int
+	}{
+		{"no credential", pathMe, false, http.StatusUnauthorized},
+		{"no principal on a public route", pathPublic, false, http.StatusConflict},
+		{"account of the API key", pathMe, true, http.StatusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tt.path, nil)
+			req.Header.Set(httpapi.ExpectedUserHeader, userID)
+			if tt.key {
+				req.Header.Set("Authorization", bearer(r.apiKey(bearerSpec{scope: list()})))
+			}
+
+			rec := httptest.NewRecorder()
+			auth.Handler(r.standardRoutes(), r.deps()).ServeHTTP(rec, req)
+			if rec.Code != tt.status || (len(r.handled) == 1) != (tt.status == http.StatusOK) {
+				t.Fatalf("status %d, handler calls %d", rec.Code, len(r.handled))
 			}
 		})
 	}
