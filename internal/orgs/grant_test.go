@@ -13,16 +13,18 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file is the OAuth grant's half of the organization routes
-// (docs/oauth_design.md): the first-party app's access token reads organizations
-// and the member directory, and creates and deletes sandboxes. It drives the
-// real boundary over the real route declarations.
+// This file is the OAuth access token's half of the organization routes
+// (docs/oauth_design.md): a token reads organizations and the member directory,
+// and creates and deletes sandboxes. A token the user holds is the user; one an
+// agent holds is an agent, and is refused on the two writes, which refuse agents,
+// as an agent's API key is. It drives the real boundary over the real route
+// declarations.
 
-// everyLoginScope is the token text of a login grant that holds every authsu
-// scope the login resource defines.
+// everyLoginScope is the token text of an OAuth token that holds every authsu
+// scope an app's grant may name for the organization routes and the agent routes.
 const everyLoginScope = "profile sandbox:create sandbox:revoke org:read agent:create agent:read directory:read"
 
-// loginAgent is the first-party agent's list: every scope a login can hold.
+// loginAgent is the list of an agent that holds a grant: every scope the token may name.
 func loginAgent() scope.List {
 	return scopes(scope.SandboxCreate, scope.SandboxRevoke, scope.OrgRead, scope.AgentCreate, scope.AgentRead, scope.DirectoryRead)
 }
@@ -39,24 +41,33 @@ type grantCase struct {
 	code   string
 }
 
-// grantCases: the routes a grant may use are permitted when the token and
-// its agent both hold the scope, and lack it when either does not; every other
-// route is refused with the grant's own code, however much the grant holds. A
-// grant the user holds has no agent, so only its token's list judges it, and
-// the same table is run for it (userHeldCases).
+// grantCases: the routes an OAuth token may use are permitted when the token and
+// the agent that holds its grant both hold the scope, and lack it when either does
+// not; every other route is refused with the OAuth code, however much the token
+// holds. A route that refuses agents refuses a token an agent holds as it refuses
+// the agent's key, after the scope is judged. A token the user holds has no agent,
+// so only its list judges it, and the same table is run for it (userHeldCases).
 func grantCases() []grantCase {
 	generous := grantSpec{scope: everyLoginScope, agentScopes: loginAgent(), role: roleAdmin}
 	lacks := outcome{status: http.StatusForbidden, code: auth.CodeInsufficientScope}
+	agentRefused := outcome{status: http.StatusForbidden, code: auth.CodeForbidden}
 
 	var cases []grantCase
 
 	for _, route := range catalog() {
+		// reached is what holding the scope gets: the route runs, unless it refuses
+		// agents, and then an agent's token is that refusal and the store is not asked.
+		reached := outcome{}
+		if !route.reads {
+			reached = agentRefused
+		}
+
 		switch {
 		case route.grant:
 			holds := string(route.scope)
 			cases = append(cases,
 				grantCase{route.name + ": the token and the agent hold the scope", route.name,
-					grantSpec{scope: "profile " + holds, agentScopes: scopes(route.scope)}, 0, ""},
+					grantSpec{scope: "profile " + holds, agentScopes: scopes(route.scope)}, reached.status, reached.code},
 				grantCase{route.name + ": the token lacks the scope", route.name,
 					grantSpec{scope: "profile", agentScopes: loginAgent()}, lacks.status, lacks.code},
 				grantCase{route.name + ": the token holds another scope only", route.name,
@@ -66,24 +77,23 @@ func grantCases() []grantCase {
 				grantCase{route.name + ": the agent's list is empty", route.name,
 					grantSpec{scope: everyLoginScope, agentScopes: scopes()}, lacks.status, lacks.code},
 				grantCase{route.name + ": a member with everything is let in, no role is needed", route.name,
-					grantSpec{scope: everyLoginScope, agentScopes: loginAgent(), role: roleMember}, 0, ""},
-				grantCase{route.name + ": an administrator is no different", route.name, generous, 0, ""},
+					grantSpec{scope: everyLoginScope, agentScopes: loginAgent(), role: roleMember}, reached.status, reached.code},
+				grantCase{route.name + ": an administrator is no different", route.name, generous, reached.status, reached.code},
 			)
 		default:
 			cases = append(cases, grantCase{route.name + ": refused whatever the grant holds", route.name, generous,
-				http.StatusForbidden, auth.CodeGrantNotAccepted})
+				http.StatusForbidden, auth.CodeOAuthNotAccepted})
 		}
 	}
 
 	return slices.Concat(cases, userHeldCases())
 }
 
-// userHeldCases is the same permission table for a grant the user holds (a
-// trusted client's): it has no agent, so no agent list can lack the scope or
-// narrow it, and the token's list alone decides. It is let in on a route that
-// opted in, refused on every other with the grant's own code, and, as for any
-// grant, the refusal of agents (WithoutAgents) does not apply to it because it
-// has none.
+// userHeldCases is the same permission table for a token whose grant the user
+// holds (a trusted client's): it has no agent, so no agent list can lack the scope
+// or narrow it, and the token's list alone decides. It is let in on a route that
+// opted in, refused on every other with the OAuth code, and the refusal of agents
+// (WithoutAgents) does not apply to it because it has none: it is the user.
 func userHeldCases() []grantCase {
 	generous := grantSpec{scope: everyLoginScope, role: roleAdmin, noAgent: true}
 	lacks := outcome{status: http.StatusForbidden, code: auth.CodeInsufficientScope}
@@ -96,7 +106,7 @@ func userHeldCases() []grantCase {
 	for _, route := range catalog() {
 		if !route.grant {
 			cases = append(cases, grantCase{"user-held, " + route.name + ": refused whatever the grant holds", route.name,
-				generous, http.StatusForbidden, auth.CodeGrantNotAccepted})
+				generous, http.StatusForbidden, auth.CodeOAuthNotAccepted})
 
 			continue
 		}
@@ -161,13 +171,15 @@ func TestGrantAtTheCatalog(t *testing.T) {
 	}
 }
 
-// TestGrantActsAsTheUser: a grant that runs a route is the user to the store: it
-// is asked as the grant's user, never as the agent, and with NO platform role (an
-// empty one), whatever the user's role is. The platform administrator's override
-// is a power of a person's session; a grant manages only the sandboxes its user
-// administers (auth.Principal.PlatformRole, and the write's own condition,
-// store.platformOverride). The same routes asked with a session or a key pass the
-// platform role, which is how the grant is told apart.
+// TestGrantActsAsTheUser: an OAuth token that runs a route is the user to the
+// store: it is asked as the token's user, never as the agent, and with NO platform
+// role (an empty one), whatever the user's role is. The platform administrator's
+// override is a power of the user's own session or key; an OAuth token manages
+// only the sandboxes its user administers (auth.Principal.PlatformRole, and the
+// write's own condition, store.platformOverride). The same routes asked with a
+// session or a key pass the platform role, which is how the token's kind is told
+// apart. A token an agent holds reaches the reads this way, and the two writes
+// only when the user holds it (TestGrantHeldByAnAgentIsRefusedWhereAgentsAre).
 func TestGrantActsAsTheUser(t *testing.T) {
 	t.Parallel()
 
@@ -183,7 +195,7 @@ func TestGrantActsAsTheUser(t *testing.T) {
 	}
 
 	// Whatever the user's role, and whoever holds the grant: the admin user's
-	// grant is no administrator either, and a grant the user holds is asked as the
+	// token is no administrator either, and a token the user holds is asked as the
 	// user and not as an agent that does not exist.
 	for _, holder := range []string{"held by an agent", "held by the user"} {
 		for _, user := range []string{roleMember, roleAdmin} {
@@ -192,6 +204,10 @@ func TestGrantActsAsTheUser(t *testing.T) {
 			}
 
 			for _, test := range tests {
+				if holder == "held by an agent" && (test.route == "create sandbox" || test.route == "delete sandbox") {
+					continue // refused as an agent's: TestGrantHeldByAnAgentIsRefusedWhereAgentsAre
+				}
+
 				t.Run(holder+"/"+user+"/"+test.name, func(t *testing.T) {
 					t.Parallel()
 
@@ -213,9 +229,11 @@ func TestGrantActsAsTheUser(t *testing.T) {
 	}
 }
 
-// TestGrantDeletesOnlyASandboxTheUserAdministers: whose sandbox a grant may delete
-// is the store's answer for the user, mapped as for a session: another user's, or
-// one that does not exist, is not found; a standard organization is never deleted.
+// TestGrantDeletesOnlyASandboxTheUserAdministers: whose sandbox an OAuth token the
+// user holds may delete is the store's answer for the user, mapped as for a
+// session: another user's, or one that does not exist, is not found; a standard
+// organization is never deleted. (A token an agent holds never reaches the store
+// here: TestGrantHeldByAnAgentIsRefusedWhereAgentsAre.)
 func TestGrantDeletesOnlyASandboxTheUserAdministers(t *testing.T) {
 	t.Parallel()
 
@@ -230,31 +248,61 @@ func TestGrantDeletesOnlyASandboxTheUserAdministers(t *testing.T) {
 		{"a standard organization", store.ErrNotSandbox, http.StatusConflict, "org_not_sandbox"},
 	}
 
-	for _, noAgent := range []bool{false, true} {
-		for _, test := range tests {
-			t.Run(fmt.Sprintf("%s, user-held %t", test.name, noAgent), func(t *testing.T) {
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			rg := newRig(t)
+			rg.store.remove = reply[store.Org]{err: test.err}
+
+			rec := rg.serve(request{
+				method: http.MethodDelete, target: "/api/org/" + sandboxID,
+				authorization: rg.signInGrant(grantSpec{scope: everyLoginScope, noAgent: true}),
+			})
+
+			if rec.Code != test.status || len(rg.logged) != 1 || rg.logged[0].Code != test.code {
+				t.Errorf("= %d, logged %v; want %d %q", rec.Code, rg.logged, test.status, test.code)
+			}
+		})
+	}
+}
+
+// TestGrantHeldByAnAgentIsRefusedWhereAgentsAre: an OAuth token an agent holds is
+// an agent, so on the two writes that refuse agents it is refused with the
+// agent's 403, whatever it and its agent hold and whatever the user's role, and
+// the store is never asked. The same token held by the user is let in
+// (TestGrantAtTheCatalog), which is the whole difference.
+func TestGrantHeldByAnAgentIsRefusedWhereAgentsAre(t *testing.T) {
+	t.Parallel()
+
+	for _, route := range catalog() {
+		if !route.grant || route.reads {
+			continue
+		}
+
+		for _, role := range []string{roleMember, roleAdmin} {
+			t.Run(route.name+"/"+role, func(t *testing.T) {
 				t.Parallel()
 
 				rg := newRig(t)
-				rg.store.remove = reply[store.Org]{err: test.err}
-
 				rec := rg.serve(request{
-					method: http.MethodDelete, target: "/api/org/" + sandboxID,
-					authorization: rg.signInGrant(grantSpec{scope: everyLoginScope, agentScopes: loginAgent(), noAgent: noAgent}),
+					method: route.method, target: route.target, body: route.body,
+					authorization: rg.signInGrant(grantSpec{scope: everyLoginScope, agentScopes: loginAgent(), role: role}),
 				})
 
-				if rec.Code != test.status || len(rg.logged) != 1 || rg.logged[0].Code != test.code {
-					t.Errorf("= %d, logged %v; want %d %q", rec.Code, rg.logged, test.status, test.code)
+				wantRefused(t, rg, rec, auth.CodeForbidden)
+
+				if len(rg.store.calls) != 0 {
+					t.Errorf("store calls = %q, want none", rg.store.calls)
 				}
 			})
 		}
 	}
 }
 
-// TestAgentKeysStillRefusedWhereTheyWere: letting a grant through the refusal of
-// agents lets nothing else through. An agent's API key, whatever scopes it and
-// its agent hold, is refused on the writes it always was, and a sandboxed agent
-// everywhere.
+// TestAgentKeysStillRefusedWhereTheyWere: an agent's API key, whatever scopes it
+// and its agent hold, is refused on the writes that refuse agents, as an OAuth
+// token an agent holds is, and a sandboxed agent everywhere.
 func TestAgentKeysStillRefusedWhereTheyWere(t *testing.T) {
 	t.Parallel()
 

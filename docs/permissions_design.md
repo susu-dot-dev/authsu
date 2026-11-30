@@ -57,10 +57,10 @@ Unknown names are refused wherever a list is written, because a typo should fail
 | User | Their role. It gates admin scopes; it is not mapped to bundles. | Yes, so it is read live |
 | Agent | Its scope list, written when it is created | Only when authsu issues a grant to an agent it created for that grant (the first-party login's, or a new one made at consent): the union of what it holds and the grant's authsu scopes, pruned to the login resource's allowlist. Never for an agent the user attached |
 | API key | Its scope list, written when it is issued | No |
-| OAuth grant (the login resource's) | The authsu names in its access token's scope, within the login resource's allowlist now | The token's scope never widens; the allowlist is read live |
+| OAuth access token (for the Auth resource) | The authsu names in its scope, within the Auth resource's allowlist now | The token's scope never widens; the allowlist is read live |
 | Session | Always `default:session` | No |
 
-**The agent's list is its primary permission set, and every credential it holds only narrows it.** A key and a grant are alike in this: each stores a claim of what it may do, and the agent's list, read now, is the ceiling.
+**The agent's list is its primary permission set, and every credential it holds only narrows it.** A key and an OAuth token an agent holds are alike in this: each stores a claim of what it may do, and the agent's list, read now, is the ceiling. An OAuth token the user holds (a trusted client's grant) has no agent, so only its own list limits it, as a session's does.
 
 **A credential's scopes are fixed when it is issued**, and nothing changes them afterwards. Whatever can change, the role, the account's standing, the agent's standing, is read on every request, in the same read that resolves the credential ([secrets_design.md](secrets_design.md)). A credential carries nothing: the scopes are stored with it and read with it.
 
@@ -83,9 +83,9 @@ effective = E(credential scopes)
 
 A credential may list scopes its holder does not have, an admin scope on a member's key for instance. That is harmless, because the role gate refuses them, but they are latent: if the holder is later promoted, the credential gains them. That is the price of creating credentials with plain defaults, and it is why defaults are bundles rather than snapshots.
 
-A request presents exactly one credential, read from one place: a session from its cookie, an API key or an OAuth grant's access token from `Authorization: Bearer`. A request carrying both is ambiguous and is refused without either being resolved. The cookie accepts only a session, and the header only the two bearer kinds, told apart by the token's own tag (`susu_key_`, `susu_at_`), so a session cannot be passed off as a key, a refresh token is not a credential at all, and a key is never resolved as a grant or the reverse.
+A request presents exactly one credential, read from one place: a session from its cookie, an API key or an OAuth access token from `Authorization: Bearer`. A request carrying both is ambiguous and is refused without either being resolved. The cookie accepts only a session, and the header only the two bearer kinds, told apart by the token's own tag (`susu_key_`, `susu_at_`), so a session cannot be passed off as a key, a refresh token is not a credential at all, and a key is never resolved as an OAuth token or the reverse.
 
-An OAuth grant is an API key in everything the calculation above says, with one difference in kind: it is a credential held by an outside service, and the routes were written for sessions and keys. So a route accepts it only by saying so (`FromGrants()` in its Access), as a sandboxed agent is refused unless a route says `InSandbox()`; the check is first, has its own code, and holds on open routes and on routes that refuse agents. Only a grant for the deployment's first-party login resource counts, and what it holds is limited to that resource's concrete, non-admin authsu scope names ([oauth_design.md](oauth_design.md#oauth-scopes-and-authsu-scopes)).
+An OAuth access token is an API key in everything the calculation above says, with one difference in kind: it is a credential held by an outside service, and the routes were written for sessions and keys. So a route accepts it only by saying so (`FromOAuth()` in its Access), as a sandboxed agent is refused unless a route says `InSandbox()`; the check is first, has its own code (`oauth_not_accepted`), and holds on open routes and on routes that refuse agents. Only a token whose own resource is authsu's API counts, and what it holds is limited to that resource's concrete authsu scope names ([oauth_design.md](oauth_design.md#oauth-scopes-and-authsu-scopes)). Which client the token was issued to, and whether that client was trusted, mattered only when its grant was created: nothing here asks, so a route sees a *kind* of credential (session, API key, OAuth token) and the scopes it holds.
 
 ## Checks outside scopes
 
@@ -95,9 +95,9 @@ Some requirements are about *what kind of credential* is in use, not what it is 
 - **The administrator role**, for any route that needs an admin scope, checked together with the scope.
 - **An agent is acting**: every credential an agent holds names the agent, so a route can refuse agents whatever scopes they hold. Renaming and revoking an agent do, because agents are flat under their user. So do the actions that change who administers an organization or who is revoked.
 
-A route that refuses agents refuses an OAuth grant too, since a grant has an agent, unless it also says `GrantsAsUser()`, which relaxes only that for a grant (an agent's API key is still refused) and only on a route that opts in with `FromGrants()` ([oauth_design.md](oauth_design.md#which-routes-take-a-grant-and-why)). A new route that refuses agents is therefore still closed to grants.
+Whether an agent is acting is the same question for every kind of credential: does the credential name an agent. An API key an agent holds and an OAuth token an agent holds are both refused on a route that refuses agents. An OAuth token the user holds has no agent, so it is the user acting through the app they signed in to, and a route that refuses agents does not refuse it; it still needs `FromOAuth()` to be reached at all ([oauth_design.md](oauth_design.md#which-routes-take-an-oauth-token-and-why)). A route that means to be only for a person at authsu says `Sessions()`, which refuses every other kind.
 
-A route declares all of this as data, so reviewing permissions is reading a table, and leaving it out fails when the routes are built. The checks run in a fixed order, all after the credential is known to be valid: an OAuth grant on a route that does not accept one, a sandboxed agent on a route that is not for sandboxes, the role for an admin scope, then the scope, then session-only, then agents.
+A route declares all of this as data, so reviewing permissions is reading a table, and leaving it out fails when the routes are built. The checks run in a fixed order, all after the credential is known to be valid: an OAuth token on a route that does not accept one, a sandboxed agent on a route that is not for sandboxes, the role for an admin scope, then the scope, then session-only, then agents.
 
 ## Issuing keys
 
@@ -130,9 +130,9 @@ effective(new) = E(new key) ∩ E(new agent)
                = effective(creator)
 ```
 
-An agent cannot create an agent more capable than the credential it used, and since agents cannot obtain keys any other way, there is no second path to check, apart from one that is not an agent's key: an OAuth grant, which creates agents in a sandbox.
+An agent cannot create an agent more capable than the credential it used, and since agents cannot obtain keys any other way, there is no second path to check, apart from one that is not an agent's key: an OAuth token, which creates agents in a sandbox.
 
-**An OAuth grant** (the first-party app's sign-in) does not copy the creating agent, because the agent it makes is in a sandbox and not beside the creator, so it chooses the lists and the bound is applied to them. Each of the new agent's list and its key's list must be entries, as written, of both the access token's list and the acting agent's list, which is the same containment as above taken against each layer:
+**An OAuth token** does not copy the creating agent, because the agent it makes is in a sandbox and not beside the creator, so it chooses the lists and the bound is applied to them. A request must name a sandbox, whoever holds the token: that is a rule about the kind of credential (an outside service holds it, and an ordinary agent would have the user's whole reach), not about which client it was issued to. Each of the new agent's list and its key's list must be entries, as written, of the access token's list and, when an agent holds the grant, of that agent's list too, which is the same containment as above taken against each layer:
 
 ```
 effective(new) ⊆ E(token) ∩ E(acting agent) = effective(the grant)

@@ -52,13 +52,14 @@ const (
 	// CodeSandboxInherited is an agent that tried to choose the sandbox of the
 	// agent it creates: it is always its own.
 	CodeSandboxInherited = "agent_sandbox_inherited"
-	// CodeGrantNeedsSandbox is a create through an OAuth grant that named no
-	// sandbox: a grant creates agents only inside a sandbox the user
+	// CodeOAuthNeedsSandbox is a create through an OAuth access token that named
+	// no sandbox: an OAuth token creates agents only inside a sandbox the user
 	// administers.
-	CodeGrantNeedsSandbox = "grant_requires_sandbox"
-	// CodeGrantScopesExceeded is a create through an OAuth grant that asked for
-	// an agent or key list holding a scope the grant's agent does not.
-	CodeGrantScopesExceeded = "grant_scopes_exceeded"
+	CodeOAuthNeedsSandbox = "oauth_requires_sandbox"
+	// CodeOAuthScopesExceeded is a create through an OAuth access token that
+	// asked for an agent or key list holding a scope the token (or the agent
+	// that holds its grant, when one does) does not.
+	CodeOAuthScopesExceeded = "oauth_scopes_exceeded"
 	// CodeLabelLimit is a PATCH that would leave an agent with more than
 	// input.MaxLabelsPerAgent labels. Nothing in the request took effect.
 	CodeLabelLimit = "agent_label_limit_reached"
@@ -88,11 +89,11 @@ const MaxBody = 8 << 10
 // Creating is the one route an agent may use, when it is given agent:create, and
 // it is bounded by the rules in create.
 //
-// The list, the read and the create also take an OAuth grant (FromGrants), the
-// one a first-party app holds: it lists and reads the agents that are in a
-// sandbox the user administers (reach), and creates agents only inside one, with
-// lists both the grant's token and its agent hold (resolveGrantScopes). Renaming
-// and revoking never take one.
+// The list, the read and the create also take an OAuth access token (FromOAuth),
+// whoever holds its grant: it lists and reads the agents that are in a sandbox
+// the user administers (reach), and creates agents only inside one, with lists
+// both the token and its agent, when one holds the grant, hold
+// (resolveOAuthScopes). Renaming and revoking never take one.
 //
 // The list, the read and the create opt in to agents of a sandbox (InSandbox),
 // the only routes that do: each therefore owes the boundary that every query it
@@ -113,9 +114,9 @@ func Routes(deps Deps) []auth.Route {
 	}
 
 	return []auth.Route{
-		declare(http.MethodGet, collectionPath, auth.Needs(scope.AgentRead).InSandbox().FromGrants(), deps.list),
-		declare(http.MethodPost, collectionPath, auth.Needs(scope.AgentCreate).InSandbox().FromGrants(), deps.create),
-		declare(http.MethodGet, itemPath, auth.Needs(scope.AgentRead).InSandbox().FromGrants(), deps.get),
+		declare(http.MethodGet, collectionPath, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), deps.list),
+		declare(http.MethodPost, collectionPath, auth.Needs(scope.AgentCreate).InSandbox().FromOAuth(), deps.create),
+		declare(http.MethodGet, itemPath, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), deps.get),
 		declare(http.MethodPatch, itemPath, auth.Needs(scope.AgentUpdate).WithoutAgents(), deps.patch),
 		declare(http.MethodDelete, itemPath, auth.Needs(scope.AgentRevoke).WithoutAgents(), deps.revoke),
 	}
@@ -175,19 +176,20 @@ func parsePage(query map[string][]string) result.Result[page] {
 // agents are neither seen from outside it nor able to see out. Which one it is
 // comes from the credential, never from the request.
 //
-// An OAuth grant is held by an agent but speaks for the user, as the first-party
-// app's sign-in, and what it is for is managing the user's sandboxes: it reaches
-// the agents that are in a sandbox the user administers, so the app can list the
-// agents it created there, and no other. The user's ordinary agents, with their
-// names, labels and scope lists, are none of the app's business, so the grant
-// never reaches them, and neither an agent of a sandbox the user does not
-// administer. The first-party agent is in no sandbox and holds no say in what the
-// grant reaches, so confining by it would hide exactly those agents. Whether the
-// user administers the sandbox is decided in the statement that reads the agent
+// An OAuth access token is a credential an outside service holds, whoever holds
+// its grant (the user, or an agent), and what it is for here is managing the
+// user's sandboxes: it reaches the agents that are in a sandbox the user
+// administers, so the app can list the agents it created there, and no other. The
+// user's ordinary agents, with their names, labels and scope lists, are none of
+// the app's business, so the token never reaches them, and neither an agent of a
+// sandbox the user does not administer. The agent that holds the grant (an
+// ordinary one, in no sandbox) has no say in what the token reaches, so confining
+// by it would hide exactly those agents. Whether the user administers the sandbox
+// is decided in the statement that reads the agent
 // (store.AdministeredSandboxAgents), not here.
 func reach(who auth.Principal) store.AgentReach {
 	switch {
-	case who.Kind == auth.KindGrant:
+	case who.Kind == auth.KindOAuthAccess:
 		return store.AdministeredSandboxAgents(who.UserID)
 	case who.AgentID == "":
 		return store.OwnAgents(who.UserID)
@@ -469,8 +471,8 @@ func (d Deps) write(call *auth.Call, plan creation) result.Result[creation] {
 // default to that list. The comparison is auth's, so the narrowing rule lives
 // in one place (docs/permissions_design.md).
 func resolveScopes(who auth.Principal, req request) result.Result[request] {
-	if who.Kind == auth.KindGrant {
-		return resolveGrantScopes(who, req)
+	if who.Kind == auth.KindOAuthAccess {
+		return resolveOAuthScopes(who, req)
 	}
 
 	if who.AgentID == "" {
@@ -496,13 +498,14 @@ func resolveScopes(who auth.Principal, req request) result.Result[request] {
 	return result.Ok(req)
 }
 
-// resolveGrantScopes decides the scope lists for a create through an OAuth
-// grant. The caller is the first-party agent acting through the grant, and the
-// agent's list is the primary permission set, which the token's only narrows
-// (docs/permissions_design.md): what the grant may do is the intersection of the
-// two. So the new agent's list and its key's list must each be entries of BOTH
-// lists as written (auth.Principal.MayIssueWithAgent), which keeps what is created
-// inside the intersection however the bundles change. Because the token's list is
+// resolveOAuthScopes decides the scope lists for a create through an OAuth
+// access token. When an agent holds the grant, the agent's list is the primary
+// permission set, which the token's only narrows (docs/permissions_design.md):
+// what the token may do is the intersection of the two. When the user holds it
+// there is no agent and the token's list is the whole of it. So the new agent's
+// list and its key's list must each be entries of BOTH lists as written
+// (auth.Principal.MayIssueWithAgent), which keeps what is created inside the
+// intersection however the bundles change. Because the token's list is
 // the access token's scope narrowed to the Auth resource's concrete names, it
 // holds no bundle and no admin scope, so nothing issued here can either.
 //
@@ -515,9 +518,10 @@ func resolveScopes(who auth.Principal, req request) result.Result[request] {
 // It differs from an agent's key in one way. The agent a key creates is a copy
 // of its creator, which is right because it lives in the creator's sandbox, and
 // is why the key's rule needs no agent check: the copy carries the agent's list.
-// The agent a grant creates is in a different place (a sandbox, resolveSandbox),
-// so its list is chosen here, and is not copied from the first-party agent's row.
-func resolveGrantScopes(who auth.Principal, req request) result.Result[request] {
+// The agent an OAuth token creates is in a different place (a sandbox,
+// resolveSandbox), so its list is chosen here, and is not copied from the row of
+// the agent that holds the grant.
+func resolveOAuthScopes(who auth.Principal, req request) result.Result[request] {
 	if req.scopes == nil {
 		req.scopes = who.Common()
 	}
@@ -527,16 +531,16 @@ func resolveGrantScopes(who auth.Principal, req request) result.Result[request] 
 	}
 
 	if !who.MayIssueWithAgent(req.scopes) || !who.MayIssueWithAgent(req.keyScopes) {
-		return result.Fail[request](grantScopesExceeded())
+		return result.Fail[request](oauthScopesExceeded())
 	}
 
 	return result.Ok(req)
 }
 
-// grantScopesExceeded is the client's 403 for a create through a grant that
-// asked for a list holding more than the grant does.
-func grantScopesExceeded() *apierr.Error {
-	return apierr.New(apierr.Forbidden, CodeGrantScopesExceeded,
+// oauthScopesExceeded is the client's 403 for a create through an OAuth token
+// that asked for a list holding more than the token does.
+func oauthScopesExceeded() *apierr.Error {
+	return apierr.New(apierr.Forbidden, CodeOAuthScopesExceeded,
 		"the new agent and its key may only hold scopes both the access token and its agent hold")
 }
 
@@ -564,15 +568,18 @@ func keyScopesExceeded() *apierr.Error {
 // get it, rather than silently given another. Naming its own is allowed, and
 // the same as naming none.
 //
-// A grant must name a sandbox and creates only inside it: it is how a first-party
-// app manages the user's sandboxes, and an ordinary agent, which would hold the
-// user's whole reach, is never created through one. Which sandboxes it may name
+// An OAuth access token must name a sandbox and creates only inside it, whoever
+// holds its grant. This is a rule about the kind of credential and not about which
+// client it was issued to: the token is held by an outside service, an ordinary
+// agent would hold the user's whole reach, and creating one through such a
+// credential would be the way to widen what the token may do. A sandboxed agent is
+// confined, which is what makes it safe to hand to software. Which sandboxes it may name
 // is the user's, decided in the write (the user must administer it, and it must
 // not have expired), so a sandbox of another user is a 404 as for the user.
 func resolveSandbox(who auth.Principal, req request) result.Result[request] {
-	if who.Kind == auth.KindGrant {
+	if who.Kind == auth.KindOAuthAccess {
 		if req.sandbox.String() == "" {
-			return result.Fail[request](grantNeedsSandbox())
+			return result.Fail[request](oauthNeedsSandbox())
 		}
 
 		return result.Ok(req)
@@ -589,10 +596,10 @@ func resolveSandbox(who auth.Principal, req request) result.Result[request] {
 	return result.Ok(req)
 }
 
-// grantNeedsSandbox is the client's 403 for a create through a grant that named
-// no sandbox.
-func grantNeedsSandbox() *apierr.Error {
-	return apierr.New(apierr.Forbidden, CodeGrantNeedsSandbox,
+// oauthNeedsSandbox is the client's 403 for a create through an OAuth token that
+// named no sandbox.
+func oauthNeedsSandbox() *apierr.Error {
+	return apierr.New(apierr.Forbidden, CodeOAuthNeedsSandbox,
 		"an OAuth access token creates agents only inside a sandbox, which the request must name")
 }
 
@@ -697,13 +704,13 @@ func (d Deps) plan(call *auth.Call, req request) result.Result[creation] {
 
 // creator is the agent whose row the write copies the new agent's scopes and
 // sandbox from, or "" when the request's own are used. An agent's key copies its
-// agent's, so what it creates is in its place and no more capable. A grant does
-// not: its agent is the first-party agent, whose row is neither where the new
+// agent's, so what it creates is in its place and no more capable. An OAuth token
+// does not: its agent, when one holds the grant, is an ordinary agent, whose row is neither where the new
 // agent goes (the request names a sandbox) nor the bound on its list (the
-// grant's, checked in resolveGrantScopes), so the write takes both from the
+// grant's, checked in resolveOAuthScopes), so the write takes both from the
 // request, as it does for the user, and checks the user administers the sandbox.
 func creator(who auth.Principal) string {
-	if who.Kind == auth.KindGrant {
+	if who.Kind == auth.KindOAuthAccess {
 		return ""
 	}
 

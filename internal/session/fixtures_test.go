@@ -160,22 +160,22 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row.key, true, nil
 }
 
-// ResolveGrant finds no grant, and is recorded like the other reads.
-func (f *fakeCredentials) ResolveGrant(
+// ResolveAPIAccessToken finds no grant, and is recorded like the other reads.
+func (f *fakeCredentials) ResolveAPIAccessToken(
 	_ context.Context, token input.AccessToken, _ input.ResourceID, now time.Time,
-) (store.ActiveGrant, bool, error) {
-	f.calls = append(f.calls, resolveCall{kind: auth.KindGrant, hash: string(token.Hash()), now: now})
+) (store.ActiveOAuthAccess, bool, error) {
+	f.calls = append(f.calls, resolveCall{kind: auth.KindOAuthAccess, hash: string(token.Hash()), now: now})
 
-	return store.ActiveGrant{}, false, f.err
+	return store.ActiveOAuthAccess{}, false, f.err
 }
 
 // ResolveAccessToken finds no token, and is recorded like the other reads.
 func (f *fakeCredentials) ResolveAccessToken(
 	_ context.Context, token input.AccessToken, now time.Time,
-) (store.ActiveGrant, bool, error) {
-	f.calls = append(f.calls, resolveCall{kind: auth.KindGrant, hash: string(token.Hash()), now: now})
+) (store.ActiveOAuthAccess, bool, error) {
+	f.calls = append(f.calls, resolveCall{kind: auth.KindOAuthAccess, hash: string(token.Hash()), now: now})
 
-	return store.ActiveGrant{}, false, f.err
+	return store.ActiveOAuthAccess{}, false, f.err
 }
 
 // forget removes the active secret with this id, which is what revoking it does.

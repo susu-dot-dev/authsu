@@ -149,20 +149,20 @@ func (c *deadCredentials) ResolveAPIKey(
 	return store.ActiveAPIKey{}, false, errCredsRead
 }
 
-func (c *deadCredentials) ResolveGrant(
+func (c *deadCredentials) ResolveAPIAccessToken(
 	context.Context, input.AccessToken, input.ResourceID, time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	c.calls++
 
-	return store.ActiveGrant{}, false, errCredsRead
+	return store.ActiveOAuthAccess{}, false, errCredsRead
 }
 
 func (c *deadCredentials) ResolveAccessToken(
 	context.Context, input.AccessToken, time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	c.calls++
 
-	return store.ActiveGrant{}, false, errCredsRead
+	return store.ActiveOAuthAccess{}, false, errCredsRead
 }
 
 // rig is one deployment under test: the real boundary and the real route over a

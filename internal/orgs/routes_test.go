@@ -28,8 +28,9 @@ type catalogRoute struct {
 	// reads is true for a route an agent may use when its scopes allow, and false
 	// for one that refuses every agent.
 	reads bool
-	// grant is true for a route an OAuth grant may use. A grant has an agent, so
-	// on a route that refuses agents it is let through only by GrantsAsUser.
+	// grant is true for a route an OAuth access token may use. On a route that
+	// refuses agents a token the user holds passes (it has no agent) and a token an
+	// agent holds does not, as an agent's API key does not.
 	grant bool
 	// limit is the body cap the route must declare.
 	limit int64
@@ -68,10 +69,10 @@ func catalog() []catalogRoute {
 // TestRouteDeclarations is the permission-confusion test: each route is the
 // method and path that is documented, needs a credential and exactly its own
 // scope, refuses agents unless it only reads, and never opts in to a sandbox.
-// Five take an OAuth grant: the organization reads, directory lookup, and creating and deleting a
-// sandbox, which are the writes that say GrantsAsUser so a grant (which has an
-// agent) passes the refusal of agents, and an agent's API key does not. None is
-// an admin scope: who looks after an organization is decided by the store, so a
+// Five take an OAuth access token: the organization reads, directory lookup, and
+// creating and deleting a sandbox. The two writes refuse agents, so a token an
+// agent holds is refused there, as an agent's API key is, and one the user holds
+// is not. None is an admin scope: who looks after an organization is decided by the store, so a
 // member's credential is never turned away by the role gate.
 func TestRouteDeclarations(t *testing.T) {
 	t.Parallel()
@@ -100,11 +101,7 @@ func wantAccess(tc catalogRoute) auth.Access {
 	}
 
 	if tc.grant {
-		want = want.FromGrants()
-	}
-
-	if tc.grant && !tc.reads {
-		want = want.GrantsAsUser()
+		want = want.FromOAuth()
 	}
 
 	return want

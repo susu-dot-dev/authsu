@@ -13,27 +13,27 @@
 //     Errors format.
 //  2. For an Authenticated route: reads the credential, which is either the
 //     one __Host-session cookie (a session) or an "Authorization: Bearer"
-//     token (an API key, or an OAuth grant's access token, told apart by the
+//     token (an API key, or an OAuth access token, told apart by the
 //     token's tag) and never both. The cookie accepts only a session token; the
 //     header accepts only the two kinds, so a token of any other kind, or
 //     anything that is not a token, is refused here, before the store is read.
 //     A token that parses is resolved in the store (store.ResolveSession,
-//     store.ResolveAPIKey, store.ResolveGrant), which reads the secret, its
+//     store.ResolveAPIKey, store.ResolveAPIAccessToken), which reads the secret, its
 //     account and, for an agent's credential, the agent in one statement and
 //     finds it only while every part is active (an agent's sandbox, when it has
 //     one, included: a key of an expired or deleted sandbox is not active, and
-//     a grant of an agent in a sandbox never resolves). Every verdict on the
+//     an OAuth token of an agent in a sandbox never resolves). Every verdict on the
 //     credential is one answer, 401 unauthenticated (see Unauthenticated); a
 //     failure of the store is 503 session_verify_failed. Verifying a session or
-//     a key needs no configuration: a token carries nothing to check. A grant
-//     reads API_ORIGIN, for the login resource it must be for.
+//     a key needs no configuration: a token carries nothing to check. An OAuth
+//     access token reads API_ORIGIN, for the Auth resource it must be for.
 //  3. Works out the effective scopes: the credential's scope list (a session's
-//     is SessionScope, a key's is the one stored with it, a grant's is the
+//     is SessionScope, a key's is the one stored with it, an OAuth token's is the
 //     authsu names of its access token's scope, within the Auth resource's
 //     allowlist now), narrowed by the agent's scopes when an agent is acting
 //     (docs/permissions_design.md).
-//  4. Applies the route's Access (403): an OAuth grant on a route that has not
-//     opted in with FromGrants (grant_not_accepted), a sandboxed agent on a
+//  4. Applies the route's Access (403): an OAuth access token on a route that has not
+//     opted in with FromOAuth (oauth_not_accepted), a sandboxed agent on a
 //     route that has not opted in with InSandbox (sandbox_confined), then the
 //     administrator role for an admin scope, then the scope, then session-only,
 //     then no-agents.
@@ -99,7 +99,7 @@ const (
 // credential is local to this package: a constant in issue.go, the place the
 // request is read, and the resolver of its token. No route and no feature
 // changes, and a route accepts the new kind only if its Access says so when the
-// kind is one an outside service holds (Access.FromGrants).
+// kind is one an outside service holds (Access.FromOAuth).
 type Credential uint8
 
 const (
@@ -151,7 +151,7 @@ type Principal struct {
 	// identifier it is listed and revoked by.
 	SecretID string
 	// Kind is the kind of credential presented (KindSession, KindAPIKey or
-	// KindGrant).
+	// KindOAuthAccess).
 	Kind string
 
 	// OrgID is the standard organization the account belongs to, read with the
@@ -503,8 +503,6 @@ func authenticatedAccessProblem(access Access) string {
 		return "Access must be declared: use auth.Open() or auth.Needs(scope)"
 	case access.Scope != "" && !slices.Contains(scope.Scopes(), access.Scope):
 		return "Access names a scope that does not exist"
-	case access.GrantAsUserOK && (!access.GrantOK || !access.NoAgents):
-		return "GrantsAsUser relaxes WithoutAgents for a grant, so it needs FromGrants and WithoutAgents"
 	}
 
 	return ""

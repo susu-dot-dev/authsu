@@ -54,7 +54,7 @@ const (
 	noScope
 	forbiddenAccess
 	confined
-	grantRefused
+	oauthRefused
 )
 
 // status is the HTTP status of the outcome.
@@ -77,8 +77,8 @@ func (o scopedOutcome) code() string {
 		return auth.CodeForbidden
 	case confined:
 		return auth.CodeSandboxConfined
-	case grantRefused:
-		return auth.CodeGrantNotAccepted
+	case oauthRefused:
+		return auth.CodeOAuthNotAccepted
 	}
 
 	return ""

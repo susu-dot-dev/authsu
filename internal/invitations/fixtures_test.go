@@ -256,19 +256,19 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row, found, nil
 }
 
-// ResolveGrant finds no grant: these routes are exercised through sessions and
+// ResolveAPIAccessToken finds no grant: these routes are exercised through sessions and
 // keys, and an access token presented to them is unknown.
-func (f *fakeCredentials) ResolveGrant(
+func (f *fakeCredentials) ResolveAPIAccessToken(
 	context.Context, input.AccessToken, input.ResourceID, time.Time,
-) (store.ActiveGrant, bool, error) {
-	return store.ActiveGrant{}, false, nil
+) (store.ActiveOAuthAccess, bool, error) {
+	return store.ActiveOAuthAccess{}, false, nil
 }
 
-// ResolveAccessToken finds no token, as ResolveGrant does.
+// ResolveAccessToken finds no token, as ResolveAPIAccessToken does.
 func (f *fakeCredentials) ResolveAccessToken(
 	context.Context, input.AccessToken, time.Time,
-) (store.ActiveGrant, bool, error) {
-	return store.ActiveGrant{}, false, nil
+) (store.ActiveOAuthAccess, bool, error) {
+	return store.ActiveOAuthAccess{}, false, nil
 }
 
 // harness is one deployment under test: the real auth boundary over the routes,

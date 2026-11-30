@@ -524,7 +524,7 @@ func TestMayIssueWithAgent(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			who := auth.Principal{Kind: auth.KindGrant, AgentID: test.agent, Scope: test.token, AgentScope: test.held}
+			who := auth.Principal{Kind: auth.KindOAuthAccess, AgentID: test.agent, Scope: test.token, AgentScope: test.held}
 
 			if got := who.MayIssueWithAgent(test.wanted); got != test.want {
 				t.Errorf("MayIssueWithAgent(%v) = %v, want %v", test.wanted, got, test.want)

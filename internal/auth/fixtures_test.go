@@ -135,7 +135,7 @@ func newFakeCredentials() *fakeCredentials {
 // resource is the one it is asked for, so the fake does too; UserInfo's read finds
 // it whatever the resource.
 type fakeGrant struct {
-	row      store.ActiveGrant
+	row      store.ActiveOAuthAccess
 	resource string
 }
 
@@ -172,25 +172,25 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row, found, nil
 }
 
-// ResolveGrant answers for an active access token whose own resource is exactly
+// ResolveAPIAccessToken answers for an active access token whose own resource is exactly
 // the one asked about (the Auth resource), as the store does (an access token of
 // another resource, the App resource's included, is not found), honouring a
 // cancelled request.
-func (f *fakeCredentials) ResolveGrant(
+func (f *fakeCredentials) ResolveAPIAccessToken(
 	ctx context.Context, token input.AccessToken, login input.ResourceID, now time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	f.calls = append(f.calls, credentialCall{
-		kind: auth.KindGrant, token: token.String(), now: now, resource: login.String(),
+		kind: auth.KindOAuthAccess, token: token.String(), now: now, resource: login.String(),
 	})
 
 	err := f.failure(ctx)
 	if err != nil {
-		return store.ActiveGrant{}, false, err
+		return store.ActiveOAuthAccess{}, false, err
 	}
 
 	held, found := f.grants[token.String()]
 	if !found || held.resource != login.String() {
-		return store.ActiveGrant{}, false, nil
+		return store.ActiveOAuthAccess{}, false, nil
 	}
 
 	return held.row, true, nil
@@ -201,17 +201,17 @@ func (f *fakeCredentials) ResolveGrant(
 // recorded like the other reads, with no resource.
 func (f *fakeCredentials) ResolveAccessToken(
 	ctx context.Context, token input.AccessToken, now time.Time,
-) (store.ActiveGrant, bool, error) {
-	f.calls = append(f.calls, credentialCall{kind: auth.KindGrant, token: token.String(), now: now})
+) (store.ActiveOAuthAccess, bool, error) {
+	f.calls = append(f.calls, credentialCall{kind: auth.KindOAuthAccess, token: token.String(), now: now})
 
 	err := f.failure(ctx)
 	if err != nil {
-		return store.ActiveGrant{}, false, err
+		return store.ActiveOAuthAccess{}, false, err
 	}
 
 	held, found := f.grants[token.String()]
 	if !found {
-		return store.ActiveGrant{}, false, nil
+		return store.ActiveOAuthAccess{}, false, nil
 	}
 
 	return held.row, true, nil
@@ -597,7 +597,7 @@ func (r *rig) grant(spec grantSpec) auth.Issued {
 		target = authResourceURI
 	}
 
-	row := store.ActiveGrant{
+	row := store.ActiveOAuthAccess{
 		ID: issued.ID, UserID: userID, Role: role, ExpiresAt: issued.ExpiresAt, OrgID: spec.org,
 		AgentID: agentOne, AgentScopes: spec.agentScopes, Scope: spec.scope,
 		SandboxID: spec.sandbox,

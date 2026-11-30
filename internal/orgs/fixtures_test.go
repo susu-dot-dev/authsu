@@ -44,8 +44,8 @@ const (
 	roleMember = auth.RoleMember
 	roleAdmin  = auth.RoleAdmin
 
-	// firstPartyAgent is the id of the agent a grant of the fixtures is held by.
-	firstPartyAgent = "agent-1"
+	// holdingAgent is the id of the agent a grant of the fixtures is held by.
+	holdingAgent = "agent-1"
 
 	// userID signs in. otherID is another user. orgID, sandboxID and newID are the ids of the things acted on.
 	userID    = "01890000-0000-7000-8000-000000000001"
@@ -212,9 +212,9 @@ func (f *fakeStore) recordf(format string, args ...any) {
 type fakeCredentials struct {
 	sessions map[string]store.ActiveSession
 	keys     map[string]store.ActiveAPIKey
-	// grants are the active OAuth access tokens of the login resource, by the
+	// grants are the active OAuth access tokens of the Auth resource, by the
 	// token's text.
-	grants map[string]store.ActiveGrant
+	grants map[string]store.ActiveOAuthAccess
 }
 
 func (f *fakeCredentials) ResolveSession(
@@ -233,11 +233,11 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row, found, nil
 }
 
-// ResolveGrant answers for an active access token. The fake holds only tokens of
+// ResolveAPIAccessToken answers for an active access token. The fake holds only tokens of
 // the Auth resource, which is the only resource the boundary asks for.
-func (f *fakeCredentials) ResolveGrant(
+func (f *fakeCredentials) ResolveAPIAccessToken(
 	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	row, found := f.grants[token.String()]
 
 	return row, found, nil
@@ -247,8 +247,8 @@ func (f *fakeCredentials) ResolveGrant(
 // credential.
 func (f *fakeCredentials) ResolveAccessToken(
 	context.Context, input.AccessToken, time.Time,
-) (store.ActiveGrant, bool, error) {
-	return store.ActiveGrant{}, false, nil
+) (store.ActiveOAuthAccess, bool, error) {
+	return store.ActiveOAuthAccess{}, false, nil
 }
 
 // sequence is deterministic entropy: each read returns bytes that differ from
@@ -285,7 +285,7 @@ func newRig(t *testing.T) *rig {
 		store: &fakeStore{},
 		creds: &fakeCredentials{
 			sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{},
-			grants: map[string]store.ActiveGrant{},
+			grants: map[string]store.ActiveOAuthAccess{},
 		},
 		signer: &sequence{},
 	}
@@ -516,7 +516,7 @@ type grantSpec struct {
 }
 
 // signInGrant issues an access token as spec describes, stores its row as active
-// for the login resource and returns the Authorization header value.
+// for the Auth resource and returns the Authorization header value.
 func (r *rig) signInGrant(spec grantSpec) string {
 	r.t.Helper()
 
@@ -530,9 +530,9 @@ func (r *rig) signInGrant(spec grantSpec) string {
 		role = roleMember
 	}
 
-	active := store.ActiveGrant{
+	active := store.ActiveOAuthAccess{
 		ID: issued.ID, UserID: userID, Role: role, ExpiresAt: issued.ExpiresAt, OrgID: "",
-		AgentID: firstPartyAgent, AgentScopes: spec.agentScopes.JSON(), Scope: spec.scope,
+		AgentID: holdingAgent, AgentScopes: spec.agentScopes.JSON(), Scope: spec.scope,
 	}
 
 	if spec.noAgent {

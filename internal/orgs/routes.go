@@ -81,13 +81,14 @@ const maxSmallBody = 1 << 10
 // something refuses agents, whatever their scopes (an agent is not the one to
 // reorganise its user's organization), and none opts in to a sandbox.
 //
-// Five routes also take an OAuth grant (FromGrants), the one a first-party app
-// holds after its user signs in: the two organization reads, the directory lookup, and creating and deleting a
-// sandbox, which is what the app does for the user's sandboxes
-// (docs/oauth_design.md). A grant has an agent, so the two writes that refuse
-// agents say GrantsAsUser as well, which relaxes that refusal for a grant and for
-// nothing else: an agent's API key is still refused there. Renaming, deleting a
-// member and the full member roster stay unreachable by a grant.
+// Five routes also take an OAuth access token (FromOAuth): the two organization
+// reads, the directory lookup, and creating and deleting a sandbox, which is what
+// an app does for the user's sandboxes (docs/oauth_design.md). Whether a token
+// reaches the two writes that refuse agents is decided by who holds its grant: a
+// token the user holds (a trusted client's) has no agent and is the user, so it
+// passes; a token an agent holds is an agent and is refused there as the agent's
+// API key is. Renaming, deleting a member and the full member roster stay
+// unreachable by an OAuth token.
 func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{
 		"Store": deps.Store == nil, "Now": deps.Now == nil, "NewID": deps.NewID == nil,
@@ -99,14 +100,14 @@ func Routes(deps Deps) []auth.Route {
 
 	return []auth.Route{
 		declare(http.MethodPost, orgCollectionPath, maxBody,
-			auth.Needs(scope.SandboxCreate).WithoutAgents().FromGrants().GrantsAsUser(), deps.createSandbox),
-		declare(http.MethodGet, orgCollectionPath, maxSmallBody, auth.Needs(scope.OrgRead).FromGrants(), deps.listOrgs),
-		declare(http.MethodGet, orgItemPath, maxSmallBody, auth.Needs(scope.OrgRead).FromGrants(), deps.getOrg),
+			auth.Needs(scope.SandboxCreate).WithoutAgents().FromOAuth(), deps.createSandbox),
+		declare(http.MethodGet, orgCollectionPath, maxSmallBody, auth.Needs(scope.OrgRead).FromOAuth(), deps.listOrgs),
+		declare(http.MethodGet, orgItemPath, maxSmallBody, auth.Needs(scope.OrgRead).FromOAuth(), deps.getOrg),
 		declare(http.MethodPatch, orgItemPath, maxBody, auth.Needs(scope.OrgUpdate).WithoutAgents(), deps.renameOrg),
 		declare(http.MethodDelete, orgItemPath, maxSmallBody,
-			auth.Needs(scope.SandboxRevoke).WithoutAgents().FromGrants().GrantsAsUser(), deps.deleteSandbox),
+			auth.Needs(scope.SandboxRevoke).WithoutAgents().FromOAuth(), deps.deleteSandbox),
 		declare(http.MethodPost, "/api/org/{id}/directory", maxSmallBody,
-			auth.Needs(scope.DirectoryRead).FromGrants(), deps.directory),
+			auth.Needs(scope.DirectoryRead).FromOAuth(), deps.directory),
 		declare(http.MethodGet, orgMemberPath, maxSmallBody, auth.Needs(scope.MemberRead), deps.listMembers),
 		declare(http.MethodPatch, memberItemPath, maxSmallBody,
 			auth.Needs(scope.MemberUpdate).WithoutAgents(), deps.setMemberAdmin),

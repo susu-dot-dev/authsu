@@ -962,23 +962,23 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row, found, nil
 }
 
-// ResolveGrant is the contract of store.ResolveGrant over the fake store: a live
+// ResolveAPIAccessToken is the contract of store.ResolveAPIAccessToken over the fake store: a live
 // access token (the grant's own or an exchange's) found by its hash, whose own
 // resource is exactly the Auth resource, with the account, the agent (if
 // any) and the agent's list as the consent left them, read now. An access token of
 // another resource (the App resource's included), of a revoked agent or of an agent
 // no longer the user's is not found.
-func (f *fakeCredentials) ResolveGrant(
+func (f *fakeCredentials) ResolveAPIAccessToken(
 	ctx context.Context, token input.AccessToken, own input.ResourceID, now time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	return f.resolve(ctx, token, own.String(), now)
 }
 
 // ResolveAccessToken is the contract of store.ResolveAccessToken over the fake
-// store: ResolveGrant's token whatever resource it is for.
+// store: ResolveAPIAccessToken's token whatever resource it is for.
 func (f *fakeCredentials) ResolveAccessToken(
 	ctx context.Context, token input.AccessToken, now time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	return f.resolve(ctx, token, "", now)
 }
 
@@ -986,20 +986,20 @@ func (f *fakeCredentials) ResolveAccessToken(
 // named and for any when it is "".
 func (f *fakeCredentials) resolve(
 	_ context.Context, token input.AccessToken, resource string, now time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	for _, g := range f.grants.rows {
 		held, found := f.grants.liveToken(g, token.Hash(), now)
 		if !found || (resource != "" && held.resource != resource) {
 			continue
 		}
 
-		return store.ActiveGrant{
+		return store.ActiveOAuthAccess{
 			ID: held.id, UserID: g.grant.Owner, Role: roleMember, ExpiresAt: held.expires, OrgID: f.grants.orgs[g.grant.Owner],
 			AgentID: g.grant.AgentID, AgentScopes: f.agentList(g.grant.AgentID), Scope: held.scope,
 		}, true, nil
 	}
 
-	return store.ActiveGrant{}, false, nil
+	return store.ActiveOAuthAccess{}, false, nil
 }
 
 // agentList is the stored scope list of an agent as JSON, empty for no agent.
@@ -1021,7 +1021,7 @@ func (f *fakeCredentials) agentList(agent string) string {
 }
 
 // grantProbeRoutes are routes of authsu's own API as a feature declares them,
-// stood in for here: each opts in to grants with FromGrants and needs one scope,
+// stood in for here: each opts in to grants with FromOAuth and needs one scope,
 // and answers 204 when the boundary lets the request through. They are the real
 // boundary's view of an access token a login was issued (internal/auth), so a
 // test of the consent can follow its agent's list all the way to a permission.
@@ -1036,13 +1036,13 @@ func grantProbeRoutes() []auth.Route {
 	}
 
 	return []auth.Route{
-		probe("/probe/open", auth.Open().FromGrants()),
-		probe("/probe/"+string(scope.SandboxCreate), auth.Needs(scope.SandboxCreate).FromGrants()),
-		probe("/probe/"+string(scope.SandboxRevoke), auth.Needs(scope.SandboxRevoke).FromGrants()),
-		probe("/probe/"+string(scope.OrgRead), auth.Needs(scope.OrgRead).FromGrants()),
-		probe("/probe/"+string(scope.AgentCreate), auth.Needs(scope.AgentCreate).FromGrants()),
-		probe("/probe/"+string(scope.AgentRead), auth.Needs(scope.AgentRead).FromGrants()),
-		probe("/probe/"+string(scope.DirectoryRead), auth.Needs(scope.DirectoryRead).FromGrants()),
+		probe("/probe/open", auth.Open().FromOAuth()),
+		probe("/probe/"+string(scope.SandboxCreate), auth.Needs(scope.SandboxCreate).FromOAuth()),
+		probe("/probe/"+string(scope.SandboxRevoke), auth.Needs(scope.SandboxRevoke).FromOAuth()),
+		probe("/probe/"+string(scope.OrgRead), auth.Needs(scope.OrgRead).FromOAuth()),
+		probe("/probe/"+string(scope.AgentCreate), auth.Needs(scope.AgentCreate).FromOAuth()),
+		probe("/probe/"+string(scope.AgentRead), auth.Needs(scope.AgentRead).FromOAuth()),
+		probe("/probe/"+string(scope.DirectoryRead), auth.Needs(scope.DirectoryRead).FromOAuth()),
 	}
 }
 

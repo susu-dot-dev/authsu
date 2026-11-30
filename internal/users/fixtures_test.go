@@ -202,22 +202,22 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return store.ActiveAPIKey{}, false, f.err
 }
 
-// ResolveGrant finds no grant, as ResolveAPIKey finds no key.
-func (f *fakeCredentials) ResolveGrant(
+// ResolveAPIAccessToken finds no grant, as ResolveAPIKey finds no key.
+func (f *fakeCredentials) ResolveAPIAccessToken(
 	context.Context, input.AccessToken, input.ResourceID, time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	f.reads++
 
-	return store.ActiveGrant{}, false, f.err
+	return store.ActiveOAuthAccess{}, false, f.err
 }
 
-// ResolveAccessToken finds no token, as ResolveGrant does.
+// ResolveAccessToken finds no token, as ResolveAPIAccessToken does.
 func (f *fakeCredentials) ResolveAccessToken(
 	context.Context, input.AccessToken, time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	f.reads++
 
-	return store.ActiveGrant{}, false, f.err
+	return store.ActiveOAuthAccess{}, false, f.err
 }
 
 // sequence is deterministic entropy: each read returns bytes that differ from

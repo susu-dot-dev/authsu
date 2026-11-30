@@ -16,10 +16,11 @@ import (
 )
 
 // This file is the OAuth grant's half of the agent routes
-// (docs/oauth_design.md): the first-party app's access token lists and reads the
-// agents of the sandboxes the user administers, and creates agents only inside
-// one, with lists both the token and its agent hold. It
-// drives the real boundary, so the route declarations are what is tested.
+// (docs/oauth_design.md): an OAuth access token, whoever holds its grant, lists and
+// reads the agents of the sandboxes the user administers, and creates agents only
+// inside one, with lists both the token and its agent (when an agent holds the
+// grant) hold. It drives the real boundary, so the route declarations are what is
+// tested.
 
 const (
 	// tokenAgents is the scope text of a login grant that holds the agent scopes,
@@ -30,16 +31,16 @@ const (
 	// damagedList is a stored agent list that is not a list of names.
 	damagedList = "not a list"
 
-	codeGrantNeedsSandbox   = agents.CodeGrantNeedsSandbox
-	codeGrantScopesExceeded = agents.CodeGrantScopesExceeded
+	codeOAuthNeedsSandbox   = agents.CodeOAuthNeedsSandbox
+	codeOAuthScopesExceeded = agents.CodeOAuthScopesExceeded
 )
 
-// agentGrantList is the first-party agent's list: every scope a login can hold.
+// agentGrantList is the list of an agent that holds a grant: every scope the token may name.
 func agentGrantList() string {
 	return scope.List{"sandbox:create", "sandbox:revoke", "org:read", "agent:create", "agent:read"}.JSON()
 }
 
-// grantRig is a rig with user A's sandboxes and agents, and a first-party agent.
+// grantRig is a rig with user A's sandboxes and agents, and the agent that holds a grant.
 func grantRig(t *testing.T) *rig {
 	t.Helper()
 
@@ -183,7 +184,7 @@ func namedBody(extra map[string]any) map[string]any {
 	return body
 }
 
-// grantCreates are the creates a login grant may attempt. The grant holds the
+// grantCreates are the creates an OAuth token may attempt. The grant holds the
 // agent and sandbox scopes in its token and in its agent, so a list is allowed
 // when each of its entries is an entry of both lists as written.
 func grantCreates() []grantCreate {
@@ -220,29 +221,29 @@ func grantCreatesUserHeld() []grantCreate {
 			want: http.StatusCreated, agentList: every, keyList: every, sandbox: sandboxMine},
 		{name: "user-held: an agent list beyond the token's", spec: held(tokenAgents),
 			body: named(map[string]any{fieldScopes: []string{"org:read"}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "user-held: a key list beyond the token's", spec: held(tokenAgents),
 			body: named(map[string]any{fieldKeyScopes: []string{"sandbox:create"}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "user-held: one entry in and one beyond is refused whole", spec: held(tokenAgents),
 			body: named(map[string]any{fieldScopes: []string{"agent:read", "org:read"}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "user-held: a bundle is not an entry", spec: held(tokenAll),
 			body: named(map[string]any{fieldScopes: []string{scope.DefaultAgent}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "user-held: the session bundle is not a key entry", spec: held(tokenAll),
 			body: named(map[string]any{fieldKeyScopes: []string{scope.DefaultSession}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "user-held: an admin scope the token cannot hold", spec: held(tokenAll),
 			body: named(map[string]any{fieldScopes: []string{"user:read"}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "user-held: an app scope is no scope of the request's, whatever the token says", spec: held("profile pages:read agent:create"),
 			body: named(map[string]any{fieldScopes: []string{"pages:read"}}),
 			want: http.StatusBadRequest, code: "invalid_scopes"},
 		{name: "user-held: no sandbox is refused", spec: held(tokenAll), body: map[string]any{"name": "box"},
-			want: http.StatusForbidden, code: codeGrantNeedsSandbox},
+			want: http.StatusForbidden, code: codeOAuthNeedsSandbox},
 		{name: "user-held: a null sandbox is no sandbox", spec: held(tokenAll), body: map[string]any{"name": "box", "sandboxId": nil},
-			want: http.StatusForbidden, code: codeGrantNeedsSandbox},
+			want: http.StatusForbidden, code: codeOAuthNeedsSandbox},
 		{name: "user-held: a sandbox of another user", spec: held(tokenAll), body: map[string]any{"name": "box", "sandboxId": sandboxOther},
 			want: http.StatusNotFound, code: codeSandboxNotFound},
 		{name: "user-held: a sandbox that has expired", spec: held(tokenAll), body: map[string]any{"name": "box", "sandboxId": sandboxExpired},
@@ -276,15 +277,15 @@ func grantCreatesWithinTheGrant() []grantCreate {
 			body: named(map[string]any{fieldScopes: []string{}, fieldKeyScopes: []string{}}),
 			want: http.StatusCreated, agentList: []string{}, keyList: []string{}, sandbox: sandboxMine},
 		{name: "no sandbox is refused", spec: allowed, body: map[string]any{"name": "box"},
-			want: http.StatusForbidden, code: codeGrantNeedsSandbox},
+			want: http.StatusForbidden, code: codeOAuthNeedsSandbox},
 		{name: "a null sandbox is no sandbox", spec: allowed, body: map[string]any{"name": "box", "sandboxId": nil},
-			want: http.StatusForbidden, code: codeGrantNeedsSandbox},
+			want: http.StatusForbidden, code: codeOAuthNeedsSandbox},
 		{name: "an agent list beyond the grant's", spec: grantSpec{scope: tokenAgents, agentScopes: agentGrantList()},
 			body: named(map[string]any{fieldScopes: []string{"org:read"}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "a key list beyond the grant's", spec: grantSpec{scope: tokenAgents, agentScopes: agentGrantList()},
 			body: named(map[string]any{fieldKeyScopes: []string{"sandbox:create"}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 	}
 }
 
@@ -303,23 +304,23 @@ func grantCreatesBoundByTheAgent() []grantCreate {
 			want: http.StatusCreated, agentList: []string{"org:read"}, keyList: []string{"agent:create"}, sandbox: sandboxMine},
 		{name: "the agent is narrower than the token: an agent list beyond the agent's", spec: grantSpec{scope: tokenAll, agentScopes: `["agent:create"]`},
 			body: named(map[string]any{fieldScopes: []string{"sandbox:revoke", "org:read"}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "the agent is narrower than the token: a key list beyond the agent's", spec: grantSpec{scope: tokenAll, agentScopes: `["agent:create"]`},
 			body: named(map[string]any{fieldKeyScopes: []string{"org:read"}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "the token is narrower than the agent: a list beyond the token's", spec: grantSpec{scope: "profile agent:create org:read", agentScopes: agentGrantList()},
 			body: named(map[string]any{fieldScopes: []string{"sandbox:revoke"}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "the token is narrower than the agent: the default is the token's", spec: grantSpec{scope: "profile agent:create org:read", agentScopes: agentGrantList()},
 			body: named(nil), want: http.StatusCreated, agentList: []string{"agent:create", "org:read"}, keyList: []string{"agent:create", "org:read"}, sandbox: sandboxMine},
 		{name: "the token and the agent are disjoint but for the route's scope: the default is that one", spec: grantSpec{scope: "profile agent:create org:read", agentScopes: `["agent:create","sandbox:create"]`},
 			body: named(nil), want: http.StatusCreated, agentList: []string{"agent:create"}, keyList: []string{"agent:create"}, sandbox: sandboxMine},
 		{name: "the token and the agent are disjoint but for the route's scope: the token's other scope", spec: grantSpec{scope: "profile agent:create org:read", agentScopes: `["agent:create","sandbox:create"]`},
 			body: named(map[string]any{fieldKeyScopes: []string{"org:read"}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "the token and the agent are disjoint but for the route's scope: the agent's other scope", spec: grantSpec{scope: "profile agent:create org:read", agentScopes: `["agent:create","sandbox:create"]`},
 			body: named(map[string]any{fieldScopes: []string{"sandbox:create"}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "the agent's list is a bundle: members of it are not entries", spec: grantSpec{scope: tokenAll, agentScopes: scope.List{scope.DefaultAgent}.JSON()},
 			body: named(map[string]any{fieldScopes: []string{"agent:read"}}),
 			want: http.StatusForbidden, code: auth.CodeInsufficientScope},
@@ -334,13 +335,13 @@ func grantCreatesRefused() []grantCreate {
 	return []grantCreate{
 		{name: "a bundle is not an entry of the grant's list", spec: allowed,
 			body: named(map[string]any{fieldScopes: []string{scope.DefaultAgent}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "the session bundle", spec: allowed,
 			body: named(map[string]any{fieldKeyScopes: []string{scope.DefaultSession}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "an admin scope the grant cannot hold", spec: allowed,
 			body: named(map[string]any{fieldScopes: []string{"user:read"}}),
-			want: http.StatusForbidden, code: codeGrantScopesExceeded},
+			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "a sandbox of another user", spec: allowed, body: map[string]any{"name": "box", "sandboxId": sandboxOther},
 			want: http.StatusNotFound, code: codeSandboxNotFound},
 		{name: "a sandbox that has expired", spec: allowed, body: map[string]any{"name": "box", "sandboxId": sandboxExpired},
@@ -358,7 +359,7 @@ func grantCreatesRefused() []grantCreate {
 
 // TestGrantCreate is the create table through a grant: only into a sandbox the
 // user administers, lists within the grant's own, and the write is the user's
-// (the new agent is not a copy of the first-party agent's row).
+// (the new agent is not a copy of the row of the agent that holds the grant).
 func TestGrantCreate(t *testing.T) {
 	t.Parallel()
 
@@ -517,7 +518,7 @@ func TestGrantIsRefusedOnTheOtherAgentRoutes(t *testing.T) {
 				rg := grantRig(t)
 				rec := rg.asGrant(spec, route.method, route.target, route.body)
 
-				wantCode(t, rg, rec, http.StatusForbidden, auth.CodeGrantNotAccepted)
+				wantCode(t, rg, rec, http.StatusForbidden, auth.CodeOAuthNotAccepted)
 
 				if rg.writes() != 0 {
 					t.Errorf("a refused request wrote: %+v", rg.store.calls)

@@ -45,12 +45,12 @@
 // while a user reaches all of their own, whichever sandbox they are in. These
 // are the only routes a sandboxed agent may use at all (auth.Access.InSandbox).
 //
-// An OAuth grant of a first-party app (docs/oauth_design.md) reaches the list, the
-// read and the create, for managing the user's sandboxes: it reads only the agents
-// that are in a sandbox the user administers, and creates only inside one the user
-// administers, with lists that are entries of both its access token's list and its
-// agent's list, as written (the agent's is the primary permission set and the
-// token's only narrows it).
+// An OAuth access token (docs/oauth_design.md), whoever holds its grant, reaches
+// the list, the read and the create, for managing the user's sandboxes: it reads
+// only the agents that are in a sandbox the user administers, and creates only
+// inside one the user administers, with lists that are entries of its own list
+// and, when an agent holds the grant, of that agent's list too, as written (the
+// agent's is the primary permission set and the token's only narrows it).
 //
 // An agent has a profile, a small JSON object of how it presents itself (today
 // its sprite, input.AgentProfile), chosen by the user in a create or a PATCH. A

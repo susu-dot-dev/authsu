@@ -101,8 +101,6 @@ const (
 	saysRead    = "must be a GET or HEAD"
 	saysNoAcc   = "any other route declares none"
 	saysNoBody  = "has no body"
-
-	saysGrantsAsUser = "GrantsAsUser relaxes WithoutAgents"
 )
 
 // routeProblems are the mistakes in one route's declaration.
@@ -136,17 +134,6 @@ func routeProblems() map[string]struct {
 		"Access not declared": {spoiled(func(r *auth.Route) { r.Access = auth.Access{} }), "Access must be declared"},
 		"Access names no such scope": {
 			spoiled(func(r *auth.Route) { r.Access = auth.Needs("nope:read") }), "scope that does not exist",
-		},
-		"GrantsAsUser alone": {
-			spoiled(func(r *auth.Route) { r.Access = auth.Needs(scope.UserRead).GrantsAsUser() }), saysGrantsAsUser,
-		},
-		"GrantsAsUser without FromGrants": {
-			spoiled(func(r *auth.Route) { r.Access = auth.Needs(scope.UserRead).WithoutAgents().GrantsAsUser() }),
-			saysGrantsAsUser,
-		},
-		"GrantsAsUser without WithoutAgents": {
-			spoiled(func(r *auth.Route) { r.Access = auth.Needs(scope.UserRead).FromGrants().GrantsAsUser() }),
-			saysGrantsAsUser,
 		},
 		"Media not known":             {withMedia(2), saysMedia},
 		"Errors not known":            {withErrors(3), saysErrors},
@@ -302,8 +289,8 @@ func TestHandlerAcceptsEveryValidDeclaration(t *testing.T) {
 		"a form PATCH that is None":     {withForm(auth.None, http.MethodPatch)[0]},
 		"a form DELETE that is None":    {withForm(auth.None, http.MethodDelete)[0]},
 		"OAuth errors, Authenticated":   withErrors(httpapi.ErrorsOAuth),
-		"a grant let through the refusal of agents": spoiled(func(r *auth.Route) {
-			r.Access = auth.Needs(scope.UserRead).WithoutAgents().FromGrants().GrantsAsUser()
+		"OAuth tokens on a route that refuses agents": spoiled(func(r *auth.Route) {
+			r.Access = auth.Needs(scope.UserRead).WithoutAgents().FromOAuth()
 		}),
 		"JSON media said out loud": withMedia(httpapi.MediaJSON),
 		"API errors said out loud": withErrors(httpapi.ErrorsAPI),
