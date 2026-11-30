@@ -195,6 +195,15 @@ func (c noCredentials) ResolveGrant(
 	return store.ActiveGrant{}, false, nil
 }
 
+// ResolveImpersonation finds no agent: these tests do not present the header.
+func (c noCredentials) ResolveImpersonation(
+	context.Context, string, input.ID, time.Time,
+) (store.ImpersonatedAgent, bool, error) {
+	c.t.Error("an open route resolved an impersonation")
+
+	return store.ImpersonatedAgent{}, false, nil
+}
+
 // issueCall is one call of the injected session issuing: the time it was asked
 // for and the identifier it was given to use.
 type issueCall struct {

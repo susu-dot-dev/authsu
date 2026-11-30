@@ -72,7 +72,10 @@ const (
 //     present.
 //  6. NoAgents: no agent may be acting, whatever its scopes. An OAuth grant
 //     has an agent, so NoAgents refuses it, unless the route also says
-//     GrantsAsUser (below).
+//     GrantsAsUser (below). A credential acting as an agent
+//     (Principal.Impersonating) is an agent here, and is refused even for a
+//     grant on a GrantsAsUser route, and it is not a passkey session for
+//     SessionOnly even when the credential is one.
 //
 // # A grant on a route that refuses agents
 //
@@ -181,9 +184,9 @@ func (a Access) GrantsAsUser() Access {
 // access declares.
 func (a Access) check(who Principal) error {
 	switch {
-	case who.Kind == KindGrant && !a.GrantOK:
+	case who.kind == KindGrant && !a.GrantOK:
 		return grantRefused()
-	case who.SandboxID != "" && !a.SandboxOK:
+	case who.confined() && !a.SandboxOK:
 		return confined()
 	}
 
@@ -204,13 +207,27 @@ func (a Access) checkCaller(who Principal) error {
 	}
 
 	switch {
-	case a.SessionOnly && who.Kind != KindSession:
+	case a.SessionOnly && !who.IsPerson():
 		return forbidden("a signed-in session is required")
-	case a.NoAgents && who.AgentID != "" && (who.Kind != KindGrant || !a.GrantAsUserOK):
+	case a.NoAgents && a.refusesAgent(who):
 		return forbidden("an agent may not do this")
 	}
 
 	return nil
+}
+
+// refusesAgent reports whether who is an agent that a NoAgents route refuses: any
+// agent, except the app on a route that says GrantsAsUser, which is the user's own
+// sign-in to a product. A credential acting as an agent is an ActorAgent, not the
+// app, so it is refused, a grant's included.
+func (a Access) refusesAgent(who Principal) bool {
+	return ByActor(who, Choices[bool]{
+		User:  false,
+		Agent: true,
+		// The app is an agent to a route that refuses agents unless the route says
+		// it is the user's own sign-in to a product (GrantsAsUser).
+		App: !a.GrantAsUserOK,
+	})
 }
 
 // grantRefused is the classified 403 for an OAuth grant's access token on a

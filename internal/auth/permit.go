@@ -55,9 +55,15 @@ type Authority struct {
 
 // Authority is the inputs of the principal's permissions, as read for the
 // request.
+//
+// It reads the agent behind the credential and not Actor: an OAuth grant is
+// narrowed by the first-party agent it is held by (the app's ceiling is token
+// intersected with that agent's list), though the request is the app's and not
+// an agent's. What narrows a credential's list and whose request it is are
+// different questions, and only the second is Actor.
 func (p Principal) Authority() Authority {
 	return Authority{
-		Credential: p.Scope, Agent: p.AgentScope, AgentActing: p.AgentID != "", Role: p.Role,
+		Credential: p.scope, Agent: p.agentScope, AgentActing: p.agentID != "", Role: p.Role,
 	}
 }
 
@@ -111,7 +117,7 @@ func (a Authority) Permits(needed scope.Scope) Verdict {
 // that issues a list of its own choosing, with the agent not copied, must use
 // MayIssueWithAgent.
 func (p Principal) MayIssue(wanted scope.List) bool {
-	return wanted.SubsetOf(p.Scope)
+	return wanted.SubsetOf(p.scope)
 }
 
 // MayIssueWithAgent reports whether a credential the principal issues, whose
@@ -126,7 +132,7 @@ func (p Principal) MayIssue(wanted scope.List) bool {
 // An acting agent whose list is empty (or damaged, which reads as empty) allows
 // only the empty list.
 func (p Principal) MayIssueWithAgent(wanted scope.List) bool {
-	return p.MayIssue(wanted) && (p.AgentID == "" || wanted.SubsetOf(p.AgentScope))
+	return p.MayIssue(wanted) && (p.agentID == "" || wanted.SubsetOf(p.agentScope))
 }
 
 // Common returns the entries of the principal's own list that the acting agent's
@@ -134,14 +140,14 @@ func (p Principal) MayIssueWithAgent(wanted scope.List) bool {
 // MayIssueWithAgent allows, which is what a list the request does not choose
 // defaults to. With no agent acting it is the credential's whole list.
 func (p Principal) Common() scope.List {
-	if p.AgentID == "" {
-		return slices.Clone(p.Scope)
+	if p.agentID == "" {
+		return slices.Clone(p.scope)
 	}
 
 	common := scope.List{}
 
-	for _, name := range p.Scope {
-		if slices.Contains(p.AgentScope, name) {
+	for _, name := range p.scope {
+		if slices.Contains(p.agentScope, name) {
 			common = append(common, name)
 		}
 	}

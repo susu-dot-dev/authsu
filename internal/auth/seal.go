@@ -25,13 +25,17 @@ const CodePublicKeyRequired = "public_key_required"
 // credential must send one, or is refused before anything is written. A key sent
 // by anyone is used.
 //
+// A session that is acting as an agent is not a person (Principal.IsPerson): the
+// request is what a model driving the agent could make, so it must send a key as
+// an agent's own key must.
+//
 // The result is the zero PublicKey when the secret is to be sent in plaintext.
 func Recipient(who Principal, raw *string) result.Result[input.PublicKey] {
 	if raw != nil {
 		return result.Of(input.ParsePublicKey(*raw))
 	}
 
-	if who.Kind == KindSession {
+	if who.IsPerson() {
 		return result.Ok(input.PublicKey{})
 	}
 

@@ -274,14 +274,15 @@ const grantRefusalText = "an OAuth access token may not be used here"
 func grantOrderCases() []accessOrderCase {
 	everything := auth.Needs(scope.UserRead).Sessions().WithoutAgents()
 	grantOf := func(role string) auth.Principal {
-		return auth.Principal{Role: role, Kind: auth.KindGrant, AgentID: agentOne}
+		return auth.PrincipalOf(auth.Held{Role: role, Kind: auth.KindGrant, AgentID: agentOne})
 	}
-	holding := auth.Principal{
+	holding := auth.PrincipalOf(auth.Held{
 		Role: auth.RoleAdmin, Kind: auth.KindGrant, AgentID: agentOne,
 		Scope: list(scope.DefaultSession), AgentScope: list(scope.DefaultSession),
-	}
-	sandboxed := grantOf(roleMember)
-	sandboxed.SandboxID = sandboxOne
+	})
+	sandboxed := auth.PrincipalOf(auth.Held{
+		Role: roleMember, Kind: auth.KindGrant, AgentID: agentOne, SandboxID: sandboxOne,
+	})
 
 	return []accessOrderCase{
 		{"a grant that fails everything else is told about the grant first", sandboxed, everything,
@@ -375,9 +376,9 @@ func TestGrantsAsUserRelaxesNoAgentsForGrantsOnly(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			who := auth.Principal{
+			who := auth.PrincipalOf(auth.Held{
 				Role: roleMember, Kind: test.kind, AgentID: agentOne, SandboxID: test.sandbox, Scope: held, AgentScope: held,
-			}
+			})
 
 			err := auth.CheckAccess(test.access, who)
 
@@ -433,7 +434,7 @@ func TestSessionsAndKeysNeverMeetTheGrantCheck(t *testing.T) {
 	t.Parallel()
 
 	for name, kind := range map[string]string{"session": auth.KindSession, "API key": auth.KindAPIKey} {
-		who := auth.Principal{Role: roleMember, Kind: kind, Scope: list("agent:read")}
+		who := auth.PrincipalOf(auth.Held{Role: roleMember, Kind: kind, Scope: list("agent:read")})
 
 		err := auth.CheckAccess(auth.Needs(scope.AgentRead), who)
 		if err != nil {
@@ -784,7 +785,7 @@ func TestGrantPrincipal(t *testing.T) {
 
 			checkPrincipal(t, r.handled[0].Principal, want)
 
-			if got := r.handled[0].Principal.SandboxID; got != "" {
+			if got := auth.RawSandboxID(r.handled[0].Principal); got != "" {
 				t.Errorf("SandboxID = %q, want none: a grant of a sandboxed agent never resolves", got)
 			}
 		})
@@ -831,7 +832,7 @@ func TestGrantSandboxIsTheRows(t *testing.T) {
 				return
 			}
 
-			if got := r.handled[0].Principal.SandboxID; got != test.want {
+			if got := auth.RawSandboxID(r.handled[0].Principal); got != test.want {
 				t.Errorf("SandboxID = %q, want %q", got, test.want)
 			}
 		})

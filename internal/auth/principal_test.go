@@ -32,14 +32,16 @@ type principalWant struct {
 func checkPrincipal(t *testing.T, got auth.Principal, want principalWant) {
 	t.Helper()
 
+	// The raw values the resolver stored, not Actor's reading of them: this is
+	// what pins that the credential's own kind and agent are recorded as read.
 	if got.UserID != userID || got.Role != want.role || got.SecretID != want.secretID ||
-		got.Kind != want.kind || !got.ExpiresAt.Equal(want.expiresAt) ||
-		got.AgentID != want.agentID || got.OrgID != want.orgID || got.SandboxID != want.sandboxID {
+		auth.Presented(got) != want.kind || !got.ExpiresAt.Equal(want.expiresAt) ||
+		auth.RawAgentID(got) != want.agentID || got.OrgID != want.orgID || auth.RawSandboxID(got) != want.sandboxID {
 		t.Errorf("principal = %+v, want %+v", got, want)
 	}
 
-	checkList(t, "Scope", got.Scope, want.scope)
-	checkList(t, "AgentScope", got.AgentScope, want.agentScope)
+	checkList(t, "Scope", got.CredentialScope(), want.scope)
+	checkList(t, "AgentScope", auth.RawAgentScope(got), want.agentScope)
 
 	if effective := got.Authority().Effective().Sorted(); !slices.Equal(effective, want.effective) {
 		t.Errorf("Effective = %v, want %v", effective, want.effective)
@@ -347,7 +349,7 @@ func TestNoneRoutesNeverTouchTheCredential(t *testing.T) {
 	}
 
 	got := r.handled[0].Principal
-	if got.UserID != "" || got.SecretID != "" || got.Authority().Effective().Len() != 0 || got.Scope != nil {
+	if got.UserID != "" || got.SecretID != "" || got.Authority().Effective().Len() != 0 || got.CredentialScope() != nil {
 		t.Errorf("principal = %+v, want none", got)
 	}
 }
@@ -409,7 +411,7 @@ func TestPlatformRole(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := (auth.Principal{Kind: test.kind, Role: test.role}).PlatformRole(); got != test.want {
+			if got := (auth.PrincipalOf(auth.Held{Kind: test.kind, Role: test.role})).PlatformRole(); got != test.want {
 				t.Errorf("PlatformRole() = %q, want %q", got, test.want)
 			}
 		})
