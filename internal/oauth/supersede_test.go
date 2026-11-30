@@ -422,10 +422,11 @@ func TestSupersessionNeverRevokesTheAgent(t *testing.T) {
 }
 
 // TestSupersessionOfTrustedLogins: a person signing in again at the trusted client
-// ends the earlier login's grant and its access token at the exchange, and the
-// access token of the new login resolves as a bearer at authsu's own API (an open
-// route: a token of the app resource names no scope of authsu's own) while the old
-// one is refused. Both grants are held by the user, and no agent is made.
+// ends the earlier login's grant and its access token at the exchange. The new
+// login's access token is active at the app resource, which is where it is for,
+// and the old one is not; and neither resolves as a bearer at authsu's own API,
+// which accepts only tokens of the Auth resource (an app token is answered as no
+// token at all). Both grants are held by the user, and no agent is made.
 func TestSupersessionOfTrustedLogins(t *testing.T) {
 	t.Parallel()
 
@@ -435,18 +436,28 @@ func TestSupersessionOfTrustedLogins(t *testing.T) {
 	first := loginTokens(t, r, params)
 	second := loginTokens(t, r, params)
 
+	active := func(token string) bool {
+		return decodeObject(t, r.postForm(oauth.PathIntrospect, introspectForm(token, appResourceURL)))["active"] == true
+	}
+
 	probe := func(token string) int {
 		return r.serve(request{
 			method: http.MethodGet, target: "/probe/open", contentType: "-", authorization: "Bearer " + token,
 		}).Code
 	}
 
-	if got := probe(second.access); got != http.StatusNoContent {
-		t.Errorf("the new login's access token = %d, want 204", got)
+	if !active(second.access) {
+		t.Error("the new login's access token is not active at the app resource")
 	}
 
-	if got := probe(first.access); got != http.StatusUnauthorized {
-		t.Errorf("the earlier login's access token = %d, want 401", got)
+	if active(first.access) {
+		t.Error("the earlier login's access token is still active")
+	}
+
+	for name, token := range map[string]string{"new": second.access, "earlier": first.access} {
+		if got := probe(token); got != http.StatusUnauthorized {
+			t.Errorf("the %s login's app-resource access token at authsu's API = %d, want 401", name, got)
+		}
 	}
 
 	refresh := r.postForm(oauth.PathToken, withParams(
@@ -457,7 +468,7 @@ func TestSupersessionOfTrustedLogins(t *testing.T) {
 		t.Fatal("a login is held by an agent")
 	}
 
-	if got := probe(second.access); got != http.StatusNoContent {
-		t.Errorf("the new login's access token after = %d, want 204", got)
+	if !active(second.access) {
+		t.Error("the new login's access token is not active after the earlier refresh was refused")
 	}
 }

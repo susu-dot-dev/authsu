@@ -863,11 +863,12 @@ func (s *Store) IntrospectAccessToken(
 // carries and what the agent now allows all come from the same instant.
 //
 // The token resolves only if every condition of introspectQuery holds, and
-// the grant's resource is the one given (?4): for now the Pages app's resource
-// (audience.Table.App), compared as a whole string, which is the resource of the
-// grant the first-party login holds. Only that resource's tokens are good at
-// authsu's own API, so a token for any other resource has no row here, however
-// live it is.
+// the grant's resource is the one given (?4): the Auth resource
+// (audience.Table.Auth, authsu's own API), compared as a whole string. Only that
+// resource's tokens are good at authsu's own API, so a token for any other
+// resource (the Pages app's, say) has no row here, however live it is, and is
+// answered as a token that does not exist. Nothing issues an Auth-resource access
+// token yet, so until the token endpoint does, no row is ever found.
 //
 // What is read beyond introspection is what authsu's own API needs to judge the
 // request: the account's role now (users.role, never a copy), its organization,
@@ -1119,7 +1120,8 @@ VALUES (?6, ?7,
 type ExchangedKey struct {
 	// Subject is the access token the exchange was presented, whose user and agent
 	// (if it has one) the key is made for, and Resource the resource it must be
-	// for (the app resource of the deployment).
+	// for (the app resource of the deployment: the exchange's subject token is the
+	// app's, unlike a bearer at authsu's own API, which must be the Auth resource's).
 	Subject  input.AccessToken
 	Resource input.ResourceID
 

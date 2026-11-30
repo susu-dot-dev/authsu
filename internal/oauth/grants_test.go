@@ -478,10 +478,11 @@ func grantCredentials() map[string]grantCredential {
 			key(agentA1, `["grant:read","grant:revoke"]`, `["grant:read","grant:revoke"]`), ok, forbidden,
 		},
 		"no credential": {func(*rig, tokenBody) request { return request{} }, unauthorized, unauthorized},
-		// A token of the app resource is a credential authsu's API knows, and the
-		// grant routes are not opted in to grants, so it is refused as one.
+		// A token of the app resource is not for authsu's API, so it is answered
+		// as no credential, whether or not the routes opt in to grants: telling
+		// it from an unknown token would show that it is live.
 		"an access token as a bearer": {
-			bearer(func(b tokenBody) string { return b.access }), forbidden, forbidden,
+			bearer(func(b tokenBody) string { return b.access }), unauthorized, unauthorized,
 		},
 		"a refresh token as a bearer": {
 			bearer(func(b tokenBody) string { return b.refresh }), unauthorized, unauthorized,

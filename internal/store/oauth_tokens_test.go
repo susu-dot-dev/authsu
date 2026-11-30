@@ -780,8 +780,8 @@ func resolveGrantRow() []any {
 
 // TestResolveGrant holds the statement that resolves an access token as a
 // credential of authsu's own API: every condition that makes the token live, each
-// of which fails the read alone, and the resource, which must be the login
-// resource.
+// of which fails the read alone, and the resource, which is whichever the caller names (the
+// boundary names the Auth resource).
 func TestResolveGrant(t *testing.T) {
 	t.Parallel()
 

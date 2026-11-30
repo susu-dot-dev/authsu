@@ -282,6 +282,8 @@ func TestOAuthRefreshAfterTheAccessSecretIsSwept(t *testing.T) {
 		scope string
 		want  string
 	}{
+		// A refresh that names no scope gets the grant's, which is what the
+		// authorization asked for (oauthScopes), not the resource's default.
 		{"no scope asked for", "", oauthScopes},
 		{"a narrower scope", "mcp:read", "mcp:read"},
 		{"the whole scope, in another order", "openid mcp:write mcp:read", "openid mcp:write mcp:read"},

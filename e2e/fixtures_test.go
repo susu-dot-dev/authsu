@@ -1234,9 +1234,12 @@ const (
 	oauthResource = "http://localhost:9894"
 	// oauthAuthResource is the development table's Auth resource, authsu's own API.
 	oauthAuthResource = "http://localhost:8787"
-	// oauthScopes is what the tests ask for: both scopes of the resource and an ID
-	// token.
+	// oauthScopes is what the tests ask for: both MCP scopes of the App resource and
+	// an ID token. It is a request, not the default.
 	oauthScopes = "mcp:read mcp:write openid"
+	// oauthDefaultScopes is what a request that names no scope is granted at the
+	// App resource (audience.Defaults): its Pages scopes.
+	oauthDefaultScopes = "pages:read pages:write"
 
 	tagOAuthCode    = "code"
 	tagOAuthRefresh = "rt"

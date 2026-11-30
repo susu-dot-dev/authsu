@@ -929,8 +929,8 @@ func TestExchangeSubjectOfAnAgentMustBeLive(t *testing.T) {
 // TestExchangeSubjectAudience: the subject token must be for the App resource, the
 // resource of the grant the Pages app holds. A token of the Auth resource is not a
 // subject (invalid_grant), and one of the App resource is accepted, whichever kind
-// of grant holds it. For now this is the one resource authsu's own API accepts a
-// grant at too, and a later change moves both to the token's audience.
+// of grant holds it. (authsu's own API accepts only Auth-resource tokens, so the
+// subject of an exchange is never itself a bearer there.)
 func TestExchangeSubjectAudience(t *testing.T) {
 	t.Parallel()
 

@@ -272,14 +272,14 @@ func TestOAuthAuthorizeQueryEncoding(t *testing.T) {
 		{name: "a percent-encoded name that repeats a plain one", raw: oaRaw("scope=mcp:read&%73cope=mcp:write"), kind: "client-error", code: "invalid_request"},
 		{name: "a semicolon is not a separator", raw: oaRaw("scope=mcp:read;resource=x"), kind: "client-error", code: "invalid_scope"},
 		{name: "empty pairs are skipped", raw: oaRaw("&&scope=mcp:read&"), kind: "consent", scopes: "mcp:read"},
-		{name: "an empty scope is no scope", raw: oaRaw("scope="), kind: "consent", scopes: "mcp:read mcp:write"},
-		{name: "a scope with no equals sign is no scope", raw: oaRaw("scope"), kind: "consent", scopes: "mcp:read mcp:write"},
+		{name: "an empty scope is no scope", raw: oaRaw("scope="), kind: "consent", scopes: oauthDefaultScopes},
+		{name: "a scope with no equals sign is no scope", raw: oaRaw("scope"), kind: "consent", scopes: oauthDefaultScopes},
 		{name: "a broken percent escape anywhere", raw: oaRaw("foo=%zz&scope=mcp:read"), kind: "ui-error", code: "invalid_request"},
 		{name: "a truncated percent escape", raw: oaRaw("scope=mcp:read%2"), kind: "ui-error", code: "invalid_request"},
 		{name: "a parameter with no name", raw: oaRaw("=x&scope=mcp:read"), kind: "ui-error", code: "invalid_request"},
 		{name: "a NUL in a recognised value", raw: oaRaw("scope=mcp:read%00"), kind: "client-error", code: "invalid_request"},
 		{name: "invalid UTF-8 in a recognised value", raw: oaRaw("nonce=%ff"), kind: "client-error", code: "invalid_request"},
-		{name: "a state with every printable ASCII character", raw: oaRaw("state=" + url.QueryEscape(everyPrintable)), kind: "consent", scopes: "mcp:read mcp:write", state: everyPrintable},
+		{name: "a state with every printable ASCII character", raw: oaRaw("state=" + url.QueryEscape(everyPrintable)), kind: "consent", scopes: oauthDefaultScopes, state: everyPrintable},
 		{name: "a state with every printable character, in an error redirect", raw: oaRaw("state=" + url.QueryEscape(everyPrintable) + "&response_type=token"), kind: "client-error", code: "invalid_request", state: everyPrintable},
 	}
 

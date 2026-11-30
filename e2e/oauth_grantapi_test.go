@@ -29,12 +29,14 @@ const grantScopesAsked = "openid profile sandbox:create sandbox:revoke org:read 
 const codeGrantRefused = "grant_not_accepted"
 
 // grantScopesSkip is why the tests that use an OAuth grant as a credential at
-// authsu's own API are skipped for now: authsu accepts a grant at its own API only
-// for the App resource (the resource of the trusted client's grant), and a token of
-// the App resource carries no scope of authsu's (the Auth resource defines those).
-// The next change checks a token's audience at use and replaces this.
-const grantScopesSkip = "TODO(oauth v2): a grant at authsu's own API carries the Auth resource's scopes only " +
-	"once tokens are checked by audience"
+// authsu's own API are skipped for now: authsu's API accepts an access token only
+// if it was issued for the Auth resource, and nothing issues one yet. The trusted
+// client's login is at the App resource, whose token is answered at authsu's API
+// as no credential at all (401), and the Auth resource's scopes cannot be asked
+// for there. Token exchange will issue Auth-resource tokens (chunk 3) and the route
+// access flags change (chunk 4); those changes replace this.
+const grantScopesSkip = "TODO(oauth-v2 chunk 4): a grant at authsu's own API needs an Auth-resource access token, " +
+	"which nothing issues until token exchange does (chunk 3) and route access is reworked"
 
 // grantToken signs the holder in to the trusted client asking for scope, and
 // exchanges the code, returning the access token a trusted app would hold.

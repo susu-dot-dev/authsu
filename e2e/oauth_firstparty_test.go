@@ -192,9 +192,11 @@ func TestFirstPartyLogin(t *testing.T) {
 	}
 }
 
-// TestFirstPartyRefusals: an untrusted client is refused the login resource, a
-// trusted client is refused an MCP scope through the no-agent path, and a
-// first-party login cannot be attached to an agent.
+// TestFirstPartyRefusals: what authorize and consent refuse around client trust
+// and the two resources. A resource that is neither is invalid_target; a client
+// that is not trusted may name the app resource but is sent to consent, where it
+// must choose an agent; the trusted client is sent to the login and may choose
+// none; a scope of the other resource, or of none, is invalid_scope.
 //
 //nolint:paralleltest // shares one database
 func TestFirstPartyRefusals(t *testing.T) {
@@ -202,37 +204,67 @@ func TestFirstPartyRefusals(t *testing.T) {
 	trusted := firstPartyClient(t)
 	ordinary := newOAuthClient(t)
 
-	t.Run("an untrusted client is refused the login resource", func(t *testing.T) {
+	t.Run("an untrusted client naming the app resource is sent to consent", func(t *testing.T) {
 		query := ordinary.authorizeQuery(newPKCE())
 		query.Set(paramResource, loginResource)
 		query.Set("scope", "profile")
 
-		got := authorize(t, query)
-		redirect := got.locationURL(t)
-
-		if got.status != http.StatusFound || !strings.HasPrefix(got.location(), ordinary.redirect) ||
-			redirect.Query().Get("error") != "invalid_target" || redirect.Query().Get("code") != "" {
-			t.Errorf("authorize = %d %s, want a redirect to the client with invalid_target", got.status, got.location())
-		}
+		pendingOf(t, authorize(t, query))
+		expectCount(t, tableOAuthGrants, "0")
 	})
 
-	t.Run("a trusted client cannot get an MCP scope through the login resource", func(t *testing.T) {
-		for _, scope := range []string{"openid profile mcp:read", "mcp:write", "email mcp:read"} {
-			query := loginQuery(trusted, newPKCE())
-			query.Set("scope", scope)
+	t.Run("an unknown resource is invalid_target", func(t *testing.T) {
+		for _, unknown := range []string{
+			"http://localhost:9895", loginResource + "/", loginResource + "/mcp", "https://app.susu.dev", "https://auth.susu.dev",
+		} {
+			for _, client := range []*oauthClient{ordinary, trusted} {
+				query := client.authorizeQuery(newPKCE())
+				query.Set(paramResource, unknown)
+				query.Set("scope", "profile")
 
-			got := authorize(t, query)
-			if got.locationURL(t).Query().Get("error") != "invalid_scope" {
-				t.Errorf("scope %q: authorize = %d %s, want invalid_scope", scope, got.status, got.location())
+				got := authorize(t, query)
+				redirect := got.locationURL(t)
+
+				if got.status != http.StatusFound || !strings.HasPrefix(got.location(), client.redirect) ||
+					redirect.Query().Get("error") != "invalid_target" || redirect.Query().Get("code") != "" {
+					t.Errorf("resource %q for %s: authorize = %d %s, want a redirect to the client with invalid_target",
+						unknown, client.id, got.status, got.location())
+				}
 			}
 		}
 	})
 
-	t.Run("a trusted client asking for the MCP resource must choose an agent", func(t *testing.T) {
-		query := trusted.authorizeQuery(newPKCE())
+	t.Run("a scope of another resource, or of none, is invalid_scope", func(t *testing.T) {
+		for _, tt := range []struct {
+			name, resource, scope string
+		}{
+			{"an auth scope at the app resource", loginResource, "org:read"},
+			{"an auth scope beside an app scope at the app resource", loginResource, "pages:read org:read"},
+			{"an app scope at the auth resource", oauthAuthResource, "pages:read"},
+			{"a name no resource defines at the app resource", loginResource, "pages:delete"},
+			{"a name no resource defines at the auth resource", oauthAuthResource, "org:delete"},
+			{"a bundle is no scope", loginResource, "default:user"},
+		} {
+			for _, client := range []*oauthClient{ordinary, trusted} {
+				query := client.authorizeQuery(newPKCE())
+				query.Set(paramResource, tt.resource)
+				query.Set("scope", tt.scope)
+
+				got := authorize(t, query)
+				if got.locationURL(t).Query().Get("error") != "invalid_scope" {
+					t.Errorf("%s for %s: authorize = %d %s, want invalid_scope", tt.name, client.id, got.status, got.location())
+				}
+			}
+		}
+	})
+
+	t.Run("an untrusted client's approval must choose an agent", func(t *testing.T) {
+		query := ordinary.authorizeQuery(newPKCE())
+		query.Set(paramResource, loginResource)
+		query.Set("scope", "pages:read")
 		pending := pendingOf(t, authorize(t, query))
 
-		consent(t, holder.session, pending, true, nil).expect(t, "no agent for an MCP grant", http.StatusBadRequest, codeInvalidConsent)
+		consent(t, holder.session, pending, true, nil).expect(t, "no agent for an untrusted client's grant", http.StatusBadRequest, codeInvalidConsent)
 		expectCount(t, tableOAuthGrants, "0")
 	})
 

@@ -528,13 +528,15 @@ func grantCases() []boundaryCase {
 
 			return carried{headers: []string{bearer(issued)}}
 		}, gone),
-		rowOf("grant: a token of a grant for the auth resource", "/grant-agent-read", func(r *rig) carried {
-			issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: audience.ProductionAuth})
+		// A token of the Pages app is live, but it is not for authsu's API: it is
+		// answered exactly as a token that does not exist, so it is no oracle.
+		rowOf("grant: a token of a grant for the app resource", "/grant-agent-read", func(r *rig) carried {
+			issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: audience.ProductionApp})
 
 			return carried{headers: []string{bearer(issued)}}
 		}, gone),
-		rowOf("grant: a token of a grant for the other deployment's app resource", "/grant-agent-read", func(r *rig) carried {
-			issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: audience.DevelopmentApp})
+		rowOf("grant: a token of a grant for the other deployment's auth resource", "/grant-agent-read", func(r *rig) carried {
+			issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: audience.DevelopmentAuth})
 
 			return carried{headers: []string{bearer(issued)}}
 		}, gone),
@@ -724,7 +726,7 @@ func principalOf(name, tokenScope, agentList string, credential, agent, effectiv
 }
 
 // grantPrincipalCases: the credential's list is the authsu names of the token's
-// scope that the login resource allows now, and everything else about who the
+// scope that the Auth resource defines, and everything else about who the
 // token speaks for is the stored row's.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
@@ -890,35 +892,35 @@ func TestGrantSandboxIsTheRows(t *testing.T) {
 	}
 }
 
-// TestGrantAsksTheAppResourceOfTheDeployment: the resource a grant is looked up
-// for is the app resource of the table API_ORIGIN selects, and only that one.
-// Every other resource, the Auth resource of either table included, is found
+// TestGrantAsksTheAuthResourceOfTheDeployment: the resource a grant is looked up
+// for is the Auth resource of the table API_ORIGIN selects, and only that one.
+// Every other resource, the app resource of either table included, is found
 // nothing.
-func TestGrantAsksTheAppResourceOfTheDeployment(t *testing.T) {
+func TestGrantAsksTheAuthResourceOfTheDeployment(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
 		env  map[string]string
 		want string
 	}{
-		"production": {env: nil, want: audience.ProductionApp},
+		"production": {env: nil, want: audience.ProductionAuth},
 		"a localhost origin selects the development table": {
-			env: map[string]string{config.VarAPIOrigin: "http://localhost:8787"}, want: audience.DevelopmentApp,
+			env: map[string]string{config.VarAPIOrigin: "http://localhost:8787"}, want: audience.DevelopmentAuth,
 		},
 		"a localhost origin without a port": {
-			env: map[string]string{config.VarAPIOrigin: "http://localhost"}, want: audience.DevelopmentApp,
+			env: map[string]string{config.VarAPIOrigin: "http://localhost"}, want: audience.DevelopmentAuth,
 		},
 		"an https localhost is production": {
-			env: map[string]string{config.VarAPIOrigin: "https://localhost"}, want: audience.ProductionApp,
+			env: map[string]string{config.VarAPIOrigin: "https://localhost"}, want: audience.ProductionAuth,
 		},
 		"a lookalike of localhost is production": {
-			env: map[string]string{config.VarAPIOrigin: "http://localhost.evil.com"}, want: audience.ProductionApp,
+			env: map[string]string{config.VarAPIOrigin: "http://localhost.evil.com"}, want: audience.ProductionAuth,
 		},
 		"an origin that does not parse is production": {
-			env: map[string]string{config.VarAPIOrigin: "not an origin"}, want: audience.ProductionApp,
+			env: map[string]string{config.VarAPIOrigin: "not an origin"}, want: audience.ProductionAuth,
 		},
 		"no origin at all is production": {
-			env: map[string]string{config.VarAPIOrigin: ""}, want: audience.ProductionApp,
+			env: map[string]string{config.VarAPIOrigin: ""}, want: audience.ProductionAuth,
 		},
 	}
 
@@ -938,10 +940,10 @@ func TestGrantAsksTheAppResourceOfTheDeployment(t *testing.T) {
 				t.Errorf("store reads = %+v, want one for the resource %s", r.creds.calls, tt.want)
 			}
 
-			// A token of the other deployment's app resource, either Auth resource or
-			// of no resource is found nothing.
+			// A token of the other deployment's Auth resource, or of either app
+			// resource, is found nothing.
 			for _, other := range []string{
-				audience.ProductionApp, audience.DevelopmentApp, audience.ProductionAuth, audience.DevelopmentAuth,
+				audience.ProductionAuth, audience.DevelopmentAuth, audience.ProductionApp, audience.DevelopmentApp,
 			} {
 				if other == tt.want {
 					continue
@@ -952,7 +954,7 @@ func TestGrantAsksTheAppResourceOfTheDeployment(t *testing.T) {
 
 				rec := r.serveWith(r.grantRoutes(), "/grant-agent-read", []string{bearer(elsewhere)}, nil)
 				if rec.Code != http.StatusUnauthorized {
-					t.Errorf("a token for %s was accepted by a deployment whose app resource is %s: %d", other, tt.want, rec.Code)
+					t.Errorf("a token for %s was accepted by a deployment whose auth resource is %s: %d", other, tt.want, rec.Code)
 				}
 			}
 		})
@@ -1029,11 +1031,11 @@ func TestGrantIsNotASession(t *testing.T) {
 	}
 }
 
-// TestGrantNeedsADeploymentWithAnAppResource: a grant is looked up only for the
-// app resource of the deployment. A boundary built with a resource table that
+// TestGrantNeedsADeploymentWithAnAuthResource: a grant is looked up only for the
+// Auth resource of the deployment. A boundary built with a resource table that
 // has none resolves nothing, and is a refusal like any inactive credential, never
 // a crash and never a different answer.
-func TestGrantNeedsADeploymentWithAnAppResource(t *testing.T) {
+func TestGrantNeedsADeploymentWithAnAuthResource(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
@@ -1049,10 +1051,10 @@ func TestGrantNeedsADeploymentWithAnAppResource(t *testing.T) {
 	}
 
 	if len(r.creds.calls) != 0 {
-		t.Errorf("the store was read %d times for a deployment with no app resource", len(r.creds.calls))
+		t.Errorf("the store was read %d times for a deployment with no auth resource", len(r.creds.calls))
 	}
 
-	if len(r.logged) != 1 || !strings.Contains(chainText(r.logged[0]), "no app resource") {
+	if len(r.logged) != 1 || !strings.Contains(chainText(r.logged[0]), "no auth resource") {
 		t.Errorf("logged = %v", r.logged)
 	}
 }

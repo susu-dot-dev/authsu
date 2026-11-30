@@ -537,7 +537,7 @@ func sameAgent(a, b store.Agent) bool {
 type fakeCredentials struct {
 	sessions map[string]store.ActiveSession
 	keys     map[string]store.ActiveAPIKey
-	// grants are the active OAuth access tokens of the login resource, by the
+	// grants are the active OAuth access tokens of the Auth resource, by the
 	// token's text.
 	grants map[string]store.ActiveGrant
 }
@@ -561,7 +561,7 @@ func (f *fakeCredentials) ResolveAPIKey(
 }
 
 // ResolveGrant answers for an active access token. The fake holds only tokens of
-// the login resource, which is the only resource the boundary asks for.
+// the Auth resource, which is the only resource the boundary asks for.
 func (f *fakeCredentials) ResolveGrant(
 	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
 ) (store.ActiveGrant, bool, error) {
@@ -1058,7 +1058,7 @@ type grantSpec struct {
 }
 
 // signInGrant issues an access token as spec describes, stores its row as active
-// for the login resource and returns the Authorization header value.
+// for the Auth resource and returns the Authorization header value.
 func (r *rig) signInGrant(spec grantSpec) string {
 	r.t.Helper()
 

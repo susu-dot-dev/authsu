@@ -1821,15 +1821,6 @@ func TestDirectoryLooksUpActiveColleagues(t *testing.T) {
 	exact := `{"memberId":"` + w.second + `"}`
 	lookup(w.memberToken, w.org, search, w.admin, w.second)
 	lookup(w.memberToken, w.org, exact, w.second)
-	client := firstPartyClient(t)
-	grant := grantToken(t, client, w.memberToken, "openid profile directory:read")
-	got := asGrant(t, grant, http.MethodPost, orgItem(w.org)+"/directory", []byte(exact))
-	got.expect(t, "scoped login finds a colleague", http.StatusOK, "")
-	if !strings.Contains(got.body, w.second) {
-		t.Fatalf("scoped directory lookup = %s", got.body)
-	}
-	asGrant(t, grant, http.MethodGet, orgItem(w.org)+"/member", nil).expect(t, "directory grant cannot read the roster", http.StatusForbidden, codeGrantRefused)
-
 	lookup(w.memberToken, w.org, `{"query":"_%"}`)
 	lookup(w.memberToken, w.org, `{"memberId":"`+w.outsider+`"}`)
 	lookup(w.platformToken, w.org, search)
@@ -1844,4 +1835,25 @@ func TestDirectoryLooksUpActiveColleagues(t *testing.T) {
 		lookup(w.memberToken, w.org, `{"query":"river"}`)
 		lookup(w.memberToken, w.org, `{"memberId":"`+w.admin+`"}`)
 	}
+}
+
+// TestDirectoryLookupByAScopedLogin: a trusted app's login narrowed to
+// directory:read finds a colleague and cannot read the roster.
+//
+//nolint:paralleltest // shares one database
+func TestDirectoryLookupByAScopedLogin(t *testing.T) {
+	t.Skip(grantScopesSkip)
+
+	w := orgNewWorld(t)
+	seed(t, "UPDATE users SET profile = ? WHERE org_id IN (?, ?)", `{"name":"River Park","email":"private@example.test"}`, w.org, w.outsiderOrg)
+
+	exact := `{"memberId":"` + w.second + `"}`
+	client := firstPartyClient(t)
+	grant := grantToken(t, client, w.memberToken, "openid profile directory:read")
+	got := asGrant(t, grant, http.MethodPost, orgItem(w.org)+"/directory", []byte(exact))
+	got.expect(t, "scoped login finds a colleague", http.StatusOK, "")
+	if !strings.Contains(got.body, w.second) {
+		t.Fatalf("scoped directory lookup = %s", got.body)
+	}
+	asGrant(t, grant, http.MethodGet, orgItem(w.org)+"/member", nil).expect(t, "directory grant cannot read the roster", http.StatusForbidden, codeGrantRefused)
 }

@@ -23,7 +23,7 @@ import (
 
 const (
 	// tokenAgents is the scope text of a login grant that holds the agent scopes,
-	// and tokenAll every authsu scope the login resource defines.
+	// and tokenAll every authsu scope the Auth resource defines.
 	tokenAgents = "profile agent:read agent:create"
 	tokenAll    = "profile sandbox:create sandbox:revoke org:read agent:create agent:read"
 

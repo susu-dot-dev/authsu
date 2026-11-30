@@ -136,7 +136,7 @@ func TestOAuthIDTokenVariants(t *testing.T) {
 		{"openid and a nonce", nil, oauthScopes, true, idTokenBase + 1},
 		{"openid and no nonce", func(q url.Values) { q.Del(paramNonce) }, oauthScopes, true, idTokenBase},
 		{"a nonce and no openid", func(q url.Values) { q.Set("scope", "mcp:read mcp:write") }, "mcp:read mcp:write", false, 0},
-		{"no scope at all", func(q url.Values) { q.Del("scope") }, "mcp:read mcp:write", false, 0},
+		{"no scope at all", func(q url.Values) { q.Del("scope") }, oauthDefaultScopes, false, 0},
 		{"only one scope and openid", func(q url.Values) { q.Set("scope", "openid mcp:write") }, "openid mcp:write", true, idTokenBase + 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -92,9 +92,20 @@ func TestOAuthDiscovery(t *testing.T) {
 			"token_endpoint_auth_methods_supported":         {"none", "client_secret_basic", "client_secret_post"},
 			"revocation_endpoint_auth_methods_supported":    {"none"},
 			"introspection_endpoint_auth_methods_supported": {"none"},
+			// The claims once, the Pages app's own scopes, authsu's own scopes (both
+			// from internal/audience, which e2e does not import: it is HTTP only),
+			// and offline_access last.
 			"scopes_supported": {
-				"openid", "mcp:read", "mcp:write", "profile", "sandbox:create", "sandbox:revoke", "org:read",
-				"agent:create", "agent:read", "directory:read", "email", "offline_access",
+				"openid", "profile", "email",
+				"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write",
+				"agent:read", "agent:create", "agent:update", "agent:revoke",
+				"key:read", "key:create", "key:update", "key:revoke",
+				"grant:read", "grant:revoke",
+				"org:read", "sandbox:create", "org:update", "sandbox:revoke",
+				"directory:read", "member:read", "member:update", "member:revoke",
+				"invitation:read", "invitation:create", "invitation:update", "invitation:revoke",
+				"user:read", "user:revoke",
+				"offline_access",
 			},
 		}
 

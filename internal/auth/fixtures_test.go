@@ -43,17 +43,17 @@ var (
 
 const (
 	testSecret = "auth-test-secret-0123456789ABCDEFGHIJKLMNOPQ"
-	// appResourceURI is the app resource of the production table, which the rig's
+	// authResourceURI is the Auth resource of the production table, which the rig's
 	// API_ORIGIN selects: the one resource whose tokens authsu's API accepts.
-	appResourceURI = audience.ProductionApp
-	apiOrigin      = "https://auth.example.com"
-	uiOrigin       = "https://example.com"
-	userID         = "00000000-0000-7000-8000-000000000002"
-	otherUserID    = "00000000-0000-7000-8000-0000000000ff"
-	itemID         = "00000000-0000-7000-8000-0000000000aa"
-	otherItemID    = "00000000-0000-7000-8000-0000000000bb"
-	roleMember     = "member"
-	adminText      = "admin" // how the role is stored, spelled out
+	authResourceURI = audience.ProductionAuth
+	apiOrigin       = "https://auth.example.com"
+	uiOrigin        = "https://example.com"
+	userID          = "00000000-0000-7000-8000-000000000002"
+	otherUserID     = "00000000-0000-7000-8000-0000000000ff"
+	itemID          = "00000000-0000-7000-8000-0000000000aa"
+	otherItemID     = "00000000-0000-7000-8000-0000000000bb"
+	roleMember      = "member"
+	adminText       = "admin" // how the role is stored, spelled out
 
 	jsonType = "application/json"
 
@@ -172,7 +172,8 @@ func (f *fakeCredentials) ResolveAPIKey(
 
 // ResolveGrant answers for an active access token of a grant for exactly the
 // resource asked about, as the store does (an access token of another resource
-// is not found), honouring a cancelled request.
+// is not found), honouring a cancelled request. The boundary asks for the Auth
+// resource, so only a token stored for it resolves.
 func (f *fakeCredentials) ResolveGrant(
 	ctx context.Context, token input.AccessToken, login input.ResourceID, now time.Time,
 ) (store.ActiveGrant, bool, error) {
@@ -530,7 +531,7 @@ type grantSpec struct {
 	agentScopes string
 	// org is the owner's organization in the stored row, "" for none.
 	org string
-	// resource is the resource the grant is for; "" is the deployment's app
+	// resource is the resource the grant is for; "" is the deployment's Auth
 	// resource.
 	resource string
 	// noAgent is a grant the user holds: no agent holds it, so its row has no
@@ -569,7 +570,7 @@ func (r *rig) grant(spec grantSpec) auth.Issued {
 
 	target := spec.resource
 	if target == "" {
-		target = appResourceURI
+		target = authResourceURI
 	}
 
 	row := store.ActiveGrant{

@@ -29,7 +29,7 @@
 //     reads API_ORIGIN, for the login resource it must be for.
 //  3. Works out the effective scopes: the credential's scope list (a session's
 //     is SessionScope, a key's is the one stored with it, a grant's is the
-//     authsu names of its access token's scope, within the login resource's
+//     authsu names of its access token's scope, within the Auth resource's
 //     allowlist now), narrowed by the agent's scopes when an agent is acting
 //     (docs/permissions_design.md).
 //  4. Applies the route's Access (403): an OAuth grant on a route that has not
@@ -149,7 +149,7 @@ type Principal struct {
 	SandboxID string
 	// Scope is the credential's own scope list: SessionScope for a session, the
 	// key row's list exactly as stored for an API key, and for a grant the authsu
-	// names of its access token's scope that the login resource allows now. A
+	// names of its access token's scope that the Auth resource defines. A
 	// list that is damaged reads as empty.
 	Scope scope.List
 	// AgentScope is the acting agent's scope list exactly as stored, read now,
@@ -279,8 +279,8 @@ type Deps struct {
 	// Resources selects the table of resources for an API_ORIGIN
 	// (audience.Select in production). It is a function because the
 	// configuration is read per request. Only an OAuth access token's
-	// resolution asks it, for the app resource, the one resource whose tokens
-	// authsu's own API accepts for now.
+	// resolution asks it, for the Auth resource, the one resource whose tokens
+	// authsu's own API accepts.
 	Resources func(apiOrigin string) audience.Table
 	// Now is the clock, used to decide whether a stored credential is still
 	// active.
