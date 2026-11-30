@@ -30,7 +30,7 @@ Someone who registers on a laptop may later want a passkey on their phone. The a
 
 The browser session identifies the account. The user ID the account page sends at the start only confirms that the browser is still signed in to the account on screen. The service binds the new ceremony to that session and account and checks the recent login again when it stores the credential. A display name or an email entered at registration establishes no such link. Two people can register the same email address and keep independent accounts.
 
-Each enrollment can add one credential. At `begin`, the issuer signs a fresh challenge and writes nothing. At `finish`, it verifies the challenge against the current account and session. It then writes the SHA-256 digest of that challenge on the new credential. A unique index on the digest makes a second completion conflict even if the browser submits a different credential. To add another passkey, the person starts a fresh enrollment on the same account.
+Each enrollment can add one credential. At `begin`, the service signs a fresh challenge and writes nothing. At `finish`, it verifies that the challenge was issued for adding a passkey with this account ID, user handle, and session. It then writes the SHA-256 digest of that challenge on the new credential. A unique index on the digest makes a second completion conflict even if the browser submits a different credential. To add another passkey, the person starts a fresh enrollment on the same account.
 
 A person who can only access a newly registered account cannot use this flow to recover access to an older one. Recovery and merging existing accounts need separate proof and policy.
 
