@@ -869,3 +869,128 @@ func sortedCopy(l scope.List) []string {
 
 // equalSets reports whether two sets hold the same scopes.
 func equalSets(a, b scope.Set) bool { return slices.Equal(a.Sorted(), b.Sorted()) }
+
+// TestTheVocabulary pins every scope constant to its spelling, so a rename of a
+// name a client or a stored list uses is a change to this test too. The groups
+// are the package's: authsu's internal scopes (which Scopes lists, in order),
+// the OpenID Connect scopes, the Pages application's, and the protocol words.
+func TestTheVocabulary(t *testing.T) {
+	t.Parallel()
+
+	internal := []scope.Scope{
+		scope.AgentRead, scope.AgentCreate, scope.AgentUpdate, scope.AgentRevoke,
+		scope.KeyRead, scope.KeyCreate, scope.KeyUpdate, scope.KeyRevoke,
+		scope.GrantRead, scope.GrantRevoke,
+		scope.OrgRead, scope.SandboxCreate, scope.OrgUpdate, scope.SandboxRevoke,
+		scope.DirectoryRead, scope.MemberRead, scope.MemberUpdate, scope.MemberRevoke,
+		scope.InvitationRead, scope.InvitationCreate, scope.InvitationUpdate, scope.InvitationRevoke,
+		scope.UserRead, scope.UserRevoke,
+	}
+	wantInternal := []string{
+		"agent:read", "agent:create", "agent:update", "agent:revoke",
+		"key:read", "key:create", "key:update", "key:revoke",
+		"grant:read", "grant:revoke",
+		"org:read", "sandbox:create", "org:update", "sandbox:revoke",
+		"directory:read", "member:read", "member:update", "member:revoke",
+		"invitation:read", "invitation:create", "invitation:update", "invitation:revoke",
+		"user:read", "user:revoke",
+	}
+
+	if !slices.Equal(internal, scope.Scopes()) {
+		t.Errorf("Scopes() = %v, want the internal scopes %v", scope.Scopes(), internal)
+	}
+
+	for i, s := range internal {
+		if string(s) != wantInternal[i] {
+			t.Errorf("internal scope %d is %q, want %q", i, s, wantInternal[i])
+		}
+	}
+
+	others := map[scope.Scope]string{
+		scope.Profile: "profile", scope.Email: "email",
+		scope.PagesRead: "pages:read", scope.PagesWrite: "pages:write", scope.PagesShare: "pages:share",
+		scope.MCPRead: "mcp:read", scope.MCPWrite: "mcp:write",
+	}
+
+	for s, want := range others {
+		if string(s) != want {
+			t.Errorf("%q, want %q", s, want)
+		}
+	}
+
+	if scope.OpenID != "openid" || scope.OfflineAccess != "offline_access" {
+		t.Errorf("protocol words are %q and %q", scope.OpenID, scope.OfflineAccess)
+	}
+}
+
+// namePatternOther is the shape of a scope name that is not authsu's own: a
+// single OpenID Connect word, or "resource:action" of lower-case words joined by
+// underscores.
+var namePatternOther = regexp.MustCompile(`^[a-z]+(_[a-z]+)*(:[a-z]+(_[a-z]+)*)?$`)
+
+// outsideNames are the names of the vocabulary that are not authsu's internal
+// scopes: the OpenID Connect scopes, the Pages application's, and the protocol
+// words.
+func outsideNames() []string {
+	return []string{
+		string(scope.Profile), string(scope.Email),
+		string(scope.PagesRead), string(scope.PagesWrite), string(scope.PagesShare),
+		string(scope.MCPRead), string(scope.MCPWrite),
+		scope.OpenID, scope.OfflineAccess,
+	}
+}
+
+// TestVocabularyNamesAreWellFormedAndUnique: every name of the vocabulary has
+// the shape of a scope name, none is listed twice, and none looks like a bundle.
+func TestVocabularyNamesAreWellFormedAndUnique(t *testing.T) {
+	t.Parallel()
+
+	seen := map[string]bool{}
+
+	for _, s := range scope.Scopes() {
+		seen[string(s)] = true
+	}
+
+	for _, name := range outsideNames() {
+		if seen[name] {
+			t.Errorf("%q is defined twice", name)
+		}
+
+		seen[name] = true
+
+		if !namePatternOther.MatchString(name) || len(name) > scope.MaxNameBytes || strings.HasPrefix(name, "default:") {
+			t.Errorf("%q is not the shape of a scope name", name)
+		}
+	}
+}
+
+// TestOutsideNamesGrantNothing: the OpenID Connect, Pages and protocol names are
+// neither known as an authsu scope or bundle, nor admin scopes, nor held by a
+// bundle, so a list cannot name them (Names refuses them, Expand ignores them).
+func TestOutsideNamesGrantNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range outsideNames() {
+		if scope.Known(name) {
+			t.Errorf("%q is Known, which is authsu's internal scopes and bundles", name)
+		}
+
+		if scope.IsAdmin(scope.Scope(name)) {
+			t.Errorf("%q is an admin scope", name)
+		}
+
+		if (scope.List{name}).Expand().Len() != 0 {
+			t.Errorf("a list naming %q grants something", name)
+		}
+	}
+
+	for _, bundle := range []string{scope.DefaultSession, scope.DefaultAdmin, scope.DefaultUser, scope.DefaultAgent} {
+		members, _ := scope.Bundle(bundle)
+
+		for _, s := range members {
+			if slices.Contains(outsideNames(), string(s)) {
+				t.Errorf("%s holds %q, which is not an internal scope", bundle, s)
+			}
+		}
+	}
+}

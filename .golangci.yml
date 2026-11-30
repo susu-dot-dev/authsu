@@ -51,6 +51,9 @@ linters:
             - "**/internal/secret/**"
             - "**/internal/seal/**"
             - "**/internal/resource/**"
+            # audience imports scope (the scope vocabulary): both are foundation,
+            # and the dependency runs one way, audience -> scope.
+            - "**/internal/audience/**"
             - "**/internal/jws/**"
             - "**/internal/fetch/**"
           deny:

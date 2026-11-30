@@ -76,11 +76,15 @@ type idClaims struct {
 // Why a token request was refused, for the log.
 var errUnknownScope = errors.New("the scope is not valid for any resource")
 
-// tokenParams are every parameter either grant type of the token endpoint
-// reads, so a repeated one is refused whichever grant type it is sent with.
+// tokenParams are every parameter the grant types of the token endpoint read,
+// so a repeated one is refused whichever grant type it is sent with. The
+// parameters only the token exchange reads (exchangeParams) are not among them:
+// a client of the other grants that sends one is sending an unknown parameter,
+// which RFC 6749 section 3.1 says to ignore, and it is read only when the
+// grant_type is the exchange (see grantType).
 func tokenParams() []string {
 	return []string{
-		"grant_type", "client_id", paramCode, "redirect_uri", "code_verifier", "refresh_token", "scope", "resource",
+		"grant_type", paramClientID, paramCode, "redirect_uri", "code_verifier", "refresh_token", "scope", "resource",
 	}
 }
 
@@ -95,7 +99,8 @@ type tokenCall struct {
 }
 
 // token answers POST /oauth/token: the two grants of OAuth 2.1 that a public
-// client uses, selected by grant_type.
+// client uses, and the RFC 8693 token exchange that the app client uses (see
+// exchange), selected by grant_type.
 //
 // The request is parsed whole before anything is issued or written: every
 // parameter it reads is a parsed value, and the first that is refused ends it
@@ -105,10 +110,12 @@ type tokenCall struct {
 //     is missing; or a parameter is repeated or the form is broken (the
 //     boundary's 400, 413 and 415 are this code too).
 //   - unsupported_grant_type: the grant_type is present and is not one of the
-//     two.
+//     three.
 //   - invalid_client: the client_id does not parse. Clients are public and never
 //     authenticate, so there is no 401 (RFC 6749 section 5.2 gives that to a
-//     failed Authorization header); the 400 is the one httpapi documents.
+//     failed Authorization header); the 400 is the one httpapi documents. The
+//     one exception is the token exchange (exchange.go), whose client is
+//     confidential: a client that fails to authenticate is a 401.
 //   - invalid_grant: a code, refresh token, redirect_uri or code_verifier that
 //     does not parse, or that the store finds no live grant for. A value that
 //     cannot be the one the grant holds is answered as one that is not, so the
@@ -166,26 +173,34 @@ func (d Deps) token(call *auth.Call) result.Result[httpapi.Response] {
 		Then(func(cfg config.Config) (httpapi.Response, error) {
 			return call.Request.FormParams(tokenParams()...).
 				MapErr(refusing(oauthInvalidRequest)).
-				Then(func(params httpapi.Params) (TokenResponse, error) {
+				Then(func(params httpapi.Params) (httpapi.Response, error) {
 					return d.grantType(tokenCall{call: call, cfg: cfg, now: now}, params).Get()
 				}).
-				Map(func(out TokenResponse) httpapi.Response { return httpapi.JSON(http.StatusOK, out) }).
 				Get()
 		})
 }
 
 // grantType dispatches on the grant_type.
-func (d Deps) grantType(tc tokenCall, params httpapi.Params) result.Result[TokenResponse] {
+func (d Deps) grantType(tc tokenCall, params httpapi.Params) result.Result[httpapi.Response] {
 	table := d.table(tc.cfg)
 
 	return requiredAs(params, "grant_type", oauthUnsupportedGrant, input.ParseGrantType).
-		Then(func(kind input.GrantType) (TokenResponse, error) {
-			if kind.AuthorizationCode() {
-				return d.fromCode(tc, params, table).Get()
+		Then(func(kind input.GrantType) (httpapi.Response, error) {
+			switch {
+			case kind.AuthorizationCode():
+				return respond(d.fromCode(tc, params, table))
+			case kind.TokenExchange():
+				return respond(d.exchange(tc))
+			default:
+				return respond(d.fromRefresh(tc, params, table))
 			}
-
-			return d.fromRefresh(tc, params, table).Get()
 		})
+}
+
+// respond is a grant's answer as the 200 response of the token endpoint.
+func respond[T any](answer result.Result[T]) (httpapi.Response, error) {
+	//nolint:wrapcheck // the error is already the classified one of the grant that failed
+	return answer.Map(func(body T) httpapi.Response { return httpapi.JSON(http.StatusOK, body) }).Get()
 }
 
 // clientOf reads the client_id the request names. Clients are public: it is who

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/susu-dot-dev/authsu/internal/resource"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
 // Bounds of ResourceID and OAuthScopes.
@@ -33,18 +34,18 @@ const (
 
 // OpenIDScope is the one scope that is not the resource's: it asks for an ID
 // token.
-const OpenIDScope = "openid"
+const OpenIDScope = scope.OpenID
 
 // The two OpenID Connect scope names a client sends that no resource defines.
 // See ParseFirstPartyScopes, and ParseClientScopes for offline_access.
 const (
 	// EmailScope is OpenID Connect's scope for the email claim. authsu has one
 	// profile scope, of which the email is a part, so it is read as that.
-	EmailScope = "email"
+	EmailScope = string(scope.Email)
 	// OfflineAccessScope is OpenID Connect's request for a refresh token. authsu
 	// issues one with every code exchange, so it asks for nothing more. Every
 	// resource tolerates it, first-party or not.
-	OfflineAccessScope = "offline_access"
+	OfflineAccessScope = scope.OfflineAccess
 )
 
 // Error codes of the resource types.

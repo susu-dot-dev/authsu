@@ -100,6 +100,7 @@ func NewHandler(platform Platform) http.Handler {
 		oauth.Routes(oauth.Deps{
 			Store: db, Resources: resource.Select, Fetch: platform.Fetch, Now: time.Now, Entropy: rand.Reader,
 			NewID: newID, MaxAgents: agents.MaxAgentsPerUser, Log: platform.Log,
+			AppClientSecret: func() string { return config.AppClientSecret(platform.Getenv) },
 		}),
 	)
 

@@ -76,6 +76,10 @@ const (
 		"dEqAmP3FiJcYqf-8W9qUPc1KulMqnuGndE6ZFpXHlVkhRwWD1ZebATTXh9EzmuDS" +
 		"SVOw37zoh_COkszjZ24btDs"
 
+	// testAppSecret is the app client's shared secret under test: 43 base64url
+	// characters, as `make config-set-app-client-secret` makes.
+	testAppSecret = "app-client-secret-0123456789ABCDEFGHIJKLMNOPQ" //nolint:gosec // a throwaway secret of the tests
+
 	apiOrigin = "https://auth.example.com"
 	uiOrigin  = "https://ui.example.com"
 
@@ -122,6 +126,7 @@ func fullEnv() map[string]string {
 		config.SecretOAuthSigningKey: testSigningKey,
 		config.VarAPIOrigin:          apiOrigin,
 		config.VarUIOrigin:           uiOrigin,
+		config.SecretAppClient:       testAppSecret,
 	}
 }
 
@@ -142,6 +147,7 @@ type storeCall struct {
 	now time.Time
 
 	grant    store.NewGrant
+	issued   store.ExchangedKey
 	exchange store.CodeExchange
 	refresh  store.RefreshExchange
 	token    string
@@ -159,6 +165,7 @@ const (
 	opExchange    = "ExchangeCode"
 	opRefresh     = "Refresh"
 	opIntrospect  = "IntrospectAccessToken"
+	opExchangeKey = "CreateExchangedKey"
 	opRevokeRT    = "RevokeRefreshToken"
 	opRevokeAT    = "RevokeAccessToken"
 	opList        = "ListGrants"
@@ -257,6 +264,9 @@ type fakeStore struct {
 	// grant, after it was rotated: it is how a test hands the routes a grant row
 	// the store would never have written.
 	edit func(*store.Exchanged)
+
+	// keys are the keys the token exchange wrote.
+	keys []store.ExchangedKey
 
 	calls  []storeCall
 	grants []store.NewGrant
@@ -414,6 +424,32 @@ func (f *fakeStore) IntrospectAccessToken(
 	}
 
 	return store.ActiveAccessToken{}, false, nil
+}
+
+// CreateExchangedKey is the contract of store.CreateExchangedKey: it records the
+// key and succeeds when the subject token is live for the resource the call
+// names (a grant's access token that is unexpired and unrevoked, of a live
+// grant, account and agent), and returns store.ErrSubjectInactive, recording
+// nothing, otherwise.
+func (f *fakeStore) CreateExchangedKey(_ context.Context, key store.ExchangedKey) error {
+	f.calls = append(f.calls, storeCall{op: opExchangeKey, issued: key, now: key.CreatedAt})
+
+	if f.failure != nil {
+		return f.failure
+	}
+
+	for _, g := range f.rows {
+		live := g.rotated && bytes.Equal(g.accessHash, key.Subject.Hash()) && !g.accessRevoked &&
+			g.accessExpires.After(key.CreatedAt) && g.alive(key.CreatedAt) && f.usable(g) &&
+			g.grant.Resource.String() == key.Resource.String()
+		if live {
+			f.keys = append(f.keys, key)
+
+			return nil
+		}
+	}
+
+	return store.ErrSubjectInactive
 }
 
 // RevokeRefreshToken is the contract of store.RevokeRefreshToken.
@@ -1017,11 +1053,12 @@ func (r *rig) newID() string {
 func (r *rig) deps() oauth.Deps {
 	return oauth.Deps{
 		Store: r.store, Resources: r.selectTable, Fetch: r.net.do,
-		Now:       func() time.Time { return r.now },
-		Entropy:   readerFunc(func(p []byte) (int, error) { return r.entropy.Read(p) }),
-		NewID:     r.newID,
-		MaxAgents: r.maxAges,
-		Log:       r.log,
+		Now:             func() time.Time { return r.now },
+		Entropy:         readerFunc(func(p []byte) (int, error) { return r.entropy.Read(p) }),
+		NewID:           r.newID,
+		MaxAgents:       r.maxAges,
+		Log:             r.log,
+		AppClientSecret: func() string { return config.AppClientSecret(func(name string) string { return r.env[name] }) },
 	}
 }
 

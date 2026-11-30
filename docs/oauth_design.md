@@ -209,9 +209,21 @@ Four assumptions in the current HTTP boundary do not hold for OAuth, and are cha
 - **A failure before the redirect URI is trusted never redirects to the client.**
 - **A headless agent gets no OAuth credential.** A person initializes a grant, or the agent uses an API key.
 
+## Token exchange
+
+The Pages app (`app.susu.dev`) holds a user's first-party login access token and has to call authsu's own API (`auth.susu.dev`) as that person: to show their organizations, to find a colleague to share a Page with. It is two resources with disjoint scopes, so the token it holds is not good at the other, and the app is a server and so can keep a secret. The answer is RFC 8693 token exchange on the token endpoint, for that one client.
+
+- **Only the app may exchange, and it proves it with a secret** shared between the two Workers (`APP_CLIENT_SECRET`), by `client_secret_basic` or `client_secret_post`, the two methods RFC 6749 defines. Nobody else has a secret, so nobody else can use the grant type. It is the one place a client authenticates, and a failure is the standard 401 `invalid_client`, the rest of the token endpoint keeping its 400 for public clients.
+- **The app has two clients, and they are not interchangeable.** In the authorization code flow it is a public client, named by the URL of its Client ID Metadata Document. At the exchange it is a confidential client named `app.susu.dev` (`oauth.AppClientID`), a name that happens to be the host of its audience and is kept apart from it. Each is refused as the other: the URL is no exchange client, and the name is no client of the code or refresh grants.
+- **The user's token is the subject**, and it must be live. The proof that the person is signed in to the app is that the app holds their token, so a leaked secret alone issues nothing. It is sent as `subject_token`, or as `client_assertion` with a private assertion type, for a client library that only knows the latter.
+- **What is issued is the agent's short-lived API key**, not a new kind of token: the key is exactly "this agent, for this user, with these scopes", and every check authsu's API already makes of a key (the agent's list, the user's role, revocation of either) applies to it unchanged. It lives five minutes and has no refresh token, because the app can exchange again whenever it still holds the user's token.
+- **The scopes are a short allow-list of reads**, defaulted to when none are asked for, and what is not on it (every write, key, grant and agent scope, the admin scopes, and every Pages scope) can never be had this way. The list only narrows what the user and agent could already do.
+- **The subject token's own scope does not limit what is issued.** The subject is proof that the person is signed in to the app and who they and their agent are, and nothing more. The key's ceiling is what every key has: its scope list, narrowed at each request by the agent's list and the user's role. So a subject token that a refresh narrowed can still be exchanged for any scope of the allow-list that the agent holds. This is deliberate, and RFC 8693 (section 2.1) leaves the issued scope to the server's policy.
+- **The subject's audience is not yet checked**, because the grants are not yet issued for an audience; the rule and its tests are written and wait for that rework.
+
 ## Not done
 
 - **Rate limiting**, including of the unauthenticated metadata fetch.
 - **Signing-key overlap** during rotation.
 - **Reuse detection** of a rotated refresh token, and so the revocation of a token that was just rotated.
-- **Dynamic client registration, client secrets, token exchange, device flow, client credentials and userinfo.**
+- **Dynamic client registration, client secrets for third parties, device flow, client credentials and userinfo.** The one token exchange there is, and the one client secret, are the app's (below).

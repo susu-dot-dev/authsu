@@ -203,6 +203,48 @@ func TestOAuthFormatOfEveryFailure(t *testing.T) {
 	}
 }
 
+// TestOAuthChallengeIsSentOnlyWithA401: RFC 6749 section 5.2 has a 401 carry the
+// scheme the client may authenticate with, and no other response is a challenge,
+// on an OAuth route or an API one.
+func TestOAuthChallengeIsSentOnlyWithA401(t *testing.T) {
+	t.Parallel()
+
+	challenge := httpapi.OAuthChallenge
+	unauthorized := func(code string) error { return apierr.New(apierr.Unauthorized, code, "d") }
+
+	tests := map[string]struct {
+		err    error
+		format httpapi.ErrorFormat
+		want   string
+	}{
+		"oauth unauthorized":             {unauthorized(errClient), httpapi.ErrorsOAuth, challenge},
+		"oauth unauthorized, other code": {unauthorized("x"), httpapi.ErrorsOAuth, challenge},
+		"oauth wrapped unauthorized":     {fmt.Errorf("ctx: %w", unauthorized("x")), httpapi.ErrorsOAuth, challenge},
+		"oauth bad request":              {apierr.New(apierr.BadRequest, errClient, "d"), httpapi.ErrorsOAuth, ""},
+		"oauth forbidden":                {apierr.New(apierr.Forbidden, "x", "d"), httpapi.ErrorsOAuth, ""},
+		"oauth unavailable":              {apierr.New(apierr.Unavailable, "x", "d"), httpapi.ErrorsOAuth, ""},
+		"oauth internal":                 {apierr.New(apierr.Internal, "x", "d"), httpapi.ErrorsOAuth, ""},
+		"api unauthorized":               {apierr.New(apierr.Unauthorized, "x", "d"), httpapi.ErrorsAPI, ""},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/x", strings.NewReader(""))
+			req.Header.Set("Content-Type", formType)
+			serveRoute(http.MethodPost, httpapi.MethodRoute{
+				Handler: failWith(tt.err), MaxBody: 0, Media: httpapi.MediaForm, Errors: tt.format,
+			}).ServeHTTP(rec, req)
+
+			if got := rec.Header().Get("WWW-Authenticate"); got != tt.want {
+				t.Errorf("WWW-Authenticate = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestOAuthFormatOfBoundaryFailures: the failures the boundary itself produces,
 // before and around a handler, are in the route's format. An API route's are
 // unchanged.

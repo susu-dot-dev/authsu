@@ -342,6 +342,44 @@ func TestFirstRunSecretReadsTheNamedSecret(t *testing.T) {
 	}
 }
 
+// TestAppClientSecret: the app client's secret comes back exactly as configured,
+// with no judgement of it, "" when it is not set, and only APP_CLIENT_SECRET is
+// read: the root secret can never be mistaken for it.
+func TestAppClientSecret(t *testing.T) {
+	t.Parallel()
+
+	if config.SecretAppClient != "APP_CLIENT_SECRET" {
+		t.Errorf("SecretAppClient = %q", config.SecretAppClient)
+	}
+
+	for name, secret := range map[string]string{
+		"missing":       "",
+		"short":         "a",
+		"generated":     strings.Repeat("Ab-_9", 8) + "xyz",
+		"not printable": "has a space\n+/=",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var asked []string
+
+			got := config.AppClientSecret(func(name string) string {
+				asked = append(asked, name)
+
+				return secret
+			})
+
+			if got != secret || len(asked) != 1 || asked[0] != "APP_CLIENT_SECRET" {
+				t.Errorf("AppClientSecret = %q after reading %v, want %q from APP_CLIENT_SECRET alone", got, asked, secret)
+			}
+		})
+	}
+
+	if got := config.AppClientSecret(env(map[string]string{config.SecretHMAC: strings.Repeat("a", 40)})); got != "" {
+		t.Error("the root secret was returned as the app client's secret")
+	}
+}
+
 // hmacSHA256 is the derivation spelled out independently of the package:
 // HMAC-SHA-256 keyed with the root secret over the context.
 func hmacSHA256(root, context string) []byte {

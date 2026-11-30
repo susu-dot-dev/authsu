@@ -42,6 +42,10 @@ const (
 	// SecretFirstRun is the Worker secret whose value becomes the first-run
 	// invitation token (see FirstRunSecret).
 	SecretFirstRun = "FIRST_RUN_SECRET"
+	// SecretAppClient is the Worker secret app.susu.dev authenticates with at the
+	// token endpoint to exchange a user's token (RFC 8693): the symmetric secret
+	// shared between app.susu.dev and this Worker (see AppClientSecret).
+	SecretAppClient = "APP_CLIENT_SECRET" //nolint:gosec // the name of a secret, not its value
 	// VarAPIOrigin is the origin this Worker is served from, such as
 	// "https://auth.example.com". It is the API's own origin, required and
 	// validated, and available as Config.API.
@@ -221,6 +225,17 @@ func deriveKey(root, context string) []byte {
 	mac.Write([]byte(context))
 
 	return mac.Sum(nil)
+}
+
+// AppClientSecret reads APP_CLIENT_SECRET, the secret the app client
+// (app.susu.dev) authenticates with at the token endpoint. It returns the value
+// exactly as configured, or "" when it is not set, and does not judge it: config
+// is a foundation package, so the caller parses it with input.ParseClientSecret,
+// which refuses a value that is not 32 to 256 printable ASCII characters. It is
+// read per request and is not part of Config, because only the token exchange
+// needs it and every other request should neither read nor depend on it.
+func AppClientSecret(getenv func(string) string) string {
+	return getenv(SecretAppClient)
 }
 
 // FirstRunSecret reads FIRST_RUN_SECRET, the secret whose value becomes the

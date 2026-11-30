@@ -138,7 +138,10 @@ func TestParseGrantType(t *testing.T) {
 		{"client_credentials", "client_credentials", false},
 		{"password", "password", false},
 		{"implicit", "implicit", false},
-		{"the token exchange URN", "urn:ietf:params:oauth:grant-type:token-exchange", false},
+		{"the token exchange URN", "urn:ietf:params:oauth:grant-type:token-exchange", true},
+		{"the token exchange URN in upper case", "URN:IETF:PARAMS:OAUTH:GRANT-TYPE:TOKEN-EXCHANGE", false},
+		{"the token exchange URN with a trailing space", "urn:ietf:params:oauth:grant-type:token-exchange ", false},
+		{"the token exchange URN, abbreviated", "token-exchange", false},
 		{"the device code URN", "urn:ietf:params:oauth:grant-type:device_code", false},
 		{"the JWT bearer URN", "urn:ietf:params:oauth:grant-type:jwt-bearer", false},
 		{"upper case", "AUTHORIZATION_CODE", false},
@@ -165,18 +168,25 @@ func TestParseGrantType(t *testing.T) {
 func TestGrantTypePredicates(t *testing.T) {
 	t.Parallel()
 
-	code, err := input.ParseGrantType("authorization_code")
-	if err != nil || !code.AuthorizationCode() || code.RefreshToken() {
-		t.Errorf("authorization_code: %v, %v, %v", code, code.AuthorizationCode(), code.RefreshToken())
+	tests := []struct {
+		raw                     string
+		code, refresh, exchange bool
+	}{
+		{"authorization_code", true, false, false},
+		{"refresh_token", false, true, false},
+		{input.GrantTokenExchange, false, false, true},
 	}
 
-	refresh, err := input.ParseGrantType("refresh_token")
-	if err != nil || refresh.AuthorizationCode() || !refresh.RefreshToken() {
-		t.Errorf("refresh_token: %v, %v, %v", refresh, refresh.AuthorizationCode(), refresh.RefreshToken())
+	for _, test := range tests {
+		got, err := input.ParseGrantType(test.raw)
+		if err != nil || got.AuthorizationCode() != test.code || got.RefreshToken() != test.refresh ||
+			got.TokenExchange() != test.exchange {
+			t.Errorf("%s: %v, %v, %v, %v", test.raw, err, got.AuthorizationCode(), got.RefreshToken(), got.TokenExchange())
+		}
 	}
 
 	var zero input.GrantType
-	if zero.AuthorizationCode() || zero.RefreshToken() {
+	if zero.AuthorizationCode() || zero.RefreshToken() || zero.TokenExchange() {
 		t.Error("the zero GrantType is a grant type")
 	}
 }
@@ -197,9 +207,12 @@ func FuzzParseResponseType(f *testing.F) {
 }
 
 func FuzzParseGrantType(f *testing.F) {
-	fuzzString(f, []string{"authorization_code", "refresh_token", "", "password", "refresh_token "}, input.ParseGrantType,
-		input.GrantType.String, input.CodeInvalidGrantType,
-		func(s string) bool { return s == "authorization_code" || s == "refresh_token" })
+	seeds := []string{"authorization_code", "refresh_token", input.GrantTokenExchange, "", "password", "refresh_token "}
+
+	fuzzString(f, seeds, input.ParseGrantType, input.GrantType.String, input.CodeInvalidGrantType,
+		func(s string) bool {
+			return s == "authorization_code" || s == "refresh_token" || s == input.GrantTokenExchange
+		})
 }
 
 // vsOracle states the rule independently: 1 to max bytes, all of 0x20 to 0x7E.

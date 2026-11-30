@@ -35,12 +35,13 @@ func authorizationServerMetadata(issuer string, scopes ...string) map[string]any
 		"introspection_endpoint": issuer + "/oauth/introspect",
 		"jwks_uri":               issuer + "/.well-known/jwks.json",
 
-		"scopes_supported":                              strs(scopes...),
-		"response_types_supported":                      strs("code"),
-		"response_modes_supported":                      strs("query"),
-		"grant_types_supported":                         strs("authorization_code", "refresh_token"),
+		"scopes_supported":         strs(scopes...),
+		"response_types_supported": strs("code"),
+		"response_modes_supported": strs("query"),
+		"grant_types_supported": strs(
+			"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:token-exchange"),
 		"code_challenge_methods_supported":              strs("S256"),
-		"token_endpoint_auth_methods_supported":         strs("none"),
+		"token_endpoint_auth_methods_supported":         strs("none", "client_secret_basic", "client_secret_post"),
 		"revocation_endpoint_auth_methods_supported":    strs("none"),
 		"introspection_endpoint_auth_methods_supported": strs("none"),
 

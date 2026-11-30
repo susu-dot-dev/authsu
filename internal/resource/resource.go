@@ -81,6 +81,7 @@ import (
 	"net/url"
 	"slices"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
@@ -104,7 +105,14 @@ const (
 	// Name is shown at consent.
 	Name = "Susu MCP"
 	// ProductionURL is the resource's URL in the production table.
-	ProductionURL = "https://auth.susu.dev/mcp"
+	//
+	//nolint:godox // marked follow-up: the grant flows are reworked later
+	// TODO: the audience of this resource is auth.susu.dev (audience.Auth), but
+	// its scopes, mcp:read and mcp:write, belong to audience.App (app.susu.dev).
+	// Under the target design the scopes of a grant are checked against the one
+	// audience that defines them (audience.Check), so this entry's audience and
+	// scopes are reconciled when the grant flows are reworked.
+	ProductionURL = "https://" + audience.AuthHost + "/mcp"
 	// DevelopmentURL is the resource's URL in the development table. Its port,
 	// 8788, is DevelopmentPort.
 	DevelopmentURL = "http://localhost:8788/mcp"
@@ -112,8 +120,8 @@ const (
 	DevelopmentPort = 8788
 
 	// ScopeRead and ScopeWrite are the scopes of the resource.
-	ScopeRead  = "mcp:read"
-	ScopeWrite = "mcp:write"
+	ScopeRead  = string(scope.MCPRead)
+	ScopeWrite = string(scope.MCPWrite)
 
 	// PagesName is shown at consent for the Pages app's MCP resource.
 	PagesName = "Susu Pages MCP"
@@ -121,22 +129,29 @@ const (
 	// each table: the /mcp endpoint of the Pages app's origin. It defines the
 	// scopes ScopeRead and ScopeWrite, and is not first-party, so a client of any
 	// kind asks for it at the consent screen.
-	ProductionPagesURL  = "https://app.susu.dev/mcp"
+	ProductionPagesURL  = "https://" + audience.AppHost + "/mcp"
 	DevelopmentPagesURL = "http://localhost:9894/mcp"
 
 	// LoginName is shown for the first-party login resource.
 	LoginName = "Susu"
 	// ProductionLoginURL and DevelopmentLoginURL are the first-party login
 	// resource in each table: the origin of the Pages app, with no path.
-	ProductionLoginURL  = "https://app.susu.dev"
+	//
+	//nolint:godox // marked follow-up: the grant flows are reworked later
+	// TODO: the audience of the login resource is app.susu.dev (audience.App),
+	// but its scopes, profile and authsu's internal scopes, are audience.Auth's.
+	// The audience of these grants is corrected to audience.Auth when the grant
+	// flows are reworked; until then authsu's own API accepts exactly this
+	// resource's access tokens (internal/auth).
+	ProductionLoginURL  = "https://" + audience.AppHost
 	DevelopmentLoginURL = "http://localhost:9894"
 	// ScopeProfile is the scope of the first-party login resource that is not
 	// one of authsu's: it asks for the user's name and email in the ID token.
-	ScopeProfile = "profile"
+	ScopeProfile = string(scope.Profile)
 
 	// ProductionClientID and DevelopmentClientID are the trusted client of each
 	// table: the Client ID Metadata Document of the Pages app.
-	ProductionClientID  = "https://app.susu.dev/oauth/client.json"
+	ProductionClientID  = "https://" + audience.AppHost + "/oauth/client.json"
 	DevelopmentClientID = "http://localhost:9894/oauth/client.json"
 )
 

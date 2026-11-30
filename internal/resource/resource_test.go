@@ -7,7 +7,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/resource"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
 // TestSelect: the development table is chosen only for a true
@@ -437,4 +439,168 @@ func TestAllowsLocalHTTP(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEntryScopesAreDefinedByTheEntrysAudience states the target rule that ties
+// the two scope tables together: every scope a resource entry defines is defined,
+// in internal/audience, by the one audience the entry's URL is on, so the scopes
+// of a grant can be checked with audience.Check. It is data-driven over every
+// entry of both tables.
+//
+// Two entries break the rule today and are known to (the TODOs in resource.go):
+// the Susu MCP resource is served by auth.susu.dev but defines the App's mcp:*
+// scopes, and the login resource is the App's origin but defines the Auth's
+// scopes. Each is its own skipped subtest, so the rule is written in full, the
+// exceptions are named and cannot widen unnoticed (TestKnownAudienceMismatches),
+// and un-skipping them is the work of the grant flow rework.
+func TestEntryScopesAreDefinedByTheEntrysAudience(t *testing.T) {
+	t.Parallel()
+
+	knownMismatches := knownAudienceMismatches()
+
+	for tableName, table := range bothTables() {
+		for _, entry := range table.Entries() {
+			t.Run(tableName+" "+entry.Name, func(t *testing.T) {
+				t.Parallel()
+
+				if reason, known := knownMismatches[entry.Name]; known {
+					t.Skip(reason)
+				}
+
+				owner := entryAudience(t, entry.URL)
+
+				for _, name := range entry.Scopes {
+					if !audience.Has(owner, scope.Scope(name)) {
+						t.Errorf("%s defines %q, which audience %s does not", entry.URL, name, owner)
+					}
+				}
+			})
+		}
+	}
+}
+
+// knownAudienceMismatches are the entries whose scopes belong to the other
+// audience, by entry name, and why. See TestEntryScopesAreDefinedByTheEntrysAudience.
+func knownAudienceMismatches() map[string]string {
+	return map[string]string{
+		resource.Name: "TODO(resource.go ProductionURL): served by auth.susu.dev, but its mcp:read and " +
+			"mcp:write are the App's scopes; reconciled when the grant flows are reworked",
+		resource.LoginName: "TODO(resource.go ProductionLoginURL): the App's origin, but its profile and authsu " +
+			"scopes are the Auth's; reconciled when the grant flows are reworked",
+	}
+}
+
+// TestKnownAudienceMismatches holds the exceptions to exactly what they are
+// today. A scope added to either entry, or a new mismatch, fails here instead of
+// passing as one of the known ones, and an entry that has been fixed must be
+// removed from the list.
+func TestKnownAudienceMismatches(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		name   string
+		url    string
+		scopes []string
+		owner  audience.Resource
+		// served is the audience the URL is on.
+		served audience.Resource
+	}{
+		"the Susu MCP resource": {
+			name: resource.Name, url: resource.ProductionURL, scopes: []string{resource.ScopeRead, resource.ScopeWrite},
+			owner: audience.App(), served: audience.Auth(),
+		},
+		"the login resource": {
+			name: resource.LoginName, url: resource.ProductionLoginURL,
+			scopes: append([]string{resource.ScopeProfile}, resource.LoginAuthsuScopes()...),
+			owner:  audience.Auth(), served: audience.App(),
+		},
+	}
+
+	table := resource.Select(originProd)
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			entry, found := table.Lookup(tt.url)
+			if !found || entry.Name != tt.name || !slices.Equal(entry.Scopes, tt.scopes) {
+				t.Fatalf("entry = %+v, %v; want %q with scopes %v", entry, found, tt.name, tt.scopes)
+			}
+
+			if got := entryAudience(t, tt.url); got != tt.served {
+				t.Errorf("served by %s, want %s", got, tt.served)
+			}
+
+			for _, s := range tt.scopes {
+				if owner, _ := audience.Owner(scope.Scope(s)); owner != tt.owner {
+					t.Errorf("%s is owned by %s, want %s", s, owner, tt.owner)
+				}
+			}
+		})
+	}
+
+	if len(knownAudienceMismatches()) != len(tests) {
+		t.Errorf("%d exceptions listed, %d held", len(knownAudienceMismatches()), len(tests))
+	}
+}
+
+// TestEveryEntryScopeIsInTheAudienceTables: whatever its audience, every scope an
+// entry defines is a scope of some audience (audience.Owner), so a scope added
+// to a resource table and not to internal/audience fails here; and every scope
+// the exchange or the login resource lists for authsu's API is the Auth's.
+func TestEveryEntryScopeIsInTheAudienceTables(t *testing.T) {
+	t.Parallel()
+
+	for tableName, table := range bothTables() {
+		for _, entry := range table.Entries() {
+			t.Run(tableName+" "+entry.Name, func(t *testing.T) {
+				t.Parallel()
+
+				for _, name := range entry.Scopes {
+					if _, owned := audience.Owner(scope.Scope(name)); !owned {
+						t.Errorf("%s defines %q, which no audience does", entry.URL, name)
+					}
+				}
+			})
+		}
+	}
+
+	for _, name := range resource.LoginAuthsuScopes() {
+		if !audience.Has(audience.Auth(), scope.Scope(name)) {
+			t.Errorf("LoginAuthsuScopes lists %q, which the Auth audience does not define", name)
+		}
+	}
+}
+
+// entryAudience is the audience an entry's URL is on: its host, which for the
+// development table is the table's own stand-in for the same production host.
+func entryAudience(t *testing.T, resourceURL string) audience.Resource {
+	t.Helper()
+
+	u, err := url.Parse(resourceURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host := u.Hostname()
+
+	switch host {
+	case hostLocalhost:
+		// The development table's ports stand for the hosts they replace.
+		switch u.Port() {
+		case "8788":
+			return audience.Auth()
+		case "9894":
+			return audience.App()
+		}
+	default:
+		named, err := audience.ParseResource(host)
+		if err == nil {
+			return named
+		}
+	}
+
+	t.Fatalf("%q is on no audience", resourceURL)
+
+	return audience.Resource{}
 }

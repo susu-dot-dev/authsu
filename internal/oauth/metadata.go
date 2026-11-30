@@ -68,7 +68,9 @@ func idTokenClaims() []string {
 // authentication is what a public client uses at the token, revocation and
 // introspection endpoints: none of them authenticates a client, which is why
 // they are a request's own proof (a code with its verifier, a token) and never
-// a credential. response_modes_supported is query only: a response is never
+// a credential. The token endpoint also lists the two secret methods of the one
+// confidential client, the app's token exchange (exchange.go).
+// response_modes_supported is query only: a response is never
 // sent in a fragment or a form post, and the default (query and fragment) would
 // say it is.
 func (d Deps) document(cfg config.Config) metadataDocument {
@@ -104,12 +106,14 @@ func (d Deps) document(cfg config.Config) metadataDocument {
 		IntrospectionEndpoint: cfg.API.String + PathIntrospect,
 		JWKSURI:               cfg.API.String + PathJWKS,
 
-		ScopesSupported:                           scopes,
-		ResponseTypesSupported:                    []string{paramCode},
-		ResponseModesSupported:                    []string{"query"},
-		GrantTypesSupported:                       []string{input.GrantAuthorizationCode, input.GrantRefreshToken},
+		ScopesSupported:        scopes,
+		ResponseTypesSupported: []string{paramCode},
+		ResponseModesSupported: []string{"query"},
+		GrantTypesSupported: []string{
+			input.GrantAuthorizationCode, input.GrantRefreshToken, input.GrantTokenExchange,
+		},
 		CodeChallengeMethodsSupported:             []string{"S256"},
-		TokenEndpointAuthMethodsSupported:         none,
+		TokenEndpointAuthMethodsSupported:         []string{"none", "client_secret_basic", "client_secret_post"},
 		RevocationEndpointAuthMethodsSupported:    none,
 		IntrospectionEndpointAuthMethodsSupported: none,
 
