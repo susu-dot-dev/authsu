@@ -414,6 +414,25 @@ func TestAgentGrantMissingAgentIsRefused(t *testing.T) {
 
 				return consent(t, holder.session, pending, true, agentChoiceID(idAgentA))
 			}},
+		{name: "the user's own agent, revoked", status: http.StatusNotFound, code: codeAgentNotFound,
+			consentOf: func(t *testing.T, holder oauthHolder, pending string) reply {
+				t.Helper()
+
+				seedAgent(t, idAgentA, holder.userID, "revoked")
+				seed(t, "UPDATE agents SET revoked_at = strftime('%s','now') WHERE id = ?", idAgentA)
+
+				return consent(t, holder.session, pending, true, agentChoiceID(idAgentA))
+			}},
+		{name: "the user's own agent, in a sandbox", status: http.StatusNotFound, code: codeAgentNotFound,
+			consentOf: func(t *testing.T, holder oauthHolder, pending string) reply {
+				t.Helper()
+
+				seedSandbox(t, idN("d2a0", 1), holder.userID)
+				seedAgent(t, idAgentA, holder.userID, "confined")
+				seed(t, "UPDATE agents SET sandbox_id = ? WHERE id = ?", idN("d2a0", 1), idAgentA)
+
+				return consent(t, holder.session, pending, true, agentChoiceID(idAgentA))
+			}},
 	}
 
 	for _, test := range tests {
@@ -455,4 +474,186 @@ func TestThirdPartyCeilingAtTheWorker(t *testing.T) {
 
 		loginPage(t, authorize(t, authLoginQuery(trusted, newPKCE(), "org:read "+name)))
 	}
+}
+
+// TestAgentGrantGuardPrecedenceAndFalseAlarms: the guard that turns a missing agent
+// into a failed batch (agentFoundGuardQuery) is read against the real SQLite. A
+// revoked account that names an agent that is not there is the account's refusal
+// and not the agent's; a valid agent does not trip the guard when something else
+// is wrong with the approval (a session that ended is the session's); and a valid
+// agent is attached, with exactly one grant that names it.
+//
+//nolint:paralleltest // shares one database
+func TestAgentGrantGuardPrecedenceAndFalseAlarms(t *testing.T) {
+	tests := []struct {
+		name   string
+		act    func(t *testing.T, holder oauthHolder)
+		agent  string
+		status int
+		code   string
+		grants string
+	}{
+		{name: "a revoked account naming an agent that is not there is the account's refusal",
+			act: func(t *testing.T, holder oauthHolder) {
+				t.Helper()
+
+				seed(t, "UPDATE users SET revoked_at = strftime('%s','now') WHERE id = ?", holder.userID)
+			},
+			agent: idMissing, status: http.StatusUnauthorized, code: codeUnauthenticated, grants: "0"},
+		{name: "a valid agent with the session ended is the session's refusal",
+			act: func(t *testing.T, holder oauthHolder) {
+				t.Helper()
+
+				post(t, pathLogout, nil, holder.session).expect(t, "logout", http.StatusNoContent, "")
+			},
+			agent: idAgentA, status: http.StatusUnauthorized, code: codeUnauthenticated, grants: "0"},
+		{name: "a valid agent of the user is attached", act: func(*testing.T, oauthHolder) {},
+			agent: idAgentA, status: http.StatusOK, grants: "1"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			holder := newOAuthHolder(t)
+			seedAgent(t, idAgentA, holder.userID, "mine")
+
+			pending := pendingOf(t, authorize(t, newOAuthClient(t).authorizeQuery(newPKCE())))
+
+			test.act(t, holder)
+			consent(t, holder.session, pending, true, agentChoiceID(test.agent)).
+				expect(t, test.name, test.status, test.code)
+
+			expectCount(t, tableOAuthGrants, test.grants)
+			expectCount(t, "oauth_grants_v2 WHERE agent_id = ?", test.grants, idAgentA)
+			expectNoOrphanSecrets(t)
+		})
+	}
+}
+
+// TestTrustedConsentRefusals: the trusted client's consent is refused for the
+// reasons any consent is, against the real write (insertUserGrantQuery), and
+// writes nothing: a session that ended, an account that was revoked, and a
+// request already used. The grant has no agent, so none of the agent refusals
+// exist for it, and one that names an agent is refused before the write.
+//
+//nolint:paralleltest // shares one database
+func TestTrustedConsentRefusals(t *testing.T) {
+	tests := []struct {
+		name   string
+		act    func(t *testing.T, holder oauthHolder, pending string)
+		status int
+		code   string
+		grants string
+	}{
+		{name: "the session ended", status: http.StatusUnauthorized, code: codeUnauthenticated, grants: "0",
+			act: func(t *testing.T, holder oauthHolder, _ string) {
+				t.Helper()
+
+				post(t, pathLogout, nil, holder.session).expect(t, "logout", http.StatusNoContent, "")
+			}},
+		{name: "the account was revoked", status: http.StatusUnauthorized, code: codeUnauthenticated, grants: "0",
+			act: func(t *testing.T, holder oauthHolder, _ string) {
+				t.Helper()
+
+				seed(t, "UPDATE users SET revoked_at = strftime('%s','now') WHERE id = ?", holder.userID)
+			}},
+		{name: "the request was already used", status: http.StatusConflict, code: codeConsentReplayed, grants: "1",
+			act: func(t *testing.T, holder oauthHolder, pending string) {
+				t.Helper()
+
+				consent(t, holder.session, pending, true, nil).expect(t, "the first approval", http.StatusOK, "")
+			}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			holder := newOAuthHolder(t)
+			client := firstPartyClient(t)
+			pending := loginPage(t, authorize(t, loginQuery(client, newPKCE())))
+
+			test.act(t, holder, pending)
+			consent(t, holder.session, pending, true, nil).expect(t, test.name, test.status, test.code)
+
+			expectCount(t, tableOAuthGrants, test.grants)
+			expectCount(t, "oauth_grants_v2 WHERE agent_id IS NOT NULL", "0")
+			expectCount(t, tableAgents, "0")
+			expectNoOrphanSecrets(t)
+		})
+	}
+}
+
+// TestTrustedConsentRaces: concurrent approvals of the trusted client's one
+// request create one grant, which no agent holds, and a consent racing the
+// revocation of its user either creates a grant that is dead afterwards or is
+// refused as unauthenticated. Neither ever answers with a server error or leaves
+// an orphan secret behind.
+//
+//nolint:paralleltest // shares one database
+func TestTrustedConsentRaces(t *testing.T) {
+	const callers = 8
+
+	t.Run("submitted twice", func(t *testing.T) {
+		holder := newOAuthHolder(t)
+		client := firstPartyClient(t)
+
+		for round := range oaRaceRounds {
+			pending := loginPage(t, authorize(t, loginQuery(client, newPKCE())))
+
+			replies := oaRace(callers, func(int) reply { return consent(t, holder.session, pending, true, nil) })
+			tally := oaTally(replies)
+			t.Logf("round %d: %v", round, tally)
+
+			oaNo5xx(t, "a trusted consent", replies)
+
+			if tally["200"] != 1 || tally["409 "+codeConsentReplayed] != callers-1 {
+				t.Fatalf("round %d: consents answered %v, want one 200 and %d consent_replayed", round, tally, callers-1)
+			}
+
+			expectCount(t, tableOAuthGrants, strconv.Itoa(round+1))
+			expectCount(t, "oauth_grants_v2 WHERE agent_id IS NOT NULL", "0")
+			expectCount(t, "secrets WHERE kind = ?", strconv.Itoa(round+1), kindOAuthGrant)
+			expectNoOrphanSecrets(t)
+		}
+
+		expectCount(t, tableAgents, "0")
+	})
+
+	t.Run("an approval and a refusal", func(t *testing.T) {
+		holder := newOAuthHolder(t)
+		client := firstPartyClient(t)
+		pending := loginPage(t, authorize(t, loginQuery(client, newPKCE())))
+
+		replies := oaRace(callers, func(i int) reply { return consent(t, holder.session, pending, i != 0, nil) })
+
+		oaNo5xx(t, "a trusted consent", replies)
+		expectCount(t, tableOAuthGrants, "1")
+		expectCount(t, "oauth_grants_v2 WHERE agent_id IS NOT NULL", "0")
+	})
+
+	t.Run("racing the revocation of the user", func(t *testing.T) {
+		holder := newOAuthHolder(t)
+		client := firstPartyClient(t)
+
+		for round := range oaRaceRounds {
+			id := idN("b310", round+1)
+			seedUser(t, id, roleMember)
+			session := seedSession(t, idN("5e31", round+1), id)
+			pending := loginPage(t, authorize(t, loginQuery(client, newPKCE())))
+
+			replies := oaRace(2, func(i int) reply {
+				if i == 0 {
+					return consent(t, session, pending, true, nil)
+				}
+
+				return usrRevoke(t, holder.session, id)
+			})
+			oaNo5xx(t, "a trusted consent or a revocation", replies)
+
+			if replies[0].status != http.StatusOK {
+				replies[0].expect(t, "the consent that lost", http.StatusUnauthorized, codeUnauthenticated)
+			}
+
+			expectCount(t, "oauth_grants_v2 WHERE user_id = ? AND agent_id IS NOT NULL", "0", id)
+			expectNoOrphanSecrets(t)
+		}
+	})
 }

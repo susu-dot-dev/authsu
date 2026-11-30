@@ -1052,6 +1052,9 @@ type grantSpec struct {
 	agentScopes string
 	// role is the account's, defaulting to a member.
 	role string
+	// noAgent is a grant the user holds (a trusted client's): no agent holds it,
+	// so its row has no agent id and no agent list narrows the token's own.
+	noAgent bool
 }
 
 // signInGrant issues an access token as spec describes, stores its row as active
@@ -1069,10 +1072,16 @@ func (r *rig) signInGrant(spec grantSpec) string {
 		role = roleMember
 	}
 
-	r.creds.grants[issued.Token] = store.ActiveGrant{
+	active := store.ActiveGrant{
 		ID: issued.ID, UserID: userA, Role: role, ExpiresAt: issued.ExpiresAt, OrgID: "",
 		AgentID: agentA1, AgentScopes: spec.agentScopes, Scope: spec.scope,
 	}
+
+	if spec.noAgent {
+		active.AgentID, active.AgentScopes = "", ""
+	}
+
+	r.creds.grants[issued.Token] = active
 
 	return "Bearer " + issued.Token
 }

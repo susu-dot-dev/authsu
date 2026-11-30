@@ -2,6 +2,7 @@
 package orgs_test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -40,7 +41,9 @@ type grantCase struct {
 
 // grantCases: the routes a grant may use are permitted when the token and
 // its agent both hold the scope, and lack it when either does not; every other
-// route is refused with the grant's own code, however much the grant holds.
+// route is refused with the grant's own code, however much the grant holds. A
+// grant the user holds has no agent, so only its token's list judges it, and
+// the same table is run for it (userHeldCases).
 func grantCases() []grantCase {
 	generous := grantSpec{scope: everyLoginScope, agentScopes: loginAgent(), role: roleAdmin}
 	lacks := outcome{status: http.StatusForbidden, code: auth.CodeInsufficientScope}
@@ -70,6 +73,52 @@ func grantCases() []grantCase {
 			cases = append(cases, grantCase{route.name + ": refused whatever the grant holds", route.name, generous,
 				http.StatusForbidden, auth.CodeGrantNotAccepted})
 		}
+	}
+
+	return slices.Concat(cases, userHeldCases())
+}
+
+// userHeldCases is the same permission table for a grant the user holds (a
+// trusted client's): it has no agent, so no agent list can lack the scope or
+// narrow it, and the token's list alone decides. It is let in on a route that
+// opted in, refused on every other with the grant's own code, and, as for any
+// grant, the refusal of agents (WithoutAgents) does not apply to it because it
+// has none.
+func userHeldCases() []grantCase {
+	generous := grantSpec{scope: everyLoginScope, role: roleAdmin, noAgent: true}
+	lacks := outcome{status: http.StatusForbidden, code: auth.CodeInsufficientScope}
+	held := func(tokenScope, role string) grantSpec {
+		return grantSpec{scope: tokenScope, role: role, noAgent: true}
+	}
+
+	var cases []grantCase
+
+	for _, route := range catalog() {
+		if !route.grant {
+			cases = append(cases, grantCase{"user-held, " + route.name + ": refused whatever the grant holds", route.name,
+				generous, http.StatusForbidden, auth.CodeGrantNotAccepted})
+
+			continue
+		}
+
+		holds := string(route.scope)
+		cases = append(cases,
+			grantCase{"user-held, " + route.name + ": the token holds the scope", route.name,
+				held("profile "+holds, ""), 0, ""},
+			grantCase{"user-held, " + route.name + ": the token lacks the scope", route.name,
+				held("profile", ""), lacks.status, lacks.code},
+			grantCase{"user-held, " + route.name + ": the token holds another scope only", route.name,
+				held("profile agent:read", ""), lacks.status, lacks.code},
+			grantCase{"user-held, " + route.name + ": the OAuth words alone hold nothing", route.name,
+				held("openid profile email", ""), lacks.status, lacks.code},
+			grantCase{"user-held, " + route.name + ": an app scope is no authsu scope", route.name,
+				held("profile pages:read pages:write", ""), lacks.status, lacks.code},
+			grantCase{"user-held, " + route.name + ": no scope at all", route.name,
+				held("", ""), lacks.status, lacks.code},
+			grantCase{"user-held, " + route.name + ": a member with everything is let in", route.name,
+				held(everyLoginScope, roleMember), 0, ""},
+			grantCase{"user-held, " + route.name + ": an administrator is no different", route.name, generous, 0, ""},
+		)
 	}
 
 	return cases
@@ -133,27 +182,33 @@ func TestGrantActsAsTheUser(t *testing.T) {
 		{"delete sandbox", "delete sandbox", "DeleteSandbox id=" + orgID + " caller=" + userID + " role="},
 	}
 
-	// Whatever the user's role: the admin user's grant is no administrator either.
-	for _, user := range []string{roleMember, roleAdmin} {
-		spec := grantSpec{scope: everyLoginScope, agentScopes: loginAgent(), role: user}
+	// Whatever the user's role, and whoever holds the grant: the admin user's
+	// grant is no administrator either, and a grant the user holds is asked as the
+	// user and not as an agent that does not exist.
+	for _, holder := range []string{"held by an agent", "held by the user"} {
+		for _, user := range []string{roleMember, roleAdmin} {
+			spec := grantSpec{
+				scope: everyLoginScope, agentScopes: loginAgent(), role: user, noAgent: holder == "held by the user",
+			}
 
-		for _, test := range tests {
-			t.Run(user+"/"+test.name, func(t *testing.T) {
-				t.Parallel()
+			for _, test := range tests {
+				t.Run(holder+"/"+user+"/"+test.name, func(t *testing.T) {
+					t.Parallel()
 
-				at := slices.IndexFunc(catalog(), func(route catalogRoute) bool { return route.name == test.route })
-				route := catalog()[at]
+					at := slices.IndexFunc(catalog(), func(route catalogRoute) bool { return route.name == test.route })
+					route := catalog()[at]
 
-				rg := newRig(t)
-				rg.serve(request{
-					method: route.method, target: route.target, body: route.body, authorization: rg.signInGrant(spec),
+					rg := newRig(t)
+					rg.serve(request{
+						method: route.method, target: route.target, body: route.body, authorization: rg.signInGrant(spec),
+					})
+
+					if len(rg.store.calls) != 1 || !strings.HasPrefix(rg.store.calls[0], test.prefix) ||
+						strings.Contains(rg.store.calls[0], "role=admin") {
+						t.Errorf("store calls = %q, want one starting %q, with no platform role", rg.store.calls, test.prefix)
+					}
 				})
-
-				if len(rg.store.calls) != 1 || !strings.HasPrefix(rg.store.calls[0], test.prefix) ||
-					strings.Contains(rg.store.calls[0], "role=admin") {
-					t.Errorf("store calls = %q, want one starting %q, with no platform role", rg.store.calls, test.prefix)
-				}
-			})
+			}
 		}
 	}
 }
@@ -175,22 +230,24 @@ func TestGrantDeletesOnlyASandboxTheUserAdministers(t *testing.T) {
 		{"a standard organization", store.ErrNotSandbox, http.StatusConflict, "org_not_sandbox"},
 	}
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
+	for _, noAgent := range []bool{false, true} {
+		for _, test := range tests {
+			t.Run(fmt.Sprintf("%s, user-held %t", test.name, noAgent), func(t *testing.T) {
+				t.Parallel()
 
-			rg := newRig(t)
-			rg.store.remove = reply[store.Org]{err: test.err}
+				rg := newRig(t)
+				rg.store.remove = reply[store.Org]{err: test.err}
 
-			rec := rg.serve(request{
-				method: http.MethodDelete, target: "/api/org/" + sandboxID,
-				authorization: rg.signInGrant(grantSpec{scope: everyLoginScope, agentScopes: loginAgent()}),
+				rec := rg.serve(request{
+					method: http.MethodDelete, target: "/api/org/" + sandboxID,
+					authorization: rg.signInGrant(grantSpec{scope: everyLoginScope, agentScopes: loginAgent(), noAgent: noAgent}),
+				})
+
+				if rec.Code != test.status || len(rg.logged) != 1 || rg.logged[0].Code != test.code {
+					t.Errorf("= %d, logged %v; want %d %q", rec.Code, rg.logged, test.status, test.code)
+				}
 			})
-
-			if rec.Code != test.status || len(rg.logged) != 1 || rg.logged[0].Code != test.code {
-				t.Errorf("= %d, logged %v; want %d %q", rec.Code, rg.logged, test.status, test.code)
-			}
-		})
+		}
 	}
 }
 
@@ -233,13 +290,19 @@ func TestAgentKeysStillRefusedWhereTheyWere(t *testing.T) {
 func TestGrantAndSessionAreNotMixed(t *testing.T) {
 	t.Parallel()
 
-	rg := newRig(t)
-	rec := rg.serve(request{
-		method: http.MethodGet, target: "/api/org", cookies: []*http.Cookie{rg.signIn(otherID, roleMember)},
-		authorization: rg.signInGrant(grantSpec{scope: everyLoginScope, agentScopes: loginAgent()}),
-	})
+	for _, noAgent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("user-held %t", noAgent), func(t *testing.T) {
+			t.Parallel()
 
-	if rec.Code != http.StatusUnauthorized || len(rg.store.calls) != 0 {
-		t.Errorf("= %d, store calls %q; want 401 and none", rec.Code, rg.store.calls)
+			rg := newRig(t)
+			rec := rg.serve(request{
+				method: http.MethodGet, target: "/api/org", cookies: []*http.Cookie{rg.signIn(otherID, roleMember)},
+				authorization: rg.signInGrant(grantSpec{scope: everyLoginScope, agentScopes: loginAgent(), noAgent: noAgent}),
+			})
+
+			if rec.Code != http.StatusUnauthorized || len(rg.store.calls) != 0 {
+				t.Errorf("= %d, store calls %q; want 401 and none", rec.Code, rg.store.calls)
+			}
+		})
 	}
 }

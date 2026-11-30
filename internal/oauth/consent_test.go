@@ -3,8 +3,10 @@ package oauth_test
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -815,29 +817,41 @@ func TestConsentPendingRequestMustBeOurs(t *testing.T) {
 }
 
 // refusedCase is an approval that the write refuses, and what the client is told.
+// kinds lists the kinds of client it applies to: a refusal about an agent has no
+// meaning for the trusted client, whose grant names none.
 type refusedCase struct {
-	setup      func(*rig, string)
+	kinds      []clientKind
+	setup      func(r *rig, session, text string)
 	agent      map[string]any
 	wantStatus int
 	wantBody   string
 	wantLogged string
 }
 
-// refusals are the writes that are refused.
+// appliesTo reports whether the case is a refusal for the kind of client.
+func (c refusedCase) appliesTo(kind clientKind) bool { return slices.Contains(c.kinds, kind) }
+
+// refusals are the writes that are refused. The trusted client is held to the
+// same answers as any other for what its approval shares with an ordinary one
+// (the account, the session, the replay, a failure of the database), and has no
+// agent to refuse.
 func refusals() map[string]refusedCase {
+	trusted, ordinary := kinds()[0], kinds()[1]
+	either := []clientKind{trusted, ordinary}
 	unavailable := apierr.New(apierr.Unavailable, store.CodeGrantCreateFailed, "grants are temporarily unavailable").
 		WithCause(errDB)
 	noAgent := refusedCase{
+		kinds:      []clientKind{ordinary},
 		wantStatus: http.StatusNotFound, wantBody: errorBody("agent_not_found", "no such agent"),
 		wantLogged: "agent_not_found",
 	}
 	signedOut := refusedCase{
-		agent: newAgent("A"), wantStatus: http.StatusUnauthorized, wantBody: bodyUnauth,
+		kinds: either, agent: newAgent("A"), wantStatus: http.StatusUnauthorized, wantBody: bodyUnauth,
 		wantLogged: "unauthenticated",
 	}
 	failing := func(failure error, status int, body, logged string) refusedCase {
 		return refusedCase{
-			setup: func(r *rig, _ string) { r.store.failure = failure }, agent: newAgent("A"),
+			kinds: either, setup: func(r *rig, _, _ string) { r.store.failure = failure }, agent: newAgent("A"),
 			wantStatus: status, wantBody: body, wantLogged: logged,
 		}
 	}
@@ -845,16 +859,26 @@ func refusals() map[string]refusedCase {
 	another, revoked, missing := noAgent, noAgent, noAgent
 	another.agent = map[string]any{"id": agentB1}
 	revoked.agent = map[string]any{"id": agentA1}
-	revoked.setup = func(r *rig, _ string) { delete(r.store.agents, agentA1) }
+	revoked.setup = func(r *rig, _, _ string) { delete(r.store.agents, agentA1) }
 	missing.agent = map[string]any{"id": nobody}
 
-	accountRevoked, sessionEnded := signedOut, signedOut
-	accountRevoked.setup = func(r *rig, _ string) { r.store.inactiveUsers[userA] = true }
-	sessionEnded.setup = func(r *rig, session string) { r.store.endedSessions[session] = true }
+	accountRevoked, sessionEnded, replayed := signedOut, signedOut, signedOut
+	accountRevoked.setup = func(r *rig, _, _ string) { r.store.inactiveUsers[userA] = true }
+	sessionEnded.setup = func(r *rig, session, _ string) { r.store.endedSessions[session] = true }
+
+	// A replay is what the first approval left behind: the store has already
+	// recorded this request's hash, whichever session sends it again.
+	replayed.setup = func(r *rig, _, text string) {
+		r.store.used[hex.EncodeToString(hashBytes(mustDecode(r.t, text)))] = true
+	}
+	replayed.wantStatus = http.StatusConflict
+	replayed.wantBody = errorBody("consent_replayed", "this request was already approved")
+	replayed.wantLogged = "consent_replayed"
 
 	return map[string]refusedCase{
 		"the user is at the agent limit": {
-			setup: func(r *rig, _ string) { r.store.activeAgents[userA] = 25 },
+			kinds: []clientKind{ordinary},
+			setup: func(r *rig, _, _ string) { r.store.activeAgents[userA] = 25 },
 			agent: newAgent("A"), wantStatus: http.StatusConflict,
 			wantBody:   errorBody("agent_limit_reached", "the account has the most active agents it may have"),
 			wantLogged: "agent_limit_reached",
@@ -864,84 +888,139 @@ func refusals() map[string]refusedCase {
 		"an agent that does not exist":     missing,
 		"the account was revoked":          accountRevoked,
 		"the session ended":                sessionEnded,
+		"the approval was already used":    replayed,
 		"a conflict the write cannot name": failing(store.ErrConflict, 500, bodyInternal, "oauth_consent_failed"),
+		"a client the write does not trust": failing(
+			fmt.Errorf("%w: %w", store.ErrClientNotTrusted, store.ErrConflict), 500, bodyInternal, "oauth_consent_failed"),
 		"the database is down": failing(unavailable, http.StatusServiceUnavailable,
 			errorBody(store.CodeGrantCreateFailed, "grants are temporarily unavailable"), store.CodeGrantCreateFailed),
 		"a failure that was never classified": failing(errDB, 500, bodyInternal, "internal"),
 	}
 }
 
-// TestConsentStoreRefusals: each of the write's refusals is its own answer, and
-// nothing a client could tell apart reveals more than the write knew: another
-// user's agent, a revoked one and one that does not exist are the same 404.
+// pendingOf is a sealed request of the kind of client, and the body that approves
+// it with the agent given (the trusted client's names none, so the agent is
+// dropped for it).
+func (r *rig) pendingOf(kind clientKind, agent map[string]any) (string, string) {
+	r.t.Helper()
+
+	if kind.trusted {
+		text := loginPending(r.t, r, loginParams())
+
+		return text, loginBody(r.t, text, true, nil)
+	}
+
+	text := r.pending(nil)
+
+	return text, consentJSON(r.t, map[string]any{"request": text, "approve": true, "agent": agent})
+}
+
+// TestConsentStoreRefusals: each of the write's refusals is its own answer, for
+// the trusted client as for an ordinary one, and nothing a client could tell
+// apart reveals more than the write knew: another user's agent, a revoked one
+// and one that does not exist are the same 404. Whatever is refused writes no
+// grant and asks the write exactly once.
 func TestConsentStoreRefusals(t *testing.T) {
 	t.Parallel()
 
 	for name, tt := range refusals() {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			r := newRig(t)
-			text := r.pending(nil)
-			cookie, session := r.signIn(userA)
-
-			if tt.setup != nil {
-				tt.setup(r, session)
+		for _, kind := range kinds() {
+			if !tt.appliesTo(kind) {
+				continue
 			}
 
-			rec := r.consent(cookie, consentJSON(t, map[string]any{"request": text, "approve": true, "agent": tt.agent}))
+			t.Run(name+" for "+kind.name, func(t *testing.T) {
+				t.Parallel()
 
-			if rec.Code != tt.wantStatus || rec.Body.String() != tt.wantBody {
-				t.Errorf("= %d %q, want %d %q", rec.Code, rec.Body, tt.wantStatus, tt.wantBody)
-			}
+				r := trustedRig(t)
+				text, body := r.pendingOf(kind, tt.agent)
+				cookie, session := r.signIn(userA)
 
-			if !slices.Equal(r.loggedCodes(), []string{tt.wantLogged}) {
-				t.Errorf("logged %v, want [%s]", r.loggedCodes(), tt.wantLogged)
-			}
+				if tt.setup != nil {
+					tt.setup(r, session, text)
+				}
 
-			if len(r.store.grants) != 0 || len(r.store.calls) != 1 {
-				t.Errorf("grants = %d, calls = %d, want the one refused call", len(r.store.grants), len(r.store.calls))
-			}
-
-			if strings.Contains(rec.Body.String(), "INSERT") || strings.Contains(rec.Body.String(), "on fire") {
-				t.Errorf("the body leaks the cause: %s", rec.Body)
-			}
-		})
+				tt.check(t, r, kind, r.consent(cookie, body))
+			})
+		}
 	}
 }
 
-// TestConsentIsSingleUse: the same approval submitted twice creates one grant and
-// one agent, and the second is a 409 that says so.
+// check is what a refused approval must have answered, logged and written.
+func (c refusedCase) check(t *testing.T, r *rig, kind clientKind, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	if rec.Code != c.wantStatus || rec.Body.String() != c.wantBody {
+		t.Errorf("= %d %q, want %d %q", rec.Code, rec.Body, c.wantStatus, c.wantBody)
+	}
+
+	if !slices.Equal(r.loggedCodes(), []string{c.wantLogged}) {
+		t.Errorf("logged %v, want [%s]", r.loggedCodes(), c.wantLogged)
+	}
+
+	if len(r.store.grants) != 0 || len(r.store.calls) != 1 {
+		t.Fatalf("grants = %d, calls = %d, want the one refused call", len(r.store.grants), len(r.store.calls))
+	}
+
+	wantOp := opCreateGrant
+	if kind.trusted {
+		wantOp = opCreateUser
+	}
+
+	if got := r.store.calls[0].op; got != wantOp {
+		t.Errorf("the write was %s, want %s", got, wantOp)
+	}
+
+	if strings.Contains(rec.Body.String(), "INSERT") || strings.Contains(rec.Body.String(), "on fire") {
+		t.Errorf("the body leaks the cause: %s", rec.Body)
+	}
+}
+
+// TestConsentIsSingleUse: the same approval submitted twice creates one grant, for
+// the trusted client (whose grant has no agent) as for an ordinary one (whose
+// grant creates one agent), and the second is a 409 that says so, from the same
+// session or another.
 func TestConsentIsSingleUse(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
-	body := approval(t, r.pending(nil), "A")
-	cookie, _ := r.signIn(userA)
+	for _, kind := range kinds() {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
 
-	redirectOf(t, r.consent(cookie, body), redirectURL)
+			r := trustedRig(t)
+			_, body := r.pendingOf(kind, newAgent("A"))
+			cookie, _ := r.signIn(userA)
 
-	second := r.consent(cookie, body)
+			redirectOf(t, r.consent(cookie, body), redirectFor(kind))
 
-	if second.Code != http.StatusConflict ||
-		second.Body.String() != errorBody("consent_replayed", "this request was already approved") {
-		t.Errorf("replay = %d %s, want 409 consent_replayed", second.Code, second.Body)
-	}
+			wantAgents := map[bool]int{true: 1, false: 2}[kind.trusted]
+			replay := func(who string, by *http.Cookie) {
+				again := r.consent(by, body)
 
-	if len(r.store.grants) != 1 || r.store.activeAgents[userA] != 2 {
-		t.Errorf("grants = %d, agents of the user = %d, want one grant and one new agent",
-			len(r.store.grants), r.store.activeAgents[userA])
-	}
+				if again.Code != http.StatusConflict ||
+					again.Body.String() != errorBody("consent_replayed", "this request was already approved") {
+					t.Errorf("%s: replay = %d %s, want 409 consent_replayed", who, again.Code, again.Body)
+				}
 
-	if !slices.Equal(r.loggedCodes(), []string{"consent_replayed"}) {
-		t.Errorf("logged %v", r.loggedCodes())
-	}
+				if len(r.store.grants) != 1 || r.store.activeAgents[userA] != wantAgents {
+					t.Errorf("%s: grants = %d, agents of the user = %d, want one grant and %d agents",
+						who, len(r.store.grants), r.store.activeAgents[userA], wantAgents)
+				}
+			}
 
-	// Another session of the same user replays it just the same.
-	other, _ := r.signIn(userA)
+			replay("the same session", cookie)
 
-	if again := r.consent(other, body); again.Code != http.StatusConflict || len(r.store.grants) != 1 {
-		t.Errorf("a replay from another session = %d %s, grants %d", again.Code, again.Body, len(r.store.grants))
+			if !slices.Equal(r.loggedCodes(), []string{"consent_replayed"}) {
+				t.Errorf("logged %v", r.loggedCodes())
+			}
+
+			other, _ := r.signIn(userA)
+			replay("another session of the user", other)
+
+			if held := r.store.grants[0].UserHeld; held != kind.trusted {
+				t.Errorf("UserHeld = %v, want %v", held, kind.trusted)
+			}
+		})
 	}
 }
 
