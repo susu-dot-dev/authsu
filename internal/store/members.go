@@ -23,6 +23,10 @@ const (
 // Member is a user of a standard organization as it is shown to those who may
 // see it.
 type Member struct {
+	// Name is set on the roster when an active reader with directory permission
+	// belongs to this organization and this active account has a shareable name.
+	Name string
+
 	// ID is the user's id.
 	ID string
 
@@ -96,11 +100,14 @@ const (
 //
 // Arguments, by number: ?1 organization id, ?2 caller id, ?3 the platform
 // administrator role, ?4 cursor (orgsFirstPage for the first page), ?5 rows
-// wanted.
+// wanted, ?6 caller id for directory names (empty without directory permission).
 const listMembersQuery = `
 SELECT u.id AS id, u.org_id AS org_id,
        EXISTS (SELECT 1 FROM org_admins ma WHERE ma.org_id = u.org_id AND ma.user_id = u.id) AS is_admin,
-       u.revoked_at AS revoked_at, u.created_at AS created_at
+       u.revoked_at AS revoked_at, u.created_at AS created_at,
+       CASE WHEN u.revoked_at IS NULL AND EXISTS (
+         SELECT 1 FROM users reader WHERE reader.id = ?6 AND reader.org_id = u.org_id AND reader.revoked_at IS NULL
+       ) AND ` + visibleProfileName + ` THEN ` + profileName + ` ELSE '' END AS name
 FROM users u
 WHERE u.org_id = ?1 AND u.id < ?4 AND ` + callerSeesOrg + `
 ORDER BY u.id DESC
@@ -124,13 +131,18 @@ type MemberPage struct {
 // ErrNotStandard when it is a sandbox, which has no members.
 func (s *Store) ListMembers(
 	ctx context.Context, id input.ID, caller, adminRole string, cursor input.Cursor, limit input.PageLimit,
+	directoryNames bool,
 ) (MemberPage, error) {
 	o := op{failed: CodeMemberListFailed, rejected: CodeMemberListRejected, description: orgsDescription}
 
 	before, size := pageWindow(cursor, limit)
+	var reader string
+	if directoryNames {
+		reader = caller
+	}
 
 	return outcome(result.Of(s.run(ctx, o,
-		Statement{Query: listMembersQuery, Args: []any{id.String(), caller, adminRole, before, int64(size + 1)}},
+		Statement{Query: listMembersQuery, Args: []any{id.String(), caller, adminRole, before, int64(size + 1), reader}},
 		Statement{Query: getOrgQuery, Args: []any{id.String(), caller, adminRole}},
 	)).
 		Then(func(results []Result) (MemberPage, error) {
@@ -138,11 +150,19 @@ func (s *Store) ListMembers(
 				lookup(results[1].Rows, o, readOrg).
 					Then(found[Org].orNotFound).
 					Check(standardOrg).
-					Then(func(Org) ([]Member, error) { return all(results[0].Rows, o, readMember) }),
+					Then(func(Org) ([]Member, error) { return all(results[0].Rows, o, readListedMember) }),
 				size, func(member Member) string { return member.ID },
 				func(members []Member, next string) MemberPage { return MemberPage{Members: members, Next: next} })
 		}),
 	)
+}
+
+// Listing adds the name to the common member columns. Mutations return only
+// the membership record.
+func readListedMember(r *row) Member {
+	member := readMember(r)
+	member.Name = r.text()
+	return member
 }
 
 // standardOrg is the guard of what only a standard organization has (members): a

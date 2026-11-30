@@ -5,6 +5,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/result"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -24,7 +25,8 @@ func (d Deps) listMembers(call *auth.Call) result.Result[httpapi.Response] {
 	return parsePage(call.Request.Query).
 		Then(func(p page) (store.MemberPage, error) {
 			return d.Store.ListMembers(
-				call.Request.Context, call.ID(), call.Principal.UserID, platformRole(call), p.cursor, p.limit)
+				call.Request.Context, call.ID(), call.Principal.UserID, platformRole(call), p.cursor, p.limit,
+				call.Principal.Authority().Permits(scope.DirectoryRead) == auth.Permitted)
 		}).
 		MapErr(asOrg).
 		Map(func(stored store.MemberPage) MemberListResponse {

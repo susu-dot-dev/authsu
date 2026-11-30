@@ -195,7 +195,7 @@ func toolCases() []toolCase {
 			db: step{
 				match: "FROM users u",
 				results: []store.Result{
-					{Changes: 0, Rows: [][]any{memberRow()}}, {Changes: 0, Rows: [][]any{orgRow()}},
+					{Changes: 0, Rows: [][]any{append(memberRow(), "")}}, {Changes: 0, Rows: [][]any{orgRow()}},
 				},
 				err: nil,
 			},

@@ -188,6 +188,7 @@ type MemberStore interface {
 	// store.ErrNotFound or store.ErrNotStandard.
 	ListMembers(
 		ctx context.Context, id input.ID, caller, adminRole string, cursor input.Cursor, limit input.PageLimit,
+		directoryNames bool,
 	) (store.MemberPage, error)
 	// SetMemberAdmin promotes or demotes a member, or returns store.ErrNotFound,
 	// store.ErrNotAdmin or store.ErrLastOrgAdmin.

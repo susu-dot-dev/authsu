@@ -6,6 +6,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
@@ -26,9 +27,12 @@ func TestListMembers(t *testing.T) {
 
 	target := "/api/org/" + orgID + "/member"
 	call := func(cursor string, limit int) string {
-		return fmt.Sprintf("ListMembers id=%s caller=%s role=%s cursor=%s limit=%d",
+		return fmt.Sprintf("ListMembers id=%s caller=%s role=%s cursor=%s limit=%d names=true",
 			orgID, userID, auth.RoleAdmin, cursor, limit)
 	}
+
+	named := storedMember(userID, true)
+	named.Name = "River"
 
 	revoked := storedMember(otherID, false)
 	revoked.RevokedAt = new(past)
@@ -42,11 +46,12 @@ func TestListMembers(t *testing.T) {
 		{name: "a page with a next", method: http.MethodGet, target: target,
 			program: func(s *fakeStore) {
 				s.members.value = store.MemberPage{
-					Members: []store.Member{storedMember(userID, true), revoked}, Next: otherID,
+					Members: []store.Member{named, revoked}, Next: otherID,
 				}
 			},
 			status: http.StatusOK,
-			want: line(`{"members":[` + memberJSON(userID, true) + `,{"id":"` + otherID + `","orgId":"` + orgID +
+			want: line(`{"members":[{"name":"River",` + strings.TrimPrefix(memberJSON(userID, true), "{") +
+				`,{"id":"` + otherID + `","orgId":"` + orgID +
 				`","admin":false,"status":"revoked","createdAt":1700000001,"revokedAt":` + itoa(past) + `}],"next":"` +
 				otherID + `"}`),
 			calls: []string{call("-", input.DefaultPageLimit)}},

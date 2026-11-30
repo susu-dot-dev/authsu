@@ -911,7 +911,7 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 			_, _ = s.Directory(ctx, agentID, "owner", pick)
 		},
 		"ListMembers": func(s *store.Store) {
-			_, _ = s.ListMembers(ctx, agentID, "owner", "role", orgCursorOf(t, agentIDAt(1)), orgLimitOf(t, "100"))
+			_, _ = s.ListMembers(ctx, agentID, "owner", "role", orgCursorOf(t, agentIDAt(1)), orgLimitOf(t, "100"), false)
 		},
 		"SetMemberAdmin": func(s *store.Store) { _, _ = s.SetMemberAdmin(ctx, agentID, true, "owner", "role", farthest) },
 		"RevokeMember":   func(s *store.Store) { _, _ = s.RevokeMember(ctx, agentID, "owner", "role", farthest) },

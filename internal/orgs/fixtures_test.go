@@ -177,9 +177,10 @@ func (f *fakeStore) Directory(
 
 func (f *fakeStore) ListMembers(
 	_ context.Context, id input.ID, caller, adminRole string, cursor input.Cursor, limit input.PageLimit,
+	directoryNames bool,
 ) (store.MemberPage, error) {
-	f.recordf("ListMembers id=%s caller=%s role=%s cursor=%s limit=%d",
-		id, caller, adminRole, cursorText(cursor), limit.Int())
+	f.recordf("ListMembers id=%s caller=%s role=%s cursor=%s limit=%d names=%t",
+		id, caller, adminRole, cursorText(cursor), limit.Int(), directoryNames)
 
 	return f.members.value, f.members.err
 }

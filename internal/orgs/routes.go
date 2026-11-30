@@ -176,6 +176,9 @@ func presentOrg(stored store.Org, now time.Time) Org {
 
 // Member is one member of a standard organization.
 type Member struct {
+	// Name is present for active, same-organization directory profiles with a display name.
+	Name string `json:"name,omitempty"`
+
 	// ID is the user's id.
 	ID string `json:"id"`
 
@@ -211,7 +214,8 @@ func presentMember(stored store.Member) Member {
 	}
 
 	return Member{
-		ID: stored.ID, OrgID: stored.OrgID, Admin: stored.Admin && stored.RevokedAt == nil, Status: status,
+		Name: stored.Name,
+		ID:   stored.ID, OrgID: stored.OrgID, Admin: stored.Admin && stored.RevokedAt == nil, Status: status,
 		CreatedAt: stored.CreatedAt,
 		RevokedAt: stored.RevokedAt,
 	}
