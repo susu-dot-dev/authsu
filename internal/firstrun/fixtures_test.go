@@ -157,15 +157,6 @@ func (c *deadCredentials) ResolveGrant(
 	return store.ActiveGrant{}, false, errCredsRead
 }
 
-// ResolveImpersonation finds no agent: these tests do not present the header.
-func (c *deadCredentials) ResolveImpersonation(
-	context.Context, string, input.ID, time.Time,
-) (store.ImpersonatedAgent, bool, error) {
-	c.calls++
-
-	return store.ImpersonatedAgent{}, false, errCredsRead
-}
-
 // rig is one deployment under test: the real boundary and the real route over a
 // fake store.
 type rig struct {

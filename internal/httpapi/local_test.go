@@ -19,15 +19,12 @@ type seen struct {
 	authorization             []string
 	hasCookie                 bool
 	origin                    string
-	// impersonate is X-Susu-Impersonate, which Local never carries.
-	impersonate []string
 }
 
 // equal reports whether two requests carried the same things.
 func (s seen) equal(other seen) bool {
 	return s.method == other.method && s.path == other.path && s.contentType == other.contentType &&
-		slices.Equal(s.authorization, other.authorization) && s.hasCookie == other.hasCookie && s.origin == other.origin &&
-		slices.Equal(s.impersonate, other.impersonate)
+		slices.Equal(s.authorization, other.authorization) && s.hasCookie == other.hasCookie && s.origin == other.origin
 }
 
 // wasSeen reads what the request carried.
@@ -37,7 +34,6 @@ func wasSeen(r *http.Request) seen {
 	return seen{
 		method: r.Method, path: r.URL.Path, contentType: r.Header.Get("Content-Type"),
 		authorization: r.Header.Values("Authorization"), hasCookie: err == nil, origin: r.Header.Get("Origin"),
-		impersonate: r.Header.Values(httpapi.HeaderImpersonate),
 	}
 }
 

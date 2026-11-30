@@ -284,15 +284,6 @@ func (c noCredentials) ResolveGrant(
 	return store.ActiveGrant{}, false, nil
 }
 
-// ResolveImpersonation: an open route never resolves an impersonation.
-func (c noCredentials) ResolveImpersonation(
-	context.Context, string, input.ID, time.Time,
-) (store.ImpersonatedAgent, bool, error) {
-	c.t.Error("an open route resolved an impersonation")
-
-	return store.ImpersonatedAgent{}, false, nil
-}
-
 // rig is one deployment under test: the real boundary and routes over a fake
 // store, with a clock, entropy and ids the test controls.
 type rig struct {
@@ -1095,11 +1086,4 @@ func (c *enrollmentSession) ResolveGrant(
 	return store.ActiveGrant{
 		UserID: c.principal.UserID, Role: c.principal.Role, ExpiresAt: c.principal.ExpiresAt,
 	}, true, nil
-}
-
-// ResolveImpersonation finds no agent: these tests do not present the header.
-func (c *enrollmentSession) ResolveImpersonation(
-	context.Context, string, input.ID, time.Time,
-) (store.ImpersonatedAgent, bool, error) {
-	return store.ImpersonatedAgent{}, false, nil
 }

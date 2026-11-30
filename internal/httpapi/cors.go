@@ -219,10 +219,7 @@ func isPreflight(req *http.Request) bool {
 // The requested method is echoed only when it is one of allowed (the methods
 // the policy's routes use), and the only request header allowed is
 // Content-Type, which is all the frontend sends. A request for anything else
-// gets no Allow-Methods and the browser refuses. That includes
-// X-Susu-Impersonate (HeaderImpersonate): a script on the UI's origin may not
-// name an agent to act as, so the header is for servers and command-line
-// clients, which send no preflight.
+// gets no Allow-Methods and the browser refuses.
 func answerPreflight(writer http.ResponseWriter, req *http.Request, allowed []string) {
 	header := writer.Header()
 	header.Add(headerVary, headerReqMethod)

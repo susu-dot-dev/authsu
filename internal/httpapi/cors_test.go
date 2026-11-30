@@ -110,12 +110,6 @@ func TestCORSPreflightRefusesWhatTheAPIDoesNotUse(t *testing.T) {
 			method: http.MethodPost, headers: "x-evil",
 			wantMethods: http.MethodPost, wantHeader: "",
 		},
-		// A browser script may not name the agent to act as, even from the UI's
-		// own origin: the header is for servers and CLIs, which send no preflight.
-		"the impersonation header": {
-			method: http.MethodPost, headers: "content-type, " + httpapi.HeaderImpersonate,
-			wantMethods: http.MethodPost, wantHeader: "",
-		},
 		"content-type any case": {
 			method: http.MethodPost, headers: " CONTENT-TYPE ,",
 			wantMethods: http.MethodPost, wantHeader: contentType,

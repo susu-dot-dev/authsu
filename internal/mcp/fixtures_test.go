@@ -76,8 +76,6 @@ func (f *fakeREST) do(
 type fakeCredentials struct {
 	sessions map[string]store.ActiveSession
 	keys     map[string]store.ActiveAPIKey
-	// agents are the agents a user's credential may act as, by id.
-	agents map[string]actableAgent
 }
 
 func (f *fakeCredentials) ResolveSession(
@@ -104,25 +102,6 @@ func (f *fakeCredentials) ResolveGrant(
 	return store.ActiveGrant{}, false, nil
 }
 
-// ResolveImpersonation answers for an agent of exactly the user asked about, as
-// the store does: another user's agent is not found.
-func (f *fakeCredentials) ResolveImpersonation(
-	_ context.Context, owner string, agent input.ID, _ time.Time,
-) (store.ImpersonatedAgent, bool, error) {
-	row, found := f.agents[agent.String()]
-	if !found || row.owner != owner {
-		return store.ImpersonatedAgent{}, false, nil
-	}
-
-	return row.row, true, nil
-}
-
-// actableAgent is an agent that may be acted as, and the user who owns it.
-type actableAgent struct {
-	owner string
-	row   store.ImpersonatedAgent
-}
-
 // harness is the route under test behind the real auth boundary.
 type harness struct {
 	t      *testing.T
@@ -138,10 +117,7 @@ func newHarness(t *testing.T) *harness {
 
 	harn := &harness{
 		t: t, rest: &fakeREST{status: http.StatusOK, body: `{"ok":true}` + "\n"},
-		creds: &fakeCredentials{
-			sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{},
-			agents: map[string]actableAgent{},
-		},
+		creds: &fakeCredentials{sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{}},
 	}
 
 	env := map[string]string{config.SecretHMAC: testKey, config.VarAPIOrigin: apiOrigin, config.VarUIOrigin: uiOrigin}
@@ -208,8 +184,6 @@ type request struct {
 	contentType   string
 	authorization string
 	cookie        *http.Cookie
-	// impersonate is sent as the X-Susu-Impersonate header, one line per value.
-	impersonate []string
 }
 
 // post sends body to /mcp as an API key with the usual headers.
@@ -241,10 +215,6 @@ func (h *harness) do(req request) *httptest.ResponseRecorder {
 
 	if req.cookie != nil {
 		httpReq.AddCookie(req.cookie)
-	}
-
-	for _, value := range req.impersonate {
-		httpReq.Header.Add(httpapi.HeaderImpersonate, value)
 	}
 
 	rec := httptest.NewRecorder()

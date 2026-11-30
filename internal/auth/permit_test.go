@@ -295,31 +295,27 @@ func TestPrincipalAuthority(t *testing.T) {
 	}{
 		{
 			"a session",
-			auth.PrincipalOf(auth.Held{
-				Role: roleMember, Kind: auth.KindSession, Scope: auth.SessionScope(), AgentScope: list(),
-			}),
+			auth.Principal{Role: roleMember, Kind: auth.KindSession, Scope: auth.SessionScope(), AgentScope: list()},
 			auth.Authority{Credential: auth.SessionScope(), Agent: list(), AgentActing: false, Role: roleMember},
 		},
 		{
 			"a user's key",
-			auth.PrincipalOf(auth.Held{
-				Role: auth.RoleAdmin, Kind: auth.KindAPIKey, Scope: list("key:read"), AgentScope: list(),
-			}),
+			auth.Principal{Role: auth.RoleAdmin, Kind: auth.KindAPIKey, Scope: list("key:read"), AgentScope: list()},
 			auth.Authority{Credential: list("key:read"), Agent: list(), AgentActing: false, Role: auth.RoleAdmin},
 		},
 		{
 			"an agent's key",
-			auth.PrincipalOf(auth.Held{
+			auth.Principal{
 				Role: roleMember, Kind: auth.KindAPIKey, AgentID: agentOne,
 				Scope: list("key:read"), AgentScope: list("agent:read"),
-			}),
+			},
 			auth.Authority{Credential: list("key:read"), Agent: list("agent:read"), AgentActing: true, Role: roleMember},
 		},
 		{
 			"an agent with an empty list is still an agent",
-			auth.PrincipalOf(auth.Held{
+			auth.Principal{
 				Role: roleMember, Kind: auth.KindAPIKey, AgentID: agentOne, Scope: list("key:read"), AgentScope: list(),
-			}),
+			},
 			auth.Authority{Credential: list("key:read"), Agent: list(), AgentActing: true, Role: roleMember},
 		},
 	}
@@ -365,15 +361,13 @@ func TestAccessUsesPermits(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			held := auth.Held{
+			who := auth.Principal{
 				Role: test.who.Role, Kind: auth.KindAPIKey, AgentID: "",
 				Scope: test.who.Credential, AgentScope: test.who.Agent,
 			}
 			if test.who.AgentActing {
-				held.AgentID = agentOne
+				who.AgentID = agentOne
 			}
-
-			who := auth.PrincipalOf(held)
 
 			failure := apierr.As(auth.CheckAccess(auth.Access{Scope: test.needed}.Sessions().WithoutAgents().InSandbox(), who))
 			if failure == nil {
@@ -432,9 +426,9 @@ func TestMayIssue(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			who := auth.PrincipalOf(auth.Held{
+			who := auth.Principal{
 				Role: roleMember, Kind: auth.KindAPIKey, AgentID: agentOne, Scope: test.issuer, AgentScope: test.agent,
-			})
+			}
 
 			if got := who.MayIssue(test.wanted); got != test.want {
 				t.Errorf("MayIssue(%v) with %v = %v, want %v", test.wanted, test.issuer, got, test.want)
@@ -470,7 +464,7 @@ func TestMayIssueNeverExceedsTheIssuer(t *testing.T) {
 	// Sampling every pair of 512 lists would be 262144 cases; every issuer
 	// against a spread of wanted lists covers each name in each position.
 	for _, issuer := range lists {
-		who := auth.PrincipalOf(auth.Held{Scope: issuer})
+		who := auth.Principal{Scope: issuer}
 		held := issuer.Expand()
 
 		for step := 0; step < len(lists); step += 37 {
@@ -530,9 +524,7 @@ func TestMayIssueWithAgent(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			who := auth.PrincipalOf(auth.Held{
-				Kind: auth.KindGrant, AgentID: test.agent, Scope: test.token, AgentScope: test.held,
-			})
+			who := auth.Principal{Kind: auth.KindGrant, AgentID: test.agent, Scope: test.token, AgentScope: test.held}
 
 			if got := who.MayIssueWithAgent(test.wanted); got != test.want {
 				t.Errorf("MayIssueWithAgent(%v) = %v, want %v", test.wanted, got, test.want)
@@ -574,7 +566,7 @@ func TestMayIssueWithAgentNeverExceedsTheEffectiveScopes(t *testing.T) {
 
 	for _, token := range lists {
 		for _, held := range lists {
-			who := auth.PrincipalOf(auth.Held{AgentID: "a1", Scope: token, AgentScope: held})
+			who := auth.Principal{AgentID: "a1", Scope: token, AgentScope: held}
 			effective := who.Authority().Effective()
 
 			for _, wanted := range lists {

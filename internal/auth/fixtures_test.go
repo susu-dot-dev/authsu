@@ -42,10 +42,6 @@ var (
 )
 
 const (
-	// kindImpersonation names the read of an agent to act as in credentialCall,
-	// beside the kinds of credential.
-	kindImpersonation = "impersonation"
-
 	testSecret = "auth-test-secret-0123456789ABCDEFGHIJKLMNOPQ"
 	// loginResource is the first-party login resource of the production table,
 	// which the rig's API_ORIGIN selects.
@@ -108,8 +104,6 @@ type credentialCall struct {
 	now   time.Time
 	// resource is the resource a grant was asked for, "" for a session or a key.
 	resource string
-	// agent is the agent an impersonation asked for, "" for any other read.
-	agent string
 }
 
 // fakeCredentials is the credential store: active sessions and keys by the
@@ -122,16 +116,8 @@ type fakeCredentials struct {
 	// grants are active access tokens by the token that names them, as the
 	// store reports them for the resource they were stored for.
 	grants map[string]fakeGrant
-	// agents are the agents a user's credential may act as, by the id the header
-	// names, as the store reports them after applying its own conditions (the
-	// owner, not revoked, a standing sandbox: the SQL runs only in e2e). The
-	// fake matches the owner too, as the statement does.
-	agents map[string]fakeAgent
 	// err, when set, is returned by every read.
 	err error
-	// agentErr, when set, is returned by the read of an agent to impersonate and
-	// by no other, so the credential resolves and the agent's read fails.
-	agentErr error
 	// calls is every read, in order.
 	calls []credentialCall
 }
@@ -139,14 +125,8 @@ type fakeCredentials struct {
 func newFakeCredentials() *fakeCredentials {
 	return &fakeCredentials{
 		sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{},
-		grants: map[string]fakeGrant{}, agents: map[string]fakeAgent{}, err: nil, agentErr: nil, calls: nil,
+		grants: map[string]fakeGrant{}, err: nil, calls: nil,
 	}
-}
-
-// fakeAgent is an agent that may be impersonated, and the user who owns it.
-type fakeAgent struct {
-	row   store.ImpersonatedAgent
-	owner string
 }
 
 // fakeGrant is an active access token and the resource its grant is for. The
@@ -207,31 +187,6 @@ func (f *fakeCredentials) ResolveGrant(
 	held, found := f.grants[token.String()]
 	if !found || held.resource != login.String() {
 		return store.ActiveGrant{}, false, nil
-	}
-
-	return held.row, true, nil
-}
-
-// ResolveImpersonation answers for an agent of exactly the user asked about, as
-// the store does (another user's agent is not found), honouring a cancelled
-// request.
-func (f *fakeCredentials) ResolveImpersonation(
-	ctx context.Context, owner string, agent input.ID, now time.Time,
-) (store.ImpersonatedAgent, bool, error) {
-	f.calls = append(f.calls, credentialCall{kind: kindImpersonation, token: owner, now: now, agent: agent.String()})
-
-	err := f.failure(ctx)
-	if err == nil {
-		err = f.agentErr
-	}
-
-	if err != nil {
-		return store.ImpersonatedAgent{}, false, err
-	}
-
-	held, found := f.agents[agent.String()]
-	if !found || held.owner != owner {
-		return store.ImpersonatedAgent{}, false, nil
 	}
 
 	return held.row, true, nil
@@ -730,10 +685,6 @@ func (r *rig) serveCtx(
 
 	for _, value := range presented.headers {
 		httpReq.Header.Add("Authorization", value)
-	}
-
-	for _, value := range presented.impersonate {
-		httpReq.Header.Add(httpapi.HeaderImpersonate, value)
 	}
 
 	for _, cookie := range presented.cookies {

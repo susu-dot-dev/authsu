@@ -12,8 +12,6 @@ import (
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
-	"github.com/susu-dot-dev/authsu/internal/scope"
-	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
 // errBoom is a cause that must never reach a client.
@@ -492,70 +490,5 @@ func TestAFailureToReachTheRoutesIsInternal(t *testing.T) {
 
 	if len(harn.logged) != 1 || harn.logged[0].Code != httpapi.CodeLocalRequestFailed {
 		t.Errorf("logged = %v", harn.logged)
-	}
-}
-
-// TestImpersonationIsNeverForwardedToATool: a user's key that names an agent to
-// act as reaches /mcp (it is an API key), but the tool's own request to the REST
-// routes carries the Authorization values and nothing else, so the header is not
-// sent on and a tool acts as the credential it was called with, never as an agent
-// the caller or the model named. The request's own answer is still the agent's:
-// an agent that is not the user's is the 401 before the endpoint is reached.
-func TestImpersonationIsNeverForwardedToATool(t *testing.T) {
-	t.Parallel()
-
-	const agent = "00000000-0000-7000-8000-0000000000a9"
-
-	harn := newHarness(t)
-	harn.creds.agents[agent] = actableAgent{
-		owner: adminID, row: store.ImpersonatedAgent{ID: agent, Scopes: scope.List{scope.DefaultAgent}.JSON()},
-	}
-
-	auth := harn.key()
-
-	rec := harn.do(request{
-		method: http.MethodPost, body: toolCall("list_invitations", ""), contentType: jsonType, authorization: auth,
-		impersonate: []string{agent},
-	})
-
-	if rec.Code != http.StatusOK || len(harn.rest.calls) != 1 {
-		t.Fatalf("response = %d %s, routes got %+v", rec.Code, rec.Body, harn.rest.calls)
-	}
-
-	// restCall has no field for another header: the route function is handed the
-	// Authorization values alone, which is what this pins.
-	if !reflect.DeepEqual(harn.rest.calls[0].authorization, []string{auth}) {
-		t.Errorf("forwarded authorization = %v, want %v", harn.rest.calls[0].authorization, []string{auth})
-	}
-}
-
-// TestAnImpersonationThatIsRefusedNeverReachesATool: another user's agent and an
-// unknown one are the one 401 at the boundary, so no tool runs.
-func TestAnImpersonationThatIsRefusedNeverReachesATool(t *testing.T) {
-	t.Parallel()
-
-	const (
-		others = "00000000-0000-7000-8000-0000000000b9"
-		nobody = "00000000-0000-7000-8000-0000000000ee"
-	)
-
-	for _, named := range []string{others, nobody, "nope", ""} {
-		t.Run(named, func(t *testing.T) {
-			t.Parallel()
-
-			harn := newHarness(t)
-			harn.creds.agents[others] = actableAgent{
-				owner: "00000000-0000-7000-8000-0000000000bb", row: store.ImpersonatedAgent{ID: others, Scopes: `[]`},
-			}
-
-			rec := harn.do(request{
-				method: http.MethodPost, body: toolCall("list_invitations", ""), contentType: jsonType,
-				authorization: harn.key(), impersonate: []string{named},
-			})
-
-			if rec.Code != http.StatusUnauthorized || len(harn.rest.calls) != 0 {
-				t.Errorf("response = %d %s, routes got %+v", rec.Code, rec.Body, harn.rest.calls)
-			}
-		})
 	}
 }

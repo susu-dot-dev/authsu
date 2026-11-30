@@ -215,10 +215,6 @@ type fakeCredentials struct {
 	// grants are the active OAuth access tokens of the login resource, by the
 	// token's text.
 	grants map[string]store.ActiveGrant
-	// impersonable are the agents a user's credential may act as, by agent id, as
-	// the store reports them after its own conditions. The fake matches the
-	// owner too.
-	impersonable map[string]fakeImpersonable
 }
 
 func (f *fakeCredentials) ResolveSession(
@@ -245,25 +241,6 @@ func (f *fakeCredentials) ResolveGrant(
 	row, found := f.grants[token.String()]
 
 	return row, found, nil
-}
-
-// ResolveImpersonation answers for an agent of exactly the user asked about, as
-// the store does: another user's agent is not found.
-func (f *fakeCredentials) ResolveImpersonation(
-	_ context.Context, owner string, agent input.ID, _ time.Time,
-) (store.ImpersonatedAgent, bool, error) {
-	held, found := f.impersonable[agent.String()]
-	if !found || held.owner != owner {
-		return store.ImpersonatedAgent{}, false, nil
-	}
-
-	return held.row, true, nil
-}
-
-// fakeImpersonable is an agent that may be acted as, and the user who owns it.
-type fakeImpersonable struct {
-	owner string
-	row   store.ImpersonatedAgent
 }
 
 // sequence is deterministic entropy: each read returns bytes that differ from
@@ -300,7 +277,7 @@ func newRig(t *testing.T) *rig {
 		store: &fakeStore{},
 		creds: &fakeCredentials{
 			sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{},
-			grants: map[string]store.ActiveGrant{}, impersonable: map[string]fakeImpersonable{},
+			grants: map[string]store.ActiveGrant{},
 		},
 		signer: &sequence{},
 	}
@@ -382,8 +359,6 @@ type request struct {
 	cookies     []*http.Cookie
 	// authorization is sent as the Authorization header when set.
 	authorization string
-	// impersonate is sent as the X-Susu-Impersonate header, one line per value.
-	impersonate []string
 }
 
 // serve sends req and returns the response.
@@ -412,10 +387,6 @@ func (r *rig) serve(req request) *httptest.ResponseRecorder {
 
 	if req.authorization != "" {
 		httpReq.Header.Set("Authorization", req.authorization)
-	}
-
-	for _, value := range req.impersonate {
-		httpReq.Header.Add(httpapi.HeaderImpersonate, value)
 	}
 
 	rec := httptest.NewRecorder()

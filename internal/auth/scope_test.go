@@ -458,73 +458,67 @@ func TestAccessOrder(t *testing.T) {
 		wantText string
 	}{
 		{
-			name: "a sandboxed agent that fails everything else is told about the sandbox first",
-			who: auth.PrincipalOf(auth.Held{
-				Role: roleMember, Kind: auth.KindAPIKey, AgentID: agentOne, SandboxID: sandboxOne,
-			}),
+			name:     "a sandboxed agent that fails everything else is told about the sandbox first",
+			who:      auth.Principal{Role: roleMember, Kind: auth.KindAPIKey, AgentID: agentOne, SandboxID: sandboxOne},
 			access:   everything,
 			wantCode: auth.CodeSandboxConfined, wantText: "an agent of a sandbox may not do this",
 		},
 		{
-			name: "an opted-in route then tells a member about the role",
-			who: auth.PrincipalOf(auth.Held{
-				Role: roleMember, Kind: auth.KindAPIKey, AgentID: agentOne, SandboxID: sandboxOne,
-			}),
+			name:     "an opted-in route then tells a member about the role",
+			who:      auth.Principal{Role: roleMember, Kind: auth.KindAPIKey, AgentID: agentOne, SandboxID: sandboxOne},
 			access:   everything.InSandbox(),
 			wantCode: auth.CodeForbidden, wantText: "administrator access is required",
 		},
 		{
 			name: "an opted-in route then tells an admin without the scope about the scope",
-			who: auth.PrincipalOf(auth.Held{
+			who: auth.Principal{
 				Role: auth.RoleAdmin, Kind: auth.KindAPIKey, AgentID: agentOne, SandboxID: sandboxOne,
-			}),
+			},
 			access:   everything.InSandbox(),
 			wantCode: auth.CodeInsufficientScope, wantText: "this credential lacks the scope user:read",
 		},
 		{
 			name: "an opted-in route then tells an admin with the scope about the session",
-			who: auth.PrincipalOf(auth.Held{
+			who: auth.Principal{
 				Role: auth.RoleAdmin, Kind: auth.KindAPIKey, AgentID: agentOne, SandboxID: sandboxOne,
 				Scope: list(scope.DefaultSession), AgentScope: list(scope.DefaultSession),
-			}),
+			},
 			access:   everything.InSandbox(),
 			wantCode: auth.CodeForbidden, wantText: "a signed-in session is required",
 		},
 		{
-			name: "an open route refuses a sandboxed agent too",
-			who: auth.PrincipalOf(auth.Held{
-				Role: roleMember, Kind: auth.KindAPIKey, AgentID: agentOne, SandboxID: sandboxOne,
-			}),
+			name:     "an open route refuses a sandboxed agent too",
+			who:      auth.Principal{Role: roleMember, Kind: auth.KindAPIKey, AgentID: agentOne, SandboxID: sandboxOne},
 			access:   auth.Open(),
 			wantCode: auth.CodeSandboxConfined, wantText: "an agent of a sandbox may not do this",
 		},
 		{
 			name:     "a member without the scope on an admin route is told about the role",
-			who:      auth.PrincipalOf(auth.Held{Role: roleMember, Kind: auth.KindAPIKey, AgentID: agentOne}),
+			who:      auth.Principal{Role: roleMember, Kind: auth.KindAPIKey, AgentID: agentOne},
 			access:   everything,
 			wantCode: auth.CodeForbidden, wantText: "administrator access is required",
 		},
 		{
 			name:     "an admin without the scope is told about the scope",
-			who:      auth.PrincipalOf(auth.Held{Role: auth.RoleAdmin, Kind: auth.KindAPIKey, AgentID: agentOne}),
+			who:      auth.Principal{Role: auth.RoleAdmin, Kind: auth.KindAPIKey, AgentID: agentOne},
 			access:   everything,
 			wantCode: auth.CodeInsufficientScope, wantText: "this credential lacks the scope user:read",
 		},
 		{
 			name: "an admin with the scope but a key is told it needs a session",
-			who: auth.PrincipalOf(auth.Held{
+			who: auth.Principal{
 				Role: auth.RoleAdmin, Kind: auth.KindAPIKey, AgentID: agentOne,
 				Scope: list(scope.DefaultSession), AgentScope: list(scope.DefaultSession),
-			}),
+			},
 			access:   everything,
 			wantCode: auth.CodeForbidden, wantText: "a signed-in session is required",
 		},
 		{
 			name: "a session of an agent cannot exist, so agents are the last",
-			who: auth.PrincipalOf(auth.Held{
+			who: auth.Principal{
 				Role: auth.RoleAdmin, Kind: auth.KindSession, AgentID: agentOne,
 				Scope: list(scope.DefaultSession), AgentScope: list(scope.DefaultSession),
-			}),
+			},
 			access:   everything,
 			wantCode: auth.CodeForbidden, wantText: "an agent may not do this",
 		},
@@ -552,10 +546,10 @@ func TestAccessOrder(t *testing.T) {
 func TestAccessPasses(t *testing.T) {
 	t.Parallel()
 
-	session := auth.PrincipalOf(auth.Held{
+	session := auth.Principal{
 		Role: auth.RoleAdmin, Kind: auth.KindSession,
 		Scope: list(scope.DefaultSession), AgentScope: list(scope.DefaultSession),
-	})
+	}
 
 	for name, access := range map[string]auth.Access{
 		"open":                          auth.Open(),

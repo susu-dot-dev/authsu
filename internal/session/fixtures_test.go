@@ -124,8 +124,6 @@ type fakeCredentials struct {
 	rows  map[string]held
 	err   error
 	calls []resolveCall
-	// agents are the agents a user's credential may act as, by id.
-	agents map[string]actableAgent
 }
 
 func (f *fakeCredentials) ResolveSession(
@@ -171,29 +169,6 @@ func (f *fakeCredentials) ResolveGrant(
 	return store.ActiveGrant{}, false, f.err
 }
 
-// ResolveImpersonation answers for an agent of exactly the user asked about, as
-// the store does: another user's agent is not found.
-func (f *fakeCredentials) ResolveImpersonation(
-	_ context.Context, owner string, agent input.ID, _ time.Time,
-) (store.ImpersonatedAgent, bool, error) {
-	if f.err != nil {
-		return store.ImpersonatedAgent{}, false, f.err
-	}
-
-	held, found := f.agents[agent.String()]
-	if !found || held.owner != owner {
-		return store.ImpersonatedAgent{}, false, nil
-	}
-
-	return held.row, true, nil
-}
-
-// actableAgent is an agent that may be acted as, and the user who owns it.
-type actableAgent struct {
-	owner string
-	row   store.ImpersonatedAgent
-}
-
 // forget removes the active secret with this id, which is what revoking it does.
 func (f *fakeCredentials) forget(id string) {
 	for hash, row := range f.rows {
@@ -234,7 +209,7 @@ const rigOrg = "00000000-0000-7000-8000-0000000000b1"
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
-	creds := &fakeCredentials{rows: map[string]held{}, err: nil, calls: nil, agents: map[string]actableAgent{}}
+	creds := &fakeCredentials{rows: map[string]held{}, err: nil, calls: nil}
 
 	return &rig{
 		t: t,
@@ -301,9 +276,7 @@ type request struct {
 	cookies     []*http.Cookie
 	// authorization values are sent as Authorization headers.
 	authorization []string
-	// impersonate values are sent as X-Susu-Impersonate headers.
-	impersonate []string
-	body        string
+	body          string
 }
 
 // serve sends req to the boundary and returns the response.
@@ -326,10 +299,6 @@ func (r *rig) serve(req request) *httptest.ResponseRecorder {
 
 	for _, value := range req.authorization {
 		httpReq.Header.Add("Authorization", value)
-	}
-
-	for _, value := range req.impersonate {
-		httpReq.Header.Add(httpapi.HeaderImpersonate, value)
 	}
 
 	rec := httptest.NewRecorder()
