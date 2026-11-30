@@ -371,7 +371,7 @@ func TestLoginFinishStoresExactly(t *testing.T) {
 	t.Run("flags", login.checkFlags)
 	t.Run("cookie", login.checkCookie)
 	t.Run("the session works", func(t *testing.T) {
-		get(t, pathSession, login.token).expect(t, "GET /api/session", http.StatusOK, "")
+		get(t, pathUserInfo, login.token).expect(t, "GET /oauth/userinfo", http.StatusOK, "")
 	})
 }
 
@@ -980,7 +980,7 @@ func TestLoginFinishAccountState(t *testing.T) {
 		// The row cascaded with the passkey: the grant went with it, but the
 		// credential is gone, so the replay still cannot log in.
 		expectCount(t, "sessions", "0")
-		get(t, pathSession, token).expect(t, "session of a deleted passkey", http.StatusUnauthorized, codeUnauthenticated)
+		get(t, pathUserInfo, token).expect(t, "session of a deleted passkey", http.StatusUnauthorized, "")
 		lgExpectRefused(t, body)
 	})
 
@@ -1014,8 +1014,8 @@ func TestLoginFinishAccountState(t *testing.T) {
 				t.Errorf("login as %s = %s", tt.user, got.body)
 			}
 
-			who := get(t, pathSession, got.session())
-			if !strings.Contains(who.body, `"userId":"`+tt.user+`"`) {
+			who := get(t, pathUserInfo, got.session())
+			if !strings.Contains(who.body, `"sub":"`+tt.user+`"`) {
 				t.Errorf("session of %s = %s", tt.user, who.body)
 			}
 		}
@@ -1298,7 +1298,7 @@ func TestLoginReplayIsSingleUse(t *testing.T) {
 		}
 
 		// The first session is untouched and still works.
-		get(t, pathSession, first.session()).expect(t, "the first session", http.StatusOK, "")
+		get(t, pathUserInfo, first.session()).expect(t, "the first session", http.StatusOK, "")
 		expectCount(t, "sessions", "1")
 	})
 
@@ -1571,7 +1571,7 @@ func TestLoginAfterSessionEnds(t *testing.T) {
 	expectCount(t, "sessions", "1")
 
 	fresh := lgLogin(t, pk)
-	get(t, pathSession, fresh.session()).expect(t, "a fresh login after logout", http.StatusOK, "")
+	get(t, pathUserInfo, fresh.session()).expect(t, "a fresh login after logout", http.StatusOK, "")
 	expectCount(t, "sessions", "2")
 }
 

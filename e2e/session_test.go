@@ -4,8 +4,9 @@
 package e2e_test
 
 // session_test.go drives what happens to a session after login, against the
-// real Worker: reading it (GET /api/session), ending it (POST /api/logout), and
-// every way a stored session stops being usable. The lookup and the revocation
+// real Worker: reading it (the session cookie at GET /oauth/userinfo, which
+// replaced GET /oauth/userinfo), ending it (POST /api/logout), and every way a
+// stored session stops being usable. The lookup and the revocation
 // are SQL (a join of secrets, sessions and users, a conditional UPDATE), so
 // only the real SQLite proves them; the cookie parsing is net/http as TinyGo
 // built it.
@@ -38,24 +39,52 @@ func sesStored(t *testing.T, column, id string) string {
 	return scalar(t, "SELECT "+column+" FROM secrets WHERE id = ?", id)
 }
 
+// profileMember is a member of the account's stored profile, which the claims of
+// UserInfo are read from.
+func profileMember(t *testing.T, pk passkey, member string) string {
+	t.Helper()
+
+	return scalar(t, "SELECT json_extract(profile, '$."+member+"') FROM users WHERE id = ?", pk.userID)
+}
+
 // sesSnapshot is everything stored about a session's secret, in one string.
 const sesSnapshot = "expires_at || ':' || ifnull(revoked_at,'N') || ':' || created_at || ':' || hex(hash)"
 
-// sesRawGet sends GET /api/session with a hand-written Cookie header.
+// sesRawGet sends GET /oauth/userinfo with a hand-written Cookie header.
 func sesRawGet(t *testing.T, cookie string) reply {
 	t.Helper()
 
-	return send(t, request{path: pathSession, headers: map[string]string{"Cookie": cookie}})
+	return send(t, request{path: pathUserInfo, headers: map[string]string{"Cookie": cookie}})
 }
 
-// sesExpectNotSignedIn requires the one answer to a request without a session.
+// sesExpectNotSignedIn requires the one answer UserInfo gives to a request without
+// a session: the RFC 6750 invalid_token, with its challenge.
 func sesExpectNotSignedIn(t *testing.T, what string, got reply) {
 	t.Helper()
 
-	const body = `{"error":{"code":"unauthenticated","message":"not signed in"}}` + "\n"
+	sesExpectRefusal(t, what, got, `{"error":"invalid_token","error_description":"not signed in"}`+"\n",
+		`Bearer realm="authsu", error="invalid_token"`)
+}
+
+// sesExpectLogoutNotSignedIn requires the one answer an API route (logout) gives to
+// a request without a session: the API's own envelope, and no challenge.
+func sesExpectLogoutNotSignedIn(t *testing.T, what string, got reply) {
+	t.Helper()
+
+	sesExpectRefusal(t, what, got, `{"error":{"code":"unauthenticated","message":"not signed in"}}`+"\n", "")
+}
+
+// sesExpectRefusal requires a 401 with exactly this body and WWW-Authenticate, that
+// sets no cookie and is not cached.
+func sesExpectRefusal(t *testing.T, what string, got reply, body, challenge string) {
+	t.Helper()
 
 	if got.status != http.StatusUnauthorized || got.body != body {
 		t.Errorf("%s = %d %q, want 401 %q", what, got.status, got.body, body)
+	}
+
+	if got.header.Get("WWW-Authenticate") != challenge {
+		t.Errorf("%s WWW-Authenticate = %q, want %q", what, got.header.Get("WWW-Authenticate"), challenge)
 	}
 
 	if len(got.setCookies) != 0 {
@@ -67,8 +96,10 @@ func sesExpectNotSignedIn(t *testing.T, what string, got reply) {
 	}
 }
 
-// TestSessionRead holds the exact body of GET /api/session, the headers, that it
-// never writes, and that the token never appears in it.
+// TestSessionRead holds the exact body of GET /oauth/userinfo for a session, the
+// headers, that it never writes, and that the token never appears in it. A session
+// holds openid, profile and email, so every claim is there, and none of authority:
+// no role, no expiry and no capabilities.
 //
 //nolint:paralleltest // shares one database
 func TestSessionRead(t *testing.T) {
@@ -77,7 +108,7 @@ func TestSessionRead(t *testing.T) {
 	id := idOfToken(t, token)
 
 	before := sesStored(t, sesSnapshot, id)
-	got := get(t, pathSession, token)
+	got := get(t, pathUserInfo, token)
 
 	// Registration gave the account its organization, which the session names.
 	org := scalar(t, "SELECT org_id FROM users WHERE id = ?", pk.userID)
@@ -85,10 +116,10 @@ func TestSessionRead(t *testing.T) {
 		t.Fatal("the registered account has no organization")
 	}
 
-	expected := `{"userId":"` + pk.userID + `","role":"admin","orgId":"` + org + `","expiresAt":` +
-		sesStored(t, "expires_at", id) + `,"capabilities":{"addPasskey":true}}` + "\n"
+	expected := `{"sub":"` + pk.userID + `","oid":"` + org + `","name":"` + profileMember(t, pk, "name") + `","email":"` +
+		profileMember(t, pk, "email") + `","email_verified":false}` + "\n"
 	if got.status != http.StatusOK || got.body != expected {
-		t.Errorf("GET /api/session = %d %q, want 200 %q", got.status, got.body, expected)
+		t.Errorf("GET /oauth/userinfo = %d %q, want 200 %q", got.status, got.body, expected)
 	}
 
 	if got.header.Get("Cache-Control") != "no-store" || got.header.Get("Content-Type") != jsonType {
@@ -107,7 +138,7 @@ func TestSessionRead(t *testing.T) {
 
 	t.Run("reading changes nothing", func(t *testing.T) {
 		for range 3 {
-			get(t, pathSession, token).expect(t, "GET /api/session", http.StatusOK, "")
+			get(t, pathUserInfo, token).expect(t, "GET /oauth/userinfo", http.StatusOK, "")
 		}
 
 		if after := sesStored(t, sesSnapshot, id); after != before {
@@ -117,30 +148,29 @@ func TestSessionRead(t *testing.T) {
 		expectCount(t, "sessions", "1")
 	})
 
-	t.Run("methods other than GET", func(t *testing.T) {
-		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-			got := send(t, request{method: method, path: pathSession, token: token})
-			got.expect(t, method+" /api/session", http.StatusMethodNotAllowed, codeMethodNotAllow)
+	t.Run("methods other than GET and POST", func(t *testing.T) {
+		for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			got := send(t, request{method: method, path: pathUserInfo, token: token})
 
-			if got.header.Get("Allow") != http.MethodGet {
-				t.Errorf("%s Allow = %q, want GET", method, got.header.Get("Allow"))
+			if got.status != http.StatusMethodNotAllowed || got.header.Get("Allow") != "GET, POST" {
+				t.Errorf("%s = %d Allow %q, want 405 with GET, POST", method, got.status, got.header.Get("Allow"))
 			}
 		}
 
-		get(t, pathSession, token).expect(t, "the session after wrong methods", http.StatusOK, "")
+		get(t, pathUserInfo, token).expect(t, "the session after wrong methods", http.StatusOK, "")
 	})
 
 	t.Run("a query string and a trailing slash change nothing about who is asked", func(t *testing.T) {
-		get(t, pathSession+"?userId="+idMissing, token).expect(t, "GET /api/session?userId=", http.StatusOK, "")
+		get(t, pathUserInfo+"?userId="+idMissing, token).expect(t, "GET /oauth/userinfo?userId=", http.StatusOK, "")
 
-		got := get(t, pathSession+"?userId="+idMissing, token)
+		got := get(t, pathUserInfo+"?userId="+idMissing, token)
 		if !strings.Contains(got.body, pk.userID) {
 			t.Errorf("a query parameter changed whose session is read: %s", got.body)
 		}
 	})
 
 	t.Run("a body on GET is ignored", func(t *testing.T) {
-		got := send(t, request{method: http.MethodGet, path: pathSession, token: token, body: []byte(`{"userId":"x"}`)})
+		got := send(t, request{method: http.MethodGet, path: pathUserInfo, token: token, body: []byte(`{"userId":"x"}`)})
 		got.expect(t, "GET with a body", http.StatusOK, "")
 	})
 }
@@ -158,13 +188,9 @@ func TestSessionIsNotExtended(t *testing.T) {
 
 	before := sesStored(t, "expires_at", id)
 
-	bodies := make([]string, 0, 3)
-
 	for range 3 {
-		got := get(t, pathSession, token)
-		got.expect(t, "GET /api/session", http.StatusOK, "")
-
-		bodies = append(bodies, got.body)
+		got := get(t, pathUserInfo, token)
+		got.expect(t, "GET /oauth/userinfo", http.StatusOK, "")
 
 		if len(got.setCookies) != 0 {
 			t.Errorf("a session read set cookies: %q", got.setCookies)
@@ -173,10 +199,6 @@ func TestSessionIsNotExtended(t *testing.T) {
 
 	if after := sesStored(t, "expires_at", id); after != before {
 		t.Errorf("using a session moved its expiry from %s to %s", before, after)
-	}
-
-	if bodies[0] != bodies[1] || bodies[1] != bodies[2] || !strings.Contains(bodies[0], `"expiresAt":`+before) {
-		t.Errorf("expiresAt moved between reads: %q", bodies)
 	}
 
 	expectCount(t, "sessions", "1")
@@ -229,21 +251,20 @@ func TestSessionAgeing(t *testing.T) {
 
 			seed(t, "UPDATE secrets SET expires_at = "+tt.expires+" WHERE id = ?", idOfToken(t, token))
 
-			got := get(t, pathSession, token)
+			got := get(t, pathUserInfo, token)
 			if tt.want == http.StatusOK {
-				got.expect(t, "GET /api/session", http.StatusOK, "")
+				got.expect(t, "GET /oauth/userinfo", http.StatusOK, "")
 
-				// The body reports the stored expiry, not the token's exp.
-				stored := sesStored(t, "expires_at", idOfToken(t, token))
-				if !strings.Contains(got.body, `"expiresAt":`+stored) {
-					t.Errorf("body = %s, want expiresAt %s (the stored one)", got.body, stored)
+				// The body carries no expiry: it says who, not for how long.
+				if strings.Contains(got.body, "exp") {
+					t.Errorf("body = %s, want no expiry", got.body)
 				}
 
 				return
 			}
 
-			sesExpectNotSignedIn(t, "GET /api/session", got)
-			sesExpectNotSignedIn(t, "logout of an expired session", post(t, pathLogout, nil, token))
+			sesExpectNotSignedIn(t, "GET /oauth/userinfo", got)
+			sesExpectLogoutNotSignedIn(t, "logout of an expired session", post(t, pathLogout, nil, token))
 			expectCount(t, "secrets WHERE kind = 'session' AND revoked_at IS NOT NULL", "0")
 		})
 	}
@@ -257,11 +278,11 @@ func TestSessionAgeing(t *testing.T) {
 		// cannot straddle the boundary even on a slow machine.
 		seed(t, "UPDATE secrets SET expires_at = strftime('%s','now') + 2 WHERE id = ?", idOfToken(t, token))
 
-		get(t, pathSession, token).expect(t, "GET /api/session with 2s left", http.StatusOK, "")
+		get(t, pathUserInfo, token).expect(t, "GET /oauth/userinfo with 2s left", http.StatusOK, "")
 
 		time.Sleep(2500 * time.Millisecond)
 
-		sesExpectNotSignedIn(t, "GET /api/session after the expiry passed", get(t, pathSession, token))
+		sesExpectNotSignedIn(t, "GET /oauth/userinfo after the expiry passed", get(t, pathUserInfo, token))
 	})
 }
 
@@ -319,9 +340,9 @@ func TestSessionStopsWorkingWhenItsRowsAreNotUsable(t *testing.T) {
 			token := login(t, pk)
 			id := idOfToken(t, token)
 
-			who := get(t, pathSession, token)
+			who := get(t, pathUserInfo, token)
 			if who.status != http.StatusOK {
-				t.Fatalf("GET /api/session before = %d %s, want 200", who.status, who.body)
+				t.Fatalf("GET /oauth/userinfo before = %d %s, want 200", who.status, who.body)
 			}
 
 			cred := scalar(t, "SELECT credential_id FROM sessions WHERE id = ?", id)
@@ -329,15 +350,15 @@ func TestSessionStopsWorkingWhenItsRowsAreNotUsable(t *testing.T) {
 
 			seedAll(t, sqlStmt(stmt))
 
-			got := get(t, pathSession, token)
+			got := get(t, pathUserInfo, token)
 			if tt.works {
-				got.expect(t, "GET /api/session", http.StatusOK, "")
+				got.expect(t, "GET /oauth/userinfo", http.StatusOK, "")
 
 				return
 			}
 
-			sesExpectNotSignedIn(t, "GET /api/session", got)
-			sesExpectNotSignedIn(t, "POST /api/logout", post(t, pathLogout, nil, token))
+			sesExpectNotSignedIn(t, "GET /oauth/userinfo", got)
+			sesExpectLogoutNotSignedIn(t, "POST /api/logout", post(t, pathLogout, nil, token))
 		})
 	}
 }
@@ -398,18 +419,18 @@ func TestSessionTokenVerification(t *testing.T) {
 
 	for name, bad := range cases {
 		t.Run(name, func(t *testing.T) {
-			got := send(t, request{path: pathSession, headers: map[string]string{"Cookie": cookieName + "=" + bad}})
+			got := send(t, request{path: pathUserInfo, headers: map[string]string{"Cookie": cookieName + "=" + bad}})
 			if got.status >= 500 {
-				t.Fatalf("GET /api/session = %d %s: a bad token is never a server error", got.status, got.body)
+				t.Fatalf("GET /oauth/userinfo = %d %s: a bad token is never a server error", got.status, got.body)
 			}
 
-			sesExpectNotSignedIn(t, "GET /api/session", got)
+			sesExpectNotSignedIn(t, "GET /oauth/userinfo", got)
 		})
 	}
 
 	// None of the bad ones disturbed the real ones.
-	get(t, pathSession, token).expect(t, "the real session afterwards", http.StatusOK, "")
-	get(t, pathSession, other).expect(t, "the other real session afterwards", http.StatusOK, "")
+	get(t, pathUserInfo, token).expect(t, "the real session afterwards", http.StatusOK, "")
+	get(t, pathUserInfo, other).expect(t, "the other real session afterwards", http.StatusOK, "")
 }
 
 // TestSessionRoleIsLive holds that the role is read on every request: a change
@@ -420,18 +441,25 @@ func TestSessionRoleIsLive(t *testing.T) {
 	pk := newAdmin(t)
 	token := login(t, pk)
 
-	who := func() string { return get(t, pathSession, token).body }
-
-	if got := who(); !strings.Contains(got, `"role":"admin"`) {
-		t.Fatalf("session = %s, want admin", got)
+	// The role is no claim of UserInfo: it says who, and never what they may do.
+	if got := get(t, pathUserInfo, token).body; strings.Contains(got, "role") || !strings.Contains(got, pk.userID) {
+		t.Fatalf("session = %s, want the user and no role", got)
 	}
 
 	for _, role := range []string{roleMember, "x", strings.Repeat("r", 64), roleAdmin} {
 		setRole(t, pk.userID, role)
 
-		if got := who(); !strings.Contains(got, `"role":"`+role+`"`) || !strings.Contains(got, pk.userID) {
+		got := get(t, pathUserInfo, token).body
+		if strings.Contains(got, "role") || !strings.Contains(got, pk.userID) {
 			t.Errorf("after the role became %q the session says %s", role, got)
 		}
+
+		want := http.StatusForbidden
+		if role == roleAdmin {
+			want = http.StatusOK
+		}
+
+		get(t, pathUser, token).expect(t, "an admin route as "+role, want, "")
 	}
 
 	// The token has no role: an admin route is refused the moment the role goes.
@@ -473,8 +501,8 @@ func TestLogout(t *testing.T) {
 
 // logoutRequiresASession is the "requires a session" case of TestLogout.
 func (c sesLogoutCases) sesLogoutRequiresASession(t *testing.T) {
-	sesExpectNotSignedIn(t, "logout without a cookie", post(t, pathLogout, nil, ""))
-	sesExpectNotSignedIn(t, "logout with garbage", post(t, pathLogout, nil, "garbage"))
+	sesExpectLogoutNotSignedIn(t, "logout without a cookie", post(t, pathLogout, nil, ""))
+	sesExpectLogoutNotSignedIn(t, "logout with garbage", post(t, pathLogout, nil, "garbage"))
 }
 
 // logoutRevokesNowAndClearsTheCookieWithTheSameA is the "revokes now and clears the cookie with the same attributes" case of TestLogout.
@@ -541,12 +569,12 @@ func (c sesLogoutCases) sesLogoutRevokesNowAndClearsTheCookieWithTheSameA(t *tes
 
 	expectCount(t, "sessions WHERE id = ?", "1", id)
 
-	sesExpectNotSignedIn(t, "GET /api/session after logout", get(t, pathSession, token))
+	sesExpectNotSignedIn(t, "GET /oauth/userinfo after logout", get(t, pathUserInfo, token))
 
 	// Logging out twice is a 401, like any request without a valid session,
 	// and it does not move the revocation time.
 	time.Sleep(1100 * time.Millisecond)
-	sesExpectNotSignedIn(t, "second logout", post(t, pathLogout, nil, token))
+	sesExpectLogoutNotSignedIn(t, "second logout", post(t, pathLogout, nil, token))
 
 	if again := lgUnix(t, sesStored(t, "revoked_at", id)); !again.Equal(revoked) {
 		t.Errorf("a second logout moved revoked_at from %s to %s", revoked, again)
@@ -559,9 +587,9 @@ func (c sesLogoutCases) sesLogoutOnlyEndsTheSessionItWasGiven(t *testing.T) {
 
 	post(t, pathLogout, nil, first).expect(t, "logout", http.StatusNoContent, "")
 
-	get(t, pathSession, second).expect(t, "another session after logout", http.StatusOK, "")
+	get(t, pathUserInfo, second).expect(t, "another session after logout", http.StatusOK, "")
 	expectCount(t, "secrets WHERE revoked_at IS NULL AND id = ?", "1", idOfToken(t, second))
-	sesExpectNotSignedIn(t, "the logged-out session", get(t, pathSession, first))
+	sesExpectNotSignedIn(t, "the logged-out session", get(t, pathUserInfo, first))
 }
 
 // logoutDoesNotEndAnotherAccountSSession is the "does not end another account's session" case of TestLogout.
@@ -573,7 +601,7 @@ func (c sesLogoutCases) sesLogoutDoesNotEndAnotherAccountSSession(t *testing.T) 
 	mine, theirs := login(t, c.pk), login(t, member)
 
 	post(t, pathLogout, nil, mine).expect(t, "logout", http.StatusNoContent, "")
-	get(t, pathSession, theirs).expect(t, "the other account's session", http.StatusOK, "")
+	get(t, pathUserInfo, theirs).expect(t, "the other account's session", http.StatusOK, "")
 }
 
 // logoutRequiresApplicationJsonEvenWithNoBody is the "requires application/json even with no body" case of TestLogout.
@@ -603,7 +631,7 @@ func (c sesLogoutCases) x(t *testing.T) {
 	}
 
 	// The session is untouched by every refused logout.
-	get(t, pathSession, token).expect(t, "the session after refused logouts", http.StatusOK, "")
+	get(t, pathUserInfo, token).expect(t, "the session after refused logouts", http.StatusOK, "")
 	expectCount(t, "secrets WHERE id = ? AND revoked_at IS NULL", "1", idOfToken(t, token))
 
 	// application/json with charset=utf-8 is what a browser may send.
@@ -627,18 +655,18 @@ func (c sesLogoutCases) sesLogoutOtherMethodsAndABody(t *testing.T) {
 		}
 	}
 
-	get(t, pathSession, token).expect(t, "the session after wrong methods", http.StatusOK, "")
+	get(t, pathUserInfo, token).expect(t, "the session after wrong methods", http.StatusOK, "")
 
 	// MaxBody 0 means the 1 MiB default, not "no body": a body is read and
 	// ignored. It cannot do anything (no member is decoded), so this pins the
 	// behaviour rather than a security property.
 	post(t, pathLogout, []byte(`{"all":true}`), token).expect(t, "logout with a body", http.StatusNoContent, "")
-	sesExpectNotSignedIn(t, "the session after a logout with a body", get(t, pathSession, token))
+	sesExpectNotSignedIn(t, "the session after a logout with a body", get(t, pathUserInfo, token))
 
 	big := login(t, c.pk)
 	post(t, pathLogout, make([]byte, 1<<20+1), big).
 		expect(t, "logout with a body over 1 MiB", http.StatusRequestEntityTooLarge, codeBodyTooLarge)
-	get(t, pathSession, big).expect(t, "the session after a refused oversized body", http.StatusOK, "")
+	get(t, pathUserInfo, big).expect(t, "the session after a refused oversized body", http.StatusOK, "")
 }
 
 // logoutOfASessionWhoseRowWasRevokedBySomethingE is the "of a session whose row was revoked by something else" case of TestLogout.
@@ -647,7 +675,7 @@ func (c sesLogoutCases) sesLogoutOfASessionWhoseRowWasRevokedBySomethingE(t *tes
 
 	seed(t, "UPDATE secrets SET revoked_at = strftime('%s','now') - 100 WHERE id = ?", idOfToken(t, token))
 
-	sesExpectNotSignedIn(t, "logout of a revoked session", post(t, pathLogout, nil, token))
+	sesExpectLogoutNotSignedIn(t, "logout of a revoked session", post(t, pathLogout, nil, token))
 
 	// Its revocation time is the earlier one: logout cannot move it.
 	if got := sesStored(t, "strftime('%s','now') - revoked_at", idOfToken(t, token)); got != "100" && got != "101" && got != "102" {
@@ -684,15 +712,15 @@ func TestLogoutRace(t *testing.T) {
 					t.Errorf("the winning logout set cookies %q", r.setCookies)
 				}
 			case http.StatusUnauthorized:
-				sesExpectNotSignedIn(t, "a losing logout", r)
+				sesExpectLogoutNotSignedIn(t, "a losing logout", r)
 			default:
 				t.Errorf("logout race produced %d %s", r.status, r.body)
 			}
 		}
 
 		expectCount(t, "secrets WHERE kind = 'session' AND revoked_at IS NOT NULL", "1")
-		get(t, pathSession, other).expect(t, "an unrelated session", http.StatusOK, "")
-		sesExpectNotSignedIn(t, "the raced session afterwards", get(t, pathSession, token))
+		get(t, pathUserInfo, other).expect(t, "an unrelated session", http.StatusOK, "")
+		sesExpectNotSignedIn(t, "the raced session afterwards", get(t, pathUserInfo, token))
 	}
 
 	// Logouts of different sessions of one account do not interfere.
@@ -724,7 +752,7 @@ func TestLogoutRace(t *testing.T) {
 				return post(t, pathLogout, nil, token)
 			}
 
-			return get(t, pathSession, token)
+			return get(t, pathUserInfo, token)
 		})
 
 		for i, r := range replies {
@@ -735,7 +763,7 @@ func TestLogoutRace(t *testing.T) {
 			}
 		}
 
-		sesExpectNotSignedIn(t, "a read after the logout", get(t, pathSession, token))
+		sesExpectNotSignedIn(t, "a read after the logout", get(t, pathUserInfo, token))
 	})
 }
 
@@ -765,7 +793,7 @@ func TestLoginRowsSurviveLogout(t *testing.T) {
 	expectCount(t, "sessions", "1")
 	expectCount(t, "secrets WHERE kind = 'session' AND revoked_at IS NOT NULL", "1")
 
-	sesExpectNotSignedIn(t, "the logged-out session after the replay", get(t, pathSession, first.session()))
+	sesExpectNotSignedIn(t, "the logged-out session after the replay", get(t, pathUserInfo, first.session()))
 }
 
 // ---- the cookie header -----------------------------------------------------
@@ -831,17 +859,17 @@ func TestSessionCookieHeader(t *testing.T) {
 			var got reply
 
 			if tt.cookie == "" {
-				got = send(t, request{path: pathSession})
+				got = send(t, request{path: pathUserInfo})
 			} else {
 				got = sesRawGet(t, tt.cookie)
 			}
 
 			if got.status != tt.want {
-				t.Fatalf("GET /api/session = %d %s, want %d", got.status, got.body, tt.want)
+				t.Fatalf("GET /oauth/userinfo = %d %s, want %d", got.status, got.body, tt.want)
 			}
 
 			if tt.want == http.StatusUnauthorized {
-				sesExpectNotSignedIn(t, "GET /api/session", got)
+				sesExpectNotSignedIn(t, "GET /oauth/userinfo", got)
 
 				return
 			}
@@ -855,7 +883,7 @@ func TestSessionCookieHeader(t *testing.T) {
 	t.Run("two Cookie header lines", func(t *testing.T) {
 		// Go's client sends the header map as one line; a second line is a
 		// request net/http joins, which must not decide a session either.
-		got := send(t, request{path: pathSession, headers: map[string]string{"Cookie": mine + ", " + mine}})
+		got := send(t, request{path: pathUserInfo, headers: map[string]string{"Cookie": mine + ", " + mine}})
 		if got.status == http.StatusOK && !strings.Contains(got.body, pk.userID) {
 			t.Errorf("body = %s", got.body)
 		}

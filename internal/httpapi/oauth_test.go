@@ -70,6 +70,9 @@ func oauthErrorCases() map[string]oauthErrorCase {
 		"an unknown code":          failsClosed("invalid_clent"),
 		"an empty code":            failsClosed(""),
 		"a non-oauth code":         failsClosed("not_found"),
+		// A protected resource's code, not the token endpoint's: it fails closed here.
+		"insufficient_scope is a resource's": failsClosed(httpapi.BearerInsufficientScope),
+		"invalid_token is a resource's":      failsClosed(httpapi.BearerInvalidToken),
 	}
 }
 
@@ -162,7 +165,7 @@ func failureCases() map[string]failureCase {
 		"too large":    failure(apierr.PayloadTooLarge, http.StatusRequestEntityTooLarge, errInvalidRequest),
 		"media type":   failure(apierr.UnsupportedMediaType, http.StatusUnsupportedMediaType, errInvalidRequest),
 		"unauthorized": failure(apierr.Unauthorized, http.StatusUnauthorized, errClient),
-		"forbidden":    failure(apierr.Forbidden, http.StatusForbidden, "unauthorized_client"),
+		"forbidden":    failure(apierr.Forbidden, http.StatusForbidden, codeUnauthorizedCl),
 		"rate limited": failure(apierr.RateLimited, http.StatusTooManyRequests, errUnavailable),
 		"unavailable":  failure(apierr.Unavailable, http.StatusServiceUnavailable, errUnavailable),
 		"unknown kind": {apierr.New(apierr.Kind(99), "x", "d"), http.StatusInternalServerError, errServer, "d"},
@@ -179,6 +182,15 @@ func failureCases() map[string]failureCase {
 			apierr.New(apierr.Unauthorized, errClient, "d"), http.StatusUnauthorized, errClient, "d",
 		},
 		"an oauth code on an internal failure": internalFailure(apierr.New(apierr.Internal, "invalid_grant", "d")),
+		// insufficient_scope is not in RFC 6749 section 5.2, so the token endpoints
+		// send a 403 carrying it as the code of its kind, and without a challenge.
+		"a resource's insufficient_scope": {
+			httpapi.BearerInsufficient(), http.StatusForbidden, codeUnauthorizedCl,
+			"the access token does not carry the scope this needs",
+		},
+		"a resource's invalid_token on a 401": {
+			apierr.New(apierr.Unauthorized, httpapi.BearerInvalidToken, "d"), http.StatusUnauthorized, errClient, "d",
+		},
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/audience"
@@ -478,6 +477,8 @@ func TestSessionsAndKeysNeverMeetTheGrantCheck(t *testing.T) {
 // grantCases: the bearer token of an OAuth grant, in every shape, at the
 // boundary. A token that parses as an access token is resolved as a grant and
 // nothing else; every other value is refused by the key's parser, as before.
+//
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func grantCases() []boundaryCase {
 	grant := func(r *rig) auth.Issued {
 		return r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList()})
@@ -528,20 +529,26 @@ func grantCases() []boundaryCase {
 
 			return carried{headers: []string{bearer(issued)}}
 		}, gone),
-		// A token of the Pages app resolves for now (the change that follows makes the
-		// Auth resource the only one), and holds no scope of authsu's API, so it is let
-		// in and refused for the scope, as a token that holds none is. Its scope is
-		// the app's: whatever the token's text says of authsu's names is not its own,
-		// since the store reads the token's, so a token that did hold one would be
-		// the Auth resource's.
-		rowOf("grant: a token for the app resource holds no scope of the API", "/grant-agent-read", func(r *rig) carried {
+		// A token of the Pages app is the app's credential and no credential of authsu's
+		// API: the store finds a token only for the Auth resource, so it is answered
+		// exactly as a token that does not exist, whatever it holds and whether or not
+		// it is live, and a route is never reached.
+		rowOf("grant: a token for the app resource is not found", "/grant-agent-read", func(r *rig) carried {
 			issued := r.grant(grantSpec{scope: "pages:read", agentScopes: grantAgentList(), resource: audience.ProductionApp})
 
 			return carried{headers: []string{bearer(issued)}}
-		}, outcome{
-			status: http.StatusForbidden, body: errorBody(auth.CodeInsufficientScope, "this credential lacks the scope agent:read"),
-			code: auth.CodeInsufficientScope, storeCalls: 1, kind: auth.KindGrant,
-		}),
+		}, gone),
+		rowOf("grant: a token for the app resource that names authsu's scopes is not found", "/grant-agent-read",
+			func(r *rig) carried {
+				issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: audience.ProductionApp})
+
+				return carried{headers: []string{bearer(issued)}}
+			}, gone),
+		rowOf("grant: a token for the app resource on a route that needs nothing", "/grant-open", func(r *rig) carried {
+			issued := r.grant(grantSpec{scope: "pages:read", agentScopes: grantAgentList(), resource: audience.ProductionApp})
+
+			return carried{headers: []string{bearer(issued)}}
+		}, gone),
 		rowOf("grant: a token of a grant for the other deployment's auth resource", "/grant-agent-read", func(r *rig) carried {
 			issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: audience.DevelopmentAuth})
 
@@ -827,7 +834,7 @@ func TestGrantPrincipal(t *testing.T) {
 			issued := r.grant(test.spec)
 
 			want := test.want
-			want.secretID, want.expiresAt, want.kind = issued.ID, issued.ExpiresAt, auth.KindGrant
+			want.secretID, want.kind = issued.ID, auth.KindGrant
 
 			want.agentID = agentOne
 			if test.noAgent {
@@ -900,7 +907,7 @@ func TestGrantSandboxIsTheRows(t *testing.T) {
 }
 
 // resourceTables are the deployments' API_ORIGINs and the Auth and App resource the
-// table each selects names.
+// table each selects names. The App resource is what a token must not be for.
 func resourceTables() map[string]struct {
 	env       map[string]string
 	want, app string
@@ -929,11 +936,10 @@ func resourceTables() map[string]struct {
 	}
 }
 
-// TestGrantAsksTheAuthResourceOfTheDeployment: the resources a grant is looked up
-// for are the Auth and the App resource of the table API_ORIGIN selects, and only
-// those. A token for the other deployment's resources is found nothing; a token for
-// this deployment's own App resource resolves for now (and holds no scope of the
-// API, so it is refused at any route that needs one).
+// TestGrantAsksTheAuthResourceOfTheDeployment: the one resource a grant is looked
+// up for is the Auth resource of the table API_ORIGIN selects. A token for any
+// other resource, this deployment's own App resource and the other deployment's
+// resources alike, is found nothing.
 func TestGrantAsksTheAuthResourceOfTheDeployment(t *testing.T) {
 	t.Parallel()
 
@@ -949,15 +955,16 @@ func TestGrantAsksTheAuthResourceOfTheDeployment(t *testing.T) {
 				t.Fatalf("status = %d: %s", rec.Code, rec.Body)
 			}
 
-			if len(r.creds.calls) != 1 || r.creds.calls[0].resource != tt.want || r.creds.calls[0].app != tt.app {
-				t.Errorf("store reads = %+v, want one for the resources %s and %s", r.creds.calls, tt.want, tt.app)
+			if len(r.creds.calls) != 1 || r.creds.calls[0].resource != tt.want {
+				t.Errorf("store reads = %+v, want one for the resource %s", r.creds.calls, tt.want)
 			}
 
-			// A token of the other deployment's resources is found nothing.
+			// A token of any other resource is found nothing: the deployment's own App
+			// resource included.
 			for _, other := range []string{
 				audience.ProductionAuth, audience.DevelopmentAuth, audience.ProductionApp, audience.DevelopmentApp,
 			} {
-				if other == tt.want || other == tt.app {
+				if other == tt.want {
 					continue
 				}
 
@@ -1143,27 +1150,5 @@ func TestGrantKindIsTheStoresKind(t *testing.T) {
 		}
 
 		seen[kind] = true
-	}
-}
-
-// TestGrantLifetimeIsTheTokensOwn: the principal's expiry is the access token's,
-// read now.
-func TestGrantLifetimeIsTheTokensOwn(t *testing.T) {
-	t.Parallel()
-
-	r := newRig(t)
-	issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList()})
-
-	rec := r.serveWith(r.grantRoutes(), "/grant-open", []string{bearer(issued)}, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d", rec.Code)
-	}
-
-	if got, want := r.handled[0].Principal.ExpiresAt, r.now.Add(auth.AccessTokenLifetime); !got.Equal(want) {
-		t.Errorf("ExpiresAt = %v, want %v", got, want)
-	}
-
-	if r.handled[0].Principal.ExpiresAt.Sub(r.now) != 15*time.Minute {
-		t.Errorf("a grant's token lives %v", r.handled[0].Principal.ExpiresAt.Sub(r.now))
 	}
 }

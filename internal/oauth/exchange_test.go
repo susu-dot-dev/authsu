@@ -35,7 +35,7 @@ const (
 
 	// allowedScopes is the allow-list as a scope parameter, in the order
 	// oauth.ExchangeScopes gives.
-	allowedScopes = "profile email org:read directory:read"
+	allowedScopes = "org:read directory:read"
 )
 
 // exchangeRig is a rig with one live first-party login: the user's access token,
@@ -279,7 +279,7 @@ func TestExchangeRefusesRepeatedParameters(t *testing.T) {
 		"subject_token_type":   refuseWith(codeInvalidReq, twice("subject_token_type")),
 		"audience":             refuseWith(codeInvalidReq, twice("audience")),
 		"resource":             refuseWith(codeInvalidReq, both("resource", authResourceURL)),
-		"scope":                refuseWith(codeInvalidReq, both("scope", "email")),
+		"scope":                refuseWith(codeInvalidReq, both("scope", "org:read")),
 		"requested_token_type": refuseWith(codeInvalidReq, both("requested_token_type", input.TokenTypeAccessToken)),
 		"client_assertion": refuseWith(codeInvalidReq, func(v url.Values) {
 			v.Set("client_assertion_type", input.ClientAssertionTypeAccessToken)
@@ -702,10 +702,13 @@ func TestExchangeRefusesTheScope(t *testing.T) {
 		"an admin scope":                    ask("user:read"),
 		"a bundle":                          ask("default:user"),
 		"openid":                            ask("openid"),
-		"offline_access":                    ask("profile offline_access"),
+		"profile":                           ask("profile"),
+		"email":                             ask("email"),
+		"the claims with a good one":        ask("org:read profile"),
+		"offline_access":                    ask("org:read offline_access"),
 		"allowed and app":                   ask("org:read pages:read"),
-		"a repeated scope":                  ask("email" + " " + "email"),
-		"a double space":                    ask("org:read" + "  " + "email"),
+		"a repeated scope":                  ask("org:read" + " " + "org:read"),
+		"a double space":                    ask("org:read" + "  " + "directory:read"),
 		"a leading space":                   ask(" org:read"),
 		"a trailing space":                  ask("org:read "),
 		"a long scope":                      ask(strings.Repeat("org:read ", 100)),
@@ -732,8 +735,8 @@ func TestExchangeScopes(t *testing.T) {
 	tests := map[string]struct{ ask, response string }{
 		"omitted is the allow-list": {"", allowedScopes},
 		"one scope":                 {"org:read", "org:read"},
-		"profile alone":             {"profile", "profile"},
-		"two, in the order asked":   {"email directory:read", "email directory:read"},
+		"directory alone":           {"directory:read", "directory:read"},
+		"two, in the order asked":   {"directory:read org:read", "directory:read org:read"},
 		"every one":                 {allowedScopes, allowedScopes},
 	}
 
@@ -765,7 +768,7 @@ func TestExchangeAllowList(t *testing.T) {
 
 	got := oauth.ExchangeScopes()
 
-	if !slices.Equal(got, []scope.Scope{scope.Profile, scope.Email, scope.OrgRead, scope.DirectoryRead}) {
+	if !slices.Equal(got, []scope.Scope{scope.OrgRead, scope.DirectoryRead}) {
 		t.Errorf("ExchangeScopes() = %v", got)
 	}
 
@@ -786,10 +789,17 @@ func TestExchangeAllowList(t *testing.T) {
 		}
 	}
 
+	// The OpenID Connect scopes are no part of it: who the person is comes from UserInfo.
+	for _, name := range audience.Claims() {
+		if slices.Contains(got, name) {
+			t.Errorf("%s is an OpenID Connect scope, which an exchanged token does not carry", name)
+		}
+	}
+
 	// It is a copy.
 	got[0] = scope.PagesRead
 
-	if oauth.ExchangeScopes()[0] != scope.Profile {
+	if oauth.ExchangeScopes()[0] != scope.OrgRead {
 		t.Error("ExchangeScopes() shares storage between calls")
 	}
 }
@@ -1030,6 +1040,8 @@ func TestExchangeSubjectAudience(t *testing.T) {
 // introspected token of the app, and it resolves at authsu's own API. It is the
 // same token at every one of those: its own resource decides, whatever its grant
 // is for.
+//
+//nolint:cyclop // the case table is the test; splitting it would only scatter the cases
 func TestExchangeIssuedTokenAudience(t *testing.T) {
 	t.Parallel()
 
@@ -1065,10 +1077,18 @@ func TestExchangeIssuedTokenAudience(t *testing.T) {
 	// that are authsu's own.
 	wantProbes(t, r.rig, issued, []string{string(scope.OrgRead), string(scope.DirectoryRead)}, "", "")
 
-	// The subject, which is for the app, resolves as well for now and carries no
-	// scope of authsu's: every probe is refused as lacking its scope, never as
-	// unauthenticated and never as allowed.
-	wantProbes(t, r.rig, r.subject, nil, "", "")
+	// The subject is for the app, and is no credential of authsu's API: every probe
+	// is refused as unauthenticated, exactly as a token that does not exist, never
+	// as lacking a scope (which would say it is live) and never as allowed.
+	for _, probe := range []string{string(scope.OrgRead), string(scope.DirectoryRead), string(scope.AgentRead)} {
+		rec := r.serve(request{
+			method: http.MethodGet, target: "/probe/" + probe, contentType: "-", authorization: "Bearer " + r.subject,
+		})
+
+		if rec.Code != http.StatusUnauthorized || rec.Body.String() != bodyUnauth {
+			t.Errorf("%s with the app resource's token = %d %s, want the 401 of no credential", probe, rec.Code, rec.Body)
+		}
+	}
 }
 
 // TestExchangedTokenCannotBeExchangedAgain: only the grant's own (primary) access
@@ -1312,7 +1332,6 @@ func agentCeilingCases() map[string]agentCeilingCase {
 		"the agent's list is a bundle with neither":      {"", `["default:agent"]`, nil},
 		"the token asked for org:read alone":             {"org:read", `["org:read","directory:read"]`, orgOnly},
 		"the token asked for org:read, the agent is cut": {"org:read", `["directory:read"]`, nil},
-		"profile alone is a token with no authsu scope":  {"profile", `["default:session"]`, nil},
 	}
 }
 

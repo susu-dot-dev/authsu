@@ -29,6 +29,8 @@ type routeWant struct {
 // needs a session and refuses agents; the token endpoints need no credential and
 // take a form; the grant routes are the user's own and need their scope, and
 // revoking refuses agents.
+//
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestRouteDeclarations(t *testing.T) {
 	t.Parallel()
 
@@ -59,6 +61,16 @@ func TestRouteDeclarations(t *testing.T) {
 		{
 			http.MethodPost, oauth.PathIntrospect, auth.None, none, formRoute, httpapi.ErrorsOAuth,
 			oauth.MaxIntrospectBody,
+		},
+		// UserInfo takes a session or an access token of any resource on a GET, and an access token
+		// alone on the POST of a form, and declares no access: it asks who the credential is.
+		{
+			http.MethodGet, oauth.PathUserInfo, auth.Identified, none, jsonRoute, httpapi.ErrorsBearer,
+			oauth.MaxUserInfoBody,
+		},
+		{
+			http.MethodPost, oauth.PathUserInfo, auth.IdentifiedBearer, none, formRoute, httpapi.ErrorsBearer,
+			oauth.MaxUserInfoBody,
 		},
 		{http.MethodGet, oauth.PathGrants, auth.Authenticated, read, jsonRoute, httpapi.ErrorsAPI, oauth.MaxGrantQuery},
 		{http.MethodGet, oauth.PathGrant, auth.Authenticated, read, jsonRoute, httpapi.ErrorsAPI, oauth.MaxGrantQuery},
@@ -182,10 +194,48 @@ func TestNoCORSPaths(t *testing.T) {
 	}
 }
 
+// TestSplitPaths: the one path whose CORS depends on the credential is UserInfo,
+// and every route at it is Identified (a session or a token and never a key), so a
+// cross-origin script is handed only what an access token it holds says of itself.
+// It is in no other policy.
+func TestSplitPaths(t *testing.T) {
+	t.Parallel()
+
+	split := oauth.SplitPaths()
+
+	if want := []string{"/oauth/userinfo"}; !slices.Equal(split, want) {
+		t.Errorf("SplitPaths = %v, want %v", split, want)
+	}
+
+	for _, other := range slices.Concat(oauth.PublicPaths(), oauth.NoCORSPaths()) {
+		if slices.Contains(split, other) {
+			t.Errorf("%s is in the split policy and another", other)
+		}
+	}
+
+	seen := 0
+
+	for _, route := range oauth.Routes(newRig(t).deps()) {
+		if !slices.Contains(split, route.Path) {
+			continue
+		}
+
+		seen++
+
+		if route.Credential != auth.Identified && route.Credential != auth.IdentifiedBearer {
+			t.Errorf("%s %s is at a split path and takes %v", route.Method, route.Path, route.Credential)
+		}
+	}
+
+	if seen != 2 {
+		t.Errorf("%d routes at the split path, want the GET and the POST", seen)
+	}
+}
+
 // TestRoutesAtAPublicPathAreNotAuthenticated: every route at a public path needs no
 // credential (a cookie can mean nothing there), every discovery route is public, and
-// every route that takes a form needs no credential, because a form is no defence
-// against a forged cross-site request.
+// every route that takes a form takes no credential a cookie can be, because a form
+// is no defence against a forged cross-site request: it is None or a bearer token.
 func TestRoutesAtAPublicPathAreNotAuthenticated(t *testing.T) {
 	t.Parallel()
 
@@ -195,8 +245,9 @@ func TestRoutesAtAPublicPathAreNotAuthenticated(t *testing.T) {
 		isPublic := slices.Contains(public, route.Path)
 		discovery := strings.HasPrefix(route.Path, "/.well-known/")
 		authenticated := route.Credential != auth.None
+		cookie := authenticated && route.Credential != auth.IdentifiedBearer
 
-		if (isPublic && authenticated) || (discovery && !isPublic) || (route.Media == httpapi.MediaForm && authenticated) {
+		if (isPublic && authenticated) || (discovery && !isPublic) || (route.Media == httpapi.MediaForm && cookie) {
 			t.Errorf("%s %s: public %t, discovery %t, authenticated %t",
 				route.Method, route.Path, isPublic, discovery, authenticated)
 		}

@@ -217,7 +217,7 @@ func TestServeRoutesRefusesAnUnknownDeclaration(t *testing.T) {
 	ok := respond(httpapi.JSON(http.StatusOK, 1))
 	tests := map[string]httpapi.MethodRoute{
 		"unknown media":  {Handler: ok, MaxBody: 0, Media: 2, Errors: httpapi.ErrorsAPI},
-		"unknown errors": {Handler: ok, MaxBody: 0, Media: httpapi.MediaJSON, Errors: 2},
+		"unknown errors": {Handler: ok, MaxBody: 0, Media: httpapi.MediaJSON, Errors: 3},
 	}
 
 	for name, route := range tests {

@@ -56,6 +56,7 @@ func openIDMetadata(issuer string, scopes ...string) map[string]any {
 	doc := authorizationServerMetadata(issuer, scopes...)
 
 	maps.Copy(doc, map[string]any{
+		"userinfo_endpoint":                     issuer + "/oauth/userinfo",
 		"subject_types_supported":               strs("public"),
 		"id_token_signing_alg_values_supported": strs("RS256"),
 		"claims_supported": strs(

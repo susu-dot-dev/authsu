@@ -11,12 +11,14 @@
 //	POST   /oauth/token                             authorization code, refresh token or token exchange for tokens
 //	POST   /oauth/revoke                            RFC 7009 revocation of a refresh or access token
 //	POST   /oauth/introspect                        RFC 7662, for a resource server, audience-bound
+//	GET    /oauth/userinfo                          OpenID Connect UserInfo: a session or an access token
+//	POST   /oauth/userinfo                          the same, for a client that posts a form; access token only
 //	GET    /api/grant                               the user's grants, newest first
 //	GET    /api/grant/{id}                          one of the user's grants
 //	DELETE /api/grant/{id}                          revoke one, with its tokens
 //
 // Each route lives in its own file (metadata.go, jwks.go, authorize.go,
-// request.go, consent.go, token.go, revoke.go, introspect.go, grants.go) and the
+// request.go, consent.go, token.go, revoke.go, introspect.go, userinfo.go, grants.go) and the
 // helpers they share are in shared.go and pending.go, so a route is added with
 // one file and one line of Routes.
 //
@@ -129,6 +131,8 @@ const (
 	PathRevoke = "/oauth/revoke"
 	// PathIntrospect is the introspection endpoint (RFC 7662).
 	PathIntrospect = "/oauth/introspect"
+	// PathUserInfo is the OpenID Connect UserInfo endpoint.
+	PathUserInfo = "/oauth/userinfo"
 	// PathRequest is the UI's read of a pending authorization request.
 	PathRequest = "/api/oauth/request"
 	// PathConsent is the UI's answer to one.
@@ -181,6 +185,10 @@ const (
 	// and a resource of at most 128, each as much as three times that encoded.
 	MaxIntrospectBody = 2 << 10
 
+	// MaxUserInfoBody caps the request to UserInfo, which reads nothing from its
+	// query or its body: the token is in the header.
+	MaxUserInfoBody = 1 << 10
+
 	// MaxGrantQuery caps the query string of the grant routes, which read a
 	// limit and a cursor (a UUID) and nothing else.
 	MaxGrantQuery = 1 << 10
@@ -227,6 +235,9 @@ type Store interface {
 	// live primary token of the resource the exchange accepts, or returns
 	// store.ErrSubjectInactive and writes nothing.
 	CreateExchangedToken(ctx context.Context, token store.ExchangedToken) error
+	// UserProfile returns the stored profile (JSON text) of an account that is not
+	// revoked, and reports false for one that is or does not exist.
+	UserProfile(ctx context.Context, id string) (string, bool, error)
 	// IntrospectAccessToken reads a live access token for exactly this
 	// resource (the token's own), and reports false for any other. The agent that
 	// holds the grant is empty when the user does.
@@ -306,6 +317,15 @@ func PublicPaths() []string {
 	return []string{PathMetadata, PathOpenIDConfiguration, PathJWKS, PathToken, PathRevoke}
 }
 
+// SplitPaths are the paths whose CORS policy depends on the credential the
+// request carries (httpapi.CORS): UserInfo, which any origin may call with a
+// bearer token (no cookie is sent, so a page learns only what its own token says)
+// and which only the first party's origin may call with the session cookie. A
+// test holds every route at one of them to an Identified credential.
+func SplitPaths() []string {
+	return []string{PathUserInfo}
+}
+
 // NoCORSPaths are the paths that get no CORS at all, whatever the origin
 // (httpapi.CORS): the authorization endpoint, which a browser navigates to and
 // no script reads, and introspection, which a resource server calls and no
@@ -321,7 +341,9 @@ func NoCORSPaths() []string {
 // Routes returns the OAuth routes. The discovery, key set, authorization,
 // pending-request and token-endpoint routes need no credential: they are called
 // before the user has a session, or by software that has none, and the token
-// endpoints are authenticated by what the request carries. Consent is the one
+// endpoints are authenticated by what the request carries. UserInfo takes a
+// session or an access token of any resource and never an API key (identified).
+// Consent is the one
 // that authorizes, and it needs a session (a person was present) and refuses
 // agents and API keys: an approval is a person delegating. The grant routes are
 // the user's own: reading a grant needs grant:read, as listing keys needs
@@ -352,6 +374,8 @@ func Routes(deps Deps) []auth.Route {
 		form(PathToken, MaxTokenBody, deps.token),
 		form(PathRevoke, MaxRevokeBody, deps.revoke),
 		form(PathIntrospect, MaxIntrospectBody, deps.introspect),
+		identified(http.MethodGet, auth.Identified, MaxUserInfoBody, deps.userinfo),
+		identified(http.MethodPost, auth.IdentifiedBearer, MaxUserInfoBody, deps.userinfo),
 		grantRoute(http.MethodGet, PathGrants, auth.Needs(scope.GrantRead), deps.listGrants),
 		grantRoute(http.MethodGet, PathGrant, auth.Needs(scope.GrantRead), deps.getGrant),
 		grantRoute(http.MethodDelete, PathGrant, auth.Needs(scope.GrantRevoke).WithoutAgents(), deps.revokeGrant),

@@ -470,7 +470,7 @@ func agKeyIsNotACredential(t *testing.T, session, key string) {
 	t.Helper()
 
 	routes := []struct{ method, path string }{
-		{http.MethodGet, pathSession}, {http.MethodPost, pathLogout},
+		{http.MethodGet, pathUserInfo}, {http.MethodPost, pathLogout},
 		{http.MethodGet, pathAgent}, {http.MethodPost, pathAgent},
 		{http.MethodGet, pathInvitation}, {http.MethodGet, pathUser},
 		{http.MethodDelete, agItem(idMissing)}, {http.MethodGet, agItem(idMissing)},
@@ -483,7 +483,13 @@ func agKeyIsNotACredential(t *testing.T, session, key string) {
 		}
 
 		got := send(t, request{method: rt.method, path: rt.path, body: body, token: key})
-		got.expect(t, "key as session on "+rt.method+" "+rt.path, http.StatusUnauthorized, codeUnauthenticated)
+
+		// UserInfo answers in the format of a protected resource, the rest in the API's.
+		if rt.path == pathUserInfo {
+			got.expectOAuth(t, "key as session on "+rt.method+" "+rt.path, http.StatusUnauthorized, "invalid_token")
+		} else {
+			got.expect(t, "key as session on "+rt.method+" "+rt.path, http.StatusUnauthorized, codeUnauthenticated)
+		}
 
 		if len(got.setCookies) != 0 {
 			t.Errorf("a refused key set cookies: %v", got.setCookies)
@@ -495,7 +501,7 @@ func agKeyIsNotACredential(t *testing.T, session, key string) {
 	got := send(t, request{method: http.MethodGet, path: pathAgent, bearer: session})
 	got.expect(t, "session as bearer", http.StatusUnauthorized, codeUnauthenticated)
 
-	get(t, pathSession, session).expect(t, "real session still works", http.StatusOK, "")
+	get(t, pathUserInfo, session).expect(t, "real session still works", http.StatusOK, "")
 }
 
 // ---- create: names ---------------------------------------------------------
@@ -1720,7 +1726,7 @@ func TestAgentRevoke(t *testing.T) {
 	expectCount(t, "agents", "3")
 
 	// The user's own session is still good.
-	get(t, pathSession, world.tokenB).expect(t, "session after revoking an agent", http.StatusOK, "")
+	get(t, pathUserInfo, world.tokenB).expect(t, "session after revoking an agent", http.StatusOK, "")
 
 	// Idempotent: revoking again keeps the first time (after a 1-2 s wait the
 	// clock has surely moved on).

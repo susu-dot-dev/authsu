@@ -16,6 +16,9 @@ const (
 	headerAllowHdrs   = "Access-Control-Allow-Headers"
 	headerMaxAge      = "Access-Control-Max-Age"
 	headerReqMethod   = "Access-Control-Request-Method"
+	headerReqHeaders  = "Access-Control-Request-Headers"
+
+	headerAuthorization = "Authorization"
 )
 
 // corsMethods are the methods a preflight may be answered for: the ones the API
@@ -44,6 +47,14 @@ type CORSPaths struct {
 	// Public are the paths any origin may call, without credentials.
 	Public []string
 
+	// Split are the paths that take either of two credentials and have a policy
+	// for each: a request that presents a bearer token (an Authorization header,
+	// or a preflight that asks to send one) is answered as a public path is, and
+	// every other request as the credentialed policy does. They are for UserInfo,
+	// which any origin's script may call with a token it holds and only the first
+	// party's may call with the session cookie.
+	Split []string
+
 	// None are the paths that get no CORS at all: no header, on a preflight or
 	// on the real request, whatever the origin. They are called by something
 	// that is not a script in a browser (a navigation, a server), so no
@@ -58,15 +69,18 @@ const (
 	policyCredentialed corsPolicy = iota
 	policyPublic
 	policyNone
+	policySplit
 )
 
 // policies indexes the paths by policy. A path in more than one set is a defect
 // of the caller, found when the handler is built and never when a request
 // arrives, so it panics.
 func (p CORSPaths) policies() map[string]corsPolicy {
-	out := make(map[string]corsPolicy, len(p.Public)+len(p.None))
+	out := make(map[string]corsPolicy, len(p.Public)+len(p.None)+len(p.Split))
 
-	for policy, paths := range map[corsPolicy][]string{policyPublic: p.Public, policyNone: p.None} {
+	for policy, paths := range map[corsPolicy][]string{
+		policyPublic: p.Public, policyNone: p.None, policySplit: p.Split,
+	} {
 		for _, path := range paths {
 			if _, taken := out[path]; taken {
 				panic("httpapi: CORS path " + path + " is in more than one policy")
@@ -79,7 +93,7 @@ func (p CORSPaths) policies() map[string]corsPolicy {
 	return out
 }
 
-// CORS wraps next with three policies, chosen by the request's path.
+// CORS wraps next with four policies, chosen by the request's path.
 //
 // # The credentialed policy (every path not in paths)
 //
@@ -142,15 +156,37 @@ func (p CORSPaths) policies() map[string]corsPolicy {
 // from script: the authorization endpoint and introspection
 // (docs/oauth_design.md).
 //
+// # The split policy (paths.Split)
+//
+// A path that takes a bearer token or the session cookie, and whose two callers
+// are different: a request that presents a bearer token is answered as a public
+// path is ("Access-Control-Allow-Origin: *", never credentials), and any other is
+// answered as the credentialed policy is (the one origin, with credentials). It is
+// UserInfo's, where a script on any origin may call with an access token it
+// holds, and only the first party's page may call with the person's cookie.
+//
+// A request presents a bearer token when it carries an Authorization header, or,
+// for a preflight (which carries none), when Access-Control-Request-Headers names
+// authorization. The browser sends the preflight a cookie-bearing request needs
+// without that header, so it is answered for the one origin as ever, and a
+// stranger's cookie request still gets nothing: the "*" answer says only that a
+// credential-less request may be read, and a browser withholds the cookie from
+// such a request (no Allow-Credentials) and refuses to expose a response to one
+// that carried it. The two answers differ by what the request carries, so every
+// response of a split path has "Vary: Authorization", and the credentialed
+// branch adds "Vary: Origin" as always. A bearer preflight allows the headers
+// Content-Type and Authorization, which the public policy does not.
+//
 // Paths are matched against the request's URL path exactly, as a whole string:
 // no prefix, no wildcard, no case folding and no trailing-slash tolerance, so a
 // path the sets do not name ("/oauth/token/", "/OAUTH/TOKEN", "/oauth/token/x")
 // keeps the credentialed policy. The sets are small and fixed in code, and a
-// prefix would silently publish a route added under it. A path in both sets
+// prefix would silently publish a route added under it. A path in more than one set
 // panics when the handler is built: a route is in exactly one policy.
 func CORS(getOrigin func() string, paths CORSPaths, next http.Handler) http.Handler {
 	policies := paths.policies()
 	credentialed := credentialedCORS(getOrigin, next)
+	split := splitCORS(credentialed, next)
 
 	return http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 		switch policies[req.URL.Path] {
@@ -164,12 +200,55 @@ func CORS(getOrigin func() string, paths CORSPaths, next http.Handler) http.Hand
 			}
 
 			next.ServeHTTP(writer, req)
+		case policySplit:
+			split.ServeHTTP(writer, req)
 		case policyNone:
 			next.ServeHTTP(writer, req)
 		case policyCredentialed:
 			credentialed.ServeHTTP(writer, req)
 		}
 	})
+}
+
+// splitCORS is the policy of a path that takes either a bearer token or the
+// cookie: see CORS.
+func splitCORS(credentialed, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		writer.Header().Add(headerVary, headerAuthorization)
+
+		if !presentsBearer(req) {
+			credentialed.ServeHTTP(writer, req)
+
+			return
+		}
+
+		writer.Header().Set(headerAllowOrigin, "*")
+
+		if isPreflight(req) {
+			answerPreflightWith(writer, req, publicMethods(), true)
+
+			return
+		}
+
+		next.ServeHTTP(writer, req)
+	})
+}
+
+// presentsBearer reports whether req is, or for a preflight asks to be, a request
+// that carries an Authorization header: the one thing that tells a bearer
+// request from a cookie one on a split path.
+func presentsBearer(req *http.Request) bool {
+	if !isPreflight(req) {
+		return len(req.Header.Values(headerAuthorization)) > 0
+	}
+
+	for name := range strings.SplitSeq(req.Header.Get(headerReqHeaders), ",") {
+		if strings.EqualFold(strings.TrimSpace(name), headerAuthorization) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // credentialedCORS is the one-origin policy with credentials.
@@ -221,17 +300,25 @@ func isPreflight(req *http.Request) bool {
 // Content-Type, which is all the frontend sends. A request for anything else
 // gets no Allow-Methods and the browser refuses.
 func answerPreflight(writer http.ResponseWriter, req *http.Request, allowed []string) {
+	answerPreflightWith(writer, req, allowed, false)
+}
+
+// answerPreflightWith is answerPreflight for a policy that may also allow the
+// Authorization header, which a bearer request sends: with authorization, the
+// request may ask for Content-Type and Authorization and the answer names exactly
+// what was asked for within them.
+func answerPreflightWith(writer http.ResponseWriter, req *http.Request, allowed []string, authorization bool) {
 	header := writer.Header()
 	header.Add(headerVary, headerReqMethod)
-	header.Add(headerVary, "Access-Control-Request-Headers")
+	header.Add(headerVary, headerReqHeaders)
 
 	method := req.Header.Get(headerReqMethod)
 	if slices.Contains(allowed, method) {
 		header.Set(headerAllowMeths, method)
 	}
 
-	if headersAllowed(req.Header.Get("Access-Control-Request-Headers")) {
-		header.Set(headerAllowHdrs, "Content-Type")
+	if allowedHeaders := requestedHeaders(req.Header.Get(headerReqHeaders), authorization); allowedHeaders != "" {
+		header.Set(headerAllowHdrs, allowedHeaders)
 	}
 
 	header.Set(headerMaxAge, preflightMaxAge)
@@ -239,16 +326,31 @@ func answerPreflight(writer http.ResponseWriter, req *http.Request, allowed []st
 	writer.WriteHeader(http.StatusNoContent)
 }
 
-// headersAllowed reports whether every header a preflight asks to send is
-// Content-Type. An empty request is allowed: nothing beyond the safelist was
-// asked for.
-func headersAllowed(requested string) bool {
+// requestedHeaders is the value of Access-Control-Allow-Headers for a preflight
+// that asks to send requested: "Content-Type" when it asks for nothing beyond that
+// (the one header the frontend sends, and the safelist's ask), with Authorization
+// when the policy allows it, and "" when it asks for any other header, so the
+// browser refuses. An empty request is allowed: nothing beyond the safelist was
+// asked for. The names are those the policy allows, in a fixed order, and never
+// the request's own text.
+func requestedHeaders(requested string, authorization bool) string {
+	wantsAuthorization := false
+
 	for name := range strings.SplitSeq(requested, ",") {
 		name = strings.TrimSpace(name)
-		if name != "" && !strings.EqualFold(name, "content-type") {
-			return false
+
+		switch {
+		case name == "" || strings.EqualFold(name, "content-type"):
+		case authorization && strings.EqualFold(name, headerAuthorization):
+			wantsAuthorization = true
+		default:
+			return ""
 		}
 	}
 
-	return true
+	if wantsAuthorization {
+		return "Content-Type, " + headerAuthorization
+	}
+
+	return "Content-Type"
 }

@@ -419,6 +419,62 @@ func TestGetUserFailures(t *testing.T) {
 		func(s *store.Store) error { return lastErr(s.GetUser(context.Background(), mustUserID(t, userID1))) })
 }
 
+// TestUserProfile holds the profile read: the stored text, from one statement that
+// also requires the account not to be revoked, so a revoked account has no row; and
+// a column that is not text is a defect.
+func TestUserProfile(t *testing.T) {
+	t.Parallel()
+
+	const profile = `{"name":"Ada","email":"ada@example.com"}`
+
+	t.Run("an account", func(t *testing.T) {
+		t.Parallel()
+
+		fake := newFake(returning(row(profile)))
+
+		got, found, err := fake.store().UserProfile(context.Background(), userID1)
+		if err != nil || !found || got != profile {
+			t.Errorf("got %q, %v, %v; want the profile", got, found, err)
+		}
+
+		checkStatements(t, fake, wantStatement{
+			fragments: []string{"SELECT profile FROM users WHERE id = ? AND revoked_at IS NULL"},
+			args:      []any{userID1},
+		})
+	})
+
+	t.Run("no row is no account", func(t *testing.T) {
+		t.Parallel()
+
+		got, found, err := newFake(returning()).store().UserProfile(context.Background(), userID1)
+		if err != nil || found || got != "" {
+			t.Errorf("got %q, %v, %v; want nothing, not found, no error", got, found, err)
+		}
+	})
+
+	for name, rows := range defectResults(row(profile), "text") {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, found, err := newFake(returning(rows...)).store().UserProfile(context.Background(), userID1)
+
+			checkErr(t, err, defectOf(store.CodeUserLookupRejected))
+
+			if found || got != "" {
+				t.Errorf("a defective row returned %q, %v", got, found)
+			}
+		})
+	}
+}
+
+// TestUserProfileFailures holds how a failed or malformed batch is reported.
+func TestUserProfileFailures(t *testing.T) {
+	t.Parallel()
+
+	runFailures(t, 1, store.CodeUserLookupFailed, store.CodeUserLookupRejected, usersDescription,
+		func(s *store.Store) error { return lastErr2(s.UserProfile(context.Background(), userID1)) })
+}
+
 // memberUser is the member account of revokedUserRow, revoked at the given time.
 func memberUser(revokedAt *int64) store.User {
 	return store.User{ID: userID2, Role: "member", InvitationID: "inv-1", Profile: `{"name":"Ada"}`,

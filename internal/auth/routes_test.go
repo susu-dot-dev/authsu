@@ -93,11 +93,13 @@ const (
 	saysMethod  = "the method is not"
 	saysSlash   = "the path must start with /"
 	saysWhole   = "whole {id} segment"
-	saysKind    = "Credential must be None or Authenticated"
+	saysKind    = "Credential must be None, Authenticated, Identified or IdentifiedBearer"
 	saysMaxBody = "MaxBody must be from 0"
 	saysMedia   = "Media must be"
 	saysErrors  = "Errors must be"
 	saysForm    = "no CSRF defence"
+	saysRead    = "must be a GET or HEAD"
+	saysNoAcc   = "any other route declares none"
 	saysNoBody  = "has no body"
 
 	saysGrantsAsUser = "GrantsAsUser relaxes WithoutAgents"
@@ -114,11 +116,24 @@ func routeProblems() map[string]struct {
 	}
 
 	return map[string]problem{
-		"nil Handle":             {spoiled(func(r *auth.Route) { r.Handle = nil }), "Handle is nil"},
-		"credential not set":     {withCredential(0), saysKind},
-		"credential not known":   {withCredential(99), saysKind},
-		"Access on a None route": {withCredential(auth.None), "Access needs an authenticated"},
-		"Access not declared":    {spoiled(func(r *auth.Route) { r.Access = auth.Access{} }), "Access must be declared"},
+		"nil Handle":                          {spoiled(func(r *auth.Route) { r.Handle = nil }), "Handle is nil"},
+		"credential not set":                  {withCredential(0), saysKind},
+		"credential not known":                {withCredential(99), saysKind},
+		"Access on a None route":              {withCredential(auth.None), saysNoAcc},
+		"Access on an Identified route":       {withCredential(auth.Identified), saysNoAcc},
+		"Access on an IdentifiedBearer route": {withCredential(auth.IdentifiedBearer), saysNoAcc},
+		"an Identified POST": {
+			spoiled(func(r *auth.Route) {
+				r.Method, r.Credential, r.Access = http.MethodPost, auth.Identified, auth.Access{}
+			}), saysRead,
+		},
+		"an Identified DELETE": {
+			spoiled(func(r *auth.Route) {
+				r.Method, r.Credential, r.Access = http.MethodDelete, auth.Identified, auth.Access{}
+			}), saysRead,
+		},
+		"an Identified form":  {withForm(auth.Identified, http.MethodPost), saysForm},
+		"Access not declared": {spoiled(func(r *auth.Route) { r.Access = auth.Access{} }), "Access must be declared"},
 		"Access names no such scope": {
 			spoiled(func(r *auth.Route) { r.Access = auth.Needs("nope:read") }), "scope that does not exist",
 		},
@@ -134,7 +149,7 @@ func routeProblems() map[string]struct {
 			saysGrantsAsUser,
 		},
 		"Media not known":             {withMedia(2), saysMedia},
-		"Errors not known":            {withErrors(2), saysErrors},
+		"Errors not known":            {withErrors(3), saysErrors},
 		"a form on an Authenticated":  {withForm(auth.Authenticated, http.MethodPost), saysForm},
 		"a form PATCH, Authenticated": {withForm(auth.Authenticated, http.MethodPatch), saysForm},
 		"a form on a GET":             {withForm(auth.None, http.MethodGet), saysNoBody},

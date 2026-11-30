@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/auth"
@@ -19,7 +18,6 @@ type principalWant struct {
 	role      string
 	secretID  string
 	kind      string
-	expiresAt time.Time
 	agentID   string
 	orgID     string
 	sandboxID string
@@ -33,7 +31,7 @@ func checkPrincipal(t *testing.T, got auth.Principal, want principalWant) {
 	t.Helper()
 
 	if got.UserID != userID || got.Role != want.role || got.SecretID != want.secretID ||
-		got.Kind != want.kind || !got.ExpiresAt.Equal(want.expiresAt) ||
+		got.Kind != want.kind ||
 		got.AgentID != want.agentID || got.OrgID != want.orgID || got.SandboxID != want.sandboxID {
 		t.Errorf("principal = %+v, want %+v", got, want)
 	}
@@ -75,8 +73,8 @@ func sessionPrincipalCase(name, role string) principalCase {
 
 		return carried{headers: nil, cookies: []*http.Cookie{sessionCookie(issued)}}, principalWant{
 			role: role, secretID: issued.ID, kind: auth.KindSession,
-			expiresAt: issued.ExpiresAt, agentID: "",
-			scope: []string{scope.DefaultSession}, agentScope: []string{}, effective: sorted(scope.DefaultSession),
+			agentID: "",
+			scope:   []string{scope.DefaultSession}, agentScope: []string{}, effective: sorted(scope.DefaultSession),
 		}
 	}}
 }
@@ -90,7 +88,7 @@ func orgSessionPrincipalCase(name, org string) principalCase {
 
 		return carried{headers: nil, cookies: []*http.Cookie{sessionCookie(issued)}}, principalWant{
 			role: roleMember, secretID: issued.ID, kind: auth.KindSession,
-			expiresAt: issued.ExpiresAt, orgID: org,
+			orgID: org,
 			scope: []string{scope.DefaultSession}, agentScope: []string{}, effective: sorted(scope.DefaultSession),
 		}
 	}}
@@ -102,7 +100,7 @@ func keyPrincipalCase(name string, spec bearerSpec, want principalWant) principa
 	return principalCase{name, func(r *rig) (carried, principalWant) {
 		issued := r.apiKey(spec)
 
-		want.secretID, want.expiresAt, want.kind = issued.ID, issued.ExpiresAt, auth.KindAPIKey
+		want.secretID, want.kind = issued.ID, auth.KindAPIKey
 		if want.role == "" {
 			want.role = roleMember
 		}

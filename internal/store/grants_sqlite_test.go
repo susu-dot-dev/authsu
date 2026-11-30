@@ -1065,7 +1065,7 @@ func (d testDB) exchange(
 
 	err := d.store().CreateExchangedToken(t.Context(), store.ExchangedToken{
 		Subject: subject, SubjectResource: subjectResource, Resource: issuedResource, ID: grantIDAt(int(seed) + 700),
-		Scope: mustExchangeScopes(t, "profile org:read"), Hash: issued.Hash(),
+		Scope: mustExchangeScopes(t, "directory:read org:read"), Hash: issued.Hash(),
 		ExpiresAt: at.Add(5 * time.Minute), CreatedAt: at,
 	})
 	if err != nil {
@@ -1075,14 +1075,28 @@ func (d testDB) exchange(
 	return issued, nil
 }
 
-// live reports whether the token resolves at authsu's API, as the Auth or the App
-// resource's, at at.
+// live reports whether the token resolves at authsu's API, which takes only a token
+// of the Auth resource, at at.
 func (d testDB) live(t *testing.T, token input.AccessToken, at time.Time) bool {
 	t.Helper()
 
-	_, found, err := d.store().ResolveGrant(t.Context(), token, mustAuthResourceID(t), mustResourceID(t), at)
+	_, found, err := d.store().ResolveGrant(t.Context(), token, mustAuthResourceID(t), at)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
+	}
+
+	return found
+}
+
+// liveAnywhere reports whether the token is live at the instant whatever resource it is for,
+// which is how UserInfo asks: it is the liveness of a grant's own token, which is for
+// the App resource and so is no credential at authsu's API (live).
+func (d testDB) liveAnywhere(t *testing.T, token input.AccessToken, at time.Time) bool {
+	t.Helper()
+
+	_, found, err := d.store().ResolveAccessToken(t.Context(), token, at)
+	if err != nil {
+		t.Fatalf("resolve for UserInfo: %v", err)
 	}
 
 	return found
@@ -1315,12 +1329,12 @@ func TestExchangedTokenAtTheAPIAndIntrospection(t *testing.T) {
 func (d testDB) holdsResolution(t *testing.T, issued input.AccessToken, agent string) {
 	t.Helper()
 
-	active, found, err := d.store().ResolveGrant(t.Context(), issued, mustAuthResourceID(t), mustResourceID(t), now)
+	active, found, err := d.store().ResolveGrant(t.Context(), issued, mustAuthResourceID(t), now)
 	if err != nil || !found {
 		t.Fatalf("resolve = %+v, %v, %v", active, found, err)
 	}
 
-	if active.UserID != sqOwner || active.AgentID != agent || active.Scope != "profile org:read" ||
+	if active.UserID != sqOwner || active.AgentID != agent || active.Scope != "directory:read org:read" ||
 		active.ID != grantIDAt(60+700) || active.SandboxID != "" {
 		t.Errorf("resolved %+v, want the grant's user and agent and the exchange's scope", active)
 	}
@@ -1331,9 +1345,12 @@ func (d testDB) holdsResolution(t *testing.T, issued input.AccessToken, agent st
 }
 
 // holdsAudiences holds where each of the grant's two tokens is live: the exchanged
-// one for the Auth resource only, the grant's own for the App resource only at
-// introspection, both at the API for now, and neither for a resource that is not
-// the deployment's.
+// one for the Auth resource only, the grant's own for the App resource only. At the
+// API only the exchanged one resolves (the grant's own, for the App, is not found),
+// both are live at UserInfo's read, which asks for no resource, and neither is live
+// for a resource that is not the deployment's.
+//
+//nolint:cyclop // the case table is the test; splitting it would only scatter the cases
 func (d testDB) holdsAudiences(t *testing.T, issued, subject input.AccessToken, agent string) {
 	t.Helper()
 
@@ -1354,12 +1371,24 @@ func (d testDB) holdsAudiences(t *testing.T, issued, subject input.AccessToken, 
 	}
 
 	read, _, err := d.store().IntrospectAccessToken(t.Context(), issued, mustAuthResourceID(t), now)
-	if err != nil || read.Resource != oauthAuthResource || read.Scope != "profile org:read" || read.AgentID != agent {
+	if err != nil || read.Resource != oauthAuthResource || read.AgentID != agent ||
+		read.Scope != "directory:read org:read" {
 		t.Errorf("introspected %+v, %v: want the token's own resource and scope", read, err)
 	}
 
-	if !d.live(t, subject, now) {
-		t.Error("the grant's own token does not resolve at the API for now")
+	if d.live(t, subject, now) {
+		t.Error("the grant's own token for the App resource resolves at the API")
+	}
+
+	if !d.live(t, issued, now) {
+		t.Error("the exchanged token does not resolve at the API")
+	}
+
+	for name, token := range map[string]input.AccessToken{"the exchanged token": issued, "the grant's own": subject} {
+		active, found, err := d.store().ResolveAccessToken(t.Context(), token, now)
+		if err != nil || !found || active.UserID != sqOwner || active.AgentID != agent {
+			t.Errorf("%s at UserInfo's read = %+v, %v, %v; want it found whatever its resource", name, active, found, err)
+		}
 	}
 
 	d.holdsNotForOtherResources(t, issued)
@@ -1375,9 +1404,9 @@ func (d testDB) holdsNotForOtherResources(t *testing.T, token input.AccessToken)
 		t.Fatal(err)
 	}
 
-	_, found, err := d.store().ResolveGrant(t.Context(), token, other, other, now)
+	_, found, err := d.store().ResolveGrant(t.Context(), token, other, now)
 	if err != nil || found {
-		t.Errorf("an exchanged token resolved for resources it is not for: %v, %v", found, err)
+		t.Errorf("an exchanged token resolved for a resource it is not for: %v, %v", found, err)
 	}
 }
 
@@ -1445,6 +1474,8 @@ func revocationEndings() []revocationEnding {
 // revocation. It is held both ways: the tokens resolve and are introspected as live
 // before, and neither after, and, where the statements revoke the secrets, every
 // exchanged token's secret is revoked with them.
+//
+//nolint:gocognit,cyclop // the case table is the test; splitting it would only scatter the cases
 func TestRevocationReachesExchangedTokens(t *testing.T) {
 	t.Parallel()
 
@@ -1457,9 +1488,19 @@ func TestRevocationReachesExchangedTokens(t *testing.T) {
 			world := newExchangeWorld(t)
 			issued := world.exchangeTwice(t, test.subject(world))
 
+			// Every token the grant has, the grant's own (for the App resource) and the
+			// exchanged ones (for the Auth resource), is live at UserInfo's read.
+			every := append([]input.AccessToken{test.subject(world)}, issued...)
+
 			for _, token := range issued {
 				if !world.live(t, token, late) || !world.introspected(t, token, mustAuthResourceID(t), late) {
 					t.Fatal("an exchanged token is not live before the revocation")
+				}
+			}
+
+			for _, token := range every {
+				if !world.liveAnywhere(t, token, late) {
+					t.Fatal("a token of the grant is not live for UserInfo before the revocation")
 				}
 			}
 
@@ -1469,6 +1510,12 @@ func TestRevocationReachesExchangedTokens(t *testing.T) {
 				if world.live(t, token, late.Add(time.Second)) ||
 					world.introspected(t, token, mustAuthResourceID(t), late.Add(time.Second)) {
 					t.Error("an exchanged token outlived the revocation")
+				}
+			}
+
+			for _, token := range every {
+				if world.liveAnywhere(t, token, late.Add(time.Second)) {
+					t.Error("a token of the grant outlived the revocation at UserInfo's read")
 				}
 			}
 
@@ -1537,7 +1584,7 @@ func TestRevokingOneExchangedTokenIsOnlyIt(t *testing.T) {
 		t.Error("the revoked exchanged token still resolves")
 	}
 
-	if !world.live(t, second, at) || !world.live(t, world.agentToken, at) ||
+	if !world.live(t, second, at) || !world.liveAnywhere(t, world.agentToken, at) ||
 		!world.introspected(t, world.agentToken, mustResourceID(t), at) {
 		t.Error("revoking one exchanged token ended another token of the grant")
 	}
@@ -1577,7 +1624,7 @@ func TestRefreshLeavesExchangedTokensOnTheRealSchema(t *testing.T) {
 
 	at := now.Add(2 * time.Second)
 
-	if world.live(t, world.agentToken, at) || !world.live(t, replaced, at) {
+	if world.liveAnywhere(t, world.agentToken, at) || !world.liveAnywhere(t, replaced, at) {
 		t.Error("the refresh did not replace the grant's own token in place")
 	}
 
@@ -1654,11 +1701,11 @@ func TestSupersessionReachesExchangedTokens(t *testing.T) {
 
 	at := now.Add(2 * time.Second)
 
-	if world.live(t, issued, at) || world.live(t, world.agentToken, at) {
+	if world.live(t, issued, at) || world.liveAnywhere(t, world.agentToken, at) {
 		t.Error("a superseded grant's tokens, the exchanged one included, still resolve")
 	}
 
-	if !world.live(t, untouched, at) || !world.live(t, world.userToken, at) {
+	if !world.live(t, untouched, at) || !world.liveAnywhere(t, world.userToken, at) {
 		t.Error("the supersession reached a grant of another client")
 	}
 
@@ -1692,4 +1739,187 @@ func TestDeletingAGrantDeletesItsExchangedTokens(t *testing.T) {
 	}
 
 	world.foreignKeysAreClean()
+}
+
+// TestUserInfoReadsOnTheRealSchema holds, against the real database, what
+// UserInfo's two reads find: a token of any resource at ResolveAccessToken, and
+// only the Auth resource's at ResolveGrant, with the same user, agent, role, scope
+// and organization at both; and the profile of an account that is not revoked.
+//
+//nolint:cyclop // the case table is the test; splitting it would only scatter the cases
+func TestUserInfoReadsOnTheRealSchema(t *testing.T) {
+	t.Parallel()
+
+	world := newExchangeWorld(t)
+	world.must("UPDATE users SET profile = ? WHERE id = ?", `{"name":"Ada","email":"ada@example.com"}`, sqOwner)
+
+	issued, err := world.exchange(t, world.agentToken, mustResourceID(t), mustAuthResourceID(t), 60, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name      string
+		token     input.AccessToken
+		agent     string
+		forAPI    bool
+		wantScope string
+	}{
+		{"a grant's own token for the App resource, held by the user", world.userToken, "", false, "mcp:read openid"},
+		{"a grant's own token for the App resource, held by an agent", world.agentToken, exAgent, false, "mcp:read openid"},
+		{"an exchanged token for the Auth resource", issued, exAgent, true, "directory:read org:read"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			everything, found, err := world.store().ResolveAccessToken(t.Context(), tt.token, now)
+			if err != nil || !found {
+				t.Fatalf("ResolveAccessToken = %+v, %v, %v", everything, found, err)
+			}
+
+			if everything.UserID != sqOwner || everything.AgentID != tt.agent || everything.OrgID != sqOrg ||
+				everything.Role != "member" || everything.Scope != tt.wantScope {
+				t.Errorf("ResolveAccessToken = %+v, want the user, agent %q, org %s and scope %q",
+					everything, tt.agent, sqOrg, tt.wantScope)
+			}
+
+			api, atAPI, err := world.store().ResolveGrant(t.Context(), tt.token, mustAuthResourceID(t), now)
+			if err != nil || atAPI != tt.forAPI {
+				t.Fatalf("ResolveGrant = %+v, %v, %v; want found %t", api, atAPI, err, tt.forAPI)
+			}
+
+			if atAPI && api != everything {
+				t.Errorf("the two reads differ for one token: %+v and %+v", api, everything)
+			}
+		})
+	}
+
+	t.Run("a token that does not exist", func(t *testing.T) {
+		t.Parallel()
+
+		_, found, err := world.store().ResolveAccessToken(t.Context(), mustAccessToken(t, 99), now)
+		if err != nil || found {
+			t.Errorf("found = %v, %v", found, err)
+		}
+	})
+}
+
+// userInfoLivenessCase is a subject, a change to the seeded world, when the read
+// is made, and whether UserInfo's read still finds the token.
+type userInfoLivenessCase struct {
+	name   string
+	token  func(exchangeWorld) input.AccessToken
+	change func(exchangeWorld)
+	at     time.Time
+	want   bool
+}
+
+// userInfoLivenessCases are the endings of an access token that UserInfo's read
+// must honour, for a grant an agent holds and for one the user holds.
+func userInfoLivenessCases() []userInfoLivenessCase {
+	user := func(w exchangeWorld) input.AccessToken { return w.userToken }
+	agent := func(w exchangeWorld) input.AccessToken { return w.agentToken }
+	revoke := func(id string, at int64) func(exchangeWorld) {
+		return func(w exchangeWorld) { w.must("UPDATE secrets SET revoked_at = ? WHERE id = ?", at, id) }
+	}
+	inSandbox := func(w exchangeWorld) {
+		w.must("INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at) "+
+			"VALUES (?, 'sandbox', 's', ?, ?, ?)", exSandbox, sqOwner, farFuture.Unix(), now.Unix())
+		w.must("UPDATE agents SET sandbox_id = ? WHERE id = ?", exSandbox, grantAgent)
+	}
+	none := func(exchangeWorld) {}
+	access := 15 * time.Minute
+
+	return []userInfoLivenessCase{
+		{"an agent's live token", agent, none, now, true},
+		{"a user's live token", user, none, now, true},
+		{"an agent's agent is revoked", agent, func(w exchangeWorld) { w.revokeAgent() }, now, false},
+		{"a user's grant ignores a revoked agent", user, func(w exchangeWorld) { w.revokeAgent() }, now, true},
+		// An agent's revoked_at is not compared with the time (agentLiveOrAbsent): any
+		// value ends it, unlike a secret's, which a future revocation does not.
+		{"an agent's agent is revoked later", agent, func(w exchangeWorld) {
+			w.must("UPDATE agents SET revoked_at = ? WHERE id = ?", now.Unix()+60, grantAgent)
+		}, now, false},
+		{"an agent's agent is revoked this second", agent, func(w exchangeWorld) {
+			w.must("UPDATE agents SET revoked_at = ? WHERE id = ?", now.Unix(), grantAgent)
+		}, now, false},
+		{"an agent is in a sandbox", agent, inSandbox, now, false},
+		{"an agent's grant is revoked", agent, revoke(exAgentGrant, now.Unix()-1), now, false},
+		{"an agent's grant is revoked this second", agent, revoke(exAgentGrant, now.Unix()), now, false},
+		{"an agent's grant is revoked later", agent, revoke(exAgentGrant, now.Unix()+60), now, true},
+		{"a user's grant is revoked", user, revoke(exUserGrant, now.Unix()-1), now, false},
+		{"an agent's access token is revoked", agent, revoke(grantIDAt(30+900), now.Unix()-1), now, false},
+		{"an agent's grant expired", agent, func(w exchangeWorld) {
+			w.must("UPDATE secrets SET expires_at = ? WHERE id = ?", now.Unix(), exAgentGrant)
+		}, now, false},
+		{"an account is revoked, agent's token", agent, func(w exchangeWorld) { w.revokeAccount() }, now, false},
+		{"an account is revoked, user's token", user, func(w exchangeWorld) { w.revokeAccount() }, now, false},
+		{"an agent's token has a second left", agent, none, now.Add(access - time.Second), true},
+		{"an agent's token expires this second", agent, none, now.Add(access), false},
+		{"an agent's token has expired", agent, none, now.Add(access + time.Minute), false},
+	}
+}
+
+// TestResolveAccessTokenLivenessOnTheRealSchema holds, against the real database,
+// that UserInfo's read honours every ending of a token: the token's own revocation
+// and expiry, the grant's, the account's, and an agent's revocation or sandbox, and
+// that a grant the user holds is not ended by an agent it has none of. A token that
+// is not live reads as absent, never as a different answer, so UserInfo is no oracle.
+func TestResolveAccessTokenLivenessOnTheRealSchema(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range userInfoLivenessCases() {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			world := newExchangeWorld(t)
+			token := test.token(world)
+
+			test.change(world)
+
+			if got := world.liveAnywhere(t, token, test.at); got != test.want {
+				t.Errorf("found = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+// TestUserProfileOnTheRealSchema holds the profile read: the stored text of an
+// account that is not revoked, and nothing for one that is or does not exist.
+func TestUserProfileOnTheRealSchema(t *testing.T) {
+	t.Parallel()
+
+	const profile = `{"name":"Ada","email":"ada@example.com"}`
+
+	tests := []struct {
+		name   string
+		change func(testDB)
+		user   string
+		want   string
+		found  bool
+	}{
+		{"an active account", func(d testDB) {
+			d.must("UPDATE users SET profile = ? WHERE id = ?", profile, sqOwner)
+		}, sqOwner, profile, true},
+		{"the default profile", func(testDB) {}, sqOwner, "{}", true},
+		{"a revoked account", func(d testDB) { d.revokeAccount() }, sqOwner, "", false},
+		{"an account that does not exist", func(testDB) {}, sqOther, "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			d := openDB(t, "")
+			d.seedWorld()
+			tt.change(d)
+
+			got, found, err := d.store().UserProfile(t.Context(), tt.user)
+			if err != nil || found != tt.found || got != tt.want {
+				t.Errorf("UserProfile = %q, %v, %v; want %q, %v", got, found, err, tt.want, tt.found)
+			}
+		})
+	}
 }

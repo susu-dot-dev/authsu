@@ -751,8 +751,8 @@ func (d diagnosis) refusal(found bool) error {
 // and the subject check of the token exchange's write (insertExchangedTokenQuery),
 // so the reads and the write of an access token cannot disagree about what live
 // means, and a condition added to one is in the others. Each statement appends its
-// own condition on the token's audience (the resource the token is asked about),
-// which is the only part that differs.
+// own condition on the token's audience (the resource the token is asked about, or
+// none, for the UserInfo read), which is the only part that differs.
 //
 // The token is live only if all of these hold:
 //
@@ -774,11 +774,11 @@ func (d diagnosis) refusal(found bool) error {
 // one resource, and its primary token is for it, but a token an exchange issued is
 // for another, so only the row of the token says which a presented token is for.
 // It is compared by exact string, so a token for one resource is not live at
-// another. See tokenForResource and tokenForEither.
+// another. See tokenForResource.
 //
 // Arguments, by number: ?1 the token's hash, ?2 the access kind, ?3 now (unix
-// seconds), ?5 the grant kind. The audience's own parameters are ?4 and, where a
-// statement takes two, ?6.
+// seconds), ?5 the grant kind. The audience's own parameter, where a statement has
+// one, is ?4.
 const liveAccessTokenConditions = `FROM secrets s
 JOIN oauth_access_tokens_v3 t ON t.id = s.id AND t.kind = s.kind
 JOIN oauth_grants_v3 g ON g.id = t.grant_id
@@ -799,14 +799,6 @@ WHERE s.hash = ?1
 //nolint:gosec // SQL naming the token's resource column, not a credential
 const tokenForResource = `
   AND t.resource = ?4`
-
-// tokenForEither is the audience condition of resolveGrantQuery: the token's own
-// resource is exactly ?4 or exactly ?6. See resolveGrantQuery for why there are
-// two.
-//
-//nolint:gosec // SQL naming the token's resource column, not a credential
-const tokenForEither = `
-  AND t.resource IN (?4, ?6)`
 
 // introspectQuery reads a presented access token's hash, as resolveSessionQuery
 // reads a session's: the access token's secret, its own row, the grant, the
@@ -890,16 +882,14 @@ func (s *Store) IntrospectAccessToken(
 // carries and what the agent now allows all come from the same instant.
 //
 // The token resolves only if every condition of introspectQuery holds, and its own
-// resource (t.resource, not the grant's) is one of the two given: ?4 the Auth
-// resource (audience.Table.Auth, authsu's own API) and ?6 the App resource, both
-// compared as whole strings. A token that an exchange issued is for the Auth
-// resource and carries the exchange's scopes; it is what the API is for. The App
-// resource is accepted only for now, and only to be answered as it was before:
-// a primary token of the app's grant resolves, and the credential layer keeps
-// only the names of the Auth resource's scopes from its scope (grantScope), which
-// it has none of, so it is let in and can do nothing. The change that makes the
-// API accept only the Auth resource's tokens drops ?6 and tokenForEither for
-// tokenForResource. A token for any other resource has no row.
+// resource (t.resource, not the grant's) is exactly ?4, the Auth resource
+// (audience.Table.Auth, authsu's own API), compared as a whole string: the audience
+// of authsu's API is authsu's API alone. A token that an exchange issued is for the
+// Auth resource and carries the exchange's scopes; it is what the API is for. A
+// grant's own token for the App resource (the Pages app's, or any MCP client's) is
+// the app's credential and is no credential here: it has no row, exactly as a token
+// that does not exist, so a caller cannot tell a live token of another audience
+// from an unknown one. A token for any other resource has no row either.
 //
 // What is read beyond introspection is what authsu's own API needs to judge the
 // request: the account's role now (users.role, never a copy), its organization,
@@ -916,13 +906,12 @@ func (s *Store) IntrospectAccessToken(
 // indistinguishable. The token's hash is not selected.
 //
 // Arguments, by number: ?1 the token's hash, ?2 the access kind, ?3 now (unix
-// seconds), ?4 the Auth resource's URL, ?5 the grant kind, ?6 the App resource's
-// URL.
+// seconds), ?4 the Auth resource's URL, ?5 the grant kind.
 const resolveGrantQuery = `
 SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id,
        g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope,
        a.sandbox_id AS sandbox_id
-` + liveAccessTokenConditions + tokenForEither
+` + liveAccessTokenConditions + tokenForResource
 
 // ActiveGrant is an OAuth access token that may be used at authsu's own API, with
 // the account and agent it acts for. It is the grant's counterpart of
@@ -964,12 +953,12 @@ type ActiveGrant struct {
 }
 
 // ResolveGrant reads the access token the token names as a credential of authsu's
-// own API, if it is live at now and is for the Auth resource or the App resource
-// (the token's own resource: see resolveGrantQuery for why both): not revoked or
-// expired, its grant not revoked or expired, its account not revoked and its
-// agent, if it has one, not revoked and in no sandbox. It reports false otherwise,
-// so an unknown, wrong-kind, expired, revoked, revoked-agent, revoked-user,
-// sandboxed-agent and other-resource token are indistinguishable.
+// own API, if it is live at now and is for exactly the Auth resource (the token's
+// own resource: see resolveGrantQuery): not revoked or expired, its grant not
+// revoked or expired, its account not revoked and its agent, if it has one, not
+// revoked and in no sandbox. It reports false otherwise, so an unknown, wrong-kind,
+// expired, revoked, revoked-agent, revoked-user, sandboxed-agent and
+// other-resource token (the App resource's included) are indistinguishable.
 //
 // An access token a token exchange issued is one of these, and it is live exactly
 // as long as the grant it was issued from: revoking that grant, its agent or its
@@ -979,27 +968,84 @@ type ActiveGrant struct {
 // its operation codes with the resolution of a session and a key, because it is
 // that: the resolution of a presented credential.
 func (s *Store) ResolveGrant(
-	ctx context.Context, token input.AccessToken, auth, app input.ResourceID, now time.Time,
+	ctx context.Context, token input.AccessToken, auth input.ResourceID, now time.Time,
 ) (ActiveGrant, bool, error) {
 	o := op{failed: CodeSessionVerifyFailed, rejected: CodeSessionVerifyRejected, description: sessionsDescription}
 
 	return find(ctx, s, o,
 		Statement{Query: resolveGrantQuery, Args: []any{
-			token.Hash(), KindOAuthAccess, now.Unix(), auth.String(), KindOAuthGrant, app.String(),
+			token.Hash(), KindOAuthAccess, now.Unix(), auth.String(), KindOAuthGrant,
 		}},
-		func(r *row) ActiveGrant {
-			// Struct fields are evaluated in order, which is the column order.
-			grant := ActiveGrant{
-				ID: r.text(), UserID: r.text(), Role: r.text(), ExpiresAt: r.timestamp(), OrgID: r.text(),
-				AgentID: r.optString(), AgentScopes: r.optString(), Scope: r.text(), SandboxID: "",
-			}
+		readActiveGrant)
+}
 
-			if sandbox := r.optText(); sandbox != nil {
-				grant.SandboxID = *sandbox
-			}
+// readActiveGrant reads the row of resolveGrantQuery and resolveAccessTokenQuery,
+// which select the same columns: id, user_id, role, expires_at, org_id, agent_id,
+// agent_scopes, scope, sandbox_id.
+func readActiveGrant(r *row) ActiveGrant {
+	// Struct fields are evaluated in order, which is the column order.
+	grant := ActiveGrant{
+		ID: r.text(), UserID: r.text(), Role: r.text(), ExpiresAt: r.timestamp(), OrgID: r.text(),
+		AgentID: r.optString(), AgentScopes: r.optString(), Scope: r.text(), SandboxID: "",
+	}
 
-			return grant
-		})
+	if sandbox := r.optText(); sandbox != nil {
+		grant.SandboxID = *sandbox
+	}
+
+	return grant
+}
+
+// resolveAccessTokenQuery is resolveGrantQuery for the question UserInfo asks,
+// which the authorization server answers for every token it issued: the same
+// columns and the same liveness (liveAccessTokenConditions), and no condition on
+// the token's resource, so a live token of the App resource, of the Auth resource
+// or an exchange's is found alike. The scope is the token's own: UserInfo returns
+// what it names and an access token that was not issued for openid is refused there.
+//
+// The audience condition is optional here: ?4 is NULL for UserInfo's read, which
+// asks for no resource (tokenForAnyResource), so the numbering of the shared
+// conditions is kept and no placeholder is left out.
+//
+// Arguments, by number: ?1 the token's hash, ?2 the access kind, ?3 now (unix
+// seconds), ?4 NULL, ?5 the grant kind.
+const resolveAccessTokenQuery = `
+SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id,
+       g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope,
+       a.sandbox_id AS sandbox_id
+` + liveAccessTokenConditions + tokenForAnyResource
+
+// tokenForAnyResource is the audience condition of resolveAccessTokenQuery: the
+// token's own resource is ?4 when one is given and anything when it is NULL. The
+// caller binds NULL: this read is the one that asks about a token whatever it is
+// for.
+//
+//nolint:gosec // SQL naming the token's resource column, not a credential
+const tokenForAnyResource = `
+  AND (?4 IS NULL OR t.resource = ?4)`
+
+// ResolveAccessToken reads the access token the token names if it is live at now,
+// for whichever resource it was issued: the answer to UserInfo's question, "whose
+// token is this, and what was it issued for", which is asked of the authorization
+// server about every token it issued, the App resource's and an exchange's
+// included. It reports false for the same tokens ResolveGrant does apart from the
+// resource: unknown, wrong-kind, expired, revoked, revoked-grant, revoked-agent,
+// revoked-user and sandboxed-agent tokens are indistinguishable.
+//
+// It is not a credential of authsu's own API: nothing but UserInfo may rely on it
+// (the boundary's Credential for that route is the only caller), because it
+// carries no audience check. The ActiveGrant it returns has the token's own scope
+// and the same agent, role and organization as ResolveGrant's.
+func (s *Store) ResolveAccessToken(
+	ctx context.Context, token input.AccessToken, now time.Time,
+) (ActiveGrant, bool, error) {
+	o := op{failed: CodeSessionVerifyFailed, rejected: CodeSessionVerifyRejected, description: sessionsDescription}
+
+	return find(ctx, s, o,
+		Statement{Query: resolveAccessTokenQuery, Args: []any{
+			token.Hash(), KindOAuthAccess, now.Unix(), nil, KindOAuthGrant,
+		}},
+		readActiveGrant)
 }
 
 // revokeRefreshTokenQuery revokes the grant that a refresh token names, now,
