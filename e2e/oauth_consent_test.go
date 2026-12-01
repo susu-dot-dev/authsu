@@ -206,7 +206,7 @@ func TestOAuthConsentRefusals(t *testing.T) {
 			{"a new agent with no name", `{"request":` + quoted + `,"approve":true,"agent":{"new":{}}}`, 400, codeInvalidConsent},
 			{"a new agent that is a string", `{"request":` + quoted + `,"approve":true,"agent":{"new":"a"}}`, 400, "invalid_field_type"},
 			{"a bad sprite", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"a","profile":{"sprite":"Cat"}}}}`, 400, "invalid_agent_profile"},
-			{"an unknown scope", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"a","scopes":["nope"]}}}`, 400, "invalid_scopes"},
+			{"an unknown scope", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"a","scopes":["nope"]}}}`, 400, "invalid_scope"},
 			{"an agent name of 257 characters", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"` + strings.Repeat("a", 257) + `"}}}`, 400, "invalid_agent_name"},
 			{"an unknown member", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"a"}},"scope":"x"}`, 400, codeUnknownField},
 			{"no request", `{"approve":true,"agent":{"new":{"name":"a"}}}`, 400, codeInvalidPending},

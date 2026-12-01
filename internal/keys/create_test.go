@@ -348,8 +348,8 @@ func TestCreateRefusesBadScopes(t *testing.T) {
 			`{"name":"a","scopes":["secret-typo-zzz"]}`)
 
 		wantFailure(t, rg, rec, http.StatusBadRequest,
-			errorBody("invalid_scopes", "scopes must be a list of at most 32 distinct, known scope or bundle names"),
-			"invalid_scopes")
+			errorBody("invalid_scope", "scopes must be a list of at most 32 distinct, known scope or bundle names"),
+			"invalid_scope")
 
 		if strings.Contains(rec.Body.String(), "typo") {
 			t.Error("the refusal echoed the input")

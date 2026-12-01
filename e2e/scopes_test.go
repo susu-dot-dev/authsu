@@ -436,12 +436,12 @@ func TestCreateRefusesBadScopeLists(t *testing.T) {
 	for _, c := range []struct{ label, raw, code string }{
 		{"scopes as a string", `{"name":"a","scopes":"admin:all"}`, "invalid_field_type"},
 		{"keyScopes as a string", `{"name":"a","keyScopes":"agent:read"}`, "invalid_field_type"},
-		{"an unknown scope", `{"name":"a","scopes":["admin:all"]}`, "invalid_scopes"},
-		{"an unknown key scope", `{"name":"a","keyScopes":["agent:reed"]}`, "invalid_scopes"},
-		{"all is not a name", `{"name":"a","scopes":["all"]}`, "invalid_scopes"},
-		{"a repeated name", `{"name":"a","keyScopes":["agent:read","agent:read"]}`, "invalid_scopes"},
-		{"two names in one string", `{"name":"a","scopes":["agent:read agent:create"]}`, "invalid_scopes"},
-		{"an empty name", `{"name":"a","scopes":[""]}`, "invalid_scopes"},
+		{"an unknown scope", `{"name":"a","scopes":["admin:all"]}`, "invalid_scope"},
+		{"an unknown key scope", `{"name":"a","keyScopes":["agent:reed"]}`, "invalid_scope"},
+		{"all is not a name", `{"name":"a","scopes":["all"]}`, "invalid_scope"},
+		{"a repeated name", `{"name":"a","keyScopes":["agent:read","agent:read"]}`, "invalid_scope"},
+		{"two names in one string", `{"name":"a","scopes":["agent:read agent:create"]}`, "invalid_scope"},
+		{"an empty name", `{"name":"a","scopes":[""]}`, "invalid_scope"},
 		{"a number in the list", `{"name":"a","scopes":[1]}`, "invalid_field_type"},
 	} {
 		post(t, pathAgent, []byte(c.raw), world.tokenB).expect(t, c.label, http.StatusBadRequest, c.code)

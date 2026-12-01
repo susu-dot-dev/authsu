@@ -73,7 +73,7 @@ func TestParseScopeList(t *testing.T) {
 
 			got, err := input.ParseScopeList(test.in)
 			if !test.ok {
-				requireRefusal(t, err, input.CodeInvalidScopes)
+				requireRefusal(t, err, input.CodeInvalidOAuthScope)
 
 				if got.List() == nil || len(got.List()) != 0 {
 					t.Errorf("a refusal returned a non-zero list %v", got.List())
@@ -103,7 +103,7 @@ func TestParseScopeListRefusalIsFixedAndDoesNotEchoInput(t *testing.T) {
 	_, first := input.ParseScopeList([]string{"secret-typo-aaa"})
 	_, second := input.ParseScopeList([]string{"another-typo-bbb"})
 
-	a, b := descriptionOf(t, first, input.CodeInvalidScopes), descriptionOf(t, second, input.CodeInvalidScopes)
+	a, b := descriptionOf(t, first, input.CodeInvalidOAuthScope), descriptionOf(t, second, input.CodeInvalidOAuthScope)
 	if a != b || strings.Contains(a, "typo") {
 		t.Errorf("descriptions differ or echo the input: %q vs %q", a, b)
 	}
@@ -222,7 +222,7 @@ func FuzzParseScopeList(f *testing.F) {
 
 		got, err := input.ParseScopeList(in)
 		if err != nil {
-			requireRefusal(t, err, input.CodeInvalidScopes)
+			requireRefusal(t, err, input.CodeInvalidOAuthScope)
 
 			return
 		}

@@ -223,8 +223,8 @@ func TestBadScopesRefusalIsFixed(t *testing.T) {
 		`{"name":"a","scopes":["secret-typo-zzz"]}`)
 
 	wantFailure(t, rg, rec, http.StatusBadRequest,
-		errorBody("invalid_scopes", "scopes must be a list of at most 32 distinct, known scope or bundle names"),
-		"invalid_scopes")
+		errorBody("invalid_scope", "scopes must be a list of at most 32 distinct, known scope or bundle names"),
+		"invalid_scope")
 
 	if strings.Contains(rec.Body.String(), "typo") {
 		t.Error("the refusal echoed the input")
@@ -350,8 +350,8 @@ func delegations() []delegation {
 		},
 		{"choosing the agent's scopes: a smaller list", strs(agentRead), nil, forbidden, inherited, nil},
 		{"choosing the agent's scopes: empty", strs(), nil, forbidden, inherited, nil},
-		{"an unknown key name is a 400, not a 403", nil, strs("nope:read"), malformed, "invalid_scopes", nil},
-		{"an unknown agent name is a 400 too", strs("nope:read"), nil, malformed, "invalid_scopes", nil},
+		{"an unknown key name is a 400, not a 403", nil, strs("nope:read"), malformed, "invalid_scope", nil},
+		{"an unknown agent name is a 400 too", strs("nope:read"), nil, malformed, "invalid_scope", nil},
 	}
 }
 

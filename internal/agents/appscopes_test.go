@@ -328,8 +328,8 @@ func TestAppScopesAndScopesAreNeverMerged(t *testing.T) {
 		body string
 		code string
 	}{
-		{"an app scope in scopes", `{"name":"a","scopes":["pages:read"]}`, "invalid_scopes"},
-		{"an app scope in keyScopes", `{"name":"a","keyScopes":["pages:read"]}`, "invalid_scopes"},
+		{"an app scope in scopes", `{"name":"a","scopes":["pages:read"]}`, "invalid_scope"},
+		{"an app scope in keyScopes", `{"name":"a","keyScopes":["pages:read"]}`, "invalid_scope"},
 		{"an authsu scope in appScopes", `{"name":"a","appScopes":["agent:read"]}`, codeAppScopes},
 		{"the default bundle in appScopes", `{"name":"a","appScopes":["default:agent"]}`, codeAppScopes},
 	}

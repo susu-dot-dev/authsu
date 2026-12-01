@@ -16,9 +16,6 @@ const (
 	MaxScopeListJSONBytes = 1024
 )
 
-// CodeInvalidScopes is the error code of ParseScopeList.
-const CodeInvalidScopes = "invalid_scopes"
-
 const descInvalidScopes = "scopes must be a list of at most 32 distinct, known scope or bundle names"
 
 // ScopeList is the scope and bundle names a client asks a new agent or key to have.
@@ -32,7 +29,7 @@ func ParseScopeList(names []string) (ScopeList, error) {
 		Check(withinBound).
 		Check(distinct).
 		Then(func(names []string) (scope.List, error) { return scope.Names(names).Get() }).
-		MapErr(func(error) error { return refuse(CodeInvalidScopes, descInvalidScopes) }).
+		MapErr(func(error) error { return refuse(CodeInvalidOAuthScope, descInvalidScopes) }).
 		Map(func(list scope.List) ScopeList { return ScopeList{v: list} })
 
 	return parsed.Get() //nolint:wrapcheck // every error in the chain is already the classified client error
@@ -40,7 +37,7 @@ func ParseScopeList(names []string) (ScopeList, error) {
 
 func withinBound(names []string) error {
 	if len(names) > MaxScopeEntries {
-		return refuse(CodeInvalidScopes, descInvalidScopes)
+		return refuse(CodeInvalidOAuthScope, descInvalidScopes)
 	}
 
 	return nil
@@ -48,7 +45,7 @@ func withinBound(names []string) error {
 
 func distinct(names []string) error {
 	if hasDuplicate(names) {
-		return refuse(CodeInvalidScopes, descInvalidScopes)
+		return refuse(CodeInvalidOAuthScope, descInvalidScopes)
 	}
 
 	return nil
