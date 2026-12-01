@@ -18,6 +18,14 @@ import (
 // credential with no scopes can use the routes that need none.
 type List []string
 
+// DefaultAgentList is the scope list an agent is given when whoever creates it
+// names none: the default agent bundle, written out in full and never read as
+// "none means default" (docs/permissions_design.md). Every route that creates
+// an agent for a person (a user's create, and an approval at OAuth consent)
+// applies it to an absent list, and an explicit empty list stays empty. Each call
+// returns a new list.
+func DefaultAgentList() List { return List{DefaultAgent} }
+
 // UnknownNameError is why Names refused a list: the name at Index is neither a
 // scope nor a bundle.
 type UnknownNameError struct {

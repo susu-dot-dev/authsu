@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -868,8 +869,10 @@ func TestTokenRefresh(t *testing.T) {
 			wantRefreshCall(t, r, first, second)
 			wantAsked(t, r.store.calls[len(r.store.calls)-1].refresh, form)
 
-			if got := r.scopeOf(second.access); got != tt.want {
-				t.Errorf("introspection reports scope %q, want %q", got, tt.want)
+			// Introspection reports what the token may do at the resource: its scope
+			// without openid, which is the flow's and no scope of the resource.
+			if got, want := r.scopeOf(second.access), withoutOpenID(tt.want); got != want {
+				t.Errorf("introspection reports scope %q, want %q", got, want)
 			}
 
 			// The old refresh token is spent, once, and the old access token is replaced.
@@ -894,13 +897,16 @@ func wantRefreshedPair(t *testing.T, first, second tokenBody, scope string) {
 	}
 }
 
+// withoutOpenID is a scope text without the protocol word openid.
+func withoutOpenID(text string) string {
+	return strings.Join(slices.DeleteFunc(strings.Fields(text), func(name string) bool { return name == "openid" }), " ")
+}
+
 // scopeOf is the scope introspection reports for the access token.
 func (r *rig) scopeOf(token string) string {
 	r.t.Helper()
 
-	rec := r.postForm(oauth.PathIntrospect, url.Values{"token": {token}, "resource": {resourceURL}})
-
-	scope, _ := decodeNumbers(r.t, rec.Body.Bytes())["scope"].(string)
+	scope, _ := r.introspected(token)["scope"].(string)
 
 	return scope
 }
@@ -1029,12 +1035,7 @@ func TestTokenRefreshLifetime(t *testing.T) {
 func (r *rig) active(token string) bool {
 	r.t.Helper()
 
-	rec := r.postForm(oauth.PathIntrospect, url.Values{"token": {token}, "resource": {resourceURL}})
-	if rec.Code != http.StatusOK {
-		r.t.Fatalf("introspect = %d %s", rec.Code, rec.Body)
-	}
-
-	return decodeNumbers(r.t, rec.Body.Bytes())["active"] == true
+	return r.introspected(token)["active"] == true
 }
 
 // TestTokenNeedsTheSigningKey: the signing key is loaded for every code exchange
@@ -1257,7 +1258,7 @@ func TestTokenAccessLifetimeIsConsistent(t *testing.T) {
 
 				issued := issue(r, first)
 
-				got := decodeNumbers(t, r.postForm(oauth.PathIntrospect, introspectForm(issued.access, resourceURL)).Body.Bytes())
+				got := r.introspected(issued.access)
 				iat, exp := wantInteger(t, "iat", got["iat"]), wantInteger(t, "exp", got["exp"])
 				expiresIn := wantInteger(t, "expires_in", issued.members["expires_in"])
 

@@ -4,7 +4,7 @@ A self-hosted, passkey-only authentication service that runs as a Cloudflare Wor
 
 It is written in Go, compiled to WebAssembly with [TinyGo](https://tinygo.org), and run on Cloudflare Workers through [`workers-go`](https://github.com/syumai/workers-go). Data lives in D1 (SQLite).
 
-> **Status:** early. The tooling and project structure are in place; the invitation, registration and first-run flows described in the design docs are mostly not built yet. Today the Worker serves `/healthz` and `GET /api/first-run`, the first-run status check, which only reads: the first-run invitation is created by the registration that redeems the configured secret.
+> **Status:** in development. Passkey registration and login, sessions, invitations, users, agents and API keys, organizations and sandboxes, an admin MCP endpoint (API keys only) and an OAuth 2.1 / OpenID Connect authorization server are built; what is deliberately not done is listed at the end of each design document. The Worker serves `/healthz` and the routes those documents describe.
 
 ## Requirements
 
@@ -47,6 +47,10 @@ Run the Worker through `make dev`, not `npx wrangler dev`: the Makefile applies 
   - [docs/registration_design.md](docs/registration_design.md)
   - [docs/login_design.md](docs/login_design.md)
   - [docs/first_run_design.md](docs/first_run_design.md)
+  - [docs/users_design.md](docs/users_design.md), [docs/secrets_design.md](docs/secrets_design.md)
+  - [docs/permissions_design.md](docs/permissions_design.md), [docs/agents_design.md](docs/agents_design.md), [docs/orgs_design.md](docs/orgs_design.md)
+  - [docs/oauth_design.md](docs/oauth_design.md): authsu as the OAuth 2.1 / OpenID Connect authorization server for its own API and the Pages app
+  - [docs/mcp_design.md](docs/mcp_design.md)
 
 ## License
 

@@ -202,17 +202,20 @@ func (r *rig) exchangeAll(tt supersedeScenario, codes []consented) map[int]token
 	return issued
 }
 
-// activeAt is active for a resource: the access token of a grant of the other
-// resource is asked about there.
+// activeAt reports whether the access token is live at the resource it is for. The
+// app's tokens are asked of introspection, which is the app's to ask; authsu's own
+// API is the credential's own resource server, so a token for it is asked of the
+// boundary, as a request to a route of the API that needs no scope.
 func (r *rig) activeAt(token, target string) bool {
 	r.t.Helper()
 
-	rec := r.postForm(oauth.PathIntrospect, introspectForm(token, target))
-	if rec.Code != http.StatusOK {
-		r.t.Fatalf("introspect = %d %s", rec.Code, rec.Body)
+	if target == authResourceURL {
+		return r.serve(request{
+			method: http.MethodGet, target: "/probe/open", contentType: "-", authorization: "Bearer " + token,
+		}).Code == http.StatusNoContent
 	}
 
-	return decodeNumbers(r.t, rec.Body.Bytes())["active"] == true
+	return r.active(token)
 }
 
 // supersededBefore reports whether grant i was ended by an exchange earlier in the
@@ -436,7 +439,7 @@ func TestSupersessionOfTrustedLogins(t *testing.T) {
 	second := loginTokens(t, r, params)
 
 	active := func(token string) bool {
-		return decodeObject(t, r.postForm(oauth.PathIntrospect, introspectForm(token, appResourceURL)))["active"] == true
+		return r.introspected(token)["active"] == true
 	}
 
 	probe := func(token string) int {

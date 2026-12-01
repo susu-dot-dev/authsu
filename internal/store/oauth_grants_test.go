@@ -1133,7 +1133,7 @@ func TestCreateGrantFailures(t *testing.T) {
 // TestCreateAgentGrantNeverWritesAnAttachedAgent holds that the consent that
 // attaches an agent the user chose has no statement that writes an agent at all:
 // the batch is the code's secret and the grant row, and the grant row only reads
-// the agent.
+// the agent. An agent's list is changed only through the agent routes.
 func TestCreateAgentGrantNeverWritesAnAttachedAgent(t *testing.T) {
 	t.Parallel()
 

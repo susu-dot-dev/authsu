@@ -123,41 +123,41 @@ type approved struct {
 	wantRedir string
 }
 
-// wantNewAgent checks a grant that creates the agent named name.
+// wantNewAgent checks a grant that creates the agent named name with the name
+// alone chosen: the default agent list (what an agent a user creates is given
+// when it names none, scope.DefaultAgentList) and the empty profile.
 func wantNewAgent(name string) func(*testing.T, grantData) {
-	return func(t *testing.T, g grantData) {
-		t.Helper()
-
-		if g.AgentID != newAgentID || g.NewAgent == nil || g.NewAgent.Name.String() != name ||
-			g.NewAgent.MaxActive != 25 {
-			t.Errorf("agent = %q %+v, want a new agent named %q, at most 25", g.AgentID, g.NewAgent, name)
-
-			return
-		}
-
-		// Nothing chosen but the name: no scopes and no profile, never a default.
-		if len(g.NewAgent.Scopes) != 0 || g.NewAgent.Profile.JSON() != "{}" {
-			t.Errorf("agent = %+v, want no scopes and the empty profile", g.NewAgent)
-		}
-	}
+	return wantChosenAgent(name, []string{scope.DefaultAgent}, "{}")
 }
 
+// wantNoScopesAgent checks a grant that creates the agent named name with an
+// explicit empty scope list, which is not the default.
+func wantNoScopesAgent(name string) func(*testing.T, grantData) {
+	return wantChosenAgent(name, []string{}, "{}")
+}
+
+// wantMaxActive is the per-user agent limit every new agent is written with.
+const wantMaxActive = 25
+
 // wantChosenAgent checks a grant that creates the agent named name with the
-// scopes and the profile JSON given.
+// scopes and the profile JSON given, at most wantMaxActive agents. Never what the
+// request approved: consent does not write the list.
 func wantChosenAgent(name string, scopes []string, profile string) func(*testing.T, grantData) {
 	return func(t *testing.T, g grantData) {
 		t.Helper()
 
 		if g.AgentID != newAgentID || g.NewAgent == nil || g.NewAgent.Name.String() != name ||
+			g.NewAgent.MaxActive != wantMaxActive || g.NewAgent.Scopes == nil ||
 			!slices.Equal([]string(g.NewAgent.Scopes), scopes) || g.NewAgent.Profile.JSON() != profile {
-			t.Errorf("agent = %q %+v, want %q with scopes %v and profile %s", g.AgentID, g.NewAgent, name, scopes, profile)
+			t.Errorf("agent = %q %+v, want %q with scopes %v (never nil) and profile %s, at most %d",
+				g.AgentID, g.NewAgent, name, scopes, profile, wantMaxActive)
 		}
 	}
 }
 
 // chosenAgentApprovals are the approvals that choose more than the new agent's
-// name: its profile and its scopes, which are written as given and never
-// defaulted.
+// name: its profile and its scopes, which are written as given. Absent scopes
+// (missing or null) are the default agent list; an explicit [] is kept empty.
 func chosenAgentApprovals() map[string]approved {
 	const defaults = "pages:read pages:write"
 
@@ -174,10 +174,20 @@ func chosenAgentApprovals() map[string]approved {
 			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
 			wantAgent: wantChosenAgent("A", []string{"default:agent", "user:read"}, "{}"),
 		},
+		"a new agent with a scope list of one entry is that list, not the default": {
+			agent:     newAgentWith("A", map[string]any{"scopes": []string{"agent:read"}}),
+			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
+			wantAgent: wantChosenAgent("A", []string{"agent:read"}, "{}"),
+		},
+		"a new agent with no scopes member is given the default agent list": {
+			agent:     newAgentWith("A", map[string]any{"profile": map[string]any{}}),
+			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
+			wantAgent: wantNewAgent("A"),
+		},
 		"a new agent with empty scopes and an empty profile": {
 			agent:     newAgentWith("A", map[string]any{"profile": map[string]any{}, "scopes": []string{}}),
 			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
-			wantAgent: wantNewAgent("A"),
+			wantAgent: wantNoScopesAgent("A"),
 		},
 		"a new agent with null profile, sprite and scopes": {
 			agent:     newAgentWith("A", map[string]any{"profile": map[string]any{"sprite": nil}, "scopes": nil}),
@@ -677,7 +687,7 @@ func credentialCases(body string) map[string]credentialCase {
 		"a session and a key together": unauthorized(func(r *rig) request {
 			cookie, _ := r.signIn(userA)
 
-			return request{body: body, cookies: []*http.Cookie{cookie}, authorization: r.signInKey(userA, "")}
+			return request{body: body, cookies: []*http.Cookie{cookie}, authorization: r.signInKey("")}
 		}),
 		"an OAuth access token as a bearer": unauthorized(func(*rig) request {
 			return request{body: body, authorization: "Bearer susu_at_" + strings.Repeat("A", 43)}
@@ -685,10 +695,10 @@ func credentialCases(body string) map[string]credentialCase {
 
 		// A key is a valid credential, so the caller is known and may not do this.
 		"a user's API key": forbidden(func(r *rig) request {
-			return request{body: body, authorization: r.signInKey(userA, "")}
+			return request{body: body, authorization: r.signInKey("")}
 		}),
 		"an agent's API key": forbidden(func(r *rig) request {
-			return request{body: body, authorization: r.signInKey(userA, agentA1)}
+			return request{body: body, authorization: r.signInKey(agentA1)}
 		}),
 	}
 }

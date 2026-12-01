@@ -51,14 +51,14 @@ type CORSPaths struct {
 	// for each: a request that presents a bearer token (an Authorization header,
 	// or a preflight that asks to send one) is answered as a public path is, and
 	// every other request as the credentialed policy does. They are for UserInfo,
-	// which any origin's script may call with a token it holds and only the first
-	// party's may call with the session cookie.
+	// which any origin's script may call with a token it holds and only the UI's
+	// may call with the session cookie.
 	Split []string
 
 	// None are the paths that get no CORS at all: no header, on a preflight or
 	// on the real request, whatever the origin. They are called by something
 	// that is not a script in a browser (a navigation, a server), so no
-	// cross-origin read of them is wanted, not even the first party's.
+	// cross-origin read of them is wanted, not even the UI's.
 	None []string
 }
 
@@ -152,7 +152,7 @@ func (p CORSPaths) policies() map[string]corsPolicy {
 // preflight is not answered here, so it falls through to next like any other
 // OPTIONS (a 405 or a 404 with no CORS headers) and the browser refuses the real
 // request. It is for the endpoints that are navigated to or called by servers,
-// which a page of another site, or of the first party, has no business reading
+// which a page of another site, or of the UI, has no business reading
 // from script: the authorization endpoint and introspection
 // (docs/oauth_design.md).
 //
@@ -163,7 +163,7 @@ func (p CORSPaths) policies() map[string]corsPolicy {
 // path is ("Access-Control-Allow-Origin: *", never credentials), and any other is
 // answered as the credentialed policy is (the one origin, with credentials). It is
 // UserInfo's, where a script on any origin may call with an access token it
-// holds, and only the first party's page may call with the person's cookie.
+// holds, and only the UI's page may call with the person's cookie.
 //
 // A request presents a bearer token when it carries an Authorization header, or,
 // for a preflight (which carries none), when Access-Control-Request-Headers names

@@ -1251,6 +1251,7 @@ const (
 	// Names of the parameters of the OAuth requests, and of two header and
 	// document members the tests repeat.
 	paramClientID     = "client_id"
+	paramClientSecret = "client_secret"
 	paramCode         = "code"
 	paramNonce        = "nonce"
 	paramResource     = "resource"
@@ -1625,12 +1626,22 @@ type introspection struct {
 	Oid       string `json:"oid"`
 }
 
-// introspect asks about token for the resource, expecting a 200, and returns the
+// inactiveAnswer is the one thing an inactive introspection says.
+const inactiveAnswer = `{"active":false}`
+
+// introspectForm is what the app client sends to ask about token: the token and the
+// client's id and secret (client_secret_post). There is no resource: the audience is
+// the authenticated caller's, the app's.
+func introspectForm(token string) url.Values {
+	return url.Values{paramToken: {token}, paramClientID: {appAudience}, paramClientSecret: {appClientSecret}}
+}
+
+// introspect asks about token as the app client, expecting a 200, and returns the
 // decoded answer and the raw body.
-func introspect(t *testing.T, token, resource string) (introspection, string) {
+func introspect(t *testing.T, token string) (introspection, string) {
 	t.Helper()
 
-	got := postForm(t, pathOAuthIntrospect, url.Values{paramToken: {token}, paramResource: {resource}})
+	got := postForm(t, pathOAuthIntrospect, introspectForm(token))
 	if got.status != http.StatusOK {
 		t.Fatalf("introspect = %d %s, want 200", got.status, got.body)
 	}
@@ -1647,11 +1658,11 @@ func introspect(t *testing.T, token, resource string) (introspection, string) {
 
 // expectInactive fails the test unless the token introspects as exactly
 // {"active":false}, which is all an inactive answer may say.
-func expectInactive(t *testing.T, what, token, resource string) {
+func expectInactive(t *testing.T, what, token string) {
 	t.Helper()
 
-	_, body := introspect(t, token, resource)
-	if strings.TrimSpace(body) != `{"active":false}` {
+	_, body := introspect(t, token)
+	if strings.TrimSpace(body) != inactiveAnswer {
 		t.Errorf("%s: introspection = %s, want {\"active\":false}", what, body)
 	}
 }

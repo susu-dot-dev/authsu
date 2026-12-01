@@ -116,22 +116,27 @@ func TestTokenExchange(t *testing.T) {
 
 	send(t, request{path: "/api/org", bearer: issued.AccessToken}).
 		expect(t, "the exchanged token after its grant was revoked", http.StatusUnauthorized, codeUnauthenticated)
-	expectInactive(t, "the exchanged token after its grant was revoked", issued.AccessToken, oauthAuthResource)
+	expectInactive(t, "the exchanged token after its grant was revoked", issued.AccessToken)
 }
 
 // expectExchangedAudience holds that the exchanged token is for authsu's API and
-// not the app: introspected for each it is live for one only, and the user's own
-// token the other way round.
+// not the app: introspection is the app's, so it answers inactive for the exchanged
+// token (it is no token of the app) and active for the user's own, and the exchanged
+// token is live where it is good, at authsu's own API, which the user's own token for
+// the app is not.
 func expectExchangedAudience(t *testing.T, holder oauthHolder, subject string, issued exchangeTokens) {
 	t.Helper()
 
-	if live, _ := introspect(t, issued.AccessToken, oauthAuthResource); !live.Active || live.Sub != holder.userID ||
-		live.Aud != oauthAuthResource || live.Scope != issued.Scope || live.Act.Sub != "" {
-		t.Errorf("the exchanged token introspected for the auth resource = %+v", live)
-	}
+	send(t, request{path: pathOrg, bearer: issued.AccessToken}).
+		expect(t, "the exchanged token at authsu's API", http.StatusOK, "")
+	send(t, request{path: pathOrg, bearer: subject}).
+		expect(t, "the user's token for the app at authsu's API", http.StatusUnauthorized, codeUnauthenticated)
 
-	expectInactive(t, "the exchanged token for the app resource", issued.AccessToken, oauthResource)
-	expectInactive(t, "the user's token for the auth resource", subject, oauthAuthResource)
+	expectInactive(t, "the exchanged token, which is for authsu's API, asked by the app", issued.AccessToken)
+
+	if live, _ := introspect(t, subject); !live.Active || live.Sub != holder.userID || live.Aud != oauthResource {
+		t.Errorf("the user's own token introspected by the app = %+v", live)
+	}
 }
 
 // mustExchange exchanges subject with the app's secret and returns the response.
@@ -305,10 +310,10 @@ func TestTokenExchangeIsBoundedByTheAgent(t *testing.T) {
 	}
 
 	// The subject is a third party's token for the app, and is the grant's own: the
-	// exchange is the grant's, so the agent that holds it is the exchanged token's
-	// actor too.
-	if live, _ := introspect(t, early, oauthAuthResource); live.Act.Sub != agent {
-		t.Errorf("the exchanged token's actor = %q, want the agent %s", live.Act.Sub, agent)
+	// exchange is the grant's, so the agent that holds it is the actor of the grant's
+	// own token (introspected by the app), which the exchanged token is of.
+	if live, _ := introspect(t, subject); live.Act.Sub != agent {
+		t.Errorf("the grant's actor = %q, want the agent %s", live.Act.Sub, agent)
 	}
 }
 
@@ -347,7 +352,7 @@ func TestTokenExchangeEndsWithItsGrant(t *testing.T) {
 		t.Error("a refresh ended an exchanged token")
 	}
 
-	expectInactive(t, "the replaced own token", tokens.AccessToken, oauthResource)
+	expectInactive(t, "the replaced own token", tokens.AccessToken)
 
 	// Revoking the refresh token ends the grant, and the exchanged token with it.
 	postForm(t, pathOAuthRevoke, url.Values{paramToken: {rotated.RefreshToken}, paramClientID: {client.id}}).
@@ -357,6 +362,6 @@ func TestTokenExchangeEndsWithItsGrant(t *testing.T) {
 		t.Error("an exchanged token outlived its grant's revoked refresh token")
 	}
 
-	expectInactive(t, "the exchanged token of a revoked grant", second, oauthAuthResource)
+	expectInactive(t, "the exchanged token of a revoked grant", second)
 	expectCount(t, "oauth_access_tokens_v3 t JOIN secrets s ON s.id = t.id WHERE t.grant_id = ? AND s.revoked_at IS NULL", "0", grant)
 }

@@ -122,7 +122,7 @@ func TestOAuthSupersedeOrder(t *testing.T) {
 func expectLiveOrEnded(t *testing.T, a approved, tok tokens, live bool) {
 	t.Helper()
 
-	if got, _ := introspect(t, tok.AccessToken, oauthResource); got.Active != live {
+	if got, _ := introspect(t, tok.AccessToken); got.Active != live {
 		t.Errorf("access token active = %v, want %v", got.Active, live)
 	}
 
@@ -171,12 +171,12 @@ func TestOAuthSupersedeScopedToUserClientAndResource(t *testing.T) {
 	// below the newest one's, and its resource differs.
 	newest.mustExchange(t)
 
-	if got, _ := introspect(t, older.AccessToken, oauthResource); got.Active {
+	if got, _ := introspect(t, older.AccessToken); got.Active {
 		t.Error("the older grant of the same user, client and resource is still active")
 	}
 
 	for name, tok := range keep {
-		if got, _ := introspect(t, tok.AccessToken, oauthResource); !got.Active {
+		if got, _ := introspect(t, tok.AccessToken); !got.Active {
 			t.Errorf("%s grant was ended", name)
 		}
 	}
@@ -268,7 +268,7 @@ func TestOAuthSupersedeFailedExchangeEndsNothing(t *testing.T) {
 				t.Errorf("the older grant's access token has revoked_at %s after a refused exchange, want NULL", got)
 			}
 
-			if got, _ := introspect(t, olderTokens.AccessToken, oauthResource); !got.Active {
+			if got, _ := introspect(t, olderTokens.AccessToken); !got.Active {
 				t.Error("the older grant's access token stopped after a refused exchange")
 			}
 
@@ -289,7 +289,7 @@ func TestOAuthSupersedeFailedExchangeEndsNothing(t *testing.T) {
 		// Replaying the second's code is refused and ends nothing: the third stays.
 		second.exchange(t).expectOAuth(t, "a replayed code", http.StatusBadRequest, "invalid_grant")
 
-		if got, _ := introspect(t, thirdTokens.AccessToken, oauthResource); !got.Active {
+		if got, _ := introspect(t, thirdTokens.AccessToken); !got.Active {
 			t.Error("a replayed older code ended the newest grant")
 		}
 	})
@@ -386,10 +386,10 @@ func TestOAuthSupersedeEndsBothSecretsAndKeepsEarlierTimes(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestOAuthSupersedeFirstPartyLogins: signing in again at the first-party client
+// TestOAuthSupersedeFirstPartyLogins: signing in again at the trusted client
 // ends the earlier login's grant and its access token, the new access token is a
-// credential of authsu's own API and the old one is refused, and the login's agent,
-// which both grants share, stays active.
+// credential of authsu's own API and the old one is refused, and no agent is
+// involved: both grants are held by the user.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthSupersedeFirstPartyLogins(t *testing.T) {
@@ -411,18 +411,18 @@ func TestOAuthSupersedeFirstPartyLogins(t *testing.T) {
 	firstID := idOfToken(t, firstTokens.RefreshToken)
 
 	// Before the second sign-in the first grant is live.
-	if got, _ := introspect(t, firstTokens.AccessToken, loginResource); !got.Active {
+	if got, _ := introspect(t, firstTokens.AccessToken); !got.Active {
 		t.Error("the first login's access token is not live")
 	}
 
 	second, secondTokens := signIn()
 	secondID := idOfToken(t, secondTokens.RefreshToken)
 
-	if got, _ := introspect(t, secondTokens.AccessToken, loginResource); !got.Active {
+	if got, _ := introspect(t, secondTokens.AccessToken); !got.Active {
 		t.Error("the new login's access token is not live")
 	}
 
-	expectInactive(t, "the earlier login's access token", firstTokens.AccessToken, loginResource)
+	expectInactive(t, "the earlier login's access token", firstTokens.AccessToken)
 	first.refresh(t, firstTokens.RefreshToken).expectOAuth(t, "the earlier login's refresh token", http.StatusBadRequest, "invalid_grant")
 
 	if got := revokedAtOf(t, firstID); got == supersedeNull {
@@ -472,7 +472,7 @@ func TestOAuthSupersedeRace(t *testing.T) {
 
 		tok := mustTokens(t, replies[2])
 
-		if got, _ := introspect(t, tok.AccessToken, oauthResource); !got.Active {
+		if got, _ := introspect(t, tok.AccessToken); !got.Active {
 			t.Errorf("round %d: the newest grant is not live", round)
 		}
 
@@ -486,7 +486,7 @@ func TestOAuthSupersedeRace(t *testing.T) {
 			}
 
 			if replies[i].status == http.StatusOK {
-				got, _ := introspect(t, mustTokens(t, replies[i]).AccessToken, oauthResource)
+				got, _ := introspect(t, mustTokens(t, replies[i]).AccessToken)
 				if got.Active {
 					t.Errorf("round %d: the older grant %d's access token is live after the newest was exchanged", round, i)
 				}

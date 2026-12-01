@@ -280,7 +280,10 @@ func oaFlip(s string, i int) string {
 
 // TestOAuthConsentNewAgentChoices: the name, profile and scopes the user chose for
 // the agent a consent creates are what the real D1 stores, written with the
-// grant; a choice that names neither profile nor scopes stores the empty ones.
+// grant, and nothing else: what the request approved is not written to the list. A
+// choice that names no profile stores the empty one, and one that names no scopes
+// stores the default agent list, as an agent a user creates does; an explicit empty
+// list stays empty.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthConsentNewAgentChoices(t *testing.T) {
@@ -291,7 +294,8 @@ func TestOAuthConsentNewAgentChoices(t *testing.T) {
 	}{
 		{"a profile and scopes", newAgentChoiceWith("chosen", "courier", []string{"agent:read", "org:read"}),
 			`chosen|["agent:read","org:read"]|{"sprite":"courier"}`},
-		{"only a name", newAgentChoice("plain"), `plain|[]|{}`},
+		{"only a name", newAgentChoice("plain"), `plain|["default:agent"]|{}`},
+		{"an explicit empty list", newAgentChoiceWith("bare", "courier", []string{}), `bare|[]|{"sprite":"courier"}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			holder := newOAuthHolder(t)

@@ -81,7 +81,7 @@ func wantRefused(t *testing.T, rec *httptest.ResponseRecorder, status int, chall
 	}
 }
 
-// loginAt runs a whole first-party login (a grant the user holds) for the resource
+// loginAt runs a whole trusted-client login (a grant the user holds) for the resource
 // with scopes, and returns its tokens.
 func loginAt(t *testing.T, r *rig, target, scopes string) tokenBody {
 	t.Helper()
@@ -360,7 +360,7 @@ func TestUserInfoIsNotNarrowedByTheAgent(t *testing.T) {
 	lists := map[string]func(*rig, string){
 		"an empty list":      func(r *rig, agent string) { r.store.agentScopes[agent] = nil },
 		"a list of others":   func(r *rig, agent string) { r.store.agentScopes[agent] = []string{"agent:read"} },
-		"a damaged list":     func(r *rig, agent string) { r.creds.damaged = map[string]string{agent: "not json"} },
+		"a damaged list":     func(r *rig, agent string) { r.store.damagedLists = map[string]string{agent: "not json"} },
 		"a narrowed list":    func(r *rig, agent string) { r.store.agentScopes[agent] = []string{"directory:read"} },
 		"the list unchanged": func(*rig, string) {},
 	}
@@ -447,8 +447,8 @@ func TestUserInfoRefusesEveryOtherCredential(t *testing.T) {
 
 	tests := map[string]func(*rig) attempt{
 		"no credential":      func(*rig) attempt { return attempt{} },
-		"an API key":         func(r *rig) attempt { return attempt{authorization: r.signInKey(userA, "")} },
-		"an agent's API key": func(r *rig) attempt { return attempt{authorization: r.signInKey(userA, agentA1)} },
+		"an API key":         func(r *rig) attempt { return attempt{authorization: r.signInKey("")} },
+		"an agent's API key": func(r *rig) attempt { return attempt{authorization: r.signInKey(agentA1)} },
 		"a made-up access token": func(*rig) attempt {
 			return attempt{authorization: "Bearer " + tokenOf2(secret.TagOAuthAccess)}
 		},
@@ -466,7 +466,7 @@ func TestUserInfoRefusesEveryOtherCredential(t *testing.T) {
 			return attempt{authorization: live(r), cookies: signed}
 		},
 		"a cookie and an API key": func(r *rig) attempt {
-			return attempt{authorization: r.signInKey(userA, ""), cookies: signed}
+			return attempt{authorization: r.signInKey(""), cookies: signed}
 		},
 		"a cookie that names no session": func(*rig) attempt {
 			return attempt{cookies: func(*rig) []*http.Cookie {

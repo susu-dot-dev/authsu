@@ -69,11 +69,14 @@ func idTokenClaims() []string {
 }
 
 // document builds the metadata for cfg's deployment. The "none" client
-// authentication is what a public client uses at the token, revocation and
-// introspection endpoints: none of them authenticates a client, which is why
-// they are a request's own proof (a code with its verifier, a token) and never
-// a credential. The token endpoint also lists the two secret methods of the one
-// confidential client, the app's token exchange (exchange.go).
+// authentication is what a public client uses at the token and revocation
+// endpoints: neither authenticates it, which is why they are a request's own
+// proof (a code with its verifier, a token) and never a credential. The token
+// endpoint also lists the two secret methods of the one confidential client, the
+// app's token exchange (exchange.go). Introspection is a separate endpoint of the
+// resource server, not part of that exchange, and lists the same two methods
+// because it authenticates the same client with the same secret (RFC 7662
+// section 2.1 requires the caller to authenticate); "none" is absent from it.
 // response_modes_supported is query only: a response is never
 // sent in a fragment or a form post, and the default (query and fragment) would
 // say it is.
@@ -115,7 +118,7 @@ func (d Deps) document(cfg config.Config) metadataDocument {
 		CodeChallengeMethodsSupported:             []string{"S256"},
 		TokenEndpointAuthMethodsSupported:         []string{"none", "client_secret_basic", "client_secret_post"},
 		RevocationEndpointAuthMethodsSupported:    none,
-		IntrospectionEndpointAuthMethodsSupported: none,
+		IntrospectionEndpointAuthMethodsSupported: []string{"client_secret_basic", "client_secret_post"},
 
 		ClientIDMetadataDocumentSupported:          true,
 		AuthorizationResponseIssParameterSupported: true,

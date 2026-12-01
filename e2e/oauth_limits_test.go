@@ -260,7 +260,7 @@ func TestOAuthWidestAuthorizeRequest(t *testing.T) {
 		paramRedirectURI: {longRedirect}, "code_verifier": {pair.verifier},
 	}))
 
-	if live, _ := introspect(t, exchanged.AccessToken, oauthResource); !live.Active || live.ClientID != longID {
+	if live, _ := introspect(t, exchanged.AccessToken); !live.Active || live.ClientID != longID {
 		t.Errorf("introspection = %+v, want a live token of the 512-byte client", live)
 	}
 }
@@ -294,7 +294,7 @@ func TestOAuthRefreshAfterTheAccessSecretIsSwept(t *testing.T) {
 
 			seed(t, "DELETE FROM secrets WHERE id = ?", access.id)
 			expectCount(t, "oauth_access_tokens_v3 WHERE grant_id = ?", "0", issued.grant)
-			expectInactive(t, "the access token whose secret was swept", issued.tokens.AccessToken, oauthResource)
+			expectInactive(t, "the access token whose secret was swept", issued.tokens.AccessToken)
 
 			form := issued.a.refreshForm(issued.tokens.RefreshToken)
 			if tt.scope != "" {
@@ -310,12 +310,14 @@ func TestOAuthRefreshAfterTheAccessSecretIsSwept(t *testing.T) {
 				t.Errorf("refreshed = %+v, want a new access token with scope %q", refreshed, tt.want)
 			}
 
-			live, _ := introspect(t, refreshed.AccessToken, oauthResource)
-			if !live.Active || live.Scope != tt.want {
-				t.Errorf("introspection = %+v, want a live token with scope %q", live, tt.want)
+			// Introspection leaves out openid, which is no scope of the resource.
+			live, _ := introspect(t, refreshed.AccessToken)
+			if want := strings.TrimPrefix(strings.ReplaceAll(" "+tt.want+" ", " openid ", " "), " "); !live.Active ||
+				live.Scope != strings.TrimSpace(want) {
+				t.Errorf("introspection = %+v, want a live token with scope %q", live, strings.TrimSpace(want))
 			}
 
-			expectInactive(t, "the swept access token", issued.tokens.AccessToken, oauthResource)
+			expectInactive(t, "the swept access token", issued.tokens.AccessToken)
 
 			expectCount(t, "oauth_access_tokens_v3 WHERE grant_id = ?", "1", issued.grant)
 			expectCount(t, "secrets WHERE id = ?", "1", issued.grant)

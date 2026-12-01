@@ -29,8 +29,8 @@
 //     access token reads API_ORIGIN, for the Auth resource it must be for.
 //  3. Works out the effective scopes: the credential's scope list (a session's
 //     is SessionScope, a key's is the one stored with it, an OAuth token's is the
-//     authsu names of its access token's scope, within the Auth resource's
-//     allowlist now), narrowed by the agent's scopes when an agent is acting
+//     names of its access token's scope that authsu defines now), narrowed by the
+//     agent's scopes when an agent is acting
 //     (docs/permissions_design.md).
 //  4. Applies the route's Access (403): an OAuth access token on a route that has not
 //     opted in with FromOAuth (oauth_not_accepted), a sandboxed agent on a

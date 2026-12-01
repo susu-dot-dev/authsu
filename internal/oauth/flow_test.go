@@ -97,7 +97,7 @@ func (f *flow) exchange(code string) tokenBody {
 func (f *flow) introspects(token string) map[string]any {
 	f.t.Helper()
 
-	return decodeNumbers(f.t, f.r.postForm(oauth.PathIntrospect, introspectForm(token, resourceURL)).Body.Bytes())
+	return f.r.introspected(token)
 }
 
 // TestTheWholeFlow: a client takes the flow from end to end through the real
@@ -119,7 +119,7 @@ func TestTheWholeFlow(t *testing.T) {
 	tokens := f.exchange(code)
 
 	asked := f.introspects(tokens.access)
-	if asked["active"] != true || asked["sub"] != userA || asked["scope"] != "openid mcp:read mcp:write" ||
+	if asked["active"] != true || asked["sub"] != userA || asked["scope"] != bothMCP ||
 		asked["aud"] != resourceURL {
 		t.Fatalf("introspection = %v", asked)
 	}
@@ -182,7 +182,7 @@ func (f *flow) userRevokes(tokens tokenBody) {
 		f.t.Error("a revoked grant's tokens work")
 	}
 
-	rec := f.r.postForm(oauth.PathIntrospect, introspectForm(tokens.access, resourceURL))
+	rec := f.r.postForm(oauth.PathIntrospect, introspectForm(tokens.access))
 	if rec.Body.String() != inactiveBody {
 		f.t.Errorf("introspection = %q, want %q", rec.Body, inactiveBody)
 	}

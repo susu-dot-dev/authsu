@@ -1923,3 +1923,61 @@ func TestUserProfileOnTheRealSchema(t *testing.T) {
 		})
 	}
 }
+
+// TestIntrospectedAgentAndItsListAreNullTogether pins what the effective scope relies
+// on (oauth.effectiveScope reads "no agent narrows" off the agent id, not the list):
+// on the real schema a token's agent id and the agent's stored list are both empty
+// for a grant the user holds and both set for a grant an agent holds, never one
+// without the other, whatever list the agent has (a damaged one and the empty list
+// are lists, so they are not mistaken for the absence of an agent).
+func TestIntrospectedAgentAndItsListAreNullTogether(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		agentList string // "" leaves the list the world seeded
+		user      bool
+		wantAgent bool
+		wantList  string
+	}{
+		{name: "a grant the user holds", user: true, wantAgent: false, wantList: ""},
+		{name: "a grant an agent holds", wantAgent: true, wantList: "mcp:read"},
+		{name: "an agent of an empty list", agentList: `[]`, wantAgent: true, wantList: `[]`},
+		{name: "an agent of a damaged list", agentList: `not json`, wantAgent: true, wantList: `not json`},
+		{name: "an agent of a null list text", agentList: `null`, wantAgent: true, wantList: `null`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			world := newExchangeWorld(t)
+			if test.agentList != "" {
+				world.must("UPDATE agents SET scopes = ? WHERE id = ?", test.agentList, grantAgent)
+			}
+
+			token := world.agentToken
+			if test.user {
+				token = world.userToken
+			}
+
+			got, found, err := world.store().IntrospectAccessToken(t.Context(), token, mustResourceID(t), now)
+			if err != nil || !found {
+				t.Fatalf("introspect = %v, %v, want a live token", found, err)
+			}
+
+			hasAgent, hasList := got.AgentID != "", got.AgentScopes != ""
+
+			if hasAgent != test.wantAgent || got.AgentScopes != test.wantList {
+				t.Errorf("agent id %q and list %q, want an agent: %t and list %q",
+					got.AgentID, got.AgentScopes, test.wantAgent, test.wantList)
+			}
+
+			// "" is never the list of an agent: the empty list is "[]", and a list that is
+			// there cannot read as the absence of one.
+			if test.user == hasAgent || test.user == hasList {
+				t.Errorf("agent id present %t and list present %t for a user's grant: %t", hasAgent, hasList, test.user)
+			}
+		})
+	}
+}

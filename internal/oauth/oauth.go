@@ -10,7 +10,7 @@
 //	POST   /api/oauth/consent                       the user's answer; returns where to go next
 //	POST   /oauth/token                             authorization code, refresh token or token exchange for tokens
 //	POST   /oauth/revoke                            RFC 7009 revocation of a refresh or access token
-//	POST   /oauth/introspect                        RFC 7662, for a resource server, audience-bound
+//	POST   /oauth/introspect                        RFC 7662, for the app client: authenticated, for the app's resource
 //	GET    /oauth/userinfo                          OpenID Connect UserInfo: a session or an access token
 //	POST   /oauth/userinfo                          the same, for a client that posts a form; access token only
 //	GET    /api/grant                               the user's grants, newest first
@@ -18,9 +18,9 @@
 //	DELETE /api/grant/{id}                          revoke one, with its tokens
 //
 // Each route lives in its own file (metadata.go, jwks.go, authorize.go,
-// request.go, consent.go, token.go, revoke.go, introspect.go, userinfo.go, grants.go) and the
-// helpers they share are in shared.go and pending.go, so a route is added with
-// one file and one line of Routes.
+// request.go, consent.go, token.go, revoke.go, introspect.go, userinfo.go,
+// grants.go) and the helpers they share are in shared.go and pending.go, so a
+// route is added with one file and one line of Routes.
 //
 // # The authorization request
 //
@@ -31,7 +31,8 @@
 // and sends the user's answer back with the same sealed value (POST
 // /api/oauth/consent). The sealed value is integrity-protected and expires in
 // PendingLifetime; consent is single use because the grant row records the hash
-// of the sealed value in a unique column (store.CreateGrant).
+// of the sealed value in a unique column (store.CreateUserGrant,
+// store.CreateAgentGrant).
 //
 // # Who holds the grant
 //
@@ -59,10 +60,13 @@
 //
 // The token, revocation and introspection endpoints are for software and not a
 // person. They take application/x-www-form-urlencoded and answer in the RFC 6749
-// error format, and none takes a credential: a public client is identified by
-// its client_id and holds the tokens, and a resource server holds nothing. Each
-// declares that explicitly (form in shared.go), and the boundary refuses a form
-// on any route that needs a credential.
+// error format, and none takes a credential of the route boundary (a session, a
+// key, a bearer token): a public client is identified by its client_id and holds
+// the tokens, and the one confidential client, the app, authenticates at the token
+// endpoint's exchange and at introspection with its secret, inside the handler
+// (client_auth.go), because that is a client's authentication and not a user's.
+// Each declares that explicitly (form in shared.go), and the boundary refuses a
+// form on any route that needs a credential.
 //
 // Every value they read is parsed into an internal/input type before anything is
 // issued or written. A parameter they do not read is ignored and one they read
@@ -181,8 +185,11 @@ const (
 	// is not ours may be as long as, about 2 KiB after the client_id.
 	MaxRevokeBody = 4 << 10
 
-	// MaxIntrospectBody caps the introspection request: a token of 53 bytes
-	// and a resource of at most 128, each as much as three times that encoded.
+	// MaxIntrospectBody caps the introspection request: a token of any text the
+	// caller holds (a token that is not ours is answered like any other, so the
+	// cap is what such a token may be as long as), the app's client_id and secret,
+	// and an optional token_type_hint, each as much as three times its length
+	// encoded.
 	MaxIntrospectBody = 2 << 10
 
 	// MaxUserInfoBody caps the request to UserInfo, which reads nothing from its
@@ -212,9 +219,10 @@ type Store interface {
 	// nothing was written.
 	CreateUserGrant(ctx context.Context, grant store.UserGrant) error
 	// CreateAgentGrant writes the grant held by an agent, with the agent when the
-	// user chose to create one, as one batch. It returns one of the store's
-	// refusals (ErrGrantReplayed, ErrAgentLimit, ErrAgentUnavailable,
-	// ErrUserInactive, ErrSessionInactive), in which case nothing was written.
+	// user chose to create one, as one batch; an existing agent is never written.
+	// It returns one of the store's refusals (ErrGrantReplayed, ErrAgentLimit,
+	// ErrAgentUnavailable, ErrUserInactive, ErrSessionInactive), in which case
+	// nothing was written.
 	CreateAgentGrant(ctx context.Context, grant store.AgentGrant) error
 
 	// ExchangeCode spends an authorization code and gives the grant its first
@@ -239,8 +247,9 @@ type Store interface {
 	// revoked, and reports false for one that is or does not exist.
 	UserProfile(ctx context.Context, id string) (string, bool, error)
 	// IntrospectAccessToken reads a live access token for exactly this
-	// resource (the token's own), and reports false for any other. The agent that
-	// holds the grant is empty when the user does.
+	// resource (the token's own: the caller's), and reports false for any other.
+	// The agent that holds the grant is empty when the user does, and its scope
+	// list, as stored now, is read with the token.
 	IntrospectAccessToken(
 		ctx context.Context, token input.AccessToken, resource input.ResourceID, now time.Time,
 	) (store.ActiveAccessToken, bool, error)
@@ -295,11 +304,12 @@ type Deps struct {
 	MaxAgents int
 
 	// AppClientSecret returns the secret the app client (app.susu.dev) shares
-	// with this Worker and authenticates the token exchange with
-	// (config.AppClientSecret over the platform's environment in production).
-	// It is a function because the Worker's environment only exists while a
-	// request is handled. It is required: a deployment that has no usable value
-	// answers the token exchange, and only it, 503 temporarily_unavailable.
+	// with this Worker and authenticates the token exchange and introspection
+	// with (config.AppClientSecret over the platform's environment in
+	// production). It is a function because the Worker's environment only exists
+	// while a request is handled. It is required: a deployment that has no usable
+	// value answers the token exchange and introspection, and only them, 503
+	// temporarily_unavailable.
 	AppClientSecret func() string
 
 	// Log records a request that was answered with a redirect, with the cause,
@@ -320,7 +330,7 @@ func PublicPaths() []string {
 // SplitPaths are the paths whose CORS policy depends on the credential the
 // request carries (httpapi.CORS): UserInfo, which any origin may call with a
 // bearer token (no cookie is sent, so a page learns only what its own token says)
-// and which only the first party's origin may call with the session cookie. A
+// and which only the UI's origin (UI_ORIGIN) may call with the session cookie. A
 // test holds every route at one of them to an Identified credential.
 func SplitPaths() []string {
 	return []string{PathUserInfo}
@@ -330,7 +340,7 @@ func SplitPaths() []string {
 // (httpapi.CORS): the authorization endpoint, which a browser navigates to and
 // no script reads, and introspection, which a resource server calls and no
 // browser should. Without this they would fall under the credentialed policy of
-// the first party's origin, which would let a page on that origin call them with
+// the UI's origin, which would let a page on that origin call them with
 // the user's cookies, and neither wants that. The list is exact paths and
 // disjoint from PublicPaths, and a test holds every route at one of them to the
 // credential None.

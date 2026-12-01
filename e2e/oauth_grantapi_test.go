@@ -796,20 +796,20 @@ func TestGrantSupersededWhileRefreshing(t *testing.T) {
 		if replies[0].status == http.StatusOK {
 			rotated := mustTokens(t, replies[0])
 
-			expectInactive(t, "the access token the refresh raced to hand out", rotated.AccessToken, loginResource)
+			expectInactive(t, "the access token the refresh raced to hand out", rotated.AccessToken)
 			older.refresh(t, rotated.RefreshToken).
 				expectOAuth(t, "the refresh token it rotated to", http.StatusBadRequest, "invalid_grant")
 		} else {
 			replies[0].expectOAuth(t, "the refresh that lost", http.StatusBadRequest, "invalid_grant")
 		}
 
-		expectInactive(t, "the older access token", olderTokens.AccessToken, loginResource)
+		expectInactive(t, "the older access token", olderTokens.AccessToken)
 
 		if got := revokedAtOf(t, newerID); got != supersedeNull {
 			t.Errorf("round %d: the newer grant has revoked_at %s", round, got)
 		}
 
-		if got, _ := introspect(t, newerTokens.AccessToken, loginResource); !got.Active {
+		if got, _ := introspect(t, newerTokens.AccessToken); !got.Active {
 			t.Errorf("round %d: the newer access token is not live", round)
 		}
 

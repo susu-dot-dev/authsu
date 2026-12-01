@@ -314,11 +314,18 @@ func TestOAuthFullFlow(t *testing.T) {
 
 			if !existing {
 				agentID = scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", grantID)
-				if got := scalar(t, "SELECT scopes || '|' || name FROM agents WHERE id = ?", agentID); got != "[]|E2E flow agent" {
-					t.Errorf("the new agent is %q, want no scopes and the chosen name", got)
+				if got := scalar(t, "SELECT scopes || '|' || name FROM agents WHERE id = ?", agentID); got != `["default:agent"]|E2E flow agent` {
+					t.Errorf("the new agent is %q, want the default agent list and the chosen name", got)
 				}
-			} else if got := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", grantID); got != agentID {
-				t.Errorf("the grant's agent = %s, want the existing %s", got, agentID)
+			} else {
+				if got := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", grantID); got != agentID {
+					t.Errorf("the grant's agent = %s, want the existing %s", got, agentID)
+				}
+
+				// Consent never writes an existing agent's list: it is as it was seeded.
+				if got := scalar(t, "SELECT scopes FROM agents WHERE id = ?", agentID); got != agentScope {
+					t.Errorf("the existing agent's list = %s, want it unchanged, %s", got, agentScope)
+				}
 			}
 
 			sessionCreated := mustSecretOf(t, holder.session).createdAt
@@ -399,10 +406,15 @@ func TestOAuthFullFlow(t *testing.T) {
 			expectNoOrphanSecrets(t)
 
 			// 6. A resource server introspects the access token for its resource.
-			live, body := introspect(t, issued.AccessToken, oauthResource)
+			live, body := introspect(t, issued.AccessToken)
 			steps.logf("POST /oauth/introspect (access token) -> %s", body)
 
-			if !live.Active || live.Scope != oauthScopes || live.ClientID != client.id || live.TokenType != "Bearer" ||
+			// The scope introspection reports is what the token may do at the resource: the
+			// token's own, without openid (the flow's, no scope of the resource), limited to
+			// what the resource defines. The agent's list is not consulted for the app's
+			// names, so it is what it was (the default agent bundle for a new agent, the seeded
+			// bundle for the existing one) and the scope is the same for both.
+			if !live.Active || live.Scope != "mcp:read mcp:write" || live.ClientID != client.id || live.TokenType != "Bearer" ||
 				live.Sub != holder.userID || live.Act.Sub != agentID || live.Aud != oauthResource || live.Iss != target.apiOrigin ||
 				live.Oid != orgID || orgID == "" {
 				t.Errorf("introspection = %+v, want the grant's client, user, agent, resource, scope and the user's org %q", live, orgID)
@@ -430,13 +442,13 @@ func TestOAuthFullFlow(t *testing.T) {
 			expectCount(t, "secrets WHERE kind = ?", "1", kindOAuthAccess)
 
 			// 8. The old access token is inactive, the old refresh token is refused, and the new access token is live.
-			expectInactive(t, "the replaced access token", issued.AccessToken, oauthResource)
+			expectInactive(t, "the replaced access token", issued.AccessToken)
 			steps.logf("POST /oauth/introspect (replaced access token) -> {\"active\":false}")
 
 			(approved{client: client}).refresh(t, issued.RefreshToken).
 				expectOAuth(t, "the replaced refresh token", http.StatusBadRequest, "invalid_grant")
 
-			if again, _ := introspect(t, rotated.AccessToken, oauthResource); !again.Active || again.Act.Sub != agentID {
+			if again, _ := introspect(t, rotated.AccessToken); !again.Active || again.Act.Sub != agentID {
 				t.Errorf("the new access token is not active: %+v", again)
 			}
 
@@ -473,7 +485,7 @@ func TestOAuthFullFlow(t *testing.T) {
 			}
 
 			// 10. Nothing the grant issued works any more.
-			expectInactive(t, "the access token of a revoked grant", rotated.AccessToken, oauthResource)
+			expectInactive(t, "the access token of a revoked grant", rotated.AccessToken)
 			steps.logf("POST /oauth/introspect (after revoking the grant) -> {\"active\":false}")
 
 			(approved{client: client}).refresh(t, rotated.RefreshToken).

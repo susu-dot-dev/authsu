@@ -43,7 +43,7 @@ func authorizationServerMetadata(issuer string, scopes ...string) map[string]any
 		"code_challenge_methods_supported":              strs("S256"),
 		"token_endpoint_auth_methods_supported":         strs("none", "client_secret_basic", "client_secret_post"),
 		"revocation_endpoint_auth_methods_supported":    strs("none"),
-		"introspection_endpoint_auth_methods_supported": strs("none"),
+		"introspection_endpoint_auth_methods_supported": strs("client_secret_basic", "client_secret_post"),
 
 		"client_id_metadata_document_supported":          true,
 		"authorization_response_iss_parameter_supported": true,

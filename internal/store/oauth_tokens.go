@@ -100,7 +100,8 @@ type Exchanged struct {
 
 	// Profile is the subject's users.profile as stored, the JSON text of an
 	// object, read in the same statement as the rotation. It is for the ID token
-	// of a first-party login, and the caller decides whether any of it goes there.
+	// of a grant that asked for openid, and the caller decides whether any of it
+	// goes there.
 	Profile string
 
 	// OrgID is the standard organization the subject belongs to (users.org_id),
@@ -807,23 +808,29 @@ const tokenForResource = `
 // instant. A token carries nothing that could go stale.
 //
 // The token is live under liveAccessTokenConditions, shared with
-// resolveAPIAccessTokenQuery, and for exactly the resource asked about, compared with the
-// TOKEN's own resource (tokenForResource): a token a token exchange issued for
-// authsu's own API is not live when it is asked about as the app's, whatever its
-// grant is for. A token that fails any of them has no row, and the answers are
-// indistinguishable. The resource reported is the token's. The scope is the access
-// token's own (a refresh may have narrowed it from the grant's, and it is never
-// wider; an exchanged token's is the exchange's): at a resource it is the only
-// limit, and the agent and the account contribute liveness only, apart from the
-// account's organization, which is reported (users.org_id, which is fixed when the
-// account is created). The token's hash is not selected.
+// resolveAPIAccessTokenQuery, and for exactly the resource the CALLER is (the
+// resource server that asks, which the feature derives from who authenticated, and
+// never from the request), compared with the TOKEN's own resource
+// (tokenForResource): a token a token exchange issued for authsu's own API is not
+// live when it is asked about as the app's, whatever its grant is for. A token
+// that fails any of them has no row, and the answers are indistinguishable. The
+// resource reported is the token's.
+//
+// What is read beyond liveness is what the effective scope needs, read in the same
+// statement so a narrowing of the agent shows at the next question: the access
+// token's own scope (a refresh may have narrowed it from the grant's, and it is
+// never wider; an exchanged token's is the exchange's) and the scope list of the
+// agent that holds the grant, as stored now (agents.scopes), NULL for a grant the
+// user holds, which no agent narrows. The account's organization is reported
+// (users.org_id, which is fixed when the account is created). The token's hash is
+// not selected.
 //
 // Arguments, by number: ?1 the token's hash, ?2 the access kind, ?3 now (unix
 // seconds), ?4 resource, ?5 the grant kind.
 const introspectQuery = `
 SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.client_id AS client_id,
-       t.resource AS resource, t.scope AS scope, s.created_at AS issued_at, s.expires_at AS expires_at,
-       u.org_id AS org_id
+       t.resource AS resource, t.scope AS scope, a.scopes AS agent_scopes,
+       s.created_at AS issued_at, s.expires_at AS expires_at, u.org_id AS org_id
 ` + liveAccessTokenConditions + tokenForResource
 
 // ActiveAccessToken is an access token that may be used, with what it was
@@ -840,6 +847,13 @@ type ActiveAccessToken struct {
 	ClientID string
 	Resource string
 	Scope    string
+
+	// AgentScopes is the scope list of the agent that holds the grant, as stored
+	// and read now (a JSON array of names, bundles among them), and "" for a grant
+	// the user holds, which has no agent (the column is NULL). "" is not the
+	// empty list: the caller reads it as "no agent narrows", and a damaged or
+	// empty stored list as one that allows nothing, so AgentID says which.
+	AgentScopes string
 
 	// IssuedAt is when this token was issued (it is replaced at each exchange
 	// and refresh) and ExpiresAt when it stops being active.
@@ -870,7 +884,8 @@ func (s *Store) IntrospectAccessToken(
 			// Struct fields are evaluated in order, which is the column order.
 			return ActiveAccessToken{
 				UserID: r.text(), AgentID: r.optString(), ClientID: r.text(), Resource: r.text(),
-				Scope: r.text(), IssuedAt: r.timestamp(), ExpiresAt: r.timestamp(), OrgID: r.text(),
+				Scope: r.text(), AgentScopes: r.optString(), IssuedAt: r.timestamp(), ExpiresAt: r.timestamp(),
+				OrgID: r.text(),
 			}
 		})
 }
@@ -886,7 +901,7 @@ func (s *Store) IntrospectAccessToken(
 // (audience.Table.Auth, authsu's own API), compared as a whole string: the audience
 // of authsu's API is authsu's API alone. A token that an exchange issued is for the
 // Auth resource and carries the exchange's scopes; it is what the API is for. A
-// grant's own token for the App resource (the Pages app's, or any MCP client's) is
+// grant's own token for the App resource (the Pages app's, or any third-party client's) is
 // the app's credential and is no credential here: it has no row, exactly as a token
 // that does not exist, so a caller cannot tell a live token of another audience
 // from an unknown one. A token for any other resource has no row either.

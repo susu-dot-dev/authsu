@@ -177,13 +177,14 @@ func TestFirstPartyLogin(t *testing.T) {
 
 	// The access token is the App resource's: live there, and inactive at the Auth
 	// resource.
-	live, _ := introspect(t, issued.AccessToken, loginResource)
+	live, _ := introspect(t, issued.AccessToken)
 	if !live.Active || live.Aud != loginResource || live.Sub != holder.userID || live.Act.Sub != "" ||
 		live.Oid != want["oid"] {
 		t.Errorf("introspection = %+v", live)
 	}
 
-	expectInactive(t, "the login token at the Auth resource", issued.AccessToken, oauthAuthResource)
+	send(t, request{path: pathOrg, bearer: issued.AccessToken}).
+		expect(t, "the login token at authsu's API", http.StatusUnauthorized, codeUnauthenticated)
 
 	// The refresh token works and the grant keeps its resource.
 	refreshed := mustTokens(t, (approved{client: client}).refresh(t, issued.RefreshToken))

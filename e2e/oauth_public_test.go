@@ -91,7 +91,7 @@ func TestOAuthDiscovery(t *testing.T) {
 			"code_challenge_methods_supported":              {"S256"},
 			"token_endpoint_auth_methods_supported":         {"none", "client_secret_basic", "client_secret_post"},
 			"revocation_endpoint_auth_methods_supported":    {"none"},
-			"introspection_endpoint_auth_methods_supported": {"none"},
+			"introspection_endpoint_auth_methods_supported": {"client_secret_basic", "client_secret_post"},
 			// The claims once, the Pages app's own scopes, authsu's own scopes (both
 			// from internal/audience, which e2e does not import: it is HTTP only),
 			// and offline_access last.
@@ -242,7 +242,10 @@ func TestOAuthCORS(t *testing.T) {
 			})
 
 			t.Run("introspect "+label, func(t *testing.T) {
-				got := send(t, request{method: http.MethodPost, path: pathOAuthIntrospect, body: []byte("token=x&resource=y"),
+				// The request is authenticated, as the app's is, so it is answered (200): the
+				// answer carries no CORS header whoever asks, the UI's origin included.
+				got := send(t, request{method: http.MethodPost, path: pathOAuthIntrospect,
+					body:    []byte(introspectForm("x").Encode()),
 					headers: map[string]string{"Origin": from, "Content-Type": formType}})
 				if got.status != http.StatusOK || got.header.Get(hdrAllowOrigin) != "" || got.header.Get(hdrAllowCreds) != "" {
 					t.Errorf("introspect from %q = %d %v", from, got.status, got.header)

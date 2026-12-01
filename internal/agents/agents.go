@@ -97,9 +97,10 @@ var errProfile = errors.New("profile is not a JSON object")
 const MaxAgentsPerUser = 25
 
 // DefaultScopes is the scope list a user's create gives an agent and its key
-// when the request names none: the default agent bundle. It is written out in
-// full, and never read as "none means default" (docs/permissions_design.md).
-func DefaultScopes() scope.List { return scope.List{scope.DefaultAgent} }
+// when the request names none: the default agent bundle (scope.DefaultAgentList,
+// shared with OAuth consent's new agents). It is written out in full, and never
+// read as "none means default" (docs/permissions_design.md).
+func DefaultScopes() scope.List { return scope.DefaultAgentList() }
 
 // Store is the part of the database the agent routes use. Every method is
 // scoped to one owner, the signed-in user: an agent of another user is not
@@ -204,11 +205,12 @@ type Agent struct {
 	// authority.
 	Profile json.RawMessage `json:"profile"`
 
-	// FirstParty is true for an agent authsu created for a first-party app's
-	// sign-in, and not the user (docs/agents_design.md). It is for a UI to group
-	// or hide such agents, and it is absent (false) for every other, so an
-	// ordinary agent's body is what it always was. It grants and limits nothing:
-	// the agent is listed, counted and revoked like any other.
+	// FirstParty is the stored first_party flag of the agent. It is a remnant of
+	// an earlier design, in which authsu created an agent for a trusted app's
+	// sign-in: nothing writes it any more (the trusted client's grant is held by
+	// the user, docs/oauth_design.md), so it is false for every agent. It is
+	// absent from the body when false, grants and limits nothing, and is kept
+	// only because the column and its reader still exist.
 	FirstParty bool `json:"firstParty,omitempty"`
 }
 

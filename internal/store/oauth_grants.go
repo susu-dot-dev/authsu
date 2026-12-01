@@ -173,11 +173,11 @@ type AgentGrant struct {
 	GrantRequest
 
 	// AgentID is the agent that holds the grant. With NewAgent nil it is an
-	// existing agent of the owner, which must be active; with NewAgent set it is
-	// the id of the agent to create, a fresh UUIDv7, which is inserted with the
-	// scopes and profile the user chose (GrantAgent). An existing agent is
-	// never written: its list stays as it was, and the grant, which carries its
-	// own claim, cannot widen it.
+	// existing agent of the owner, which must be active and in no sandbox; with
+	// NewAgent set it is the id of the agent to create, a fresh UUIDv7, which is
+	// inserted with the scopes and profile the user chose (GrantAgent). An
+	// existing agent is never written: its list is changed only through the agent
+	// routes, and the grant, which carries its own claim, cannot widen it.
 	AgentID  string
 	NewAgent *GrantAgent
 }

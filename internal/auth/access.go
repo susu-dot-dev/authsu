@@ -106,8 +106,9 @@ type Access struct {
 }
 
 // Open declares a route that needs a valid credential and nothing more: no
-// scope, any kind of credential, agents included. It is what whoami and logout are,
-// where the caller only ever acts on their own credential.
+// scope, any kind of credential but an OAuth token (which needs FromOAuth),
+// agents included. It is what logout is, where the caller only ever acts on
+// their own credential.
 func Open() Access { return Access{declared: true} }
 
 // Needs declares a route that needs the scope s.
