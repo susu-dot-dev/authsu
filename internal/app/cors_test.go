@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/susu-dot-dev/authsu/internal/mcp"
 	"github.com/susu-dot-dev/authsu/internal/oauth"
 )
 
@@ -205,6 +206,9 @@ func publicHeaders(origin, method string) map[string]string {
 	return headers
 }
 
+// publicPaths are the paths of every feature that answers any origin.
+func publicPaths() []string { return slices.Concat(oauth.PublicPaths(), mcp.PublicPaths()) }
+
 // TestCORSPublicPaths: the discovery documents, the key set and the token
 // endpoints are answered with the wildcard and never Allow-Credentials, the UI's origin included.
 func TestCORSPublicPaths(t *testing.T) {
@@ -212,7 +216,7 @@ func TestCORSPublicPaths(t *testing.T) {
 
 	origins := []string{uiOrigin, "https://evil.example", apiOrigin, "null", "http://localhost:1234"}
 
-	for _, path := range oauth.PublicPaths() {
+	for _, path := range publicPaths() {
 		for _, origin := range origins {
 			for _, method := range []string{http.MethodGet, http.MethodPost} {
 				t.Run(method+" "+path+" from "+origin, func(t *testing.T) {
@@ -245,7 +249,7 @@ func TestCORSPublicPaths(t *testing.T) {
 func TestCORSPublicPathsAllowOnlyGETAndPOST(t *testing.T) {
 	t.Parallel()
 
-	for _, path := range oauth.PublicPaths() {
+	for _, path := range publicPaths() {
 		for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete} {
 			t.Run(method+" "+path+" is not allowed", func(t *testing.T) {
 				t.Parallel()
@@ -359,9 +363,9 @@ func TestCORSPolicySetsMatchTheRoutes(t *testing.T) {
 		}
 	}
 
-	wantPublic := slices.Sorted(slices.Values(oauth.PublicPaths()))
+	wantPublic := slices.Sorted(slices.Values(slices.Concat(oauth.PublicPaths(), mcp.PublicPaths())))
 	if got := slices.Sorted(slices.Values(public)); !slices.Equal(got, wantPublic) {
-		t.Errorf("public routes %v, want PublicPaths %v", got, wantPublic)
+		t.Errorf("public routes %v, want the PublicPaths of oauth and mcp %v", got, wantPublic)
 	}
 
 	wantNone := slices.Sorted(slices.Values(oauth.NoCORSPaths()))
@@ -566,5 +570,38 @@ func wantNoCORSResponse(t *testing.T, route inventoryRoute, origin string) {
 
 	if rec.Code != route.wantStatus || len(corsHeaders(rec.Header())) != 0 || rec.Header().Get("Vary") != "" {
 		t.Errorf("= %d %v, want %d with no CORS header and no Vary", rec.Code, rec.Header(), route.wantStatus)
+	}
+}
+
+// TestMCPEndpointKeepsTheCredentialedPolicy: only the resource metadata is public. The endpoint
+// takes a bearer token but a stranger's page must not be able to call it from a browser, so it is
+// answered to the UI's origin alone and to no one else.
+func TestMCPEndpointKeepsTheCredentialedPolicy(t *testing.T) {
+	t.Parallel()
+
+	for _, origin := range []string{"https://evil.example", apiOrigin, "null", "http://localhost:1234"} {
+		t.Run(origin, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, fullEnv())
+			rec := h.do(request{
+				method: http.MethodOptions, path: "/mcp", noContentType: true,
+				headers: publicHeaders(origin, http.MethodPost),
+			})
+
+			if len(corsHeaders(rec.Header())) != 0 {
+				t.Errorf("= %d %v, want no CORS header for a stranger", rec.Code, rec.Header())
+			}
+		})
+	}
+
+	h := newHarness(t, fullEnv())
+	rec := h.do(request{
+		method: http.MethodOptions, path: "/mcp", noContentType: true,
+		headers: publicHeaders(uiOrigin, http.MethodPost),
+	})
+
+	if rec.Header().Get("Access-Control-Allow-Origin") != uiOrigin {
+		t.Errorf("= %d %v, want the UI's origin to be allowed", rec.Code, rec.Header())
 	}
 }

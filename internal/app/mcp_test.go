@@ -12,7 +12,13 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-const mcpPath = "/mcp"
+const (
+	mcpPath = "/mcp"
+
+	// The scopes the tool cases name more than once.
+	scopeUserRevoke = "user:revoke"
+	scopeOrgRead    = "org:read"
+)
 
 // mcpCall is a tools/call message for tool with the given arguments.
 func mcpCall(tool, arguments string) string {
@@ -80,6 +86,11 @@ type toolCase struct {
 	// memberOK is true for a tool whose route needs no admin role, so a member
 	// who names its scope reaches it.
 	memberOK bool
+	// noAgents is true for a tool whose route refuses agents, so a token an agent holds is
+	// refused there however much it names.
+	noAgents bool
+	// noToken is true for a tool whose route takes no OAuth access token, because it issues a credential.
+	noToken bool
 }
 
 // Members of the routes' answers that the cases look for, and the statement fragments that tell which route ran.
@@ -116,7 +127,7 @@ func toolCases() []toolCase {
 			wantStructured: memberStatus,
 		},
 		{
-			tool: "create_invitation", scope: "invitation:create",
+			tool: "create_invitation", scope: "invitation:create", noToken: true,
 			arguments: `{"type":"member","numInvites":1,"publicKey":"KEY"}`,
 			db: step{
 				match: "INSERT INTO secrets",
@@ -138,7 +149,7 @@ func toolCases() []toolCase {
 			wantStructured: "invitationId",
 		},
 		{
-			tool: "revoke_user", arguments: `{"id":"` + someID + `"}`, scope: "user:revoke",
+			tool: "revoke_user", arguments: `{"id":"` + someID + `"}`, scope: scopeUserRevoke, noAgents: true,
 			db: step{
 				match: selectTarget,
 				results: []store.Result{
@@ -150,17 +161,18 @@ func toolCases() []toolCase {
 			wantStructured: memberStatus,
 		},
 		{
-			tool: "list_orgs", arguments: `{"limit":2}`, scope: "org:read", memberOK: true,
+			tool: "list_orgs", arguments: `{"limit":2}`, scope: scopeOrgRead, memberOK: true,
 			db:             step{match: "FROM orgs o", results: rows(orgRow()), err: nil},
 			wantStructured: "orgs",
 		},
 		{
-			tool: "get_org", arguments: `{"id":"` + someID + `"}`, scope: "org:read", memberOK: true,
+			tool: "get_org", arguments: `{"id":"` + someID + `"}`, scope: scopeOrgRead, memberOK: true,
 			db:             step{match: "FROM orgs o", results: rows(orgRow()), err: nil},
 			wantStructured: memberKind,
 		},
 		{
-			tool: "rename_org", arguments: `{"id":"` + someID + `","name":"Acme"}`, scope: "org:update", memberOK: true,
+			tool: "rename_org", arguments: `{"id":"` + someID + `","name":"Acme"}`, scope: "org:update",
+			memberOK: true, noAgents: true,
 			db: step{
 				match: "UPDATE orgs",
 				results: []store.Result{
@@ -171,7 +183,8 @@ func toolCases() []toolCase {
 			wantStructured: memberName,
 		},
 		{
-			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, scope: "sandbox:revoke", memberOK: true,
+			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, scope: "sandbox:revoke",
+			memberOK: true, noAgents: true,
 			db: step{
 				match: "DELETE FROM orgs",
 				results: []store.Result{
@@ -195,7 +208,7 @@ func toolCases() []toolCase {
 		},
 		{
 			tool: "set_member_admin", arguments: `{"id":"` + someID + `","admin":true}`, scope: "member:update",
-			memberOK: true,
+			memberOK: true, noAgents: true,
 			db: step{
 				match: selectTarget,
 				results: []store.Result{
@@ -207,7 +220,7 @@ func toolCases() []toolCase {
 			wantStructured: memberAdmin,
 		},
 		{
-			tool: "revoke_member", arguments: `{"id":"` + someID + `"}`, scope: "member:revoke", memberOK: true,
+			tool: "revoke_member", arguments: `{"id":"` + someID + `"}`, scope: "member:revoke", memberOK: true, noAgents: true,
 			db: step{
 				match: selectTarget,
 				results: []store.Result{
@@ -325,6 +338,187 @@ func (tt toolCase) adminWithoutScope(t *testing.T) {
 	wantRefused(t, h, key, tt.tool, tt.arguments, `"code":"insufficient_scope"`)
 }
 
+// TestEveryToolForAnOAuthToken is the seam test for a token an outside client holds. It is
+// bounded exactly as a key is: the role gates admin tools, the token's scope and the agent's list
+// narrow it, and a route that refuses agents refuses an agent's token.
+func TestEveryToolForAnOAuthToken(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range toolCases() {
+		t.Run(tt.tool, func(t *testing.T) {
+			t.Parallel()
+
+			tt.arguments = strings.ReplaceAll(tt.arguments, "KEY", newPublicKey(t))
+
+			if tt.noToken {
+				t.Run("a token that holds everything the route needs", func(t *testing.T) {
+					t.Parallel()
+
+					tt.tokenNotAccepted(t)
+				})
+
+				return
+			}
+
+			for name, check := range map[string]func(*testing.T){
+				"an admin's token holding the scope, no agent":     tt.tokenAdminWithScope,
+				"a member's token holding the scope":               tt.tokenMemberWithScope,
+				"a token without the scope":                        tt.tokenWithoutScope,
+				"an agent's list without the scope":                tt.tokenAgentLacksScope,
+				"an agent's token where agents are refused":        tt.tokenAgentRefused,
+				"an agent's token holding the scope on both lists": tt.tokenAgentWithScope,
+			} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+
+					check(t)
+				})
+			}
+		})
+	}
+}
+
+// callWith sends the tool call with token's headers.
+func (tt toolCase) callWith(h *harness, token accessToken) *mcpResult {
+	rec := h.do(request{
+		method: http.MethodPost, path: mcpPath, body: mcpCall(tt.tool, tt.arguments), headers: token.headers,
+	})
+
+	var got mcpResult
+
+	err := json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusOK || err != nil {
+		h.t.Fatalf("response = %d %s (%v)", rec.Code, rec.Body.String(), err)
+	}
+
+	return &got
+}
+
+// wantToolError requires a tool error that carries code, after exactly the two credential reads.
+func wantToolError(t *testing.T, h *harness, got *mcpResult, code string) {
+	t.Helper()
+
+	if !got.Result.IsError || len(got.Result.Content) != 1 ||
+		!strings.Contains(strings.ReplaceAll(got.Result.Content[0].Text, " ", ""), code) {
+		t.Fatalf("result = %+v, want a tool error with %s", got.Result, code)
+	}
+
+	if calls := h.exec.callCount(); calls != 2 {
+		t.Errorf("Exec calls = %d, want the two credential reads", calls)
+	}
+}
+
+// tokenNotAccepted: a route that issues a credential refuses every access token, an administrator's
+// that names its scope included.
+func (tt toolCase) tokenNotAccepted(t *testing.T) {
+	t.Helper()
+
+	token := newAccessToken(t)
+	read := token.tokenStep(adminID, roleAdmin, "", "", tt.scope)
+	h := newHarness(t, fullEnv(), read, read)
+
+	wantToolError(t, h, tt.callWith(h, token), `"code":"oauth_not_accepted"`)
+}
+
+// tokenAdminWithScope: a token the user holds, whose scope names the route's, reaches an admin
+// route as an administrator's key would.
+func (tt toolCase) tokenAdminWithScope(t *testing.T) {
+	t.Helper()
+
+	token := newAccessToken(t)
+	read := token.tokenStep(adminID, roleAdmin, "", "", tt.scope)
+	h := newHarness(t, fullEnv(), read, read, tt.db)
+
+	got := tt.callWith(h, token)
+	if got.Result.IsError {
+		t.Fatalf("result = %+v, want the route's own answer", got.Result)
+	}
+
+	if _, ok := got.Result.StructuredContent[tt.wantStructured]; !ok {
+		t.Errorf("structured content = %v, want a %q member", got.Result.StructuredContent, tt.wantStructured)
+	}
+}
+
+// tokenMemberWithScope: the role gates admin tools whatever the token names, and an organization
+// tool is the write's to decide, with no platform override for a token.
+func (tt toolCase) tokenMemberWithScope(t *testing.T) {
+	t.Helper()
+
+	token := newAccessToken(t)
+	read := token.tokenStep(memberID, roleMember, "", "", tt.scope)
+
+	if !tt.memberOK {
+		h := newHarness(t, fullEnv(), read, read)
+		wantToolError(t, h, tt.callWith(h, token), `"code":"forbidden"`)
+
+		return
+	}
+
+	h := newHarness(t, fullEnv(), read, read, step{match: "", results: emptyBatch(tt.db), err: nil})
+
+	if got := tt.callWith(h, token); strings.Contains(got.Result.Content[0].Text, `"code":"forbidden"`) {
+		t.Fatalf("result = %+v, want the route's own answer, not a role refusal", got.Result)
+	}
+}
+
+// tokenWithoutScope: a token that names other scopes only, or none, reaches nothing, and the claims
+// words are no scope of the API.
+func (tt toolCase) tokenWithoutScope(t *testing.T) {
+	t.Helper()
+
+	for _, held := range []string{"agent:read", "openid profile email", "pages:read mcp:write"} {
+		token := newAccessToken(t)
+		read := token.tokenStep(adminID, roleAdmin, "", "", held)
+		h := newHarness(t, fullEnv(), read, read)
+
+		wantToolError(t, h, tt.callWith(h, token), `"code":"insufficient_scope"`)
+	}
+}
+
+// tokenAgentLacksScope: the token names the scope but the agent that holds the grant does not, so
+// the agent's list narrows it, which is read now and not when the token was issued.
+func (tt toolCase) tokenAgentLacksScope(t *testing.T) {
+	t.Helper()
+
+	token := newAccessToken(t)
+	read := token.tokenStep(adminID, roleAdmin, agentRowID, `["agent:read"]`, tt.scope)
+	h := newHarness(t, fullEnv(), read, read)
+
+	wantToolError(t, h, tt.callWith(h, token), `"code":"insufficient_scope"`)
+}
+
+// tokenAgentRefused: a route that refuses agents refuses the agent's token as it refuses the agent's key.
+func (tt toolCase) tokenAgentRefused(t *testing.T) {
+	t.Helper()
+
+	if !tt.noAgents {
+		t.Skip("the route takes agents")
+	}
+
+	token := newAccessToken(t)
+	read := token.tokenStep(adminID, roleAdmin, agentRowID, `["`+tt.scope+`"]`, tt.scope)
+	h := newHarness(t, fullEnv(), read, read)
+
+	wantToolError(t, h, tt.callWith(h, token), `"code":"forbidden"`)
+}
+
+// tokenAgentWithScope: an agent's token reaches a route that takes agents when both lists name the scope.
+func (tt toolCase) tokenAgentWithScope(t *testing.T) {
+	t.Helper()
+
+	if tt.noAgents {
+		t.Skip("the route refuses agents")
+	}
+
+	token := newAccessToken(t)
+	read := token.tokenStep(adminID, roleAdmin, agentRowID, `["`+tt.scope+`"]`, tt.scope)
+	h := newHarness(t, fullEnv(), read, read, tt.db)
+
+	if got := tt.callWith(h, token); got.Result.IsError {
+		t.Fatalf("result = %+v, want the route's own answer", got.Result)
+	}
+}
+
 // emptyBatch is the database's answer of nothing to every statement of a batch.
 func emptyBatch(of step) []store.Result {
 	return make([]store.Result, len(of.results))
@@ -352,9 +546,9 @@ func wantRefused(t *testing.T, h *harness, key apiKey, tool, arguments, wantCode
 	}
 }
 
-// TestMCPRefusesWhatIsNotAnAPIKey: a session is refused at /mcp, since the routes
+// TestMCPRefusesASession: a session is refused at /mcp, since the routes
 // a tool reaches see only the Authorization header; no credential is the one 401.
-func TestMCPRefusesWhatIsNotAnAPIKey(t *testing.T) {
+func TestMCPRefusesASession(t *testing.T) {
 	t.Parallel()
 
 	t.Run("a session", func(t *testing.T) {
@@ -368,7 +562,7 @@ func TestMCPRefusesWhatIsNotAnAPIKey(t *testing.T) {
 			cookies: []*http.Cookie{signedIn.cookie},
 		})
 
-		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"api_key_required"`) {
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"session_not_accepted"`) {
 			t.Errorf("response = %d %s", rec.Code, rec.Body.String())
 		}
 	})

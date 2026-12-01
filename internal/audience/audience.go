@@ -261,24 +261,3 @@ func CheckNames(r Resource, names []string) error {
 
 	return Check(r, requested)
 }
-
-func keyAndGrantScopes() []scope.Scope {
-	return []scope.Scope{
-		scope.KeyRead, scope.KeyCreate, scope.KeyUpdate, scope.KeyRevoke, scope.GrantRead, scope.GrantRevoke,
-	}
-}
-
-func exceedsCeiling(s scope.Scope) bool {
-	if scope.IsAdmin(s) {
-		return true
-	}
-
-	return slices.Contains(keyAndGrantScopes(), s)
-}
-
-// ExceedsThirdPartyCeiling reports whether any scope is one a client that is not
-// trusted may never be granted at the Auth resource: an admin, key or grant
-// scope. It says nothing about the Pages resource.
-func ExceedsThirdPartyCeiling(r Resource, requested []scope.Scope) bool {
-	return r.IsAuth() && slices.ContainsFunc(requested, exceedsCeiling)
-}

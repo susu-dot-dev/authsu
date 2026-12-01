@@ -1,9 +1,10 @@
-// Package mcp is the admin MCP endpoint: one POST route, /mcp, that speaks
-// JSON-RPC 2.0 and offers tools, each of which is one of authsu's own REST
-// routes under a name and a schema. A tool call is sent through the route table
-// in process with the caller's own Authorization header, so the route's own
-// declaration is the only access rule. Only an API key is accepted. See
-// docs/mcp_design.md.
+// Package mcp is the MCP endpoint: one POST route, /mcp, that speaks JSON-RPC
+// 2.0 and offers tools, each of which is one of authsu's own REST routes under
+// a name and a schema, and the protected resource metadata (RFC 9728) that lets
+// a client find the authorization server. A tool call is sent through the route
+// table in process with the caller's own Authorization header, so the route's
+// own declaration is the only access rule. An API key or an OAuth access token
+// is accepted. See docs/mcp_design.md.
 package mcp
 
 import (
@@ -11,13 +12,23 @@ import (
 	"net/http"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
+	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/result"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
 // Path is the endpoint.
 const Path = "/mcp"
+
+// PathResourceMetadata is the protected resource metadata (RFC 9728) of the
+// endpoint. The resource is authsu's own API, so it is served at the root.
+const PathResourceMetadata = "/.well-known/oauth-protected-resource"
+
+// MaxDiscoveryBody caps the request to the metadata, which reads no body.
+const MaxDiscoveryBody = 1 << 10
 
 // MaxBody is the largest JSON-RPC message the route reads, in bytes.
 const MaxBody = 16 << 10
@@ -29,8 +40,9 @@ const (
 	ServerVersion = "2"
 )
 
-// CodeAPIKeyRequired refuses a credential that is not an API key.
-const CodeAPIKeyRequired = "api_key_required"
+// CodeSessionRefused refuses a session: the routes a tool reaches see only the
+// Authorization header, so a cookie would pass here and fail inside.
+const CodeSessionRefused = "session_not_accepted"
 
 // Do sends a request through the REST routes and returns the answer
 // (httpapi.Local in production).
@@ -38,33 +50,102 @@ type Do func(
 	ctx context.Context, method, path string, body []byte, authorization []string,
 ) (httpapi.LocalResponse, error)
 
-// Deps are the collaborators of the route. Do is required.
+// Deps are the collaborators of Routes. Both are required.
 type Deps struct {
+	// Do sends a tool's request through the route table.
 	Do Do
+
+	// Resources selects the table of resources for an API_ORIGIN (audience.Select in
+	// production). The metadata names its Auth resource, the audience of every token.
+	Resources func(apiOrigin string) audience.Table
 }
 
-// Routes returns the one route of the endpoint. It panics when Do is nil.
+// PublicPaths are the exact paths that get the credential-less CORS policy
+// (httpapi.CORS): the resource metadata, which a browser-based client reads
+// from any origin. The endpoint itself keeps the credentialed policy.
+func PublicPaths() []string { return []string{PathResourceMetadata} }
+
+// Routes returns the endpoint and its resource metadata. It panics on a missing dependency.
 func Routes(deps Deps) []auth.Route {
-	if deps.Do == nil {
-		panic("mcp: Deps.Do is required")
+	if deps.Do == nil || deps.Resources == nil {
+		panic("mcp: Deps.Do and Deps.Resources are required")
 	}
 
-	h := &handlers{do: deps.Do}
+	h := &handlers{do: deps.Do, resources: deps.Resources}
 
-	return []auth.Route{{
-		Method: http.MethodPost, Path: Path, MaxBody: MaxBody, Media: httpapi.MediaJSON, Errors: httpapi.ErrorsAPI,
-		Credential: auth.Authenticated, Access: auth.Open(), Handle: h.serve,
-	}}
+	return []auth.Route{
+		{
+			Method: http.MethodPost, Path: Path, MaxBody: MaxBody, Media: httpapi.MediaJSON, Errors: httpapi.ErrorsAPI,
+			Credential: auth.Authenticated, Access: auth.Open().FromOAuth(), Challenge: challenge, Handle: h.serve,
+		},
+		{
+			Method: http.MethodGet, Path: PathResourceMetadata, MaxBody: MaxDiscoveryBody, Credential: auth.None,
+			Handle: h.resourceMetadata,
+		},
+	}
+}
+
+// resourceMetadata is the RFC 9728 document. Its resource is the identifier of
+// authsu's own API, the audience of every token this endpoint accepts, and its
+// authorization server is the issuer of those tokens.
+//
+//nolint:tagliatelle // RFC 9728 names the members, in snake case
+type resourceMetadata struct {
+	Resource               string   `json:"resource"`
+	AuthorizationServers   []string `json:"authorization_servers"`
+	ScopesSupported        []string `json:"scopes_supported"`
+	BearerMethodsSupported []string `json:"bearer_methods_supported"`
+}
+
+func (h *handlers) resourceMetadata(call *auth.Call) result.Result[httpapi.Response] {
+	return result.Of(call.Config()).
+		Map(func(cfg config.Config) httpapi.Response {
+			scopes := make([]string, 0, len(toolScopes()))
+			for _, name := range toolScopes() {
+				scopes = append(scopes, string(name))
+			}
+
+			return httpapi.JSON(http.StatusOK, resourceMetadata{
+				Resource: h.resources(cfg.API.String).Auth().String(), AuthorizationServers: []string{cfg.API.String},
+				ScopesSupported: scopes, BearerMethodsSupported: []string{"header"},
+			})
+		})
+}
+
+// toolScopes are the scopes the tools need that an access token may hold: what the
+// metadata advertises, so a harness that asks for all of it stays within the
+// bounds of an authorization request. invitation:create is absent because no
+// access token may issue a credential.
+func toolScopes() []scope.Scope {
+	return []scope.Scope{
+		scope.InvitationRead, scope.InvitationUpdate, scope.InvitationRevoke,
+		scope.UserRead, scope.UserRevoke,
+		scope.OrgRead, scope.OrgUpdate, scope.SandboxRevoke,
+		scope.MemberRead, scope.MemberUpdate, scope.MemberRevoke,
+	}
+}
+
+// challenge is the WWW-Authenticate value of a 401 at the endpoint: Bearer, with
+// the location of the resource metadata (RFC 9728 section 5.1). It is the same
+// whether no credential was sent or one was refused, so it is no oracle.
+func challenge(getenv func(string) string) string {
+	origin, err := config.ParseOrigin(getenv(config.VarAPIOrigin))
+	if err != nil {
+		return "Bearer"
+	}
+
+	return `Bearer resource_metadata="` + origin.String + PathResourceMetadata + `"`
 }
 
 type handlers struct {
-	do Do
+	do        Do
+	resources func(apiOrigin string) audience.Table
 }
 
 func (h *handlers) serve(call *auth.Call) result.Result[httpapi.Response] {
-	if call.Principal.Kind != auth.KindAPIKey {
+	if call.Principal.Kind == auth.KindSession {
 		return result.Fail[httpapi.Response](
-			apierr.New(apierr.Forbidden, CodeAPIKeyRequired, "the MCP endpoint is called with an API key"))
+			apierr.New(apierr.Forbidden, CodeSessionRefused, "the MCP endpoint is called with an API key or an access token"))
 	}
 
 	msg, err := httpapi.Decode[message](call.Request).Get()

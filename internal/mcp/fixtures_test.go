@@ -119,6 +119,8 @@ type harness struct {
 	rest   *fakeREST
 	creds  *fakeCredentials
 	logged []*apierr.Error
+	// env is the deployment's configuration; a test may change it before it sends a request.
+	env map[string]string
 
 	handler http.Handler
 }
@@ -132,13 +134,12 @@ func newHarness(t *testing.T) *harness {
 			sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{},
 			tokens: map[string]store.ActiveOAuthAccess{},
 		},
+		env: map[string]string{config.SecretHMAC: testKey, config.VarAPIOrigin: apiOrigin, config.VarUIOrigin: uiOrigin},
 	}
 
-	env := map[string]string{config.SecretHMAC: testKey, config.VarAPIOrigin: apiOrigin, config.VarUIOrigin: uiOrigin}
-
-	harn.handler = auth.Handler(mcp.Routes(mcp.Deps{Do: harn.rest.do}), auth.Deps{
+	harn.handler = auth.Handler(mcp.Routes(mcp.Deps{Do: harn.rest.do, Resources: audience.Select}), auth.Deps{
 		Credentials: harn.creds, Resources: audience.Select, Now: time.Now,
-		Getenv: func(name string) string { return env[name] },
+		Getenv: func(name string) string { return harn.env[name] },
 		Log:    func(_ httpapi.Request, failure *apierr.Error) { harn.logged = append(harn.logged, failure) },
 	})
 
@@ -213,7 +214,9 @@ func (h *harness) session() *http.Cookie {
 
 // request is one request to /mcp.
 type request struct {
-	method        string
+	method string
+	// path is the request's path; "" is the endpoint.
+	path          string
 	body          string
 	contentType   string
 	authorization string
@@ -237,7 +240,12 @@ func (h *harness) do(req request) *httptest.ResponseRecorder {
 	}
 
 	ctx := context.WithValue(h.t.Context(), ctxKey{}, "marker")
-	httpReq := httptest.NewRequestWithContext(ctx, req.method, mcp.Path, body)
+	path := req.path
+	if path == "" {
+		path = mcp.Path
+	}
+
+	httpReq := httptest.NewRequestWithContext(ctx, req.method, path, body)
 
 	if req.contentType != "" {
 		httpReq.Header.Set("Content-Type", req.contentType)

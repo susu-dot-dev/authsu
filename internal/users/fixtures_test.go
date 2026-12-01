@@ -153,8 +153,9 @@ func (f *fakeStore) RevokeUser(
 
 type fakeCredentials struct {
 	rows map[string]store.ActiveSession
-	// keys are the API keys that are active, by token.
-	keys map[string]store.ActiveAPIKey
+	// keys and grants are the API keys and OAuth access tokens that are active, by token.
+	keys   map[string]store.ActiveAPIKey
+	grants map[string]store.ActiveOAuthAccess
 	// err, when set, fails every read.
 	err error
 	// reads counts credential resolutions.
@@ -186,11 +187,13 @@ func (f *fakeCredentials) ResolveAPIKey(
 }
 
 func (f *fakeCredentials) ResolveAPIAccessToken(
-	context.Context, input.AccessToken, input.ResourceID, time.Time,
+	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
 	f.reads++
 
-	return store.ActiveOAuthAccess{}, false, f.err
+	row, ok := f.grants[token.String()]
+
+	return row, ok && f.err == nil, f.err
 }
 
 func (f *fakeCredentials) ResolveAccessToken(
@@ -245,8 +248,9 @@ func newRig(t *testing.T) *rig {
 		t:     t,
 		store: &fakeStore{},
 		creds: &fakeCredentials{
-			rows: map[string]store.ActiveSession{},
-			keys: map[string]store.ActiveAPIKey{},
+			rows:   map[string]store.ActiveSession{},
+			keys:   map[string]store.ActiveAPIKey{},
+			grants: map[string]store.ActiveOAuthAccess{},
 		},
 		now:     time.Now(),
 		entropy: &sequence{reads: 0},
@@ -295,6 +299,39 @@ func (r *rig) signInKey(owner, role string, scopes scope.List) string {
 	r.creds.keys[issued.Token] = store.ActiveAPIKey{
 		ID: issued.ID, UserID: owner, Role: role, ExpiresAt: issued.ExpiresAt, Scope: scopes.JSON(),
 	}
+
+	return "Bearer " + issued.Token
+}
+
+// signInToken issues an OAuth access token of the owner holding the scopes (the OAuth text of them)
+// and returns its Authorization header value.
+func (r *rig) signInToken(owner, role, scopes string) string {
+	return r.signInAgentToken(owner, role, scopes, "", nil)
+}
+
+// signInAgentToken is signInToken for a grant an agent holds, when agentID is not empty: the
+// agent's list narrows the token's own. A nil list is the agent's empty list.
+func (r *rig) signInAgentToken(owner, role, scopes, agentID string, agentScopes scope.List) string {
+	r.t.Helper()
+
+	issued, err := auth.IssueAccessToken(r.entropy, r.newID, r.now)
+	if err != nil {
+		r.t.Fatalf("IssueAccessToken: %v", err)
+	}
+
+	active := store.ActiveOAuthAccess{
+		ID: issued.ID, UserID: owner, Role: role, ExpiresAt: issued.ExpiresAt, Scope: scopes,
+	}
+
+	if agentID != "" {
+		if agentScopes == nil {
+			agentScopes = scope.List{}
+		}
+
+		active.AgentID, active.AgentScopes = agentID, agentScopes.JSON()
+	}
+
+	r.creds.grants[issued.Token] = active
 
 	return "Bearer " + issued.Token
 }

@@ -9,8 +9,8 @@ import (
 )
 
 // TestRevokeAsksTheStoreWhatTheCredentialMayOverride: the platform administrator's override comes
-// from the credential, never from the route. A session and an API key carry it. The store is asked
-// once, as the credential's own user.
+// from the credential, never from the route. A session and an API key carry it; an OAuth access
+// token carries none. The store is asked once, as the credential's own user.
 func TestRevokeAsksTheStoreWhatTheCredentialMayOverride(t *testing.T) {
 	t.Parallel()
 
@@ -29,6 +29,9 @@ func TestRevokeAsksTheStoreWhatTheCredentialMayOverride(t *testing.T) {
 		{"an API key", func(rg *rig, role string) request {
 			return request{authorization: rg.signInKey(adminID, role, scope.List{string(revoke)})}
 		}, true},
+		{"an OAuth access token", func(rg *rig, role string) request {
+			return request{authorization: rg.signInToken(adminID, role, string(revoke))}
+		}, false},
 	}
 
 	// Only an administrator reaches the route at all, which is the boundary's to judge: the role
@@ -75,6 +78,9 @@ func TestRevokeRefusesAMemberWhateverTheCredential(t *testing.T) {
 		{"a session", func(rg *rig) request { return request{cookies: []*http.Cookie{rg.signIn(adminID, roleMember)}} }},
 		{"an API key", func(rg *rig) request {
 			return request{authorization: rg.signInKey(adminID, roleMember, scope.List{string(revoke)})}
+		}},
+		{"an OAuth access token", func(rg *rig) request {
+			return request{authorization: rg.signInToken(adminID, roleMember, string(revoke))}
 		}},
 	}
 

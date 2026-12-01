@@ -8,6 +8,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/result"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
 // RequestView is what the consent screen shows about a pending request. The
@@ -24,7 +25,10 @@ type RequestView struct {
 	ResourceName string `json:"resourceName"`
 
 	Scopes []string `json:"scopes"`
-	OpenID bool     `json:"openid"`
+	// AdminScopes are the entries of Scopes that only an administrator may use, so the screen
+	// can warn that approving them lets the client act as one.
+	AdminScopes []string `json:"adminScopes"`
+	OpenID      bool     `json:"openid"`
 
 	// ExpiresAt is in Unix seconds.
 	ExpiresAt int64 `json:"expiresAt"`
@@ -51,10 +55,19 @@ func (d Deps) openQuery(req httpapi.Request, cfg config.Config, now time.Time) r
 func viewOf(pending opened) RequestView {
 	request := pending.request
 
+	admin := []string{}
+
+	for _, name := range request.scope.Resource() {
+		if scope.IsAdmin(scope.Scope(name)) {
+			admin = append(admin, name)
+		}
+	}
+
 	return RequestView{
 		ClientName: request.clientName.String(), ClientID: request.clientID.String(), ClientHost: request.clientID.Host(),
 		RedirectHost: request.redirectURI.Host(), Resource: request.resource.String(),
-		ResourceName: request.resource.Resource().Name(), Scopes: request.scope.Resource(), OpenID: request.scope.OpenID(),
+		ResourceName: request.resource.Resource().Name(), Scopes: request.scope.Resource(), AdminScopes: admin,
+		OpenID:    request.scope.OpenID(),
 		ExpiresAt: request.expiresAt,
 	}
 }

@@ -10,6 +10,7 @@ package e2e_test
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -82,6 +83,154 @@ func mcpTool(t *testing.T, key, tool, arguments string) toolOutcome {
 	}
 
 	return result
+}
+
+// mcpChallenge is the WWW-Authenticate value of a 401 at /mcp: it names the shard's own origin.
+func mcpChallenge() string {
+	return `Bearer resource_metadata="` + target.apiOrigin + `/.well-known/oauth-protected-resource"`
+}
+
+// TestMCPResourceMetadata: the document a client reads to find the authorization server, over the
+// real Worker, from any origin and with no credential. The resource is the audience of every token
+// the endpoint takes, and the authorization server is the Worker's own origin, which issues them.
+//
+//nolint:paralleltest // shares one database
+func TestMCPResourceMetadata(t *testing.T) {
+	got := send(t, request{
+		path: "/.well-known/oauth-protected-resource", headers: map[string]string{"Origin": "https://harness.example"},
+	})
+	got.expect(t, "GET the resource metadata", http.StatusOK, "")
+
+	//nolint:tagliatelle // RFC 9728 names the members, in snake case
+	var doc struct {
+		Resource             string   `json:"resource"`
+		AuthorizationServers []string `json:"authorization_servers"`
+		ScopesSupported      []string `json:"scopes_supported"`
+		BearerMethods        []string `json:"bearer_methods_supported"`
+	}
+
+	err := json.Unmarshal([]byte(got.body), &doc)
+	if err != nil || doc.Resource != oauthAuthResource || len(doc.AuthorizationServers) != 1 ||
+		doc.AuthorizationServers[0] != target.apiOrigin || len(doc.BearerMethods) != 1 || doc.BearerMethods[0] != "header" ||
+		!slices.Contains(doc.ScopesSupported, "invitation:read") || slices.Contains(doc.ScopesSupported, "pages:read") {
+		t.Errorf("document = %s (%v), want the audience as resource and the Worker as its authorization server", got.body, err)
+	}
+
+	if got.header.Get("Access-Control-Allow-Origin") != "*" || got.header.Get("Access-Control-Allow-Credentials") != "" {
+		t.Errorf("CORS = %v, want any origin and no credentials", got.header)
+	}
+
+	// The resource the document names is the audience a token is issued for, so a client that
+	// follows it asks the authorization server for exactly that.
+	metadata := send(t, request{path: "/.well-known/oauth-authorization-server"})
+	metadata.expect(t, "GET the authorization server metadata", http.StatusOK, "")
+
+	if !strings.Contains(metadata.body, `"issuer":"`+doc.AuthorizationServers[0]+`"`) {
+		t.Errorf("the authorization server %s is not the issuer of %s", doc.AuthorizationServers[0], metadata.body)
+	}
+}
+
+// TestMCPAcceptsAnOAuthToken: a client that was approved through consent calls the endpoint with
+// the access token it was given, and is held to the same rules as a key. The role gates admin
+// tools, the token's scope names what it may ask for, and the agent that holds the grant narrows
+// it, read now.
+//
+//nolint:paralleltest // shares one database
+func TestMCPAcceptsAnOAuthToken(t *testing.T) {
+	holder := newOAuthHolder(t)
+
+	const asked = "openid profile invitation:read invitation:create user:read user:revoke org:read org:update"
+
+	all := []string{"invitation:read", "invitation:create", "user:read", "user:revoke", "org:read", "org:update"}
+	token, agent := agentHeldTokenFor(t, holder.session, asked, all)
+
+	opened := mcpRPC(t, token, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	if opened.Error != nil {
+		t.Fatalf("initialize with a token = %+v", opened)
+	}
+
+	// An admin tool the token names and the agent holds: the account is an administrator, so it runs
+	// exactly as it would for the user's key, and its text is the REST route's.
+	listed := mcpTool(t, token, "list_invitations", `{}`)
+	if listed.IsError {
+		t.Fatalf("list_invitations with a token = %+v", listed)
+	}
+
+	// A route that issues a credential takes no token, whatever the token names.
+	issued := mcpTool(t, token, "create_invitation", `{"type":"member","numInvites":1,"publicKey":"`+newClientPair(t).public+`"}`)
+	if !issued.IsError || mcpErrorCode(t, issued) != "oauth_not_accepted" {
+		t.Errorf("create_invitation with a token = %+v, want oauth_not_accepted", issued)
+	}
+
+	me := mcpTool(t, token, "get_user", `{"id":"me"}`)
+	if me.IsError || me.StructuredContent["id"] != holder.userID {
+		t.Errorf("get_user me with a token = %+v, want the user the grant is for", me)
+	}
+
+	// A route that refuses agents refuses the agent's token as it refuses the agent's key.
+	revoked := mcpTool(t, token, "revoke_user", `{"id":"`+idMissing+`"}`)
+	if !revoked.IsError || mcpErrorCode(t, revoked) != "forbidden" {
+		t.Errorf("revoke_user with an agent's token = %+v, want forbidden", revoked)
+	}
+
+	// A scope the token was never given.
+	none := mcpTool(t, token, "list_org_members", `{"id":"`+orgMembership(t, holder.userID)+`"}`)
+	if !none.IsError || mcpErrorCode(t, none) != "insufficient_scope" {
+		t.Errorf("list_org_members without member:read = %+v, want insufficient_scope", none)
+	}
+
+	// Narrowing the agent shows at the next call, with nothing written to the token.
+	seed(t, "UPDATE agents SET scopes = ? WHERE id = ?", `["org:read"]`, agent)
+
+	narrowed := mcpTool(t, token, "list_invitations", `{}`)
+	if !narrowed.IsError || mcpErrorCode(t, narrowed) != "insufficient_scope" {
+		t.Errorf("list_invitations after the agent was narrowed = %+v, want insufficient_scope", narrowed)
+	}
+
+	// The role is read live: a demoted account's token loses every admin tool at once.
+	seed(t, "UPDATE agents SET scopes = ? WHERE id = ?", `["invitation:read","user:read"]`, agent)
+	setRole(t, holder.userID, "member")
+
+	demoted := mcpTool(t, token, "list_invitations", `{}`)
+	if !demoted.IsError || mcpErrorCode(t, demoted) != "forbidden" {
+		t.Errorf("list_invitations after the demotion = %+v, want forbidden", demoted)
+	}
+
+	// Revoking the agent ends the token everywhere, the endpoint included.
+	setRole(t, holder.userID, "admin")
+	seed(t, "UPDATE agents SET revoked_at = strftime('%s','now') WHERE id = ?", agent)
+
+	gone := mcpPost(t, token, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	gone.expect(t, "a token of a revoked agent", http.StatusUnauthorized, "unauthenticated")
+
+	if got := gone.header.Get("WWW-Authenticate"); got != mcpChallenge() {
+		t.Errorf("the 401's challenge = %q, want %q", got, mcpChallenge())
+	}
+}
+
+// TestMCPOAuthTokenIsNoPlatformAdministrator: the administrator's override over every organization
+// is never carried by an access token, so an administrator's token sees only what a member of the
+// account's own organization would.
+//
+//nolint:paralleltest // shares one database
+func TestMCPOAuthTokenIsNoPlatformAdministrator(t *testing.T) {
+	holder := newOAuthHolder(t)
+	key := sbSeedKey(t, idN(mcpKeyFam, 10), holder.userID, "", `["org:read"]`)
+	token := grantToken(t, firstPartyClient(t), holder.session, "openid profile org:read")
+
+	foreign := idN("0c79", 1)
+	seed(t, "INSERT INTO orgs (id, kind, name, created_by, created_at) VALUES (?, 'standard', 'Foreign', ?, strftime('%s','now'))",
+		foreign, holder.userID)
+
+	byKey := mcpTool(t, key, "get_org", `{"id":"`+foreign+`"}`)
+	if byKey.IsError {
+		t.Fatalf("get_org of an organization the administrator is no member of, by key = %+v, want the override", byKey)
+	}
+
+	byToken := mcpTool(t, token, "get_org", `{"id":"`+foreign+`"}`)
+	if !byToken.IsError || mcpErrorCode(t, byToken) != "org_not_found" {
+		t.Errorf("get_org of the same organization by token = %+v, want org_not_found", byToken)
+	}
 }
 
 // TestMCPHandshakeAndTheToolList: the legacy handshake every current harness opens with.
@@ -276,10 +425,14 @@ func TestMCPHoldsAToolToTheRoutesRules(t *testing.T) {
 	sessionCall := send(t, request{
 		method: http.MethodPost, path: pathMCP, body: []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`), token: session,
 	})
-	sessionCall.expect(t, "a session at /mcp", http.StatusForbidden, "api_key_required")
+	sessionCall.expect(t, "a session at /mcp", http.StatusForbidden, "session_not_accepted")
 
 	anonymous := send(t, request{method: http.MethodPost, path: pathMCP, body: []byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)})
 	anonymous.expect(t, "no credential at /mcp", http.StatusUnauthorized, "unauthenticated")
+
+	if got := anonymous.header.Get("WWW-Authenticate"); got != mcpChallenge() {
+		t.Errorf("the 401's challenge = %q, want %q", got, mcpChallenge())
+	}
 
 	stream := send(t, request{method: http.MethodGet, path: pathMCP, bearer: named})
 	stream.expect(t, "GET /mcp", http.StatusMethodNotAllowed, "method_not_allowed")

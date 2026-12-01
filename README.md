@@ -4,7 +4,7 @@ A self-hosted, passkey-only authentication service that runs as a Cloudflare Wor
 
 It is written in Go, compiled to WebAssembly with [TinyGo](https://tinygo.org), and run on Cloudflare Workers through [`workers-go`](https://github.com/syumai/workers-go). Data lives in D1 (SQLite).
 
-> **Status:** in development. Passkey registration and login, sessions, invitations, users, agents and API keys, organizations and sandboxes, an admin MCP endpoint (API keys only) and an OAuth 2.1 / OpenID Connect authorization server are built; what is deliberately not done is listed at the end of each design document. The Worker serves `/healthz` and the routes those documents describe.
+> **Status:** in development. Passkey registration and login, sessions, invitations, users, agents and API keys, organizations and sandboxes, an MCP endpoint (API keys and OAuth access tokens) and an OAuth 2.1 / OpenID Connect authorization server are built; what is deliberately not done is listed at the end of each design document. The Worker serves `/healthz` and the routes those documents describe.
 
 ## Requirements
 

@@ -129,7 +129,17 @@ func routeProblems() map[string]struct {
 				r.Method, r.Credential, r.Access = http.MethodDelete, auth.Identified, auth.Access{}
 			}), saysRead,
 		},
-		"an Identified form":  {withForm(auth.Identified, http.MethodPost), saysForm},
+		"an Identified form": {withForm(auth.Identified, http.MethodPost), saysForm},
+		"a Challenge on a None route": {
+			spoiled(func(r *auth.Route) {
+				r.Credential, r.Access, r.Challenge = auth.None, auth.Access{}, challengeOf("x")
+			}), "a Challenge is for an Authenticated route only",
+		},
+		"a Challenge on an Identified route": {
+			spoiled(func(r *auth.Route) {
+				r.Credential, r.Access, r.Challenge = auth.Identified, auth.Access{}, challengeOf("x")
+			}), "a Challenge is for an Authenticated route only",
+		},
 		"Access not declared": {spoiled(func(r *auth.Route) { r.Access = auth.Access{} }), "Access must be declared"},
 		"Access names no such scope": {
 			spoiled(func(r *auth.Route) { r.Access = auth.Needs("nope:read") }), "scope that does not exist",

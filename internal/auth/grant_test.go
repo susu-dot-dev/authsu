@@ -175,7 +175,7 @@ func roleCases() []grantAccessCase {
 	return []grantAccessCase{
 		grantAt("a member with an admin scope on the route is the role's 403", tokenAll, session, "/grant-user-read", forbiddenAccess),
 		{"an admin without the admin scope in a list is the scope's 403", adminToken(tokenAll), "/grant-user-read", noScope},
-		{"an admin's token naming an admin scope has it, as a key would: the third-party ceiling is applied where a grant is made",
+		{"an admin's token naming an admin scope has it, as a key would: nothing narrows a token but its lists and the role",
 			adminToken("user:read"), "/grant-user-read", allowed},
 		{"a member's token naming an admin scope is the role's 403",
 			grantSpec{scope: "user:read", agentScopes: session}, "/grant-user-read", forbiddenAccess},

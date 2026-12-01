@@ -44,9 +44,16 @@ func grantToken(t *testing.T, client *oauthClient, session, scopes string) strin
 func agentHeldToken(t *testing.T, session string, agentScopes []string) (string, string) {
 	t.Helper()
 
+	return agentHeldTokenFor(t, session, grantScopesAsked, agentScopes)
+}
+
+// agentHeldTokenFor is agentHeldToken for a token that asks for tokenScopes.
+func agentHeldTokenFor(t *testing.T, session, tokenScopes string, agentScopes []string) (string, string) {
+	t.Helper()
+
 	client := newOAuthClient(t)
 	pair := newPKCE()
-	query := authLoginQuery(client, pair, grantScopesAsked)
+	query := authLoginQuery(client, pair, tokenScopes)
 
 	pending := pendingOf(t, authorize(t, query))
 	choice := newAgentChoiceWith("api bot", "robot", agentScopes)
@@ -144,7 +151,8 @@ func TestGrantManagesSandboxes(t *testing.T) {
 }
 
 // TestGrantRefusedWhereItIsNotAccepted: the token that manages sandboxes is refused, and nothing
-// is done, on every route that has not opted in to OAuth, whoever holds it.
+// is done, on every route that has not opted in to OAuth, whoever holds it. These are the routes
+// that issue or end credentials, which no outside client's token may do.
 //
 //nolint:paralleltest // shares one database
 func TestGrantRefusedWhereItIsNotAccepted(t *testing.T) {
@@ -153,12 +161,6 @@ func TestGrantRefusedWhereItIsNotAccepted(t *testing.T) {
 	token := grantToken(t, client, holder.session, grantScopesAsked)
 
 	seedAgent(t, idN("d500", 1), holder.userID, "mine")
-
-	member := idN("d501", 1)
-	seedUserIn(t, member, roleMember, orgMembership(t, holder.userID))
-
-	made := asGrant(t, token, http.MethodPost, pathOrg, orgCreateBody(t, "Scratch"))
-	sandbox := orgDecode[orgView](t, made).ID
 
 	tests := []struct {
 		name         string
@@ -169,13 +171,7 @@ func TestGrantRefusedWhereItIsNotAccepted(t *testing.T) {
 		{"list keys", http.MethodGet, pathKey, nil},
 		{"rename an agent", http.MethodPatch, pathAgent + "/" + idN("d500", 1), mustJSON(t, map[string]any{"name": "x"})},
 		{"revoke an agent", http.MethodDelete, pathAgent + "/" + idN("d500", 1), nil},
-		{"rename an organization", http.MethodPatch, orgItem(sandbox), mustJSON(t, map[string]any{"name": "x"})},
-		{"list members", http.MethodGet, orgItem(orgMembership(t, holder.userID)) + "/member", nil},
-		{"promote a member", http.MethodPatch, pathMember + "/" + member, mustJSON(t, map[string]any{"admin": true})},
-		{"revoke a member", http.MethodDelete, pathMember + "/" + member, nil},
 		{"the grants", http.MethodGet, "/api/grant", nil},
-		{"the users", http.MethodGet, pathUser, nil},
-		{"the invitations", http.MethodGet, pathInvitation, nil},
 		{"logout", http.MethodPost, pathLogout, nil},
 	}
 
@@ -728,4 +724,77 @@ func TestGrantSupersededWhileRefreshing(t *testing.T) {
 
 		expectNoOrphanSecrets(t)
 	}
+}
+
+// TestGrantTokenCannotRevokeAPlatformAdministrator: an access token carries no platform override, and
+// that must not weaken what protects the platform administrators. The holder administers an
+// organization that has the only platform administrator as a member, and is no platform
+// administrator themself.
+//
+//nolint:paralleltest // shares one database
+func TestGrantTokenCannotRevokeAPlatformAdministrator(t *testing.T) {
+	holder := newOAuthHolder(t)
+	client := firstPartyClient(t)
+	token := grantToken(t, client, holder.session, "openid profile member:revoke user:revoke org:read")
+
+	// The holder keeps no role that overrides: they administer the organization and nothing more. The
+	// platform administrator is a plain member of it, and the only one.
+	organization := orgMembership(t, holder.userID)
+	platform := idN("0c7a", 1)
+	seedUserIn(t, platform, roleAdmin, organization)
+	seed(t, "UPDATE users SET role = ? WHERE id = ?", roleMember, holder.userID)
+	seed(t, "INSERT OR IGNORE INTO org_admins (org_id, user_id, created_at) VALUES (?, ?, 1)", organization, holder.userID)
+
+	platformSession := seedSession(t, idN("0c7a", 2), platform)
+	member := idN("0c7a", 3)
+	seedUserIn(t, member, roleMember, organization)
+
+	// By the member route the refusal is the organization's; by the user route the token needs the
+	// administrator role the holder no longer has, so it is refused before the write.
+	asGrant(t, token, http.MethodDelete, pathMember+"/"+platform, nil).
+		expect(t, "the token revokes the only platform administrator", http.StatusForbidden, orgCodePlatformAdmin)
+	asGrant(t, token, http.MethodDelete, usrItem(platform), nil).
+		expect(t, "the token revokes the only platform administrator by user", http.StatusForbidden, "forbidden")
+
+	expectCount(t, "users WHERE id = ? AND revoked_at IS NULL", "1", platform)
+	get(t, pathUserInfo, platformSession).expect(t, "the platform administrator's session still works", http.StatusOK, "")
+
+	// A second platform administrator elsewhere does not make the first one the token's to revoke.
+	seedUserOwn(t, idN("0c7a", 4), roleAdmin, idN("0c7a", 5))
+
+	asGrant(t, token, http.MethodDelete, pathMember+"/"+platform, nil).
+		expect(t, "the token revokes a platform administrator who is not the last", http.StatusForbidden, orgCodePlatformAdmin)
+	expectCount(t, "users WHERE id = ? AND revoked_at IS NULL", "1", platform)
+
+	// What an organization administrator may do through the token is unchanged.
+	orgRevoked(t, "the token revokes an ordinary member", asGrant(t, token, http.MethodDelete, pathMember+"/"+member, nil), member)
+}
+
+// TestGrantTokenOfAnAdministratorCannotRevokeAPlatformAdministratorElsewhere: the holder is a platform
+// administrator, whose session may revoke any account, and whose access token may not: it reaches only
+// the accounts of the holder's own organization, and the last platform administrator not even there.
+//
+//nolint:paralleltest // shares one database
+func TestGrantTokenOfAnAdministratorCannotRevokeAPlatformAdministratorElsewhere(t *testing.T) {
+	holder := newOAuthHolder(t)
+	client := firstPartyClient(t)
+	token := grantToken(t, client, holder.session, "openid profile member:revoke user:revoke org:read")
+
+	foreign := idN("0c7b", 1)
+	seedUserOwn(t, foreign, roleMember, idN("0c7b", 2))
+	otherAdmin := idN("0c7b", 3)
+	seedUserOwn(t, otherAdmin, roleAdmin, idN("0c7b", 4))
+
+	for _, path := range []string{pathMember + "/" + foreign, usrItem(foreign), pathMember + "/" + otherAdmin, usrItem(otherAdmin)} {
+		got := asGrant(t, token, http.MethodDelete, path, nil)
+		if got.status != http.StatusNotFound {
+			t.Errorf("DELETE %s by the token = %d %s, want 404", path, got.status, got.body)
+		}
+	}
+
+	expectCount(t, "users WHERE id IN (?, ?) AND revoked_at IS NOT NULL", "0", foreign, otherAdmin)
+
+	// The same administrator's session reaches both.
+	del(t, usrItem(foreign), holder.session).expect(t, "the session revokes an account elsewhere", http.StatusOK, "")
+	del(t, usrItem(otherAdmin), holder.session).expect(t, "the session revokes another platform administrator", http.StatusOK, "")
 }

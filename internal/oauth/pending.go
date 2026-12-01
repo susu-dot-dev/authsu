@@ -153,11 +153,9 @@ func (w pendingWire) parse(table audience.Table) result.Result[pendingRequest] {
 	target, targetErr := input.ParseResourceID(w.Resource, table)
 	scopes, scopeErr := parseScopes(w.Scope, true, target)
 
-	// The ceiling is applied again, against the table of now.
 	err := errors.Join(
 		idErr, nameErr, redirectErr, codeErr, stateErr, nonceErr, targetErr, scopeErr,
-		requireResourceScope(scopes), w.checkBookkeeping(), ceilingOfSealed(table, clientID, target, scopes, errors.Join(
-			idErr, targetErr, scopeErr)))
+		requireResourceScope(scopes), w.checkBookkeeping())
 	if err != nil {
 		return result.Fail[pendingRequest](invalidPending(err))
 	}
@@ -166,18 +164,6 @@ func (w pendingWire) parse(table audience.Table) result.Result[pendingRequest] {
 		clientID: clientID, clientName: name, redirectURI: redirectURI, challenge: code,
 		state: state, nonce: nonce, resource: target, scope: scopes, expiresAt: w.ExpiresAt,
 	})
-}
-
-// ceilingOfSealed applies ceiling when everything parsed; a parse failure is
-// already an error of its own.
-func ceilingOfSealed(
-	table audience.Table, client input.ClientID, target input.ResourceID, scopes input.OAuthScopes, parseErr error,
-) error {
-	if parseErr != nil {
-		return parseErr
-	}
-
-	return ceiling(table, client, target, scopes)
 }
 
 func invalidPending(cause error) *apierr.Error {

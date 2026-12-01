@@ -71,16 +71,17 @@ func Routes(deps Deps) []auth.Route {
 			auth.Needs(scope.SandboxCreate).WithoutAgents().FromOAuth(), deps.createSandbox),
 		declare(http.MethodGet, orgCollectionPath, maxSmallBody, auth.Needs(scope.OrgRead).FromOAuth(), deps.listOrgs),
 		declare(http.MethodGet, orgItemPath, maxSmallBody, auth.Needs(scope.OrgRead).FromOAuth(), deps.getOrg),
-		declare(http.MethodPatch, orgItemPath, maxBody, auth.Needs(scope.OrgUpdate).WithoutAgents(), deps.renameOrg),
+		declare(http.MethodPatch, orgItemPath, maxBody,
+			auth.Needs(scope.OrgUpdate).WithoutAgents().FromOAuth(), deps.renameOrg),
 		declare(http.MethodDelete, orgItemPath, maxSmallBody,
 			auth.Needs(scope.SandboxRevoke).WithoutAgents().FromOAuth(), deps.deleteSandbox),
 		declare(http.MethodPost, "/api/org/{id}/directory", maxSmallBody,
 			auth.Needs(scope.DirectoryRead).FromOAuth(), deps.directory),
-		declare(http.MethodGet, orgMemberPath, maxSmallBody, auth.Needs(scope.MemberRead), deps.listMembers),
+		declare(http.MethodGet, orgMemberPath, maxSmallBody, auth.Needs(scope.MemberRead).FromOAuth(), deps.listMembers),
 		declare(http.MethodPatch, memberItemPath, maxSmallBody,
-			auth.Needs(scope.MemberUpdate).WithoutAgents(), deps.setMemberAdmin),
+			auth.Needs(scope.MemberUpdate).WithoutAgents().FromOAuth(), deps.setMemberAdmin),
 		declare(http.MethodDelete, memberItemPath, maxSmallBody,
-			auth.Needs(scope.MemberRevoke).WithoutAgents(), deps.revokeMember),
+			auth.Needs(scope.MemberRevoke).WithoutAgents().FromOAuth(), deps.revokeMember),
 	}
 }
 

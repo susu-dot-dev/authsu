@@ -132,7 +132,7 @@ func invalidShapes() []invalidCase {
 		{"repeated field", `{"type":"member","numInvites":1,"numInvites":2}`, codeDuplicateField},
 		{"field name in another case", `{"Type":"workshop","numInvites":1}`, codeUnknownField},
 		{"empty body", "", "empty_body"},
-		{"not JSON", garbage, "invalid_json"},
+		{notJSON, garbage, "invalid_json"},
 		{"trailing data", validCreate + validCreate, "trailing_data"},
 		{"an array", "[]", codeInvalidFieldType},
 		{"a null body", "null", invitations.CodeInvalidType},

@@ -1713,5 +1713,5 @@ func TestDirectoryLookupByAScopedLogin(t *testing.T) {
 	if !strings.Contains(got.body, w.second) {
 		t.Fatalf("scoped directory lookup = %s", got.body)
 	}
-	asGrant(t, grant, http.MethodGet, orgItem(w.org)+"/member", nil).expect(t, "directory grant cannot read the roster", http.StatusForbidden, codeGrantRefused)
+	asGrant(t, grant, http.MethodGet, orgItem(w.org)+"/member", nil).expect(t, "directory grant cannot read the roster", http.StatusForbidden, "insufficient_scope")
 }

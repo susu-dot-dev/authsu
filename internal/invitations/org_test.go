@@ -264,7 +264,7 @@ func TestCreateResponseIsTheStoredOrg(t *testing.T) {
 	rec := harn.asAdmin(http.MethodPost, collectionPath, orgBody(text(namedOrg), text("admin")))
 
 	got := decode[wireCreated](t, rec)
-	if got.OrgID == nil || *got.OrgID != "from-the-db" || got.OrgRole == nil || *got.OrgRole != "member" {
+	if got.OrgID == nil || *got.OrgID != "from-the-db" || got.OrgRole == nil || *got.OrgRole != roleMember {
 		t.Errorf("response organization = %v %v, want what the database stored", got.OrgID, got.OrgRole)
 	}
 }

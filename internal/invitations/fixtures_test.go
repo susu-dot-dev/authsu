@@ -59,6 +59,7 @@ const (
 	codeInternal         = "internal"
 
 	garbage = "nope"
+	notJSON = "not JSON"
 
 	typeOther = "other"
 
@@ -205,6 +206,8 @@ type fakeCredentials struct {
 	sessions map[string]store.ActiveSession
 	// keys are the active API keys by token hash.
 	keys map[string]store.ActiveAPIKey
+	// grants are the active OAuth access tokens by token.
+	grants map[string]store.ActiveOAuthAccess
 }
 
 func (f *fakeCredentials) ResolveSession(
@@ -224,9 +227,11 @@ func (f *fakeCredentials) ResolveAPIKey(
 }
 
 func (f *fakeCredentials) ResolveAPIAccessToken(
-	context.Context, input.AccessToken, input.ResourceID, time.Time,
+	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
-	return store.ActiveOAuthAccess{}, false, nil
+	row, ok := f.grants[token.String()]
+
+	return row, ok, nil
 }
 
 func (f *fakeCredentials) ResolveAccessToken(
@@ -257,7 +262,10 @@ func newHarness(t *testing.T) *harness {
 
 	harn := &harness{
 		t: t, store: &fakeStore{},
-		creds:   &fakeCredentials{sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{}},
+		creds: &fakeCredentials{
+			sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{},
+			grants: map[string]store.ActiveOAuthAccess{},
+		},
 		clock:   &clock{now: fixedNow()},
 		entropy: &countingReader{reader: bytes.NewReader(sequence(0, 8*secret.BodyBytes))},
 	}
@@ -303,6 +311,44 @@ func (h *harness) adminKey(scopes scope.List) string {
 		ID: issued.ID, UserID: adminID, Role: auth.RoleAdmin, ExpiresAt: issued.ExpiresAt,
 		Scope: scopes.JSON(),
 	}
+
+	return "Bearer " + issued.Token
+}
+
+// tokenSpec is an OAuth access token of an account: its scope text, the account's role and, when
+// agent is set, the agent that holds the grant with its list.
+type tokenSpec struct {
+	scopes      string
+	role        string
+	agent       bool
+	agentScopes scope.List
+}
+
+// token issues an access token as spec describes and returns its Authorization header value.
+func (h *harness) token(spec tokenSpec) string {
+	h.t.Helper()
+
+	entropy := bytes.NewReader(sequence(50, 8*secret.BodyBytes))
+
+	issued, err := auth.IssueAccessToken(entropy, func() string { return adminID }, time.Now())
+	if err != nil {
+		h.t.Fatalf("IssueAccessToken: %v", err)
+	}
+
+	active := store.ActiveOAuthAccess{
+		ID: issued.ID, UserID: adminID, Role: spec.role, ExpiresAt: issued.ExpiresAt, Scope: spec.scopes,
+	}
+
+	if spec.agent {
+		agentScopes := spec.agentScopes
+		if agentScopes == nil {
+			agentScopes = scope.List{}
+		}
+
+		active.AgentID, active.AgentScopes = newInvID, agentScopes.JSON()
+	}
+
+	h.creds.grants[issued.Token] = active
 
 	return "Bearer " + issued.Token
 }

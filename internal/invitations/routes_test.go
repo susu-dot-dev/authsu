@@ -39,7 +39,8 @@ func programmed(harn *harness) {
 }
 
 // TestRoutesAreDeclaredAsAdminOnlySessions: a route that lost its requirement would be callable by
-// any member.
+// any member. Each but the create route opts in to an OAuth token, which the role gate and the
+// scope still bound; creating an invitation issues a credential, which no token may do.
 func TestRoutesAreDeclaredAsAdminOnlySessions(t *testing.T) {
 	t.Parallel()
 
@@ -49,12 +50,13 @@ func TestRoutesAreDeclaredAsAdminOnlySessions(t *testing.T) {
 	want := []struct {
 		method, path string
 		scope        scope.Scope
+		oauth        bool
 	}{
-		{http.MethodGet, "/api/invitation", scope.InvitationRead},
-		{http.MethodPost, "/api/invitation", scope.InvitationCreate},
-		{http.MethodGet, itemPattern, scope.InvitationRead},
-		{http.MethodPatch, itemPattern, scope.InvitationUpdate},
-		{http.MethodDelete, itemPattern, scope.InvitationRevoke},
+		{http.MethodGet, "/api/invitation", scope.InvitationRead, true},
+		{http.MethodPost, "/api/invitation", scope.InvitationCreate, false},
+		{http.MethodGet, itemPattern, scope.InvitationRead, true},
+		{http.MethodPatch, itemPattern, scope.InvitationUpdate, true},
+		{http.MethodDelete, itemPattern, scope.InvitationRevoke, true},
 	}
 
 	if len(routes) != len(want) {
@@ -69,12 +71,12 @@ func TestRoutesAreDeclaredAsAdminOnlySessions(t *testing.T) {
 		t.Run(want[i].method+" "+want[i].path, func(t *testing.T) {
 			t.Parallel()
 
-			wantDeclared(t, route, want[i].method, want[i].path, want[i].scope)
+			wantDeclared(t, route, want[i].method, want[i].path, want[i].scope, want[i].oauth)
 		})
 	}
 }
 
-func wantDeclared(t *testing.T, route auth.Route, method, path string, needs scope.Scope) {
+func wantDeclared(t *testing.T, route auth.Route, method, path string, needs scope.Scope, oauth bool) {
 	t.Helper()
 
 	if route.Method != method || route.Path != path {
@@ -85,8 +87,13 @@ func wantDeclared(t *testing.T, route auth.Route, method, path string, needs sco
 		t.Errorf("Credential = %v, want auth.Authenticated", route.Credential)
 	}
 
-	if route.Access != auth.Needs(needs) {
-		t.Errorf("Access = %+v, want %+v", route.Access, auth.Needs(needs))
+	wantAccess := auth.Needs(needs)
+	if oauth {
+		wantAccess = wantAccess.FromOAuth()
+	}
+
+	if route.Access != wantAccess {
+		t.Errorf("Access = %+v, want %+v", route.Access, wantAccess)
 	}
 
 	if !scope.IsAdmin(needs) {
@@ -111,7 +118,7 @@ func TestEveryRouteRequiresAnAdmin(t *testing.T) {
 		code   string
 	}{
 		{"no session", func(*harness) *http.Cookie { return nil }, http.StatusUnauthorized, auth.CodeUnauthenticated},
-		{"member", (*harness).member, http.StatusForbidden, auth.CodeForbidden},
+		{roleMember, (*harness).member, http.StatusForbidden, auth.CodeForbidden},
 		{
 			"no role", func(h *harness) *http.Cookie { return h.session(adminID, "") },
 			http.StatusForbidden, auth.CodeForbidden,

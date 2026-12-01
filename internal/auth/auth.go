@@ -105,6 +105,9 @@ type Route struct {
 	Errors httpapi.ErrorFormat
 	// Credential says what the caller must present. It must be set.
 	Credential Credential
+	// Challenge, when set, is called with the request's Getenv and returns the
+	// WWW-Authenticate value the route's 401s carry. Only an Authenticated route may set it.
+	Challenge func(getenv func(string) string) string
 	// Access is required for an Authenticated route and must be the zero value for any other.
 	Access Access
 	// Handle answers the request, after every check has passed.
@@ -330,6 +333,8 @@ func accessProblem(route Route) string {
 		return "an Identified route may be read with a cookie, so it must be a GET or HEAD"
 	case route.Credential != Authenticated && route.Access != (Access{}):
 		return "Access is judged for an Authenticated caller only: any other route declares none"
+	case route.Credential != Authenticated && route.Challenge != nil:
+		return "a Challenge is for an Authenticated route only"
 	case route.Credential == Authenticated:
 		return authenticatedAccessProblem(route.Access)
 	}
@@ -394,10 +399,12 @@ func (r *router) handler(route Route, wildcards []string) httpapi.Handler {
 	return func(req httpapi.Request) result.Result[httpapi.Response] {
 		call := r.newCall(req)
 
-		call, err := r.authenticate(route.Credential, call).
+		checked := r.authenticate(route.Credential, call).
 			Check(func(call *Call) error { return route.access(call.Principal) }).
 			Then(func(call *Call) (*Call, error) { return call, call.parseID(wildcards) }).
-			Get()
+			MapErr(func(err error) error { return route.challenged(r.getenv, err) })
+
+		call, err := checked.Get()
 		if err != nil {
 			return result.Fail[httpapi.Response](err)
 		}
@@ -452,6 +459,18 @@ func (r *router) authenticate(credential Credential, call *Call) result.Result[*
 
 		return call
 	})
+}
+
+// challenged adds the route's challenge to a 401. Anything else is returned as it is.
+func (route Route) challenged(getenv func(string) string, err error) error {
+	failure := apierr.As(err)
+	if route.Challenge == nil || failure.Kind != apierr.Unauthorized {
+		return err
+	}
+
+	challenge := route.Challenge(getenv)
+
+	return failure.WithChallenge(challenge) //nolint:wrapcheck // the classified error itself, now carrying its challenge
 }
 
 // access applies a route's Access. A None route has none.

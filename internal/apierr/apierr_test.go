@@ -64,13 +64,14 @@ func TestWithHelpersDoNotMutate(t *testing.T) {
 	base := apierr.New(apierr.BadRequest, "bad", "bad input")
 	withData := base.WithData(map[string]string{"field": "code"})
 	withCause := base.WithCause(errCause)
+	withChallenge := base.WithChallenge("Bearer")
 
-	if base.Data != nil || errors.Unwrap(base) != nil {
+	if base.Data != nil || errors.Unwrap(base) != nil || base.Challenge != "" {
 		t.Error("base was mutated")
 	}
 
-	if withData.Data == nil || withCause.Unwrap() == nil {
-		t.Error("copy is missing its data or cause")
+	if withData.Data == nil || withCause.Unwrap() == nil || withChallenge.Challenge != "Bearer" {
+		t.Error("copy is missing its data, cause or challenge")
 	}
 }
 
