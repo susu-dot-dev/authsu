@@ -105,9 +105,9 @@ func TestSchemaAgentAppScopes(t *testing.T) {
 	const insertWithout = "INSERT INTO agents (id, user_id, name, scopes, created_at) " +
 		"VALUES (?, ?, 'bot', '[]', strftime('%s','now'))"
 
-	if refused(t, insertWithout, idN(famAppScopes, 1), idUserB) {
-		t.Error("an agent created without app_scopes was refused")
-	}
+	// seed commits the row (refused always rolls back), and fails the test if the
+	// insert is refused. The update cases below need this agent to exist.
+	seed(t, insertWithout, idN(famAppScopes, 1), idUserB)
 
 	if got := scalar(t, "SELECT app_scopes FROM agents WHERE id = ?", idN(famAppScopes, 1)); got != "[]" {
 		t.Errorf("an agent created without app_scopes has %q, want []", got)

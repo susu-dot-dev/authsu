@@ -493,20 +493,25 @@ func TestAgentAppScopesBoundIntrospection(t *testing.T) {
 	steps := []struct {
 		name  string
 		patch string // the PATCH body, "" for none
+		scope string // the agent's authsu scopes written to its row (no route changes them), "" for none
 		want  string // the introspected scope, "" for none
 	}{
-		{"as consent left it", "", "mcp:read"},
-		{"widened to both", `{"appScopes":["mcp:read","mcp:write"]}`, "mcp:read mcp:write"},
-		{"narrowed to the other", `{"appScopes":["mcp:write"]}`, "mcp:write"},
-		{"scopes that the grant did not approve add nothing", `{"appScopes":["pages:read","mcp:write"]}`, "mcp:write"},
-		{"the authsu scopes are not the app's", `{"scopes":["agent:read"]}`, "mcp:write"},
-		{"narrowed to none", `{"appScopes":[]}`, ""},
-		{"widened again", `{"appScopes":["mcp:read"]}`, "mcp:read"},
+		{"as consent left it", "", "", "mcp:read"},
+		{"widened to both", `{"appScopes":["mcp:read","mcp:write"]}`, "", "mcp:read mcp:write"},
+		{"narrowed to the other", `{"appScopes":["mcp:write"]}`, "", "mcp:write"},
+		{"scopes that the grant did not approve add nothing", `{"appScopes":["pages:read","mcp:write"]}`, "", "mcp:write"},
+		{"the authsu scopes are not the app's", "", `["agent:read"]`, "mcp:write"},
+		{"narrowed to none", `{"appScopes":[]}`, "", ""},
+		{"widened again", `{"appScopes":["mcp:read"]}`, "", "mcp:read"},
 	}
 
 	for _, step := range steps {
 		if step.patch != "" {
 			patch(t, agItem(agent), []byte(step.patch), holder.session).expect(t, step.name, http.StatusOK, "")
+		}
+
+		if step.scope != "" {
+			seed(t, "UPDATE agents SET scopes = ? WHERE id = ?", step.scope, agent)
 		}
 
 		got, body := introspect(t, issued.tokens.AccessToken)
