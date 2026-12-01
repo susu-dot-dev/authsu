@@ -386,10 +386,10 @@ func TestOAuthSupersedeEndsBothSecretsAndKeepsEarlierTimes(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestOAuthSupersedeFirstPartyLogins: signing in again at the first-party client
+// TestOAuthSupersedeFirstPartyLogins: signing in again at the trusted client
 // ends the earlier login's grant and its access token, the new access token is a
-// credential of authsu's own API and the old one is refused, and the login's agent,
-// which both grants share, stays active.
+// credential of authsu's own API and the old one is refused, and no agent is
+// involved: both grants are held by the user.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthSupersedeFirstPartyLogins(t *testing.T) {

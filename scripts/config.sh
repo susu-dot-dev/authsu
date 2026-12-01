@@ -17,7 +17,8 @@
 #   config.sh set-first-run-secret --local
 #                                      write it to .dev.vars instead of Cloudflare
 #   config.sh set-app-client-secret    generate APP_CLIENT_SECRET (the secret app.susu.dev
-#                                      authenticates its token exchange with) and upload it
+#                                      authenticates its token exchange and introspection
+#                                      with) and upload it
 #   config.sh set-app-client-secret --local
 #                                      write it to .dev.vars instead of Cloudflare
 #   config.sh setup-local              create .dev.vars with AUTH_HMAC_SECRET,
@@ -183,7 +184,7 @@ cmd_get() {
   report_secret "$SECRET" "make config-set-secret"
   report_secret "$SIGNING_KEY" "make config-set-signing-key"
   report_secret "$FIRST_RUN" "make config-set-first-run-secret; only needed until the first admin registers"
-  report_secret "$APP_CLIENT" "make config-set-app-client-secret; shared with app.susu.dev, which needs it to exchange tokens"
+  report_secret "$APP_CLIENT" "make config-set-app-client-secret; shared with app.susu.dev, which needs it to exchange and introspect tokens"
 
   echo
   if [ -f "$DEV_VARS" ]; then
@@ -340,7 +341,7 @@ cmd_set_first_run_secret() {
 }
 
 # cmd_set_app_client_secret generates APP_CLIENT_SECRET and uploads it. It is the
-# secret app.susu.dev authenticates its token exchange with, so the same value
+# secret app.susu.dev authenticates its token exchange and introspection with, so the same value
 # must be set on that side: it is printed once, after the upload succeeds, for
 # that, because Cloudflare cannot return it. With --local it goes to $DEV_VARS
 # and is not printed.
@@ -361,7 +362,7 @@ cmd_set_app_client_secret() {
   fi
 
   if secret_present "$APP_CLIENT" && [ -z "${CONFIRM_APP_CLIENT_ROTATE:-}" ]; then
-    die "$APP_CLIENT is already set. Replacing it stops app.susu.dev exchanging tokens until it is given the new value. Re-run with CONFIRM_APP_CLIENT_ROTATE=1 if that is intended."
+    die "$APP_CLIENT is already set. Replacing it stops app.susu.dev exchanging and introspecting tokens until it is given the new value. Re-run with CONFIRM_APP_CLIENT_ROTATE=1 if that is intended."
   fi
 
   # The value goes over stdin, so it is never in argv or the process list.
@@ -399,7 +400,7 @@ cmd_setup_local() {
     grep -q -E "^$SIGNING_KEY=" "$DEV_VARS" ||
       echo "It has no $SIGNING_KEY, which the Worker needs: make config-set-signing-key ARGS=--local"
     grep -q -E "^$APP_CLIENT=" "$DEV_VARS" ||
-      echo "It has no $APP_CLIENT, which the token exchange needs: make config-set-app-client-secret ARGS=--local"
+      echo "It has no $APP_CLIENT, which the token exchange and introspection need: make config-set-app-client-secret ARGS=--local"
     return
   fi
 

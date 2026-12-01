@@ -74,7 +74,8 @@ const (
 	authHMACSecret = "e2e-auth-hmac-secret-0123456789ABCDEFGHIJKLMN"
 
 	// appClientSecret is the APP_CLIENT_SECRET the Worker under test is started
-	// with: the secret the app client authenticates its token exchange with.
+	// with: the secret the app client authenticates its token exchange and
+	// introspection with.
 	appClientSecret = "e2e-app-client-secret-0123456789ABCDEFGHIJKL"
 
 	// rpID is the relying party ID: the host of the UI origin, which the Worker

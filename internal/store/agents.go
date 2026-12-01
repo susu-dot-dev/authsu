@@ -57,8 +57,10 @@ type Agent struct {
 	// agent.
 	SandboxID *string
 
-	// FirstParty is whether authsu created the agent for a trusted app's sign-in
-	// and not the user. It says nothing about what the agent may do.
+	// FirstParty is the stored first_party column: a remnant of an earlier design
+	// in which authsu created an agent for a trusted app's sign-in. Nothing
+	// writes it any more, so it is false for every agent, and it says nothing
+	// about what the agent may do.
 	FirstParty bool
 
 	// Profile is agents.profile as stored: JSON text of an object, such as the

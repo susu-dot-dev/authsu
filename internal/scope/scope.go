@@ -13,7 +13,8 @@
 //     and what the bundles group.
 //   - the OpenID Connect scopes, Profile and Email.
 //   - the Pages application's scopes, PagesRead, PagesWrite, PagesShare, MCPRead
-//     and MCPWrite.
+//     and MCPWrite (the app's own MCP endpoint, not authsu's /mcp, which takes
+//     only an API key and has no OAuth scope).
 //   - the protocol words, OpenID and OfflineAccess, which are names a client
 //     sends but not scopes of any resource, and so are untyped.
 //
@@ -157,7 +158,8 @@ const (
 	Email Scope = "email"
 )
 
-// The scopes of the Pages application and its MCP endpoint. Like the OpenID
+// The scopes of the Pages application and its own MCP endpoint (served by the
+// app, not by authsu: authsu's /mcp takes only an API key). Like the OpenID
 // Connect scopes they are vocabulary only: which resource defines them is
 // internal/audience's table.
 const (
@@ -167,9 +169,9 @@ const (
 	PagesWrite Scope = "pages:write"
 	// PagesShare changes who a Page is shared with.
 	PagesShare Scope = "pages:share"
-	// MCPRead reads through the Pages MCP endpoint.
+	// MCPRead reads through the Pages app's MCP endpoint.
 	MCPRead Scope = "mcp:read"
-	// MCPWrite writes through the Pages MCP endpoint.
+	// MCPWrite writes through the Pages app's MCP endpoint.
 	MCPWrite Scope = "mcp:write"
 )
 

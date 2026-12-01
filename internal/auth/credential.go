@@ -32,8 +32,9 @@ type CredentialReader interface {
 	ResolveAPIKey(ctx context.Context, token input.APIKeyToken, now time.Time) (store.ActiveAPIKey, bool, error)
 	// ResolveAPIAccessToken returns the OAuth access token the token names, if it is
 	// active and is for exactly the Auth resource (authsu's own API), the token's
-	// own resource being compared, with its account and its agent. A token that an
-	// exchange issued is for the Auth resource; a grant's own token for the App
+	// own resource being compared, with its account and its agent. A grant for
+	// the Auth resource (a third party's, or the trusted client's) and a token the
+	// app's token exchange issued are for it; a grant's own token for the App
 	// resource is not found.
 	ResolveAPIAccessToken(
 		ctx context.Context, token input.AccessToken, auth input.ResourceID, now time.Time,
@@ -285,13 +286,14 @@ func resolveAPIKey(token input.APIKeyToken) resolver {
 // caller that the token is live. The principal is narrowed at this request to the
 // scopes the Auth resource defines (oauthScope).
 //
-// What resolves is a token a token exchange issued: it is for the Auth resource
-// and carries the exchange's scopes, which are the Auth resource's: it is the
-// credential the app uses at this API for a person, limited by those scopes, by the
-// agent's list when an agent holds the grant, by the user's role, and by the grant
-// being live. A grant's own token for the App resource is the app's credential at
-// the app, and is no credential here; it is good at UserInfo (identified) and at
-// introspection, and nowhere else of authsu's.
+// What resolves is a token whose own resource is the Auth resource: a grant for
+// authsu's own API (a third party's, or the trusted client's), or a token the
+// app's token exchange issued, which is the credential the app uses at this API
+// for a person. Each is limited by its scopes, by the agent's list when an agent
+// holds the grant, by the user's role, and by the grant being live. A grant's own
+// token for the App resource is the app's credential at the app, and is no
+// credential here; it is good at UserInfo (identified) and at introspection, and
+// nowhere else of authsu's.
 //
 // A deployment whose API_ORIGIN does not parse is the production table, as
 // everywhere (audience.Select), so a mistake only selects the stricter one; a table

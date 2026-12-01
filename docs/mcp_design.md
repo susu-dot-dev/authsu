@@ -32,7 +32,13 @@ A tool's own failure (an id that is not an id, a route that refused) is a result
 
 Only an API key. The routes a tool reaches see the `Authorization` header and nothing else, so a browser session, which is a cookie, would pass `/mcp` and fail inside; a session is refused at the endpoint instead. An admin makes a key with the scopes the tools need, and an admin scope is usable only with the administrator role as well, so the key is no more than the admin could do.
 
-A static key in a harness's config or environment is not ideal. The planned answer is OAuth: the harness signs the admin in with a passkey, the consent names the admin scopes, and the token is short-lived and revocable. It is not built. It needs the resource-server half of OAuth (protected resource metadata, a challenge on 401, a credential kind that resolves an access token with the live role), and a way for the routes to act for a grant, since an OAuth grant cannot call the management API today ([oauth_design.md](oauth_design.md)). Until then a harness that can read a key from a file or a helper keeps it out of its config.
+A static key in a harness's config or environment is not ideal. The planned answer is OAuth: the harness signs the admin in with a passkey, the consent names the admin scopes, and the token is short-lived and revocable. It is not built, and it is not a small step, because authsu is the authorization server for exactly two resources, its own API and the Pages app ([oauth_design.md](oauth_design.md#one-authorization-server-two-resources)), and `/mcp` is neither:
+
+- **It needs a resource of its own**, or to be served under authsu's, so that a token can be issued *for* it. An access token is bound to one audience and an authsu-resource token is accepted only on routes that opt in with `FromOAuth()`; `/mcp` does not, so a token is refused there today by the boundary, before the handler.
+- **It needs the resource-server half of OAuth**: protected resource metadata (RFC 9728) and a `WWW-Authenticate` challenge on 401 that points at it, which is how a harness finds the authorization server without being told.
+- **The tools would then see a grant, not a key.** A tool is a request to a route carrying the caller's own `Authorization` header, so the routes it reaches would each have to accept the token too, and an admin's OAuth token does not have the platform administrator's override that the tools rely on ([oauth_design.md](oauth_design.md#which-routes-take-an-oauth-token-and-why)). That is a decision to make then, not a gap to paper over now.
+
+Until then a harness that can read a key from a file or a helper keeps it out of its config.
 
 ## Secrets pass through a model
 

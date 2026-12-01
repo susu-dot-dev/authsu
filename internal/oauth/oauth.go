@@ -18,9 +18,9 @@
 //	DELETE /api/grant/{id}                          revoke one, with its tokens
 //
 // Each route lives in its own file (metadata.go, jwks.go, authorize.go,
-// request.go, consent.go, token.go, revoke.go, introspect.go, userinfo.go, grants.go) and the
-// helpers they share are in shared.go and pending.go, so a route is added with
-// one file and one line of Routes.
+// request.go, consent.go, token.go, revoke.go, introspect.go, userinfo.go,
+// grants.go) and the helpers they share are in shared.go and pending.go, so a
+// route is added with one file and one line of Routes.
 //
 // # The authorization request
 //
@@ -31,7 +31,8 @@
 // and sends the user's answer back with the same sealed value (POST
 // /api/oauth/consent). The sealed value is integrity-protected and expires in
 // PendingLifetime; consent is single use because the grant row records the hash
-// of the sealed value in a unique column (store.CreateGrant).
+// of the sealed value in a unique column (store.CreateUserGrant,
+// store.CreateAgentGrant).
 //
 // # Who holds the grant
 //
@@ -328,7 +329,7 @@ func PublicPaths() []string {
 // SplitPaths are the paths whose CORS policy depends on the credential the
 // request carries (httpapi.CORS): UserInfo, which any origin may call with a
 // bearer token (no cookie is sent, so a page learns only what its own token says)
-// and which only the first party's origin may call with the session cookie. A
+// and which only the UI's origin (UI_ORIGIN) may call with the session cookie. A
 // test holds every route at one of them to an Identified credential.
 func SplitPaths() []string {
 	return []string{PathUserInfo}
@@ -338,7 +339,7 @@ func SplitPaths() []string {
 // (httpapi.CORS): the authorization endpoint, which a browser navigates to and
 // no script reads, and introspection, which a resource server calls and no
 // browser should. Without this they would fall under the credentialed policy of
-// the first party's origin, which would let a page on that origin call them with
+// the UI's origin, which would let a page on that origin call them with
 // the user's cookies, and neither wants that. The list is exact paths and
 // disjoint from PublicPaths, and a test holds every route at one of them to the
 // credential None.

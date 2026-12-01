@@ -117,7 +117,7 @@ An unknown credential, a handle that is not the account's, a bad signature, a fo
 
 ## Where verification happens
 
-Verifying the session belongs to the route boundary, not to the session feature. The boundary reads the credential, resolves it and settles what the caller may do before any handler runs ([permissions_design.md](permissions_design.md)). The session feature is only what a signed-in caller does with their own session: read who it speaks for and when it ends, and log out, which revokes the presented credential.
+Verifying the session belongs to the route boundary, not to the session feature. The boundary reads the credential, resolves it and settles what the caller may do before any handler runs ([permissions_design.md](permissions_design.md)). The session feature is only what a signed-in caller does with their own session: log out, which revokes the presented credential. Who a session speaks for is not a route of the session feature: the UI asks the OpenID Connect UserInfo endpoint, which answers for the session cookie as for an access token and returns the standard identity claims ([oauth_design.md](oauth_design.md#userinfo)). There is no `GET /api/session`.
 
 ## The UI on another origin
 
@@ -126,7 +126,7 @@ The UI is served from `https://susu.dev` and the API from `https://auth.susu.dev
 - **CORS allows one origin: `UI_ORIGIN`.** That is already the single origin a passkey ceremony is accepted from, so it is by definition the UI's, and reusing it means no second setting that can drift. It is compared as a whole string, with no wildcard, pattern or subdomain flexibility, and it is validated as a bare origin before CORS trusts it, so a mistake such as `null` or `*` allows nothing rather than everything. Credentials are allowed, which is safe only because the origin is exact.
 - **Every unsafe route requires `Content-Type: application/json`**, which a browser sends cross-origin only after a preflight succeeds. A preflight succeeds for the UI's origin and no other, so another site still cannot make a browser deliver a state-changing request, nor read a response.
 
-Both rules cover every credentialed route. The OAuth endpoints that non-browser clients call are credential-less, so they take forms and have their own CORS policy without credentials. See [oauth_design.md](oauth_design.md#the-boundary-changes).
+Both rules cover every credentialed route. The OAuth endpoints that non-browser clients call take no cookie, so they take forms and have their own CORS policy without credentials (UserInfo is split: a bearer token from any origin, the cookie only from the UI's). See [oauth_design.md](oauth_design.md#the-boundary-changes).
 
 The cookie stays `SameSite=Lax`. `SameSite` is about sites (registrable domains), not origins: `susu.dev` and `auth.susu.dev` are the same site, so the UI's credentialed requests carry the cookie and `None` is not needed. The cost is a constraint on deployment: **the UI and the API must share a registrable domain.** A UI on an unrelated domain would need `SameSite=None`, which is a different threat model and is not supported.
 

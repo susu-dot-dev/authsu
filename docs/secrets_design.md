@@ -12,7 +12,7 @@ Several parts of authsu hand a client a value whose possession is the authorizat
 - a **session** proves a person signed in with a passkey;
 - an **API key** lets a user or an agent call the API without a browser;
 - an **OAuth grant** lets a client that a user approved obtain access tokens, first through an authorization code and then through refresh tokens;
-- an **OAuth access token** is what that client presents to a resource server, which asks authsu what it means.
+- an **OAuth access token** is what that client presents to a resource server (or to authsu's own API), which asks authsu what it means.
 
 Each needs the same things: a value nobody can guess, a way to recognise it without being able to recover it, an identity that can be listed and revoked without knowing the value, an expiry, and revocation that takes effect at once. Built separately, each would be one more format, one more hashing rule and one more revocation path to audit. So there is one mechanism, a *secret*, and each kind is built on top of it.
 
@@ -52,7 +52,7 @@ A token is `susu_<tag>_` followed by 43 base64url characters: 32 bytes from a cr
 | `key` | API key | `Authorization: Bearer` |
 | `code` | OAuth grant, before exchange | the authorization code |
 | `rt` | OAuth grant, after exchange | the refresh token |
-| `at` | OAuth access token | `Authorization: Bearer`, at a resource server, and at authsu's own API for the login resource ([oauth_design.md](oauth_design.md#oauth-scopes-and-authsu-scopes)) |
+| `at` | OAuth access token | `Authorization: Bearer`, at the app (which asks authsu what it means), and at authsu's own API when the token is for authsu ([oauth_design.md](oauth_design.md#an-oauth-token-at-authsus-own-api)) |
 
 - **The prefix names the kind.** Each place that reads a credential accepts the kinds it is written for (the cookie one, the bearer header two, told apart by the prefix), so a token of the wrong kind is refused by the parser before anything is read from the database. A token that ends up in a log, a chat or a repository says what it is, and secret scanners can recognise it.
 - **The length is fixed.** The parser accepts the exact prefix followed by exactly 43 canonical base64url characters, and refuses anything else, rather than trimming or correcting it. The body can itself contain `_` and `-`, so the prefix is matched as a whole and never found by splitting.
@@ -70,7 +70,7 @@ A token is presented, its hash is found, and the rows it leads to are read in th
 
 A self-describing signed token was the alternative, and it buys nothing here. authsu's permissions are worked out on every request from live state: the user's role and standing, the agent's limits, revocation ([permissions_design.md](permissions_design.md)). A claim inside a token could only be a stale copy of one of those, or a ceiling the live read would narrow anyway. The read is needed for revocation regardless, so claims would add a signing key, a larger token and checks of claims against rows, and remove nothing.
 
-What is given up is verification without authsu, and that is intended. A secret is read only by authsu. Another service may be handed one, an OAuth access token issued for that service alone, but it cannot verify it: it asks authsu what the token means, so revocation reaches it on the next request ([oauth_design.md](oauth_design.md#access-tokens-stay-opaque-so-resource-servers-ask-authsu)).
+What is given up is verification without authsu, and that is intended. A secret is read only by authsu. Another service may be handed one, an OAuth access token issued for that service alone, but it cannot verify it: it asks authsu what the token means, so revocation reaches it on the next request ([oauth_design.md](oauth_design.md#access-tokens-are-opaque-and-bound-to-one-audience)).
 
 ## One base table, one table per kind
 
@@ -112,7 +112,7 @@ Every operation is one statement or one batch, with its conditions inside the wr
 - **Resolve.** The presented token is parsed for the kind expected where it was read, hashed, and looked up together with its kind's row and the live user and agent, in one statement. It resolves only if every part is active.
 - **Revoke.** Revocation is a time, not a flag: a secret is revoked once that time has come, so a revocation scheduled for later would need no change. Revoking again keeps the first time, so retrying is safe and never moves a revocation later. Revoking a user's secrets of every kind is one statement.
 - **Expire.** Every secret expires, with no exceptions. The lifetime is the kind's policy, set in code (see the table below). An expired secret is refused exactly as a revoked one is.
-- **Rotate.** Only OAuth grants rotate. Rotation replaces the hash in place, under the same identifier, on the condition that the presented hash is still the current one. Two attempts to exchange the same token cannot both succeed, and the old token simply stops matching anything. A grant's access token is replaced in place in the same batch (see "One access token per grant").
+- **Rotate.** Only OAuth grants rotate. Rotation replaces the hash in place, under the same identifier, on the condition that the presented hash is still the current one. Two attempts to exchange the same token cannot both succeed, and the old token simply stops matching anything. A grant's primary access token is replaced in place in the same batch (see "One primary access token per grant").
 - **Remove.** Rows are deleted only when they have expired, never when they are revoked: some kinds hang a single-use guard on their row, and that guard has to outlive whatever it guards (see below). So an expiry is set from how long the guard is needed, which for a kind with a shorter working life than its guard is not the working life: the code-stage secret of an OAuth grant is kept for the whole life of the sealed request it was approved from, though the code is good for 60 seconds, and the exchange write enforces those 60 seconds from the secret's creation time instead. Invitations are never deleted, because the accounts they created refer to them. A kind's row can also go before its parent does (an access token's, once its secret has expired), so nothing may treat the absence of one as a fact about the thing it belongs to.
 
 ### Rotation is once only, and keeps no history
@@ -121,9 +121,9 @@ A rotated token can be exchanged once, by whoever presents it first. The server 
 
 Detecting reuse protects only in the narrow case where a thief refreshes first and the real client later returns with the old token. Anyone who holds a refresh token already has the grant, so a stolen token is a compromise however rotation behaves. In exchange, every rotation is one conditional write, with no history to keep and no grace period to tune. A client that exchanges the same token twice, from two processes for instance, is wrong to share it: the second exchange fails, and the user approves the client again.
 
-### One access token per grant
+### One primary access token per grant
 
-A grant has at most one access token, a secret of its own kind (`oauth_access`) so that what a resource server holds is never the grant's refresh token. Each exchange or refresh replaces the hash and expiry of that one row in place and sets its scope (the grant's, or the narrower subset a refresh asked for), in the same batch as the grant's rotation and only if the rotation matched, so a grant is two secrets however often its client refreshes. Replacing the token is a rotation without a condition of its own: its guard is the grant's, and the previous access token stops matching at once. A request in flight with it fails, which is accepted because the client that refreshed holds the new one.
+A grant has one primary access token, a secret of its own kind (`oauth_access`) so that what a resource server holds is never the grant's refresh token. Each exchange or refresh replaces the hash and expiry of that one row in place and sets its scope (the grant's, or the narrower subset a refresh asked for), in the same batch as the grant's rotation and only if the rotation matched, so a grant is two secrets however often its client refreshes. Every access token row also records its own audience (its resource), which is the grant's for the primary token. The app's token exchange adds further, short-lived rows beside the primary one, for authsu's own API and never replaced in place; they belong to the grant and end with it ([oauth_design.md](oauth_design.md#token-exchange)). Replacing the token is a rotation without a condition of its own: its guard is the grant's, and the previous access token stops matching at once. A request in flight with it fails, which is accepted because the client that refreshed holds the new one.
 
 ## Single use belongs to the kinds
 
@@ -142,7 +142,7 @@ The base table has no "consumed" state. Where a kind needs a secret to be used o
 | Session | login | a fixed 14 days, never extended | no |
 | API key | the user, or agent creation | 90 days unless chosen; a user may choose up to a year, and an agent's keys are capped at 90 days | no |
 | OAuth grant (`oauth_grant`; tag `code`, then `rt`) | the user approving a client | the code: exchangeable for 60 seconds, with the secret kept ten minutes (the replay guard). The refresh token: 30 days from its last exchange | yes, once only, under the same identifier |
-| OAuth access token (`oauth_access`; tag `at`) | the code's exchange, and every refresh | 15 minutes | replaced in place, one row per grant |
+| OAuth access token (`oauth_access`; tag `at`) | the code's exchange, and every refresh; and the app's token exchange | 15 minutes; 5 minutes for a token exchange's | the primary token is replaced in place, one per grant; an exchanged token is not rotated |
 
 Each kind's own document carries the rest: who may issue it, what its row records, and how it is used.
 
@@ -155,4 +155,4 @@ Each kind's own document carries the rest: who may issue it, what its row record
 - **The kind is binding**, through a fixed kind on each kind's table and a foreign key on the identifier and the kind together.
 - **Deletion cascades both ways**: a foreign key from the secret to its kind's row, and a trigger from the kind's row back to the secret (at most four triggers in all: an access token's is its grant's).
 - **Every secret expires.** Revocation is a time that takes effect when it comes.
-- **Rotation** replaces the hash in place and succeeds once. There is no reuse detection and no history. A grant's access token is replaced in place with it.
+- **Rotation** replaces the hash in place and succeeds once. There is no reuse detection and no history. A grant's primary access token is replaced in place with it.

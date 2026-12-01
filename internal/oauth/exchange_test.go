@@ -3,8 +3,8 @@ package oauth_test
 
 // exchange_test.go drives the RFC 8693 token exchange (exchange.go) through the
 // real route boundary: POST /oauth/token with the token exchange grant type, over
-// the fake store and a user's real login-resource token, issued by a first-party
-// login through the routes.
+// the fake store and a user's real app-resource token, issued by the trusted
+// client's login through the routes.
 
 import (
 	"encoding/base64"
@@ -38,7 +38,7 @@ const (
 	allowedScopes = "org:read directory:read"
 )
 
-// exchangeRig is a rig with one live first-party login: the user's access token,
+// exchangeRig is a rig with one live trusted-client login: the user's access token,
 // which is the subject of the exchanges.
 type exchangeRig struct {
 	*rig

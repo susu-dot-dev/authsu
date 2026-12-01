@@ -1056,7 +1056,7 @@ func (f *fakeStore) sandboxOf(id string) string {
 type grantSpec struct {
 	// scope is the access token's scope text, space-delimited.
 	scope string
-	// agentScopes is the first-party agent's stored list (JSON).
+	// agentScopes is the stored list (JSON) of the agent that holds the grant.
 	agentScopes string
 	// role is the account's, defaulting to a member.
 	role string

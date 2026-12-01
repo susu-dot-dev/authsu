@@ -826,9 +826,8 @@ func sortScopes(s []scope.Scope) { slices.Sort(s) }
 // TestAListIsASetInEveryWayItIsUsed holds that the order of a list is never
 // significant to what it grants or what may be issued from it: Expand, SubsetOf
 // and the intersection of two lists are the same for every ordering of the same
-// names. It is why the order a stored list happens to be written in (the
-// first-party agent's list, set by a statement that does not promise one, see
-// store.grantScopesExpr) carries no authority.
+// names. It is why the order a stored list happens to be written in carries no
+// authority.
 func TestAListIsASetInEveryWayItIsUsed(t *testing.T) {
 	t.Parallel()
 

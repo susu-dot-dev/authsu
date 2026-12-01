@@ -81,7 +81,7 @@ func wantRefused(t *testing.T, rec *httptest.ResponseRecorder, status int, chall
 	}
 }
 
-// loginAt runs a whole first-party login (a grant the user holds) for the resource
+// loginAt runs a whole trusted-client login (a grant the user holds) for the resource
 // with scopes, and returns its tokens.
 func loginAt(t *testing.T, r *rig, target, scopes string) tokenBody {
 	t.Helper()

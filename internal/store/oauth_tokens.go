@@ -100,7 +100,8 @@ type Exchanged struct {
 
 	// Profile is the subject's users.profile as stored, the JSON text of an
 	// object, read in the same statement as the rotation. It is for the ID token
-	// of a first-party login, and the caller decides whether any of it goes there.
+	// of a grant that asked for openid, and the caller decides whether any of it
+	// goes there.
 	Profile string
 
 	// OrgID is the standard organization the subject belongs to (users.org_id),
@@ -900,7 +901,7 @@ func (s *Store) IntrospectAccessToken(
 // (audience.Table.Auth, authsu's own API), compared as a whole string: the audience
 // of authsu's API is authsu's API alone. A token that an exchange issued is for the
 // Auth resource and carries the exchange's scopes; it is what the API is for. A
-// grant's own token for the App resource (the Pages app's, or any MCP client's) is
+// grant's own token for the App resource (the Pages app's, or any third-party client's) is
 // the app's credential and is no credential here: it has no row, exactly as a token
 // that does not exist, so a caller cannot tell a live token of another audience
 // from an unknown one. A token for any other resource has no row either.

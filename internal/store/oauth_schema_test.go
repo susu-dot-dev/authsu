@@ -392,10 +392,10 @@ func TestOAuthMigrationShape(t *testing.T) {
 			pattern: `CREATE INDEX oauth_grants_v3_user_id ON oauth_grants_v3 \(user_id, id\);`},
 		{name: "an agent's grants are found to revoke them",
 			pattern: `CREATE INDEX oauth_grants_v3_agent_id ON oauth_grants_v3 \(agent_id\);`},
-		// What the first-party login's agent relies on. The flag is 0 for an
-		// ordinary agent, and the unique index is what makes the consent write's ON
-		// CONFLICT DO NOTHING find the agent a user already has for a client, and
-		// not create a second.
+		// The first_party columns of agents are in 0001_schema.sql, which is
+		// append-only, so the schema still has them. Nothing writes them any more
+		// (the trusted client's grant is held by the user), and the flag is 0 for
+		// every agent.
 		{name: "an agent is not first-party by default",
 			pattern: `first_party INTEGER NOT NULL DEFAULT 0 CHECK \(first_party IN \(0, 1\)\),`},
 		{name: "a client is recorded only for a first-party agent",

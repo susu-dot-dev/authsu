@@ -840,7 +840,7 @@ func grantPrincipalCases() []grantPrincipalCase {
 			"agent:read", agentAll, just("agent:read"), allNames, just("agent:read")),
 		principalOf("a token the agent narrows", "agent:read agent:create", list("agent:read").JSON(),
 			just("agent:read", "agent:create"), just("agent:read"), just("agent:read")),
-		principalOf("the first-party agent of phase 2 has an empty list: nothing is effective",
+		principalOf("an agent with an empty list: nothing is effective",
 			"profile agent:read org:read", none, just("agent:read", "org:read"), just(), just()),
 		principalOf("openid and profile alone are no authsu scopes", "openid profile", agentAll, just(), allNames, just()),
 		principalOf("order is kept as written", "org:read agent:read", agentAll,
