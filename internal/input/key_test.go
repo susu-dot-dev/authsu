@@ -16,9 +16,8 @@ func TestKeyLifetimeDescriptionStatesTheBound(t *testing.T) {
 	requireMentions(t, descriptionOf(t, err, input.CodeInvalidKeyLifetime), input.MaxUserKeyLifetimeDays)
 }
 
-// TestParseKeyLifetime: a whole number of days from 1 to a year is accepted and
-// is exactly that many 24-hour days; everything else, including every value a
-// narrower integer type would wrap into range, is refused.
+// TestParseKeyLifetime: 1 to 365 whole 24-hour days; everything else, including
+// values a narrower integer type would wrap into range, is refused.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestParseKeyLifetime(t *testing.T) {

@@ -2,61 +2,12 @@
 // it: it decides who is calling and whether they may, and a feature's handler
 // runs only after that is settled.
 //
-// A feature declares its endpoints as Routes and hands them to Handler. For
-// each request Handler does, in this order:
-//
-//  1. Everything httpapi does first: the method (405 with Allow), the
-//     Content-Type of an unsafe method (415: the route's Media, which is JSON
-//     unless it declares a form), and the body and query string up to the
-//     route's MaxBody (413). Nothing below runs for a request that fails here.
-//     Every failure, this step's and the later ones, is written in the route's
-//     Errors format.
-//  2. For an Authenticated route: reads the credential, which is either the
-//     one __Host-session cookie (a session) or an "Authorization: Bearer"
-//     token (an API key, or an OAuth access token, told apart by the
-//     token's tag) and never both. The cookie accepts only a session token; the
-//     header accepts only the two kinds, so a token of any other kind, or
-//     anything that is not a token, is refused here, before the store is read.
-//     A token that parses is resolved in the store (store.ResolveSession,
-//     store.ResolveAPIKey, store.ResolveAPIAccessToken), which reads the secret, its
-//     account and, for an agent's credential, the agent in one statement and
-//     finds it only while every part is active (an agent's sandbox, when it has
-//     one, included: a key of an expired or deleted sandbox is not active, and
-//     an OAuth token of an agent in a sandbox never resolves). Every verdict on the
-//     credential is one answer, 401 unauthenticated (see Unauthenticated); a
-//     failure of the store is 503 session_verify_failed. Verifying a session or
-//     a key needs no configuration: a token carries nothing to check. An OAuth
-//     access token reads API_ORIGIN, for the Auth resource it must be for.
-//  3. Works out the effective scopes: the credential's scope list (a session's
-//     is SessionScope, a key's is the one stored with it, an OAuth token's is the
-//     names of its access token's scope that authsu defines now), narrowed by the
-//     agent's scopes when an agent is acting
-//     (docs/permissions_design.md).
-//  4. Applies the route's Access (403): an OAuth access token on a route that has not
-//     opted in with FromOAuth (oauth_not_accepted), a sandboxed agent on a
-//     route that has not opted in with InSandbox (sandbox_confined), then the
-//     administrator role for an admin scope, then the scope, then session-only,
-//     then no-agents.
-//  5. Parses the route's {id} wildcard, if it has one, as an input.ID (400
-//     invalid_id). This is after the credential, so a caller who may not use
-//     the route learns nothing about what a valid id looks like or whether the
-//     route exists for it.
-//  6. Runs Handle.
-//
-// A 401 means one thing: the caller's credential is not valid, so a client
-// should treat the user as signed out. A 403 means the credential is valid and
-// the caller may not do this; the client keeps the session.
-//
-// A route that fails any step never reaches its handler. A route is None or
-// Authenticated, and says which, and an Authenticated route declares its
-// Access: leaving either out is a programming error, not a public route (see
-// Handler).
-//
-// What the boundary does not do: it never writes. The account is read in the
-// same statement that finds the credential, so a revoked account or a changed
-// role takes effect on the next request (store.ResolveSession,
-// store.ResolveAPIKey). A handler that needs the deployment's configuration asks
-// for it (Call.Config), and is answered 503 not_configured if it is missing.
+// A feature declares its endpoints as Routes and hands them to Handler, which
+// checks the request shape, resolves the credential (a session cookie, or an API
+// key or OAuth access token as a bearer token), applies the route's Access and
+// parses the {id} wildcard before calling Handle. A 401 means the credential is
+// not valid; a 403 means it is valid and the caller may not do this. The
+// boundary never writes. See docs/permissions_design.md.
 package auth
 
 import (
@@ -76,166 +27,97 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
-// Error codes the boundary produces. They are stable: clients and dashboards
-// may match on them. A store failure while verifying a session has the code
-// store.CodeSessionVerifyFailed; an id that does not parse has
-// input.CodeInvalidID; a refused Access has CodeForbidden or
-// CodeInsufficientScope.
+// Error codes the boundary produces. They are stable: clients may match on them.
 const (
-	// CodeUnauthenticated is the one answer to a request without a valid
-	// credential.
+	// CodeUnauthenticated is the one answer to a request without a valid credential.
 	CodeUnauthenticated = "unauthenticated"
-	// CodeNotConfigured means the deployment's configuration is missing or
-	// invalid: the service is broken, not the request.
+	// CodeNotConfigured means the deployment's configuration is missing or invalid.
 	CodeNotConfigured = "not_configured"
 )
 
-// Credential is what a route requires of the request's proof of identity.
-//
-// There are two answers, not one per kind of credential: an Authenticated
-// route accepts whichever valid credential the request carries (a session in
-// the cookie, an API key or an OAuth access token as a bearer token), and Access
-// decides which kinds and which callers may use the route. Adding a kind of
-// credential is local to this package: a constant in issue.go, the place the
-// request is read, and the resolver of its token. No route and no feature
-// changes, and a route accepts the new kind only if its Access says so when the
-// kind is one an outside service holds (Access.FromOAuth).
+// Credential is what a route requires of the request's proof of identity. An
+// Authenticated route accepts any valid credential; Access decides which kinds
+// and callers may use it.
 type Credential uint8
 
 const (
-	// The zero Credential is not a kind: a route that does not say which it
-	// needs is refused when the handler is built, so forgetting the field
-	// cannot publish a route.
+	// The zero Credential is not a kind: a route that omits it is refused when the handler is built.
 	_ Credential = iota
 
-	// None is a route open to anyone, such as the endpoints a person uses
-	// before they have a session. It never reads the credential or the store.
+	// None is a route open to anyone. It never reads the credential or the store.
 	None
 
-	// Authenticated is a route that needs a valid credential: a login session in the
-	// __Host-session cookie, or an API key or an OAuth access token as a bearer
-	// token.
+	// Authenticated is a route that needs a valid session, API key or OAuth access token.
 	Authenticated
 
-	// Identified is a route that asks who a credential speaks for, and nothing
-	// more: the login session in the cookie, or an OAuth access token as a bearer
-	// token, of any resource, and never an API key. It is OpenID Connect's UserInfo
-	// endpoint (docs/oauth_design.md), which the authorization server answers for
-	// every token it issued, so the token is live but is not required to be for
-	// authsu's own API, as Authenticated needs. The principal it yields has a
-	// Scope that is the OAuth scope of the credential (Principal.OAuthScope) and
-	// no authsu scope, and the route declares no Access: it is the one place a
-	// token of another audience is looked at, and nothing it reads can be used to
-	// act. A route is Identified only if it is a GET.
+	// Identified is a route that asks only who a credential speaks for: the
+	// session cookie, or an OAuth access token of any resource, never an API
+	// key. It is UserInfo (docs/oauth_design.md) and must be a GET or HEAD.
 	Identified
 
-	// IdentifiedBearer is Identified for a bearer token alone: an OAuth access
-	// token of any resource in the Authorization header, and never the cookie, which
-	// is refused as no credential. It exists for the one route a standard fixes to
-	// a form POST: a form is no defence against a forged cross-site request when a
-	// cookie can authenticate it, so only a credential no browser attaches by
-	// itself may be declared with MediaForm (see Route.Media).
+	// IdentifiedBearer is Identified for a bearer token alone, never the cookie,
+	// so that it may be declared with MediaForm (see Route.Media).
 	IdentifiedBearer
 )
 
-// Principal is who a verified credential speaks for. Every field comes from
-// the stored rows read for the request, never from the token, which carries
-// nothing.
+// Principal is who a verified credential speaks for. Every field comes from the
+// stored rows read for the request, never from the token.
 type Principal struct {
-	// UserID is the account. It is the user whose authority is being used,
-	// even when an agent is acting.
+	// UserID is the account whose authority is being used, even when an agent is acting.
 	UserID string
 	// Role is the account's role now, not at the credential's issue.
 	Role string
-	// SecretID is the id of the session, API key or access token presented: the
-	// identifier it is listed and revoked by.
+	// SecretID is the id of the session, API key or access token presented.
 	SecretID string
-	// Kind is the kind of credential presented (KindSession, KindAPIKey or
-	// KindOAuthAccess).
+	// Kind is the kind of credential presented (KindSession, KindAPIKey or KindOAuthAccess).
 	Kind string
 
-	// OrgID is the standard organization the account belongs to, read with the
-	// account.
+	// OrgID is the standard organization the account belongs to.
 	OrgID string
 	// AgentID is the agent acting, or "" when the user is.
 	AgentID string
-	// SandboxID is the sandbox the acting agent is confined to, read with the
-	// agent, or "" for a user, a session and an ordinary agent. A request with
-	// one is refused by every route that does not opt in with
-	// Access.InSandbox, and a route that does must confine what it reads and
-	// writes to this sandbox.
+	// SandboxID is the sandbox the acting agent is confined to, or "". A route
+	// that opts in with Access.InSandbox must confine its queries to it.
 	SandboxID string
-	// Scope is the credential's own scope list: SessionScope for a session, the
-	// key row's list exactly as stored for an API key, and for a grant the authsu
-	// names of its access token's scope that the Auth resource defines. A
-	// list that is damaged reads as empty.
+	// Scope is the credential's own scope list; a damaged list reads as empty.
 	Scope scope.List
-	// OAuthScope is the OAuth scope of an Identified route's credential,
-	// space-delimited as stored: an access token's own scope, whatever resource it
-	// is for, and for a session the one an account holds by being signed in
-	// (SessionOAuthScope). It is read by UserInfo and by nothing that decides what a
-	// request may do (Authority never looks at it), and is empty for every other
-	// route.
+	// OAuthScope is the space-delimited OAuth scope of an Identified route's
+	// credential. Only UserInfo reads it; it is empty on every other route.
 	OAuthScope string
-	// AgentScope is the acting agent's scope list exactly as stored, read now,
-	// or empty when no agent is acting.
-	//
-	// Scope, AgentScope, AgentID and Role are the inputs of what the request
-	// may do, and Authority is the one place they are combined: nothing reads
-	// them to decide that on its own, so no second, narrower or wider rule can
-	// drift from it.
+	// AgentScope is the acting agent's scope list, or empty when no agent is
+	// acting. Authority is the one place it is combined with Scope and Role.
 	AgentScope scope.List
 }
 
-// Route is one method of one path, with everything the boundary enforces for
-// it.
+// Route is one method of one path, with everything the boundary enforces for it.
 type Route struct {
-	// Method is the HTTP method: GET, HEAD, POST, PUT, PATCH or DELETE.
+	// Method is the HTTP method.
 	Method string
-	// Path is the ServeMux pattern without a method, such as "/api/agents/{id}".
-	// A path has at most one wildcard, and it is named "id": it is a whole
-	// segment, and it is parsed as an input.ID after the credential and the
-	// requirement, before Handle. Several routes may share a path.
+	// Path is the ServeMux pattern without a method. It has at most one
+	// wildcard, named "id", parsed as an input.ID before Handle.
 	Path string
-	// MaxBody caps the request body in bytes. Zero means
-	// httpapi.DefaultMaxBody, which is also the most a route may ask for.
+	// MaxBody caps the request body in bytes; zero means httpapi.DefaultMaxBody, the most allowed.
 	MaxBody int64
-	// Media is the Content-Type an unsafe request must carry: the zero value,
-	// httpapi.MediaJSON, or httpapi.MediaForm for the standard OAuth endpoints.
-	// A form is a CORS-safelisted type, so it gives no CSRF defence: a route
-	// that declares it must be None or IdentifiedBearer, so that no cookie can
-	// make a forged cross-site request mean anything, and must be a method with a
-	// body. A GET or HEAD reads no body and leaves it unset.
+	// Media is the Content-Type an unsafe request must carry. A form route must
+	// be None or IdentifiedBearer, since a form gives no CSRF defence.
 	Media httpapi.Media
-	// Errors is the format of every failure of the route, the boundary's
-	// included: the zero value, httpapi.ErrorsAPI, httpapi.ErrorsOAuth for
-	// the RFC 6749 format (see httpapi.OAuthError), or httpapi.ErrorsBearer for
-	// the RFC 6750 format of a protected resource (see httpapi.BearerError).
+	// Errors is the format of every failure of the route, the boundary's included.
 	Errors httpapi.ErrorFormat
 	// Credential says what the caller must present. It must be set.
 	Credential Credential
-	// Access says what an authenticated caller must have to use the route:
-	// Open() for a valid credential and nothing more, or Needs(scope) with
-	// whatever else it requires. It must be declared for an Authenticated
-	// route, and must be left as the zero value for any other: a None route has
-	// no caller to ask about, and an Identified one asks only who the credential
-	// speaks for, which is not an access to grant.
+	// Access is required for an Authenticated route and must be the zero value for any other.
 	Access Access
-	// Handle answers the request. It runs only after every check has passed,
-	// with Call.Principal set for an Authenticated route.
+	// Handle answers the request, after every check has passed.
 	Handle func(*Call) result.Result[httpapi.Response]
 }
 
-// Call is what a route's Handle sees: the request, the verified caller, and the
-// path id.
+// Call is what a route's Handle sees: the request, the verified caller, and the path id.
 type Call struct {
-	// Request is the HTTP request. Its PathValues are the raw wildcard text;
-	// use ID for the parsed values.
+	// Request is the HTTP request; use ID for the parsed path value.
 	Request httpapi.Request
-	// Principal is the verified caller. It is the zero value for a None route.
+	// Principal is the verified caller; the zero value for a None route.
 	Principal Principal
-	// Getenv reads a deploy-time secret or variable. It is called per request,
-	// because the Worker's environment only exists while a request is handled.
+	// Getenv reads a deploy-time secret or variable, per request.
 	Getenv func(string) string
 
 	id    input.ID
@@ -250,12 +132,8 @@ type Call struct {
 	signingLoaded bool
 }
 
-// ID returns the parsed value of the route's {id} wildcard. It was parsed
-// before Handle ran, so this cannot fail on a route whose Path has one. The
-// route has no other wildcard to name, so there is no name to get wrong. Asking
-// a route without one is a programming error and panics, which the boundary
-// reports as an internal error rather than returning an empty id that a query
-// would treat as "no such row".
+// ID returns the parsed value of the route's {id} wildcard. It panics on a
+// route without one.
 func (c *Call) ID() input.ID {
 	if !c.hasID {
 		panic("auth: route has no {id} wildcard")
@@ -264,9 +142,8 @@ func (c *Call) ID() input.ID {
 	return c.id
 }
 
-// Config returns the deployment configuration, loading it on first use and
-// remembering the outcome for the rest of the request. Missing or invalid
-// configuration is 503 not_configured, with the reason only in the log.
+// Config returns the deployment configuration, loaded once per request. A
+// failure is 503 not_configured, with the reason only in the log.
 func (c *Call) Config() (config.Config, error) {
 	if !c.cfgLoaded {
 		cfg, err := config.Load(c.Getenv)
@@ -279,12 +156,8 @@ func (c *Call) Config() (config.Config, error) {
 	return c.cfg, c.cfgErr
 }
 
-// SigningKey returns the OAuth signing key, loading it on first use and
-// remembering the outcome for the rest of the request. It is separate from
-// Config because parsing an RSA key is expensive under wasm, so only the
-// handlers that sign or publish with it pay for it. A missing or invalid key is
-// 503 not_configured, with the reason only in the log, like the rest of the
-// configuration.
+// SigningKey returns the OAuth signing key, loaded once per request. It is
+// separate from Config because parsing an RSA key is expensive under wasm.
 func (c *Call) SigningKey() (config.SigningKey, error) {
 	if !c.signingLoaded {
 		key, err := config.LoadSigningKey(c.Getenv)
@@ -299,23 +172,15 @@ func (c *Call) SigningKey() (config.SigningKey, error) {
 
 // Deps are the collaborators of Handler. All are required.
 type Deps struct {
-	// Credentials resolves the token a request presents. *store.Store satisfies
-	// it. A failure must come back classified (store does), because it is sent
-	// as is.
+	// Credentials resolves the token a request presents. Failures must come back classified.
 	Credentials CredentialReader
-	// Resources selects the table of resources for an API_ORIGIN
-	// (audience.Select in production). It is a function because the
-	// configuration is read per request. Only an OAuth access token's
-	// resolution asks it, for the Auth resource, the one resource whose tokens
-	// authsu's own API accepts.
+	// Resources selects the table of resources for an API_ORIGIN, read per request.
 	Resources func(apiOrigin string) audience.Table
-	// Now is the clock, used to decide whether a stored credential is still
-	// active.
+	// Now is the clock.
 	Now func() time.Time
 	// Getenv reads the deploy-time configuration. See Call.Getenv.
 	Getenv func(string) string
-	// Log records an error the boundary turned into a response, with the
-	// request and the cause. It is where the reason for a 401 is.
+	// Log records an error the boundary turned into a response.
 	Log httpapi.Logger
 }
 
@@ -329,8 +194,7 @@ func safeMethod(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead
 }
 
-// methods are the HTTP methods a route may use. OPTIONS is not among them: it
-// belongs to the CORS preflight, which is answered before routing.
+// methods are the HTTP methods a route may use. OPTIONS belongs to the CORS preflight.
 func methods() []string {
 	return []string{
 		http.MethodGet, http.MethodHead, http.MethodPost,
@@ -338,25 +202,9 @@ func methods() []string {
 	}
 }
 
-// Handler returns the http.Handler for routes: routes are grouped by path, each
-// path dispatches on the request's method with its own body limit, and every
-// path no route claims is answered by the JSON 404 (httpapi.NotFound). A route
-// that claims "/" replaces that catch-all and so answers every unknown path.
-//
-// Handler validates routes and deps and panics on a programming error: a nil
-// dependency, an unknown method, a path that does not start with "/", a nil
-// Handle, a Credential that is not one of the four (including one that
-// was never set), an Access that is not declared on an Authenticated route or
-// is set on any other, a Media or Errors that does not exist, a form Media
-// on a route whose credential a cookie can be (Authenticated or Identified) or
-// that is a GET or HEAD, an Identified route that is not a GET or HEAD, a MaxBody that is
-// negative or above
-// httpapi.DefaultMaxBody, the same method and path twice, a wildcard that is
-// not a whole {name} segment or that appears twice in a path, and a path the
-// ServeMux itself refuses. It panics, rather than returning an error, because a
-// route table is fixed in code: the failure is found by the first test or the
-// first start, never by a request. It does this once, at construction; a
-// request never panics for these reasons.
+// Handler returns the http.Handler for routes, grouped by path and dispatched
+// on method. Unclaimed paths get the JSON 404. It panics on an invalid route or
+// missing dependency, at construction and never per request.
 func Handler(routes []Route, deps Deps) http.Handler {
 	checkDeps(deps)
 
@@ -453,10 +301,7 @@ func routeProblem(route Route) string {
 	return mediaProblem(route)
 }
 
-// mediaProblem describes what is wrong with a route's Media or Errors, or
-// returns "" and goes on to the route's Access. A form body is no CSRF defence,
-// so a form route may not rely on a cookie; and a method with no body has no
-// media type to declare.
+// mediaProblem describes what is wrong with a route's Media or Errors, or returns "".
 func mediaProblem(route Route) string {
 	switch {
 	case route.Media != httpapi.MediaJSON && route.Media != httpapi.MediaForm:
@@ -479,9 +324,6 @@ func errorFormats() []httpapi.ErrorFormat {
 }
 
 // accessProblem describes what is wrong with a route's Access, or returns "".
-// A None route has no caller to ask about, so it declares none; an
-// Authenticated route must declare its access explicitly, and may name only a
-// scope that exists, so a typo in a route table fails at start.
 func accessProblem(route Route) string {
 	switch {
 	case route.Credential == Identified && !safeMethod(route.Method):
@@ -508,11 +350,8 @@ func authenticatedAccessProblem(access Access) string {
 	return ""
 }
 
-// wildcardNames returns the names of the wildcards in path, which is "id" for a
-// path that has one and nothing for a path that has none, or a description of
-// why the path's wildcards are not acceptable. A path has at most one wildcard
-// and it is a whole segment named "id", so a handler asks for it without a name
-// and cannot misspell it. "{$}", which anchors a path's end, is not a wildcard.
+// wildcardNames returns the names of the wildcards in path, or a description of
+// why they are not acceptable. "{$}" is not a wildcard.
 func wildcardNames(path string) ([]string, string) {
 	var names []string
 
@@ -549,10 +388,8 @@ type router struct {
 	getenv    func(string) string
 }
 
-// handler returns the httpapi handler for route: it authenticates, applies the
-// access, parses the path id and only then calls route.Handle. The
-// credential comes first, so a caller who may not use the route is refused
-// before anything about the request, a malformed id included, is judged.
+// handler returns the httpapi handler for route. The credential is judged
+// first, so a caller who may not use the route learns nothing from a malformed id.
 func (r *router) handler(route Route, wildcards []string) httpapi.Handler {
 	return func(req httpapi.Request) result.Result[httpapi.Response] {
 		call := r.newCall(req)

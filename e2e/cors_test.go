@@ -3,21 +3,9 @@
 //nolint:goconst,funlen,cyclop,gocognit // route x case sweeps nest loops and repeat case names on purpose
 package e2e_test
 
-// cors_test.go proves the CORS contract of the Worker as built (TinyGo wasm
-// behind workerd): the one allowed origin is UI_ORIGIN, compared as a whole
-// string; a preflight from it is answered before routing for EVERY route; any
-// other Origin (look-alikes, null, the API's own origin, a list, a different
-// port, scheme, subdomain, trailing slash or case) is never answered with an
-// Access-Control-* header, on preflights or on real responses of any status
-// (200, 4xx, 404, 405, 413, 415). Unit tests prove the rule with httptest;
-// only here do workerd's header handling (it can fold or reorder duplicate
-// Origin headers) and TinyGo's header map decide.
-//
-// This is the CSRF defence in internal/httpapi: every unsafe route requires
-// application/json, which a browser sends cross-origin only after a preflight,
-// and the preflight is answered only for the UI. The tests cover input edge
-// cases (every spelling of an origin) and permission confusion (a hostile
-// origin must never be given a credentialed read).
+// Only UI_ORIGIN is ever answered with Access-Control-* headers. Unit tests prove the
+// rule with httptest; here workerd's header handling (it can fold duplicate Origin
+// headers) and TinyGo's header map decide.
 
 import (
 	"fmt"
@@ -83,10 +71,9 @@ func corsNoACHeaders(t *testing.T, what string, r reply) {
 	}
 }
 
-// corsForeignOrigins are Origin values that are not UI_ORIGIN (http://localhost:3000).
-// Every one of them must be treated as a stranger.
+// corsForeignOrigins are Origin values that are not UI_ORIGIN and must be treated as strangers.
 func corsForeignOrigins() []struct{ name, origin string } {
-	ui := target.origin // http://localhost:3000
+	ui := target.origin
 
 	return []struct{ name, origin string }{
 		{"evil origin", "https://evil.example"},
@@ -130,14 +117,8 @@ func corsForeignOrigins() []struct{ name, origin string } {
 // corsRoutePaths returns one request path per route (an id filled in).
 func corsRoutePaths() []bndRoute { return bndRoutes() }
 
-// TestCORSPreflightFromTheUIOriginOnEveryRoute: a preflight from UI_ORIGIN is
-// answered 204 with the exact Allow-* headers (the origin echoed, credentials
-// true, the requested method echoed when the API has one of that name,
-// Content-Type the only allowed header, Max-Age, no caching, and the
-// Vary lines a shared cache needs), for EVERY route of the inventory with the
-// method that route uses, before routing: no credential, no content type, an
-// id that is not even valid. A route's real rules are enforced when the real
-// request arrives.
+// TestCORSPreflightFromTheUIOriginOnEveryRoute: a preflight from UI_ORIGIN is answered
+// 204 for every route before routing: no credential, no content type, an invalid id.
 //
 //nolint:paralleltest // shares one database
 func TestCORSPreflightFromTheUIOriginOnEveryRoute(t *testing.T) {
@@ -189,12 +170,8 @@ func TestCORSPreflightFromTheUIOriginOnEveryRoute(t *testing.T) {
 	}
 }
 
-// TestCORSPreflightVariants: how the allowed origin's preflight answers each
-// way of asking. The requested method is echoed only for the four methods the
-// API uses; a request header other than Content-Type withholds Allow-Headers
-// (the browser then refuses); a bare OPTIONS (no Access-Control-Request-Method)
-// is not a preflight at all and falls through to the 405 the route would give
-// anyone, still carrying the CORS headers of an allowed origin.
+// TestCORSPreflightVariants: a bare OPTIONS (no Access-Control-Request-Method) is not a
+// preflight and falls through to the route's 405.
 //
 //nolint:paralleltest // shares one database
 func TestCORSPreflightVariants(t *testing.T) {
@@ -246,8 +223,6 @@ func TestCORSPreflightVariants(t *testing.T) {
 				t.Errorf("Allow-Methods = %q, want %q", got.header.Get(corsAllowMethods), tt.wantMethods)
 			}
 
-			// An empty request-headers value is allowed (nothing beyond the
-			// safelist was asked) and so is Allow-Headers when it is empty.
 			wantHeaders := tt.wantHeaders
 			if tt.headers == "" {
 				wantHeaders = "Content-Type"
@@ -257,7 +232,6 @@ func TestCORSPreflightVariants(t *testing.T) {
 				t.Errorf("Allow-Headers = %q, want %q", got.header.Get(corsAllowHeaders), wantHeaders)
 			}
 
-			// The origin and credentials are always the concrete UI origin.
 			if got.header.Get(corsAllowOrigin) != target.origin || got.header.Get(corsAllowCreds) != "true" {
 				t.Errorf("origin/credentials = %q/%q", got.header.Get(corsAllowOrigin), got.header.Get(corsAllowCreds))
 			}
@@ -297,11 +271,8 @@ func TestCORSPreflightVariants(t *testing.T) {
 	})
 }
 
-// TestCORSForeignOriginsGetNothing: for every foreign spelling of an origin, a
-// preflight to EVERY route is answered exactly as it would be with no CORS at
-// all (the 405 or 404 any caller gets, with the route's Allow header), with no
-// Access-Control-* header whatever, and with Vary: Origin so no shared cache
-// can serve it to the UI. A browser then refuses the real request.
+// TestCORSForeignOriginsGetNothing: a foreign origin's preflight is answered as with no
+// CORS at all, with Vary: Origin so no shared cache can serve it to the UI.
 //
 //nolint:paralleltest // shares one database
 func TestCORSForeignOriginsGetNothing(t *testing.T) {
@@ -312,8 +283,6 @@ func TestCORSForeignOriginsGetNothing(t *testing.T) {
 			t.Run(route.name+"/"+foreign.name, func(t *testing.T) {
 				got := corsPreflight(t, route.path(idMissing), foreign.origin, route.method, "content-type")
 
-				// OPTIONS is never a route method, so the real router answers it 405
-				// with the path's Allow list, whoever asks.
 				got.expect(t, "foreign preflight", http.StatusMethodNotAllowed, codeMethodNotAllow)
 
 				if got.header.Get("Allow") != bndAllowed(route.pattern) {
@@ -338,12 +307,8 @@ func TestCORSForeignOriginsGetNothing(t *testing.T) {
 	})
 }
 
-// TestCORSOriginHeaderShapesOverTheWire: Origin values that net/http's client
-// would refuse or normalise are sent raw, to see what workerd and TinyGo do
-// with duplicates and lists: only a single Origin header that is exactly the UI
-// origin is trusted; two Origin headers (a duplicate that is the UI, or
-// one stranger and one UI in either order) must never yield an allowance for
-// the stranger, and a list is a stranger.
+// TestCORSOriginHeaderShapesOverTheWire: Origin values net/http's client would refuse or
+// normalise are sent raw, to see what workerd does with duplicates and lists.
 //
 //nolint:paralleltest // shares one database
 func TestCORSOriginHeaderShapesOverTheWire(t *testing.T) {
@@ -403,12 +368,8 @@ func TestCORSOriginHeaderShapesOverTheWire(t *testing.T) {
 		}
 	}
 
-	// workerd hands the Worker only the FIRST item of an Origin header that is a
-	// comma list ("ui, evil") or that is repeated, so the UI origin as the first
-	// item is trusted. A browser sends exactly one Origin with one value and a
-	// page cannot set it, so no stranger can use this, but "compared exactly as a
-	// whole string" (httpapi.CORS) is not what workerd delivers. A stranger first
-	// is never trusted (cases above).
+	// workerd hands the Worker only the first item of a comma-list or repeated Origin.
+	// A browser sends one value and a page cannot set it, so no stranger can use this.
 	t.Run("a list or repeat that starts with the UI origin is trusted (QUIRK-BOUNDARY-1)", func(t *testing.T) {
 		for _, origins := range [][]string{{ui + ", " + evil}, {ui + "," + evil}, {ui, evil}, {ui, ui}} {
 			var head strings.Builder
@@ -438,12 +399,8 @@ func TestCORSOriginHeaderShapesOverTheWire(t *testing.T) {
 	})
 }
 
-// TestCORSOnRealResponsesOfEveryKind: a real (non-preflight) response carries
-// the allowance only for UI_ORIGIN, and always whatever its status: success,
-// 400, 401, 403, 404, 405, 413, 415. A foreign origin gets none of them, and
-// both get Vary: Origin; a request without an Origin gets neither header. The
-// allowance is the pair Allow-Origin (the concrete origin, never "*") and
-// Allow-Credentials: true, and nothing else (no Expose-Headers, no Allow-Methods).
+// TestCORSOnRealResponsesOfEveryKind: a real response carries the allowance only for
+// UI_ORIGIN, whatever its status, and nothing beyond Allow-Origin and Allow-Credentials.
 //
 //nolint:paralleltest // shares one database
 func TestCORSOnRealResponsesOfEveryKind(t *testing.T) {
@@ -477,7 +434,6 @@ func TestCORSOnRealResponsesOfEveryKind(t *testing.T) {
 
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			// The member logs out in the last case: rebuild nothing, it is last.
 			withOrigin := func(origin string) request {
 				r := tt.req
 				r.headers = map[string]string{}
@@ -511,8 +467,6 @@ func TestCORSOnRealResponsesOfEveryKind(t *testing.T) {
 			}
 
 			evil := send(t, withOrigin("https://evil.example"))
-			// A logout that already happened is a 401 the second time: only the
-			// absence of CORS headers is under test for the stranger.
 			corsNoACHeaders(t, "evil origin "+tt.name, evil)
 
 			if !strings.Contains(corsVary(evil), "Origin") {
@@ -529,10 +483,8 @@ func TestCORSOnRealResponsesOfEveryKind(t *testing.T) {
 	}
 }
 
-// TestCORSForeignOriginsOnRealResponses: every foreign spelling of an origin on
-// a real request to a representative set of routes gets no CORS header, even
-// when the request is authenticated (a hostile page cannot read a credentialed
-// response), with the same status and body as a request with no Origin.
+// TestCORSForeignOriginsOnRealResponses: a foreign origin gets no CORS header even when
+// authenticated, so a hostile page cannot read a credentialed response.
 //
 //nolint:paralleltest // shares one database
 func TestCORSForeignOriginsOnRealResponses(t *testing.T) {
@@ -566,11 +518,9 @@ func TestCORSForeignOriginsOnRealResponses(t *testing.T) {
 	}
 }
 
-// TestCORSNeverAWildcardAndCredentialsOnlyWithAConcreteOrigin sweeps every
-// route, preflight and real request, and every kind of Origin, asserting the
-// two invariants: Access-Control-Allow-Origin is never "*" (nor a list, nor
-// "null"), and Access-Control-Allow-Credentials is present only together with
-// an Allow-Origin that is the concrete UI origin.
+// TestCORSNeverAWildcardAndCredentialsOnlyWithAConcreteOrigin sweeps every route and
+// Origin: Allow-Origin is never "*", a list or "null", and Allow-Credentials only
+// accompanies the concrete UI origin.
 //
 //nolint:paralleltest // shares one database
 func TestCORSNeverAWildcardAndCredentialsOnlyWithAConcreteOrigin(t *testing.T) {
@@ -626,12 +576,8 @@ func TestCORSNeverAWildcardAndCredentialsOnlyWithAConcreteOrigin(t *testing.T) {
 	}
 }
 
-// TestCORSBeforeRouting: the errors produced before any route is chosen (404 for
-// an unknown path, 405 for a wrong method) and the preflight (answered before
-// routing, so it does not depend on the path existing) carry the same CORS
-// treatment as everything else: the UI origin is allowed on them, strangers
-// are not. A preflight to a path that does not exist is still answered 204 for
-// the UI (CORS is outermost), and 404 for a stranger.
+// TestCORSBeforeRouting: CORS is outermost, so errors produced before any route is
+// chosen get the same treatment, and a preflight to an unknown path is still 204 for the UI.
 //
 //nolint:paralleltest // shares one database
 func TestCORSBeforeRouting(t *testing.T) {
@@ -680,12 +626,9 @@ func TestCORSBeforeRouting(t *testing.T) {
 	})
 }
 
-// TestCORSAllowedOriginsDoNotBypassTheContentTypeRule: the CSRF defence is the
-// pair "preflight succeeds only for the UI" and "every unsafe route needs
-// application/json". A stranger that skips the preflight (a form post, a
-// no-cors fetch) sends a CORS-safelisted type and is refused 415 with no
-// side effect, whatever the Origin and Sec-Fetch headers claim, and the UI
-// origin gets the same 415 for the same wrong type: CORS never relaxes it.
+// TestCORSAllowedOriginsDoNotBypassTheContentTypeRule: a stranger that skips the
+// preflight (a form post, a no-cors fetch) is refused 415 with no side effect, and
+// the UI origin gets the same 415. This pair is the CSRF defence.
 //
 //nolint:paralleltest // shares one database
 func TestCORSAllowedOriginsDoNotBypassTheContentTypeRule(t *testing.T) {
@@ -724,13 +667,8 @@ func TestCORSAllowedOriginsDoNotBypassTheContentTypeRule(t *testing.T) {
 	}
 }
 
-// TestCORSSessionCookieIsNotSetOrReadCrossOrigin: a cross-origin request from a
-// stranger that carries a valid session cookie (as a browser would send to a
-// site that allows credentials) is answered exactly like any other and is not
-// readable (no CORS headers); a logout from a stranger is refused at the media
-// type unless it sends application/json, and even then its response is not
-// readable. The cookie attributes on a login are asserted in the login area; here
-// the point is that the stranger never gets an allowance for it.
+// TestCORSSessionCookieIsNotSetOrReadCrossOrigin: a stranger's request carrying a valid
+// session cookie is answered like any other, and its response is never readable.
 //
 //nolint:paralleltest // shares one database
 func TestCORSSessionCookieIsNotSetOrReadCrossOrigin(t *testing.T) {

@@ -2,17 +2,12 @@ package input
 
 import "time"
 
-// Bounds of the key types.
 const (
-	// DefaultKeyLifetimeDays is how long a key lives when its creator names no
-	// lifetime: 90 days (docs/permissions_design.md).
+	// DefaultKeyLifetimeDays is how long a key lives when its creator names none.
 	DefaultKeyLifetimeDays = 90
 
-	// MaxUserKeyLifetimeDays is the longest a user may choose for one of their
-	// own keys: a year. An agent's keys never live longer than the default,
-	// which is why the agent's create does not take a lifetime at all. A
-	// lifetime is never stored, only the expiry it gives (secrets.expires_at,
-	// Unix seconds, with no range CHECK), so no schema bound applies.
+	// MaxUserKeyLifetimeDays is the longest a user may choose for their own key.
+	// See docs/permissions_design.md. secrets.expires_at has no range CHECK.
 	MaxUserKeyLifetimeDays = 365
 )
 
@@ -25,10 +20,7 @@ const descInvalidKeyLifetime = "lifetimeDays must be a whole number of days from
 type KeyLifetime struct{ v time.Duration }
 
 // ParseKeyLifetime accepts a whole number of days from 1 to
-// MaxUserKeyLifetimeDays. A day is 24 hours: there is no calendar, no time
-// zone and no fraction, so a client and the server cannot disagree about when
-// a key ends. Zero and negative lifetimes are refused, not read as "the
-// default" or "forever": a client that wants the default leaves the member out.
+// MaxUserKeyLifetimeDays, a day being 24 hours. Zero is refused, not read as the default.
 func ParseKeyLifetime(days int64) (KeyLifetime, error) {
 	if days < 1 || days > MaxUserKeyLifetimeDays {
 		return KeyLifetime{}, refuse(CodeInvalidKeyLifetime, descInvalidKeyLifetime)

@@ -15,13 +15,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file is the sandbox half of the agent routes (docs/orgs_design.md): an
-// agent is created in a sandbox by the user who administers it, an agent's
-// create always lands in the agent's own sandbox, and an agent reaches only the
-// agents of its own sandbox (ordinary agents reach only ordinary ones), while a
-// user reaches all of their own. The store enforces the rules in its writes; the
-// fake store here restates them, so what these tests pin is what the handlers
-// ask of the store and answer from it.
+// This file is the sandbox half of the agent routes (docs/orgs_design.md). The
+// fake store restates the store's rules, so these tests pin what the handlers ask
+// of it and answer from it.
 
 const (
 	// Sandboxes. sandboxMine is administered by user A, sandboxOther by user B,

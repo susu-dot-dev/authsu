@@ -8,22 +8,12 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/result"
 )
 
-// List is a credential's scopes exactly as written: scope and bundle names in
-// the order given. It is what an agent row and a key row store (as a JSON
-// array of strings, see JSON).
-//
-// A List is not validated by being a List: Names is the strict way to make one
-// from names a client wrote, and Read is the lenient way to make one from text
-// that was stored. The empty list is valid and grants nothing: a
-// credential with no scopes can use the routes that need none.
+// List is a credential's scope and bundle names exactly as written. Names makes
+// one strictly from client input, Read leniently from stored text.
 type List []string
 
-// DefaultAgentList is the scope list an agent is given when whoever creates it
-// names none: the default agent bundle, written out in full and never read as
-// "none means default" (docs/permissions_design.md). Every route that creates
-// an agent for a person (a user's create, and an approval at OAuth consent)
-// applies it to an absent list, and an explicit empty list stays empty. Each call
-// returns a new list.
+// DefaultAgentList is the scope list an agent is given when none is named. See
+// docs/permissions_design.md.
 func DefaultAgentList() List { return List{DefaultAgent} }
 
 // UnknownNameError is why Names refused a list: the name at Index is neither a
@@ -33,18 +23,14 @@ type UnknownNameError struct {
 	Index int
 }
 
-// Error describes the refusal by position and never repeats the name: it is
-// for a log, and a name is whatever a client sent.
+// Error describes the refusal by position and never repeats the client's name.
 func (e UnknownNameError) Error() string {
 	return "scope list entry " + strconv.Itoa(e.Index) + " is not a known scope or bundle"
 }
 
-// Names reads names, which a client wrote, as a List. It fails with an
-// UnknownNameError for the first name that is not a scope or a bundle, so a typo
-// fails loudly instead of producing a credential that silently can do nothing.
-// It does not sort, trim or remove duplicates: the caller decides whether
-// duplicates are acceptable (input.ParseScopeList refuses them). The List is a
-// copy.
+// Names reads client-written names as a List, failing with an UnknownNameError
+// for the first that is neither a scope nor a bundle. It does not sort, trim or
+// remove duplicates.
 func Names(names []string) result.Result[List] {
 	for i, name := range names {
 		if !Known(name) {
@@ -55,8 +41,7 @@ func Names(names []string) result.Result[List] {
 	return result.Ok(List(slices.Clone(names)))
 }
 
-// JSON is the stored form of the list: a JSON array of strings.
-// The empty list is "[]", never "" and never "null".
+// JSON is the stored form of the list: a JSON array of strings, "[]" when empty.
 func (l List) JSON() string {
 	names := []string(l)
 	if names == nil {
@@ -73,9 +58,7 @@ func (l List) JSON() string {
 }
 
 // Read reads a list from its stored JSON. It never fails: text that is not a
-// JSON array of strings is the empty list, which grants nothing, so a damaged
-// or missing value fails closed. Names are not checked here: Expand ignores one
-// the code does not know.
+// JSON array of strings is the empty list, so a damaged value fails closed.
 func Read(stored string) List {
 	var names []string
 
@@ -91,9 +74,7 @@ func Read(stored string) List {
 	return List(names)
 }
 
-// Claim is the list as a []string for a JSON response, which encodes as an
-// array. It is never nil, so the empty list is "[]" and never "null", and it is
-// a copy.
+// Claim is a copy of the list for a JSON response, never nil.
 func (l List) Claim() []string {
 	if l == nil {
 		return []string{}
@@ -102,10 +83,8 @@ func (l List) Claim() []string {
 	return slices.Clone([]string(l))
 }
 
-// Expand returns the scopes the list grants: every named scope, and every
-// scope of every named bundle. A name the code does not know grants nothing.
-// Bundles are expanded now, not when the list was written, so a scope added to
-// a bundle reaches every list that names it.
+// Expand returns the scopes the list grants. A name the code does not know
+// grants nothing.
 func (l List) Expand() Set {
 	out := Set{m: map[Scope]struct{}{}}
 	table := bundles()
@@ -127,7 +106,6 @@ func (l List) Expand() Set {
 	return out
 }
 
-// isScope reports whether name is a scope (not a bundle).
 func isScope(name string) bool {
 	for _, def := range definitions() {
 		if string(def.scope) == name {
@@ -139,11 +117,7 @@ func isScope(name string) bool {
 }
 
 // SubsetOf reports whether every entry of l is an entry of of, compared as
-// written. A bundle is passed on whole or not at all: "default:agent" is not
-// contained in ["agent:read"], even if the bundle holds only that scope today,
-// because the bundle may grow. If one list is contained in another, its
-// expansion is contained in the other's however the bundles change, which is
-// what lets an agent that creates an agent be bounded by the key it used.
+// written, so a bundle is never contained in a list of its current scopes.
 func (l List) SubsetOf(of List) bool {
 	for _, name := range l {
 		if !slices.Contains(of, name) {

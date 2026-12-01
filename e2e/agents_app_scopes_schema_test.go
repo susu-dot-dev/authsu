@@ -3,16 +3,8 @@
 //nolint:goconst,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// agents_app_scopes_schema_test.go holds the schema of agents.app_scopes
-// (migrations/0006_agent_app_scopes.sql) against the SQLite the Worker uses, with
-// foreign keys on as D1 has them: the column's default and CHECK, and that the
-// first-party columns and index it replaced are gone. The e2e database is built
-// by applying every migration to an empty one, so the backfill of the agents that
-// existed before 0006 has no rows here: its literal is held on the host
-// (internal/store, TestAppScopesBackfillIsEveryAppScope).
-//
-// Like schema_test.go these are schema tests and not behaviour tests: no request
-// goes to the Worker.
+// Schema tests of agents.app_scopes (migrations/0006_agent_app_scopes.sql) against
+// the SQLite the Worker uses: no request goes to the Worker.
 
 import (
 	"regexp"
@@ -24,10 +16,7 @@ import (
 // famAppScopes is the family of ids of this file's agents.
 const famAppScopes = "0f90"
 
-// appScopesMaxBytes is the CHECK's upper bound: the migration holds it equal to
-// audience.MaxAppScopeListJSONBytes on the host (internal/store,
-// TestAppScopeBoundFitsTheSchema), and it is read from the migration here, so
-// the boundary rows below follow the schema this database really has.
+// appScopesMaxBytes is the CHECK's upper bound, read from the schema.
 func appScopesMaxBytes(t *testing.T) int {
 	t.Helper()
 
@@ -90,9 +79,8 @@ func appScopesCases(bound int) []appScopesCase {
 	}
 }
 
-// TestSchemaAgentAppScopes: a new agent has no app scopes unless it names some,
-// and the column's CHECK accepts a text of 2 to 512 bytes with no NUL and
-// refuses everything else, at its bounds and one past.
+// TestSchemaAgentAppScopes: the column defaults to none and its CHECK holds at its
+// bounds and one past.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaAgentAppScopes(t *testing.T) {
@@ -100,13 +88,9 @@ func TestSchemaAgentAppScopes(t *testing.T) {
 	seedInvitation(t, idInvitationA, 1)
 	seedUser(t, idUserB, roleMember)
 
-	// seedAgent gives every app scope, so the column's own default is seen on an
-	// insert that does not name it.
 	const insertWithout = "INSERT INTO agents (id, user_id, name, scopes, created_at) " +
 		"VALUES (?, ?, 'bot', '[]', strftime('%s','now'))"
 
-	// seed commits the row (refused always rolls back), and fails the test if the
-	// insert is refused. The update cases below need this agent to exist.
 	seed(t, insertWithout, idN(famAppScopes, 1), idUserB)
 
 	if got := scalar(t, "SELECT app_scopes FROM agents WHERE id = ?", idN(famAppScopes, 1)); got != "[]" {
@@ -132,9 +116,8 @@ func TestSchemaAgentAppScopes(t *testing.T) {
 	}
 }
 
-// TestSchemaAgentsHaveNoFirstPartyRemnants: the first_party columns and the
-// unique index on them are gone from agents, and an insert that names one is
-// refused as naming a column that does not exist.
+// TestSchemaAgentsHaveNoFirstPartyRemnants: the first_party columns and their index
+// are gone from agents.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaAgentsHaveNoFirstPartyRemnants(t *testing.T) {

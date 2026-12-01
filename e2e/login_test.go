@@ -3,31 +3,7 @@
 //nolint:goconst,funlen,cyclop,gocognit,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it, and a test that walks one scenario step by step reads best as one function
 package e2e_test
 
-// login_test.go drives POST /api/login/begin and /api/login/finish against the
-// real Worker: the TinyGo wasm, the real D1 driver and the real SQLite. Unit
-// tests fake the database, so what only these tests prove is the SQL (the
-// credential lookup, the one batch that updates the flags and inserts the
-// session, the UNIQUE granted_from that makes a login single use), the strict
-// JSON readers as TinyGo built them, and what the Worker really writes to the
-// database and to the Set-Cookie header.
-//
-// REVIEW.md categories covered:
-//
-//   - input edge cases: every way a begin or a finish body can be malformed,
-//     every member of an assertion that can be wrong, in a table;
-//   - interleaving: a captured finish replayed sequentially and by 16
-//     concurrent requests against one SQLite database, and many honest logins
-//     at once, always asserting the invariant on the stored rows;
-//   - payload size: the 16 KiB cap and every per-member bound, one byte under,
-//     at and over;
-//   - permission confusion: a login for a revoked account, a deleted passkey,
-//     a challenge of another ceremony, a response signed by another key;
-//   - type and bound confusion: JSON number/null/array/string where a string or
-//     object is expected, padded base64, a 1024-byte credential id.
-//
-// Every refusal of an assertion must be the one answer (401 invalid_login) with
-// a byte-identical body whatever the cause (no oracle), set no cookie, and
-// leave the secrets, sessions and credentials exactly as they were.
+// Login against the real Worker, workerd and D1. See docs/login_design.md.
 
 import (
 	"bytes"
@@ -44,19 +20,13 @@ import (
 	"time"
 )
 
-// invalidLoginBody is the exact body of every refused assertion. The tests
-// compare against this constant, so a cause that leaks into the body (an
-// oracle) fails every case at once.
+// invalidLoginBody is the exact body of every refused assertion, so a cause leaking into it fails every case.
 const invalidLoginBody = `{"error":{"code":"invalid_login","message":"the passkey login response is not valid"}}` + "\n"
 
-// lgSessionLifetime is auth.SessionLifetime, restated because e2e imports
-// nothing from internal: a change of the product constant must be a conscious
-// change of this test.
+// lgSessionLifetime is auth.SessionLifetime, restated because e2e imports nothing from internal.
 const lgSessionLifetime = 14 * 24 * time.Hour
 
-// lgClockSlack is how far the Worker's clock and the test's may differ for a
-// "now"-relative assertion. Both run on one machine, so a few seconds is slack
-// for a slow request, not for skew.
+// lgClockSlack is how far the Worker's clock and the test's may differ for a "now"-relative assertion.
 const lgClockSlack = 10 * time.Second
 
 // lgState is everything a refused login must leave unchanged: the sessions and
@@ -67,9 +37,7 @@ type lgState struct {
 	rows     string
 }
 
-// lgSnapshot reads the state a login may write. rows is the whole secrets
-// table, so a refusal that touched an existing row (a revocation, say) is seen
-// too, not only an insert.
+// lgSnapshot reads the state a login may write; the whole secrets table is read so a touched existing row is seen.
 func lgSnapshot(t *testing.T) lgState {
 	t.Helper()
 
@@ -156,8 +124,7 @@ func lgChallenge(t *testing.T, options requestOptions) []byte {
 
 // ---- begin -----------------------------------------------------------------
 
-// TestLoginBegin holds what begin promises: stateless, usernameless, unique
-// challenges, no write, and it ignores whatever the body holds.
+// TestLoginBegin holds that begin is stateless and usernameless, writes nothing and ignores the body.
 //
 //nolint:paralleltest // shares one database
 func TestLoginBegin(t *testing.T) {
@@ -177,7 +144,6 @@ func TestLoginBegin(t *testing.T) {
 			t.Errorf("begin set cookies %q", got.setCookies)
 		}
 
-		// Exact members: a browser-facing shape, nothing extra.
 		var members map[string]json.RawMessage
 
 		err := json.Unmarshal([]byte(got.body), &members)
@@ -214,12 +180,11 @@ func TestLoginBegin(t *testing.T) {
 			t.Errorf("options = %+v, want rpId %s, userVerification required, timeout 300000", pub, rpID)
 		}
 
-		// An empty list (not null, not absent) is what makes login usernameless.
+		// An empty list, not null or absent, makes login usernameless.
 		if string(inner["allowCredentials"]) != "[]" {
 			t.Errorf("allowCredentials = %s, want []", inner["allowCredentials"])
 		}
 
-		// 1 version + 8 expiry + 32 nonce + 32 tag, in base64url without padding.
 		raw := lgChallenge(t, options)
 		if len(raw) != 73 || raw[0] != 1 || strings.Contains(pub.Challenge, "=") {
 			t.Errorf("challenge = %d bytes, version %d, want 73 bytes of version 1 and no padding", len(raw), raw[0])
@@ -258,8 +223,7 @@ func TestLoginBegin(t *testing.T) {
 		expectCount(t, "sessions", "0")
 	})
 
-	// The body is not read by the handler, so whatever the client sends is
-	// accepted, up to the route's 1 KiB cap.
+	// The handler does not read the body, so any body is accepted up to the route's cap.
 	bodies := []struct {
 		name string
 		body []byte
@@ -320,8 +284,7 @@ func TestLoginBegin(t *testing.T) {
 		})
 	}
 
-	// A session on begin is ignored: login is open and a signed-in caller may
-	// begin another.
+	// A signed-in caller may begin another login.
 	t.Run("a session cookie is ignored", func(t *testing.T) {
 		got := post(t, pathLoginBegin, nil, "garbage")
 		got.expect(t, "begin with a garbage cookie", http.StatusOK, "")
@@ -348,9 +311,7 @@ type lgAccepted struct {
 	started   time.Time
 }
 
-// TestLoginFinishStoresExactly holds what an accepted login writes and sends:
-// the session and its secret field by field, the token's shape and that it is
-// stored nowhere, the credential's flags, the cookie line and the response body.
+// TestLoginFinishStoresExactly checks the session row, token, flags, cookie and body of an accepted login.
 //
 //nolint:paralleltest // shares one database
 func TestLoginFinishStoresExactly(t *testing.T) {
@@ -468,9 +429,7 @@ func (l lgAccepted) checkRow(t *testing.T) {
 	}
 }
 
-// checkToken checks the token is "susu_ses_" and 43 canonical base64url
-// characters, that the Worker stored its SHA-256 and nothing else about it, and
-// that nothing but the hash identifies it.
+// checkToken checks the token's shape and that only its SHA-256 is stored.
 func (l lgAccepted) checkToken(t *testing.T) {
 	expectToken(t, l.token, tagSession)
 
@@ -487,7 +446,6 @@ func (l lgAccepted) checkToken(t *testing.T) {
 
 // checkFlags checks the credential flags after the login.
 func (l lgAccepted) checkFlags(t *testing.T) {
-	// Registration stored UP|UV (AT is not kept); the assertion reported UP|UV.
 	if got := scalar(t, "SELECT flags FROM credentials WHERE user_id = ?", l.pk.userID); got != "5" {
 		t.Errorf("credential flags = %s, want 5 (UP|UV)", got)
 	}
@@ -521,8 +479,7 @@ func (l lgAccepted) checkCookie(t *testing.T) {
 		t.Errorf("cookie attributes = %v, want Path=/ and SameSite=Lax", attrs)
 	}
 
-	// __Host- forbids Domain; the lifetime is an absolute Expires, never a
-	// Max-Age that would restart on every response.
+	// __Host- forbids Domain; Expires is absolute so it does not restart on every response.
 	for _, forbidden := range []string{"domain", "max-age"} {
 		if _, ok := attrs[forbidden]; ok {
 			t.Errorf("cookie %q has %s", l.got.setCookies[0], forbidden)
@@ -570,9 +527,8 @@ func hexOf(raw []byte) string {
 
 // ---- flags -----------------------------------------------------------------
 
-// TestLoginFlagsUpdate holds what happens to credentials.flags: backup state
-// and the verified bit may change and are stored on login; backup eligibility
-// may not change; a refused login (including a refused replay) changes nothing.
+// TestLoginFlagsUpdate holds that backup state and the verified bit are stored on login, backup
+// eligibility may not change, and a refused login changes nothing.
 //
 //nolint:paralleltest // shares one database
 func TestLoginFlagsUpdate(t *testing.T) {
@@ -627,7 +583,6 @@ func TestLoginFlagsUpdate(t *testing.T) {
 				t.Errorf("flags after = %s, want %s", got, tt.want)
 			}
 
-			// The same body again is a replay (or still refused): it changes nothing.
 			before := lgSnapshot(t)
 
 			lgRequireRefusal(t, post(t, pathLoginEnd, body, ""))
@@ -638,9 +593,7 @@ func TestLoginFlagsUpdate(t *testing.T) {
 		})
 	}
 
-	// A refused replay must not roll the flags back or forward: the second
-	// login of a pair, with other flags, is refused as a replay of the first
-	// challenge and leaves the first one's flags in place.
+	// A refused replay must not roll the flags back or forward.
 	t.Run("a refused replay with other flags changes nothing", func(t *testing.T) {
 		pk := newAdmin(t)
 		seed(t, "UPDATE credentials SET flags = 13 WHERE user_id = ?", pk.userID)
@@ -655,8 +608,7 @@ func TestLoginFlagsUpdate(t *testing.T) {
 			t.Fatalf("flags after the first login = %s, want 29", got)
 		}
 
-		// Same challenge, different (valid) flags: the grant collides, so the
-		// flags statement in the same batch must be rolled back.
+		// The grant collides, so the flags statement in the same batch must roll back.
 		second := pk.assertion()
 		second.flags = up | uv | be
 		lgExpectRefused(t, second.sign(t, options, nil).body(t, nil))
@@ -669,20 +621,15 @@ func TestLoginFlagsUpdate(t *testing.T) {
 
 // ---- finish: refusals ------------------------------------------------------
 
-// TestLoginFinishRefusals sends every assertion that must fail to verify. Each
-// is the one 401 invalid_login with the same bytes, sets no cookie and writes
-// nothing.
+// TestLoginFinishRefusals sends assertions that must fail to verify; each is the one 401 and writes nothing.
 //
 //nolint:paralleltest // shares one database
 func TestLoginFinishRefusals(t *testing.T) {
 	pk := newAdmin(t)
 	other := newKey(t)
 
-	// A second account's passkey for the confusion cases: registered for real
-	// by seeding the account and moving a registered credential's identity.
+	// A second account's passkey for the confusion cases.
 	//
-	// The passkey is registered through the API for a throwaway deployment, so
-	// the row is exactly what registration writes.
 	//
 	// Cases are applied to a fresh honest assertion over fresh options.
 	cases := []struct {
@@ -750,17 +697,13 @@ func TestLoginFinishRefusals(t *testing.T) {
 		})
 	}
 
-	// The control: the same machinery with no edit logs in, so every refusal
-	// above is the edit's doing and not the harness'.
+	// Control: with no edit the login succeeds, so each refusal above is the edit's doing.
 	t.Run("control: no edit is accepted", func(t *testing.T) {
 		lgExpectAccepted(t, pk.assertion().sign(t, beginLogin(t), nil).body(t, nil))
 	})
 }
 
-// TestLoginRefusalsAreIndistinguishable holds the no-oracle property across
-// causes: the bodies, status, headers that vary by cause, and the absence of a
-// cookie are identical whether the credential is unknown, the signature bad,
-// the account revoked or the challenge forged.
+// TestLoginRefusalsAreIndistinguishable holds the no-oracle property: replies are identical across causes.
 //
 //nolint:paralleltest // shares one database
 func TestLoginRefusalsAreIndistinguishable(t *testing.T) {
@@ -813,8 +756,6 @@ func TestLoginRefusalsAreIndistinguishable(t *testing.T) {
 	check("empty envelope", post(t, pathLoginEnd, []byte(`{"id":"","rawId":"","type":"public-key","response":{}}`), ""))
 	check("null body", post(t, pathLoginEnd, []byte(`null`), ""))
 
-	// The account states: a revoked account and a deleted credential are the
-	// same absence as an unknown credential.
 	seed(t, "UPDATE users SET revoked_at = strftime('%s','now') WHERE id = ?", pk.userID)
 	check("revoked account", post(t, pathLoginEnd, pk.assertion().sign(t, beginLogin(t), nil).body(t, nil), ""))
 	seed(t, "UPDATE users SET revoked_at = NULL WHERE id = ?", pk.userID)
@@ -827,8 +768,7 @@ func TestLoginRefusalsAreIndistinguishable(t *testing.T) {
 	expectCount(t, "sessions", "0")
 }
 
-// TestLoginFinishChallengeTampering flips, truncates and extends the challenge
-// at every byte region of its 73-byte layout (version, expiry, nonce, tag).
+// TestLoginFinishChallengeTampering flips, truncates and extends every byte region of the challenge.
 //
 //nolint:paralleltest // shares one database
 func TestLoginFinishChallengeTampering(t *testing.T) {
@@ -896,23 +836,17 @@ func TestLoginFinishChallengeTampering(t *testing.T) {
 	})
 }
 
-// TestLoginFinishChallengeOfAnotherCeremony holds that a challenge issued by
-// registration begin does not open at login (it is signed with another derived
-// key), even though it is a validly signed challenge of the same layout.
+// TestLoginFinishChallengeOfAnotherCeremony holds that a validly signed registration challenge does not open at login.
 //
 //nolint:paralleltest // shares one database
 func TestLoginFinishChallengeOfAnotherCeremony(t *testing.T) {
-	// The first-run invitation is redeemable only while no account exists, so
-	// the registration challenge is taken from a deployment that is still empty,
-	// and the passkey is registered with it afterwards.
+	// The first-run invitation is redeemable only while no account exists, so take the challenge first.
 	reset(t)
 	get(t, pathFirstRun, "").expect(t, "first run", http.StatusOK, "")
 
 	registration := mustBeginRegistration(t, firstRunSecret, "Admin")
 	pk := registerWith(t, "Admin")
 
-	// The challenge is a well-formed, validly signed one of the same layout, but
-	// signed with registration's derived key.
 	raw, err := base64.RawURLEncoding.DecodeString(registration.PublicKey.Challenge)
 	if err != nil || len(raw) != 73 {
 		t.Fatalf("registration challenge: %d bytes, %v; want the same 73-byte layout as login's", len(raw), err)
@@ -920,7 +854,7 @@ func TestLoginFinishChallengeOfAnotherCeremony(t *testing.T) {
 
 	lgExpectRefused(t, pk.assertion().sign(t, lgOptionsFrom(raw), nil).body(t, nil))
 
-	// And the control: the passkey logs in with a login challenge.
+	// Control: the passkey logs in with a login challenge.
 	lgExpectAccepted(t, pk.assertion().sign(t, beginLogin(t), nil).body(t, nil))
 }
 
@@ -933,11 +867,8 @@ func sha256sum(raw []byte) []byte {
 
 // ---- finish: state of the account and passkey ------------------------------
 
-// TestLoginFinishAccountState holds the ordering semantics of a login against
-// the state of the passkey and account, both ways. A seed changes the state
-// while the Worker is idle, so each case is sequential: the login that is
-// refused, and then (where it applies) the state restored and the login that is
-// accepted.
+// TestLoginFinishAccountState holds how a login depends on the state of the passkey and account.
+// Seeds change state only while the Worker is idle, so each case is sequential.
 //
 //nolint:paralleltest // shares one database
 func TestLoginFinishAccountState(t *testing.T) {
@@ -952,7 +883,6 @@ func TestLoginFinishAccountState(t *testing.T) {
 	})
 
 	t.Run("revoked_at in the future still revokes the account", func(t *testing.T) {
-		// users.revoked_at: any value revokes; there is no scheduled revocation.
 		pk := newAdmin(t)
 
 		seed(t, "UPDATE users SET revoked_at = strftime('%s','now') + 3600 WHERE id = ?", pk.userID)
@@ -977,15 +907,13 @@ func TestLoginFinishAccountState(t *testing.T) {
 		token := lgExpectAccepted(t, body).session()
 
 		seed(t, "DELETE FROM credentials WHERE user_id = ?", pk.userID)
-		// The row cascaded with the passkey: the grant went with it, but the
-		// credential is gone, so the replay still cannot log in.
+		// The grant cascaded with the passkey, but the credential is gone, so the replay still fails.
 		expectCount(t, "sessions", "0")
 		get(t, pathUserInfo, token).expect(t, "session of a deleted passkey", http.StatusUnauthorized, "")
 		lgExpectRefused(t, body)
 	})
 
 	t.Run("a login whose credential is another account's handle is refused", func(t *testing.T) {
-		// Two accounts: the passkey of the second presents the first's handle.
 		pk := newAdmin(t)
 
 		seedInvitation(t, idInvitationA, 2)
@@ -1036,10 +964,8 @@ func TestLoginFinishAccountState(t *testing.T) {
 	})
 }
 
-// lgSeedCredential inserts a credential for user whose key the test holds, and
-// returns the passkey. The public key is the canonical COSE ES256 encoding
-// registration writes, so the Worker verifies against it as it would a real one.
-// handle must be the account's user_handle, which the seed reads back.
+// lgSeedCredential inserts a credential for user whose key the test holds, and returns the passkey.
+// handle must be the account's user_handle.
 func lgSeedCredential(t *testing.T, user string, n int) passkey {
 	t.Helper()
 
@@ -1131,8 +1057,7 @@ func lgWithResponse(member string, value any) func(*testing.T, string) string {
 	}
 }
 
-// lgBodyCase is one malformed (or unusual) finish body, as an edit of an
-// honest one.
+// lgBodyCase is one malformed or unusual finish body, as an edit of an honest one.
 type lgBodyCase struct {
 	name string
 	// edit builds the request body from the honest one.
@@ -1151,8 +1076,7 @@ func lgLiteral(body string) func(*testing.T, string) string {
 	return func(*testing.T, string) string { return body }
 }
 
-// lgBodyShapeCases are the envelopes of TestLoginFinishBodyShape. idMember is
-// the `"id":"..."` member of the honest body for the registered passkey.
+// lgBodyShapeCases are the envelopes of TestLoginFinishBodyShape.
 func lgBodyShapeCases(idMember string) []lgBodyCase {
 	const (
 		badType  = "invalid_field_type"
@@ -1230,10 +1154,7 @@ func lgBodyShapeCases(idMember string) []lgBodyCase {
 	}
 }
 
-// TestLoginFinishBodyShape sends malformed envelopes. A body that is not the
-// documented JSON shape is a 400 with a code that says what was wrong (the body
-// is read before the assertion); a body that is the shape but whose values do
-// not verify is the one 401.
+// TestLoginFinishBodyShape sends malformed envelopes: a wrong shape is a 400, a right shape that does not verify is the one 401.
 //
 //nolint:paralleltest // shares one database
 func TestLoginFinishBodyShape(t *testing.T) {
@@ -1297,13 +1218,11 @@ func TestLoginReplayIsSingleUse(t *testing.T) {
 			}
 		}
 
-		// The first session is untouched and still works.
 		get(t, pathUserInfo, first.session()).expect(t, "the first session", http.StatusOK, "")
 		expectCount(t, "sessions", "1")
 	})
 
 	t.Run("a replay with the signature re-encoded is still a replay", func(t *testing.T) {
-		// The grant is the challenge, not the signature.
 		s := pk.assertion().sign(t, beginLogin(t), nil)
 		lgExpectAccepted(t, s.body(t, nil))
 
@@ -1350,8 +1269,7 @@ func TestLoginReplayIsSingleUse(t *testing.T) {
 				t.Errorf("round %d: %d x 200 and %d x 401, want 1 and %d", round, won, refused, workers-1)
 			}
 
-			// Exactly one session, and exactly one secret of kind session: a losing
-			// finish left no secret behind without its session.
+			// A losing finish left no secret behind without its session.
 			expectCount(t, "sessions", "1")
 			expectCount(t, "secrets WHERE kind = 'session'", "1")
 			expectCount(t, "secrets WHERE kind = 'session' AND revoked_at IS NULL", "1")
@@ -1365,7 +1283,6 @@ func TestLoginReplayIsSingleUse(t *testing.T) {
 		for round := range 3 {
 			pk := lgReregister(t)
 
-			// The challenges are begun first, so the only concurrency is finish.
 			bodies := make([][]byte, workers)
 			for i := range bodies {
 				bodies[i] = pk.assertion().sign(t, beginLogin(t), nil).body(t, nil)
@@ -1496,9 +1413,8 @@ func lgTally(replies []reply) map[int]int {
 	return out
 }
 
-// TestLoginMalleatedSignature holds that the grant is the challenge and not the
-// signature: the high-S spelling (r, n-s) of a valid signature verifies and
-// spends the challenge once, and then neither spelling replays.
+// TestLoginMalleatedSignature holds that the grant is the challenge, not the signature: the high-S
+// spelling spends the challenge once and neither spelling replays.
 //
 //nolint:paralleltest // shares one database
 func TestLoginMalleatedSignature(t *testing.T) {
@@ -1547,9 +1463,7 @@ func TestLoginMalleatedSignature(t *testing.T) {
 
 // ---- login after logout ----------------------------------------------------
 
-// TestLoginAfterSessionEnds holds that ending a session does not reopen its
-// login: the row (and with it the grant) stays, so the captured finish cannot be
-// replayed, and a fresh challenge still works.
+// TestLoginAfterSessionEnds holds that ending a session does not reopen its login.
 //
 //nolint:paralleltest // shares one database
 func TestLoginAfterSessionEnds(t *testing.T) {
@@ -1577,18 +1491,9 @@ func TestLoginAfterSessionEnds(t *testing.T) {
 
 // ---- a login racing a change of state ---------------------------------------
 
-// TestLoginRacingAStateChange holds that a login whose passkey is deleted, or
-// whose account is revoked, after finish looked it up and before the session is
-// written is an ordinary failed login (401 invalid_login), not a server fault
-// (500 or 503 that would page someone for a user deleting their own passkey).
-//
-// finish reads the credential, verifies, then writes, and a seed cannot be timed
-// into that gap from outside (seeds are only allowed while the Worker is idle).
-// A trigger does it at the one point that is inside the write instead: the
-// batch's first statement updates the credential's flags, and the trigger reacts
-// to it as a concurrent change committed just ahead of the session insert would.
-// The trigger is installed while the Worker is idle and fires inside the
-// Worker's own transaction, so no seed lands during a request.
+// TestLoginRacingAStateChange holds that a passkey deleted or an account revoked between finish's
+// read and its write is an ordinary 401, not a server fault. A seed cannot be timed into that gap
+// (seeds only while the Worker is idle), so a trigger installed while idle fires inside the batch.
 //
 //nolint:paralleltest // shares one database
 func TestLoginRacingAStateChange(t *testing.T) {
@@ -1599,9 +1504,7 @@ func TestLoginRacingAStateChange(t *testing.T) {
 		{"passkey deleted in the gap", "DELETE FROM credentials WHERE id = NEW.id;"},
 		{"account revoked in the gap", "UPDATE users SET revoked_at = strftime('%s','now') WHERE id = NEW.user_id;"},
 		{
-			// The account holds its organization and the organization its creator:
-			// the organization goes first, and the account's key to it, which is
-			// deferred, is only checked when the transaction commits.
+			// The account's key to its organization is deferred, so the organization goes first.
 			"account deleted in the gap",
 			"DELETE FROM org_admins WHERE user_id = NEW.user_id; " +
 				"DELETE FROM orgs WHERE created_by = NEW.user_id; " +
@@ -1615,9 +1518,7 @@ func TestLoginRacingAStateChange(t *testing.T) {
 
 			body := pk.assertion().sign(t, beginLogin(t), nil).body(t, nil)
 
-			// The trigger is dropped right after the one request, not in a
-			// t.Cleanup (whose context is already cancelled), so a failing
-			// assertion below cannot leave it behind for the next test.
+			// Dropped here, not in t.Cleanup (its context is already cancelled), so a failure cannot leave it behind.
 			seed(t, "CREATE TRIGGER e2e_login_race AFTER UPDATE OF flags ON credentials BEGIN "+tt.trigger+" END")
 
 			got := post(t, pathLoginEnd, body, "")
@@ -1626,8 +1527,7 @@ func TestLoginRacingAStateChange(t *testing.T) {
 
 			lgRequireRefusal(t, got)
 
-			// The whole batch rolled back: no session row, and nothing the
-			// trigger did survives either.
+			// The whole batch rolled back, including what the trigger did.
 			expectCount(t, "sessions", "0")
 			expectCount(t, "secrets WHERE kind = 'session'", "0")
 			expectNoOrphanSecrets(t)
@@ -1638,9 +1538,7 @@ func TestLoginRacingAStateChange(t *testing.T) {
 				t.Errorf("flags = %s after a failed login, want the stored 5: the batch must be atomic", flags)
 			}
 
-			// The failed attempt rolled back whole, including what the trigger did
-			// (it ran inside the batch), and recorded nothing of its grant: with
-			// the trigger gone the very same body is a first use and logs in.
+			// The failed attempt recorded nothing of its grant: with the trigger gone the same body logs in.
 			lgExpectAccepted(t, body)
 		})
 	}

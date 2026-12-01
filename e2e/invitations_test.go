@@ -3,31 +3,10 @@
 //nolint:goconst,funlen,cyclop,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// invitations_test.go drives /api/invitation (admin only) against the real
-// TinyGo Worker and the real D1/SQLite. What it proves that the host unit
-// tests cannot:
-//
-//   - the route, method and {id} wiring under TinyGo's ServeMux, and the
-//     strict JSON decoder under TinyGo's encoding/json/reflect (duplicate keys,
-//     unknown members, number forms, huge exponents, 2^53 and 2^63 numbers);
-//   - the conditional UPDATE ... RETURNING statements of the store (cap below
-//     uses, revoked, idempotent revoke) against real SQLite, and the use
-//     count, which is a subselect over users;
-//   - that no response ever carries the code or its hash, that the code is a
-//     token of the invitation kind stored only as a hash, and that every
-//     invitation expires (ten years ahead unless the admin chooses less);
-//   - interleavings: concurrent PATCHes, concurrent revokes, a revoke racing
-//     registrations, all against the one real database.
-//
-// REVIEW.md categories covered: input edge cases (every type/number/body
-// shape), interleaving (races on update, revoke and registration), payload
-// size (10k type, large list), permission confusion (one 401/403 spot check
-// per route; the full matrix is another area's), and type/bound confusion
-// (JSON number forms vs int64 vs JS float64 vs SQLite INTEGER).
-//
-// The creatable types are fixed in code: "member" and "admin", each granting the
-// role of its own name. First run is never creatable. The type is checked before
-// any other value of a create body.
+// invitations_test.go drives /api/invitation (admin only) against the real Worker and
+// D1: the strict JSON decoder under TinyGo, the conditional UPDATE ... RETURNING
+// statements, and races between updates, revokes and registrations. See
+// docs/invitations_design.md.
 
 import (
 	"crypto/sha256"
@@ -60,8 +39,7 @@ const (
 	invNoStatusOverride = ""
 )
 
-// invView is the JSON an invitation is served as. Pointers tell absent from
-// zero. It decodes strictly (see invDecode) so a renamed or extra field fails.
+// invView is the JSON an invitation is served as; pointers tell absent from zero.
 type invView struct {
 	ID         string  `json:"id"`
 	Type       string  `json:"type"`
@@ -75,8 +53,7 @@ type invView struct {
 	CreatedAt  int64   `json:"createdAt"`
 }
 
-// invDecode strictly decodes body into out: unknown fields are an error, so a
-// leaked or renamed field is caught.
+// invDecode strictly decodes body into out: an unknown field is an error.
 func invDecode(t *testing.T, body string, out any) {
 	t.Helper()
 
@@ -89,7 +66,6 @@ func invDecode(t *testing.T, body string, out any) {
 	}
 }
 
-// invList reads GET /api/invitation as token and decodes the list.
 func invList(t *testing.T, token string) []invView {
 	t.Helper()
 
@@ -107,7 +83,6 @@ func invList(t *testing.T, token string) []invView {
 	return out.Invitations
 }
 
-// invFind returns the listed invitation with id.
 func invFind(t *testing.T, token, id string) invView {
 	t.Helper()
 
@@ -122,33 +97,27 @@ func invFind(t *testing.T, token, id string) invView {
 	return invView{}
 }
 
-// invItem is the path of one invitation.
 func invItem(id string) string { return pathInvitation + "/" + id }
 
-// invPatch sends a raw body to PATCH /api/invitation/{id}.
 func invPatch(t *testing.T, token, id, body string) reply {
 	t.Helper()
 
 	return patch(t, invItem(id), []byte(body), token)
 }
 
-// invRows is how many invitation rows there are.
 func invRows(t *testing.T) string {
 	t.Helper()
 
 	return count(t, "invitations")
 }
 
-// invStored is the stored num_invites of id.
 func invStored(t *testing.T, id string) string {
 	t.Helper()
 
 	return scalar(t, "SELECT num_invites FROM invitations WHERE id = ?", id)
 }
 
-// invHashForms returns every textual form a code hash could leak in, for the
-// 32-byte hash of the secret of invitation id: lower and upper hex, std and url base64 with and
-// without padding.
+// invHashForms returns every textual form the code hash of invitation id could leak in.
 func invHashForms(t *testing.T, id string) []string {
 	t.Helper()
 
@@ -171,8 +140,6 @@ func invHashForms(t *testing.T, id string) []string {
 func invAssertNoHash(t *testing.T, what, body string, forms []string) {
 	t.Helper()
 
-	// The response to a create is the one place the code is returned, once. It
-	// still must not hold any hash form, which the check below proves.
 	bareCodeAllowed := what == "create"
 
 	for _, form := range forms {
@@ -181,8 +148,7 @@ func invAssertNoHash(t *testing.T, what, body string, forms []string) {
 		}
 	}
 
-	// No member of any response is named for a code or a hash (the error
-	// envelope's own "code" member is an error code and is the one allowed).
+	// The error envelope's own "code" member is the one allowed.
 	var names []string
 
 	invCollectKeys(body, &names)
@@ -194,14 +160,11 @@ func invAssertNoHash(t *testing.T, what, body string, forms []string) {
 		}
 	}
 
-	// A bare "code" member is allowed only inside the error envelope, where it is
-	// the error code; a success body never has one.
 	if !bareCodeAllowed && !strings.Contains(body, `{"error":{"code":"`) && strings.Contains(body, `"code":`) {
 		t.Errorf("%s has a bare code member:\n%s", what, body)
 	}
 }
 
-// invCollectKeys gathers every object member name in the JSON body.
 func invCollectKeys(body string, out *[]string) {
 	var value any
 
@@ -230,17 +193,14 @@ func invCollectKeys(body string, out *[]string) {
 	walk(value)
 }
 
-// invSeedAt inserts an invitation of type 'e2e_invite' with explicit columns,
-// for the status and ordering tables. expires is far in the future when nil
-// (every invitation expires), and revoked is NULL when nil. Its token is
-// random: the tests that need a code seed one themselves.
+// invSeedAt inserts an invitation of type 'e2e_invite' with explicit columns. A nil
+// expires is far in the future, and a nil revoked is NULL.
 func invSeedAt(t *testing.T, id string, numInvites int64, createdAt int64, expires, revoked *int64) {
 	t.Helper()
 
 	invInsert(t, id, "seeded", numInvites, createdAt, expires, revoked, nil)
 }
 
-// invInsert writes an invitation and its secret with every column explicit.
 func invInsert(t *testing.T, id, label string, numInvites, createdAt int64, expires, revoked *int64, createdBy *string) {
 	t.Helper()
 
@@ -255,8 +215,6 @@ func invInsert(t *testing.T, id, label string, numInvites, createdAt int64, expi
 		id, label, numInvites, createdBy)
 }
 
-// invUsersOf makes n accounts from the invitation, with ids from the family
-// prefix, so several invitations can each have users.
 func invUsersOf(t *testing.T, family, invitation string, n int, revokedAt *int64) {
 	t.Helper()
 
@@ -266,8 +224,7 @@ func invUsersOf(t *testing.T, family, invitation string, n int, revokedAt *int64
 	}
 }
 
-// invRace runs n calls together, released by one channel, and returns their
-// replies in call order.
+// invRace runs n calls together and returns their replies in call order.
 func invRace(n int, call func(i int) reply) []reply {
 	replies := make([]reply, n)
 	start := make(chan struct{})
@@ -288,7 +245,6 @@ func invRace(n int, call func(i int) reply) []reply {
 	return replies
 }
 
-// invStatuses summarises replies as "status code" counts, for t.Logf.
 func invStatuses(replies []reply) map[string]int {
 	out := map[string]int{}
 
@@ -306,9 +262,8 @@ func invStatuses(replies []reply) map[string]int {
 
 // ---- permissions spot check ---------------------------------------------------
 
-// TestInvitationRoutesSpotCheckAccess: each route is 401 without a session and
-// 403 for a signed-in non-admin (the full matrix is owned elsewhere). Nothing
-// is written, and a refused caller learns nothing about the body.
+// TestInvitationRoutesSpotCheckAccess: each route is 401 without a session and 403 for
+// a non-admin, and nothing is written.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationRoutesSpotCheckAccess(t *testing.T) {
@@ -357,9 +312,7 @@ func TestInvitationRoutesSpotCheckAccess(t *testing.T) {
 // ---- create ---------------------------------------------------------------------
 
 // TestInvitationCreateIsRefusedForEveryOtherType: only "member" and "admin" are
-// creatable. Every other type value is refused with the same 400 body, the type
-// is validated first (so a body that is otherwise invalid still reports the
-// type), and nothing is written.
+// creatable; every other type gets the same 400 body and nothing is written.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationCreateIsRefusedForEveryOtherType(t *testing.T) {
@@ -411,15 +364,12 @@ func TestInvitationCreateIsRefusedForEveryOtherType(t *testing.T) {
 		})
 	}
 
-	// 10k of type is over the 4 KiB body limit: refused before anything is parsed.
 	t.Run("10k", func(t *testing.T) {
 		got := post(t, pathInvitation, []byte(`{"type":"`+strings.Repeat("a", 10000)+`",`+valid+`}`), token)
 		got.expect(t, "POST 10k type", http.StatusRequestEntityTooLarge, codeBodyTooLarge)
 		expectCount(t, "invitations", rows)
 	})
 
-	// A type that is not a JSON string never reaches the type check: the decoder
-	// refuses it. Still a 400, nothing written.
 	for name, body := range map[string]string{
 		"type number": `{"type":1,` + valid + `}`,
 		"type true":   `{"type":true,` + valid + `}`,
@@ -434,10 +384,8 @@ func TestInvitationCreateIsRefusedForEveryOtherType(t *testing.T) {
 	}
 }
 
-// TestInvitationCreateThenRegister: an admin creates an invitation of each
-// creatable type, and registering with the code it returns creates an account
-// whose role is the one the type grants. The code works exactly as many times as
-// numInvites allows.
+// TestInvitationCreateThenRegister: registering with a created invitation's code makes
+// an account with the role its type grants, exactly numInvites times.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationCreateThenRegister(t *testing.T) {
@@ -460,8 +408,6 @@ func TestInvitationCreateThenRegister(t *testing.T) {
 				t.Fatalf("created = %+v", created)
 			}
 
-			// The code is a token of the invitation kind, shown here and nowhere
-			// else, and stored only as its hash under the invitation's own id.
 			expectToken(t, created.Code, tagInvitation)
 
 			stored := mustSecretOf(t, created.Code)
@@ -481,17 +427,13 @@ func TestInvitationCreateThenRegister(t *testing.T) {
 				t.Errorf("registered role = %q, want %q", role, invitationType)
 			}
 
-			// The invitation is used up: a second registration is refused.
 			beginRegistration(t, created.Code, "again").expect(t, "second use", http.StatusForbidden, invCodeInvalidReg)
 		})
 	}
 }
 
-// TestInvitationExpiry: every invitation expires. A create that names no expiry
-// (or null) gets the horizon, ten years of 365 days from the Worker's clock, the
-// admin may choose any time up to that, and anything in the past, beyond the
-// horizon or not a Unix time is refused with nothing written. The response and
-// the list carry expiresAt every time, and it is the secret's own expires_at.
+// TestInvitationExpiry: every invitation expires; a create naming no expiry gets the
+// horizon, and an expiry in the past, beyond the horizon or not a Unix time is refused.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationExpiry(t *testing.T) {
@@ -506,9 +448,8 @@ func TestInvitationExpiry(t *testing.T) {
 	accepted := []struct {
 		name string
 		body string
-		// want is the expiry relative to the test's clock when the request was
-		// sent. A defaulted expiry may be later by the time the Worker's own
-		// clock has moved on, within lgClockSlack.
+		// want is relative to the test's clock when sent; a defaulted expiry may be later
+		// by the Worker's clock, within lgClockSlack.
 		want func(sent int64) int64
 	}{
 		{"no expiresAt", ``, func(sent int64) int64 { return sent + horizon }},
@@ -542,8 +483,6 @@ func TestInvitationExpiry(t *testing.T) {
 				t.Errorf("the create response has no expiresAt: %s", got.body)
 			}
 
-			// A defaulted expiry is the Worker's now plus the horizon; a chosen one
-			// is exactly what was chosen.
 			chosen := strings.Contains(tt.body, "%d")
 			slack := int64(lgClockSlack.Seconds())
 
@@ -598,7 +537,6 @@ func TestInvitationExpiry(t *testing.T) {
 		})
 	}
 
-	// Every listed invitation carries an expiry, the first-run one included.
 	for _, view := range invList(t, token) {
 		if view.ExpiresAt <= time.Now().Unix() {
 			t.Errorf("invitation %s lists expiresAt %d, want one in the future", view.ID, view.ExpiresAt)
@@ -606,9 +544,8 @@ func TestInvitationExpiry(t *testing.T) {
 	}
 }
 
-// TestInvitationCreateLabelJoiners: a label may hold the zero-width joiner and
-// non-joiner (emoji sequences, Persian and Indic text), is stored as sent, and a
-// label of nothing but joiners is blank and refused.
+// TestInvitationCreateLabelJoiners: a label may hold zero-width joiners (emoji, Persian and
+// Indic text) and is stored as sent, but a label of nothing but joiners is refused.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationCreateLabelJoiners(t *testing.T) {
@@ -632,9 +569,8 @@ func TestInvitationCreateLabelJoiners(t *testing.T) {
 	})
 }
 
-// TestInvitationCreateChecksTypeBeforeAnyOtherValue: the validation order is type
-// first. A body with an uncreatable type and any other defect reports the type,
-// and a creatable type with a defect reports the defect's own code.
+// TestInvitationCreateChecksTypeBeforeAnyOtherValue: a body with an uncreatable type
+// and any other defect reports the type.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationCreateChecksTypeBeforeAnyOtherValue(t *testing.T) {
@@ -679,8 +615,8 @@ func TestInvitationCreateChecksTypeBeforeAnyOtherValue(t *testing.T) {
 	}
 }
 
-// TestInvitationCreateBodyDefects: malformed bodies are refused before the type
-// is looked at, with the decoder's code; nothing is written.
+// TestInvitationCreateBodyDefects: malformed bodies are refused before the type is
+// looked at; nothing is written.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationCreateBodyDefects(t *testing.T) {
@@ -711,8 +647,7 @@ func TestInvitationCreateBodyDefects(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := post(t, pathInvitation, []byte(tt.body), token)
 
-			// null decodes to the zero body and reaches the type check; every other
-			// case has its own decoder code or, for trailing data, a 400.
+			// null decodes to the zero body and reaches the type check.
 			switch {
 			case tt.name == "null":
 				got.expect(t, "POST null", http.StatusBadRequest, invCodeInvalidType)
@@ -744,8 +679,7 @@ func TestInvitationCreateBodyDefects(t *testing.T) {
 
 // ---- list -----------------------------------------------------------------------
 
-// TestInvitationListShape: the exact JSON an invitation is served as: member
-// names, absent optional members, types, and that a created_by reference shows.
+// TestInvitationListShape: the exact JSON an invitation is served as.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationListShape(t *testing.T) {
@@ -764,7 +698,6 @@ func TestInvitationListShape(t *testing.T) {
 		t.Errorf("Content-Type = %q, want %s", ct, jsonType)
 	}
 
-	// Decoded generically: the exact member sets, nothing more.
 	var top map[string]json.RawMessage
 
 	invDecode(t, got.body, &top)
@@ -792,7 +725,6 @@ func TestInvitationListShape(t *testing.T) {
 		return keys
 	}
 
-	// expiresAt is in both: every invitation expires.
 	wantFull := "createdAt,createdBy,expiresAt,id,label,numInvites,revokedAt,status,type,uses"
 	wantBare := "createdAt,expiresAt,id,label,numInvites,status,type,uses"
 
@@ -825,7 +757,6 @@ func TestInvitationListShape(t *testing.T) {
 		t.Errorf("A = %+v, want %+v", full, want)
 	}
 
-	// The raw JSON has numbers, not strings, for the integers.
 	for _, frag := range []string{`"numInvites":7`, `"uses":0`, `"revokedAt":1700000000`, `"createdAt":1600000000`, `"expiresAt":4102444800`} {
 		if !strings.Contains(got.body, frag) {
 			t.Errorf("list lacks %s:\n%s", frag, got.body)
@@ -849,15 +780,13 @@ func derefS(p *string) string {
 	return *p
 }
 
-// TestInvitationListOrder: newest first by created_at DESC then id DESC, with
-// several invitations sharing a second.
+// TestInvitationListOrder: newest first by created_at then id, with several sharing a second.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationListOrder(t *testing.T) {
 	token := login(t, newAdmin(t))
 
-	// The admin's own first-run invitation is created "now"; seed everything in
-	// the distant past/future so the order is fully determined.
+	// The admin's own first-run invitation is created now; seed the rest far from it.
 	seed(t, "DELETE FROM invitations WHERE type = 'e2e_never'")
 
 	type row struct {
@@ -894,7 +823,6 @@ func TestInvitationListOrder(t *testing.T) {
 		t.Errorf("order = %v\nwant    %v", got, want)
 	}
 
-	// created_at is in the response and non-increasing across the whole list.
 	var last int64 = 1 << 62
 
 	for _, view := range invList(t, token) {
@@ -906,8 +834,8 @@ func TestInvitationListOrder(t *testing.T) {
 	}
 }
 
-// TestInvitationListStatus is the derived-status table, including the
-// precedence of combinations: revoked, then expired, then exhausted, then active.
+// TestInvitationListStatus is the derived-status table: revoked, then expired, then
+// exhausted, then active.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationListStatus(t *testing.T) {
@@ -981,9 +909,8 @@ func TestInvitationListStatus(t *testing.T) {
 	}
 }
 
-// TestInvitationFirstRunIsListed: the first-run invitation the first admin
-// redeemed is listed with its type, label, one use, exhausted, no creator, and
-// an expiry ten years after it was created.
+// TestInvitationFirstRunIsListed: the redeemed first-run invitation is listed exhausted,
+// with no creator.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationFirstRunIsListed(t *testing.T) {
@@ -1006,10 +933,8 @@ func TestInvitationFirstRunIsListed(t *testing.T) {
 	}
 }
 
-// TestInvitationsNeverExposeTheCode: no route answers with the code or its hash,
-// in any encoding, across every status the routes can produce. The one place a
-// code is returned is the response that created the invitation, and it is
-// stored nowhere.
+// TestInvitationsNeverExposeTheCode: no route answers with the code or its hash, in any
+// encoding, except the create response, which returns the code once.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationsNeverExposeTheCode(t *testing.T) {
@@ -1021,7 +946,6 @@ func TestInvitationsNeverExposeTheCode(t *testing.T) {
 	firstRunID := scalar(t, "SELECT id FROM invitations WHERE type = 'first_run'")
 	forms := slices.Concat(invHashForms(t, idInvitationA), invHashForms(t, firstRunID))
 
-	// The first-run code itself is also something a response must never hold.
 	forms = append(forms, firstRunSecret)
 
 	replies := map[string]reply{
@@ -1044,8 +968,6 @@ func TestInvitationsNeverExposeTheCode(t *testing.T) {
 		invAssertNoHash(t, name, got.body, forms)
 	}
 
-	// The code the create returned is not in any column of any table, and is in
-	// no response but that one.
 	var created struct {
 		Code string `json:"code"`
 	}
@@ -1062,9 +984,7 @@ func TestInvitationsNeverExposeTheCode(t *testing.T) {
 	}
 }
 
-// TestInvitationListLarge: 300 seeded invitations are listed in full, newest
-// first, in a sane time and size. The list is unpaged (documented), so the
-// response grows with the table.
+// TestInvitationListLarge: 300 seeded invitations are listed in full, newest first.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationListLarge(t *testing.T) {
@@ -1101,8 +1021,6 @@ func TestInvitationListLarge(t *testing.T) {
 		t.Errorf("list of %d invitations took %s, want under 5s", n+1, elapsed)
 	}
 
-	// Newest first holds across the whole list: the seeded rows come in descending
-	// created_at, ending at the oldest seeded row 1000.
 	var seen []int64
 
 	for _, view := range out.Invitations {
@@ -1119,14 +1037,12 @@ func TestInvitationListLarge(t *testing.T) {
 // ---- update ---------------------------------------------------------------------
 
 // TestInvitationUpdateOutcomes: PATCH numInvites against the stored uses and
-// revocation, including the exactly-at-uses boundary, the no-op, the precedence of
-// revoked over below-uses and the unknown id.
+// revocation, including the exactly-at-uses boundary and the no-op.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationUpdateOutcomes(t *testing.T) {
 	token := login(t, newAdmin(t))
 
-	// A has 3 accounts, one of them revoked; B is revoked with 3 accounts.
 	invSeedAt(t, idInvitationA, 5, 1000, nil, nil)
 	invUsersOf(t, "0b10", idInvitationA, 2, nil)
 	invUsersOf(t, "0b11", idInvitationA, 1, new(int64(1)))
@@ -1193,12 +1109,9 @@ func TestInvitationUpdateOutcomes(t *testing.T) {
 	}
 }
 
-// TestInvitationUpdateRevocationTime holds that a PATCH is refused once the
-// invitation's revocation has come (revoked_at <= now) and applied while it is
-// still scheduled for later, against the real SQL: the write's conditions and
-// its RETURNING verdict must agree. The state is set in the database, in the
-// Worker's clock terms (strftime), so "now" is the second the request is made
-// in; the cases that sit on the boundary use a margin the request cannot cross.
+// TestInvitationUpdateRevocationTime holds that a PATCH is refused once the revocation
+// has come and applied while it is still scheduled, so the write's conditions and its
+// RETURNING verdict agree. State is set in the Worker's clock terms (strftime).
 //
 //nolint:paralleltest // shares one database
 func TestInvitationUpdateRevocationTime(t *testing.T) {
@@ -1245,9 +1158,7 @@ func TestInvitationUpdateRevocationTime(t *testing.T) {
 		})
 	}
 
-	// The boundary itself: a revocation that is still scheduled lets a PATCH
-	// apply, and the same row is refused once the Worker's clock reaches it. Two
-	// seconds of margin keep the first request from straddling the boundary.
+	// Two seconds of margin keep the first request from straddling the boundary.
 	t.Run("revocation one second away is applied then refused", func(t *testing.T) {
 		seed(t, "DELETE FROM invitations WHERE id = ?", idInvitationA)
 		seed(t, "DELETE FROM secrets WHERE id = ?", idInvitationA)
@@ -1267,10 +1178,8 @@ func TestInvitationUpdateRevocationTime(t *testing.T) {
 	})
 }
 
-// TestInvitationUpdateNumInvitesBoundaries: every numeric form and type of
-// numInvites. Anything refused leaves the stored cap unchanged. The cap is 1 to
-// 10000, so 2^53-1 and above are refused by the cap, and forms that are not a
-// plain JSON integer that fits an int64 are refused by the decoder.
+// TestInvitationUpdateNumInvitesBoundaries: every numeric form and type of numInvites;
+// anything refused leaves the stored cap unchanged.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationUpdateNumInvitesBoundaries(t *testing.T) {
@@ -1346,7 +1255,6 @@ func TestInvitationUpdateNumInvitesBoundaries(t *testing.T) {
 
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			// Each case starts from a known cap so "unchanged" is checkable.
 			seed(t, "DELETE FROM invitations WHERE id = ?", idInvitationA)
 			seedInvitation(t, idInvitationA, 7)
 
@@ -1371,9 +1279,8 @@ func TestInvitationUpdateNumInvitesBoundaries(t *testing.T) {
 	}
 }
 
-// TestInvitationPathIDs: a malformed id is refused 400 invalid_id once the
-// caller is known to be an admin (a signed-out caller is 401 whatever the id),
-// and a trailing segment is not a route.
+// TestInvitationPathIDs: a malformed id is 400 invalid_id once the caller is known to be
+// an admin, and a trailing segment is not a route.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationPathIDs(t *testing.T) {
@@ -1417,9 +1324,8 @@ func TestInvitationPathIDs(t *testing.T) {
 
 // ---- revoke ---------------------------------------------------------------------
 
-// TestInvitationRevoke: revoke sets revoked_at to the request's now, the row and
-// its accounts stay, the first time is kept (even after seconds pass), unknown is
-// 404, and the accounts it created are not revoked.
+// TestInvitationRevoke: a revoke keeps the row and its accounts, and a second revoke
+// keeps the first time.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationRevoke(t *testing.T) {
@@ -1447,12 +1353,10 @@ func TestInvitationRevoke(t *testing.T) {
 		t.Errorf("stored revoked_at = %s, response %d", stored, *view.RevokedAt)
 	}
 
-	// The row and its accounts stay, and the accounts are not revoked.
 	expectCount(t, "invitations WHERE id = ?", "1", idInvitationA)
 	expectCount(t, "users WHERE invitation_id = ?", "2", idInvitationA)
 	expectCount(t, "users WHERE invitation_id = ? AND revoked_at IS NOT NULL", "0", idInvitationA)
 
-	// Idempotent: after time passes the second revoke returns the ORIGINAL time.
 	time.Sleep(2100 * time.Millisecond)
 
 	second := del(t, invItem(idInvitationA), token)
@@ -1474,11 +1378,9 @@ func TestInvitationRevoke(t *testing.T) {
 		t.Errorf("listed revokedAt = %v, want %d", listed.RevokedAt, *view.RevokedAt)
 	}
 
-	// A revoked invitation keeps its other facts and cannot be changed.
 	invPatch(t, token, idInvitationA, `{"numInvites":9}`).expect(t, "PATCH revoked", http.StatusConflict, invCodeRevoked)
 
-	// An invitation whose revocation is scheduled for later (seeded) is brought
-	// forward: a revoke takes effect at once and never moves a time later.
+	// A revocation scheduled for later is brought forward, never moved later.
 	invSeedAt(t, idInvitationB, 5, 1000, nil, new(int64(invUnixFar)))
 
 	before = time.Now().Unix()
@@ -1506,10 +1408,8 @@ func TestInvitationRevoke(t *testing.T) {
 
 // ---- interleavings ---------------------------------------------------------------
 
-// TestInvitationConcurrentUpdates: 16 PATCHes with numInvites 1..16 race on one
-// invitation that has 3 accounts. Each is 200 (value >= 3) or 409 below_uses
-// (value < 3), never a 5xx, and the stored cap is the value of one of the 200
-// responses and is never below the uses.
+// TestInvitationConcurrentUpdates: 16 PATCHes race on an invitation with 3 accounts; the
+// stored cap is the value of a 200 and never below the uses.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationConcurrentUpdates(t *testing.T) {
@@ -1568,8 +1468,7 @@ func TestInvitationConcurrentUpdates(t *testing.T) {
 	}
 }
 
-// TestInvitationConcurrentRevokes: 16 DELETEs at once all answer 200 with the
-// same revokedAt, one write wins and the rest return the original.
+// TestInvitationConcurrentRevokes: 16 DELETEs at once all answer 200 with the same revokedAt.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationConcurrentRevokes(t *testing.T) {
@@ -1615,10 +1514,8 @@ func TestInvitationConcurrentRevokes(t *testing.T) {
 	}
 }
 
-// TestInvitationRevokeRacesUpdates: revokes race PATCHes on one invitation. No
-// 5xx; the invitation ends revoked; a PATCH is 200 (it ran before the revoke
-// committed) or 409 invitation_revoked, and once a PATCH was refused as revoked,
-// no later PATCH may be 200 (revocation is final).
+// TestInvitationRevokeRacesUpdates: revokes race PATCHes on one invitation; once a PATCH
+// is refused as revoked, no later PATCH may be 200.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationRevokeRacesUpdates(t *testing.T) {
@@ -1664,8 +1561,6 @@ func TestInvitationRevokeRacesUpdates(t *testing.T) {
 			}
 		}
 
-		// The stored value is the last PATCH that applied before the revoke, or the
-		// start value if none did.
 		if stored != "5" && stored != last && !won200(replies, stored) {
 			t.Errorf("round %d: stored %s is the value of no 200 PATCH", round, stored)
 		}
@@ -1682,8 +1577,7 @@ func won200(replies []reply, stored string) bool {
 	return false
 }
 
-// invFirstRunFinishes begins n ceremonies with code and returns their finish
-// bodies, ready to be sent together.
+// invFirstRunFinishes begins n ceremonies with code and returns their finish bodies.
 func invFirstRunFinishes(t *testing.T, code string, n int) [][]byte {
 	t.Helper()
 
@@ -1700,10 +1594,8 @@ func invFirstRunFinishes(t *testing.T, code string, n int) [][]byte {
 	return bodies
 }
 
-// TestInvitationFirstRunSingleUse: four ceremonies begun with the first-run code
-// are finished together. Exactly one account results, the losers are refused 403
-// invalid_invitation and never 5xx, and the invitation then reads exhausted with
-// one use.
+// TestInvitationFirstRunSingleUse: four ceremonies begun with the first-run code are
+// finished together; exactly one account results.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationFirstRunSingleUse(t *testing.T) {
@@ -1724,8 +1616,7 @@ func TestInvitationFirstRunSingleUse(t *testing.T) {
 			case r.status == http.StatusCreated:
 				created++
 			case r.status == http.StatusForbidden && r.errorCode() == invCodeInvalidReg:
-			// The race the read before the write cannot close: the conditional insert
-			// refused it (registration_design.md, "Failure of the atomic write").
+			// The race the read before the write cannot close. See docs/registration_design.md.
 			case r.status == http.StatusConflict && r.errorCode() == "registration_accept_failed":
 			default:
 				t.Errorf("finish = %d %s, want 201, 403 invalid_invitation or 409 registration_accept_failed", r.status, r.body)
@@ -1742,19 +1633,11 @@ func TestInvitationFirstRunSingleUse(t *testing.T) {
 	}
 }
 
-// TestInvitationRevokeClosesRegistration: the first-run invitation is revoked
-// through the API and a registration with its code is refused at begin AND at
-// finish (the finish body was signed before the revoke), with no account.
+// TestInvitationRevokeClosesRegistration: a revoked first-run invitation is refused at
+// begin and at finish, with no account.
 //
-// Revoking needs an admin session and a first-run invitation is redeemable only
-// while no account exists, so the two cannot coexist through the Worker alone.
-// The session is therefore obtained from a real first admin, and the account is
-// then removed behind the Worker's back (the Worker is idle) so that a fresh
-// first-run invitation, whose code the test knows, is redeemable again while the
-// admin's session key row would be needed to revoke: it is not, so the revoke is
-// sent while the admin still exists, and the redeemability is then restored by
-// removing the admin. The invitation is revoked_at-set either way, which is what
-// the redemption query tests.
+// Revoking needs an admin session, but first run is redeemable only while no account
+// exists, so the accounts are removed behind the idle Worker after the revoke.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationRevokeClosesRegistration(t *testing.T) {
@@ -1763,15 +1646,10 @@ func TestInvitationRevokeClosesRegistration(t *testing.T) {
 
 	code := regSpareCode
 
-	// A second first-run invitation, with a known code. It starts redeemable on
-	// its own terms (not revoked, not expired, under cap); the only thing that
-	// stops it is the existing account, which is first run's own rule.
 	regSeedInvitation(t, idInvitationA, code, "first_run", 3, "")
 
 	del(t, invItem(idInvitationA), token).expect(t, "revoke", http.StatusOK, "")
 
-	// Remove every account (and what hangs off it) so only the revocation can be
-	// what refuses the code from here on. Worker idle: nothing in flight.
 	seed(t, "DELETE FROM sessions")
 	seed(t, "DELETE FROM credentials")
 	deleteAccounts(t)
@@ -1780,8 +1658,7 @@ func TestInvitationRevokeClosesRegistration(t *testing.T) {
 
 	expectCount(t, "users", "0")
 
-	// Control: the same invitation unrevoked is redeemable, so the refusal above
-	// is the revocation and nothing else.
+	// Control: unrevoked, the same invitation is redeemable.
 	seed(t, "UPDATE secrets SET revoked_at = NULL WHERE id = ?", idInvitationA)
 
 	options := mustBeginRegistration(t, code, "Late")
@@ -1789,7 +1666,6 @@ func TestInvitationRevokeClosesRegistration(t *testing.T) {
 	auth.priv = newKey(t)
 	finish := auth.finishBody(t, options, code, "Late")
 
-	// The ceremony is begun, then the invitation is revoked before finish.
 	seed(t, "UPDATE secrets SET revoked_at = strftime('%s','now') WHERE id = ?", idInvitationA)
 
 	post(t, pathRegisterEnd, finish, "").expect(t, "finish after revoke", http.StatusForbidden, invCodeInvalidReg)
@@ -1798,9 +1674,8 @@ func TestInvitationRevokeClosesRegistration(t *testing.T) {
 	expectCount(t, "credentials", "0")
 }
 
-// TestInvitationExpiredInvitation: an expired invitation is listed expired, can
-// still be re-capped and revoked (nothing in the update or revoke statements
-// reads the expiry), and one whose expiry has not come is active.
+// TestInvitationExpiredInvitation: an expired invitation is listed expired and can
+// still be re-capped and revoked.
 //
 //nolint:paralleltest // shares one database
 func TestInvitationExpiredInvitation(t *testing.T) {

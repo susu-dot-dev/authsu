@@ -84,9 +84,8 @@ func TestLoadSigningKeyReadsTheNamedSecret(t *testing.T) {
 	}
 }
 
-// TestSigningKeyIsNotDerivedFromTheRootSecret: the key is only what its own
-// secret says. A deployment with every other setting, the root secret included,
-// has no signing key until it is given one.
+// TestSigningKeyIsNotDerivedFromTheRootSecret: a deployment with every other
+// setting has no signing key until it is given one.
 func TestSigningKeyIsNotDerivedFromTheRootSecret(t *testing.T) {
 	t.Parallel()
 

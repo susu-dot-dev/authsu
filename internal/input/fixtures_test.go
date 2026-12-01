@@ -19,23 +19,19 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/audience"
 )
 
-// parseCase is one row of a string-parser table.
 type parseCase struct {
 	name string
 	in   string
 	ok   bool
 }
 
-// requireRefusal fails the test unless err is the BadRequest *apierr.Error a
-// parser promises: the type's code, no data and no cause.
+// requireRefusal fails unless err is the BadRequest *apierr.Error a parser promises.
 func requireRefusal(t *testing.T, err error, code string) {
 	t.Helper()
 
 	_ = refusalOf(t, err, code)
 }
 
-// refusalOf is requireRefusal that also returns the error, so a caller can
-// compare descriptions.
 func refusalOf(t *testing.T, err error, code string) *apierr.Error {
 	t.Helper()
 
@@ -64,9 +60,8 @@ func refusalOf(t *testing.T, err error, code string) *apierr.Error {
 	return got
 }
 
-// requireFixedRefusal is requireRefusal plus a check that the description is
-// the type's one fixed text: a description that varied with the input could be
-// echoing it.
+// requireFixedRefusal also checks the description is fixed: one that varied with
+// the input could be echoing it.
 func requireFixedRefusal(t *testing.T, err error, code, description string) {
 	t.Helper()
 
@@ -76,16 +71,12 @@ func requireFixedRefusal(t *testing.T, err error, code, description string) {
 	}
 }
 
-// descriptionOf returns the description of the refusal err, failing the test if
-// err is not one. Tests call it once, on a known-bad input, to learn the fixed
-// text of a type.
 func descriptionOf(t *testing.T, err error, code string) string {
 	t.Helper()
 
 	return refusalOf(t, err, code).Description
 }
 
-// hostileText is display text that every display-text type must refuse.
 func hostileText() []parseCase {
 	return []parseCase{
 		{"NUL alone", "\x00", false},
@@ -140,10 +131,8 @@ func hostileText() []parseCase {
 	}
 }
 
-// joinerText is text whose joiners (U+200C zero-width non-joiner, U+200D
-// zero-width joiner) decide the outcome: refused for text that identifies
-// someone (an account name), accepted for other display text. Text that has no
-// character besides joiners is blank for both.
+// joinerText is text whose joiners (U+200C, U+200D) decide the outcome: refused
+// for an account name, accepted for other display text.
 func joinerText(identifying bool) []parseCase {
 	ok := !identifying
 
@@ -163,8 +152,6 @@ func joinerText(identifying bool) []parseCase {
 	}
 }
 
-// goodText is display text that every display-text type accepts (each is short
-// enough for the smallest bound, 128 bytes).
 func goodText() []parseCase {
 	return []parseCase{
 		{"one letter", "a", true},
@@ -186,12 +173,10 @@ func goodText() []parseCase {
 	}
 }
 
-// isJoiner reports whether r is U+200C or U+200D.
 func isJoiner(r rune) bool { return r == '\u200c' || r == '\u200d' }
 
-// hostileRunes reports whether s contains a rune a display-text type must
-// never accept. Fuzz tests use it as the oracle. The joiners are hostile only
-// to text that identifies someone.
+// hostileRunes is the fuzz oracle for runes a display-text type must refuse; the
+// joiners are hostile only to identifying text.
 func hostileRunes(s string, identifying bool) bool {
 	if !utf8.ValidString(s) {
 		return true
@@ -210,26 +195,20 @@ func hostileRunes(s string, identifying bool) bool {
 	return !norm.NFC.IsNormalString(s)
 }
 
-// blank reports whether s is empty, or only whitespace (and, for text that may
-// hold them, joiners).
 func blank(s string, identifying bool) bool {
 	return strings.TrimFunc(s, func(r rune) bool {
 		return unicode.IsSpace(r) || (!identifying && isJoiner(r))
 	}) == ""
 }
 
-// textSpec describes one display-text type for textCases.
 type textSpec struct {
 	max        int
 	runes      bool // max counts runes, not bytes
 	allowEmpty bool
-	// identifying is text a person is recognised by: it refuses the joiners
-	// that other display text accepts.
+
 	identifying bool
 }
 
-// textCases is the table for one display-text type: the shared hostile and good
-// inputs, then the type's own bound in its own unit.
 func textCases(spec textSpec) []parseCase {
 	cases := slices.Concat(hostileText(), goodText(), joinerText(spec.identifying))
 
@@ -271,8 +250,6 @@ func textCases(spec textSpec) []parseCase {
 	)
 }
 
-// runStringTable runs a table against a parser. parse returns the parsed
-// value's String() and the error.
 func runStringTable(t *testing.T, cases []parseCase, parse func(string) (string, error), code string) {
 	t.Helper()
 
@@ -305,10 +282,7 @@ func runStringTable(t *testing.T, cases []parseCase, parse func(string) (string,
 	}
 }
 
-// fuzzString checks one string parser against an independent oracle: the
-// parser accepts exactly the inputs the oracle accepts; an accepted value
-// returns the input unchanged from String and parses again to an equal value;
-// a refused value carries the type's code and the fixed description.
+// fuzzString checks one string parser against an independent oracle.
 func fuzzString[T comparable](
 	f *testing.F, seeds []string, parse func(string) (T, error), str func(T) string, code string, oracle func(string) bool,
 ) {
@@ -345,9 +319,6 @@ func fuzzString[T comparable](
 	})
 }
 
-// requireOutcome checks a parser result against what an oracle says: refused
-// exactly when the oracle refuses, and a refusal carries the type's code. It
-// reports whether the input was accepted.
 func requireOutcome(t *testing.T, input any, err error, want bool, code string) bool {
 	t.Helper()
 
@@ -368,8 +339,7 @@ func requireOutcome(t *testing.T, input any, err error, want bool, code string) 
 	return true
 }
 
-// probeDescription returns the description of a refusal without a *testing.T,
-// for use while a fuzz test is being registered.
+// probeDescription needs no *testing.T, for use while a fuzz test is registered.
 func probeDescription(err error) string {
 	if got, ok := errors.AsType[*apierr.Error](err); ok {
 		return got.Description
@@ -378,8 +348,7 @@ func probeDescription(err error) string {
 	return ""
 }
 
-// requireMentions fails the test unless the description states the bound n, so
-// the fixed client-facing text cannot drift from the exported constant.
+// requireMentions keeps the client-facing text in step with the exported bound.
 func requireMentions(t *testing.T, description string, n int) {
 	t.Helper()
 
@@ -388,7 +357,6 @@ func requireMentions(t *testing.T, description string, n int) {
 	}
 }
 
-// seedsOf returns the inputs of a case table, for seeding a fuzz corpus.
 func seedsOf(cases []parseCase) []string {
 	seeds := make([]string, 0, len(cases))
 
@@ -399,8 +367,6 @@ func seedsOf(cases []parseCase) []string {
 	return seeds
 }
 
-// strAdapter adapts a typed parser to the (string, error) shape of
-// runStringTable.
 func strAdapter[T any](parse func(string) (T, error), str func(T) string) func(string) (string, error) {
 	return func(raw string) (string, error) {
 		value, err := parse(raw)
@@ -412,9 +378,7 @@ func strAdapter[T any](parse func(string) (T, error), str func(T) string) func(s
 	}
 }
 
-// textOracle is an independent statement of the display-text rules, for fuzz
-// tests: valid, no U+FFFD/Cc/Cf, NFC, not blank (empty only if allowed), and
-// within the bound in its unit.
+// textOracle is an independent statement of the display-text rules, for fuzz tests.
 func textOracle(spec textSpec) func(string) bool {
 	return func(s string) bool {
 		if s == "" {
@@ -430,10 +394,8 @@ func textOracle(spec textSpec) func(string) bool {
 	}
 }
 
-// migrationNumbers returns the numbers captured by pattern in the migrations'
-// text, whitespace collapsed, one entry per match across all of them in
-// migration order. A pattern that matches nothing fails the test, so a
-// reworded migration is noticed.
+// migrationNumbers returns the numbers captured by pattern across the migrations.
+// A pattern that matches nothing fails, so a reworded migration is noticed.
 func migrationNumbers(t *testing.T, pattern string) []int {
 	t.Helper()
 
@@ -479,19 +441,15 @@ func developmentTable() audience.Table { return audience.Select("http://localhos
 func authResource() audience.Resource { return productionTable().Auth() }
 func appResource() audience.Resource  { return productionTable().App() }
 
-// tableCase is one row of a table whose outcome depends on the resource table:
-// whether the input is accepted with the production table and with the
-// development one.
+// tableCase is one row whose outcome depends on the production or development table.
 type tableCase struct {
 	name      string
 	in        string
 	prod, dev bool
 }
 
-// same is a tableCase that has one outcome in both tables.
 func same(name, in string, ok bool) tableCase { return tableCase{name, in, ok, ok} }
 
-// casesFor returns the parseCases of one table.
 func casesFor(rows []tableCase, development bool) []parseCase {
 	cases := make([]parseCase, 0, len(rows))
 
@@ -507,11 +465,9 @@ func casesFor(rows []tableCase, development bool) []parseCase {
 	return cases
 }
 
-// fuzzInvariants is the fuzz target of a parser whose accepted set has no
-// simpler description than its code. Any input it accepts must return itself
-// from String, parse again to an equal value and satisfy accepted, a statement
-// of what is true of every accepted value; any input it refuses must carry the
-// type's code and fixed description.
+// fuzzInvariants is the fuzz target of a parser: an accepted input round-trips
+// through String and satisfies accepted; a refused one carries the type's code
+// and fixed description.
 func fuzzInvariants[T comparable](
 	f *testing.F, seeds []string, parse func(string) (T, error), str func(T) string, code string,
 	accepted func(t *testing.T, raw string),
@@ -550,12 +506,10 @@ func fuzzInvariants[T comparable](
 	})
 }
 
-// partial fixes the first argument of a two-argument parser.
 func partial[A, B, T any](parse func(A, B) (T, error), first A) func(B) (T, error) {
 	return func(second B) (T, error) { return parse(first, second) }
 }
 
-// withTable fixes the table of a parser that takes one.
 func withTable[T any](parse func(string, audience.Table) (T, error), table audience.Table) func(string) (T, error) {
 	return func(raw string) (T, error) { return parse(raw, table) }
 }

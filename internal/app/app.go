@@ -1,16 +1,7 @@
 // Package app builds the Worker's HTTP handler: it is the one place that knows
-// which features exist.
-//
-// Each feature declares its endpoints as auth.Routes. app collects them, adds
-// the health check, hands the whole table to auth.Handler (which authenticates
-// and dispatches every route the same way) and puts CORS around the result. The
-// MCP endpoint is the one route built over the others: it is given a handler
-// for the table without itself (see NewHandler).
-// Nothing here decides who may do what: that is each route's own declaration.
-//
-// The runtime is fixed: the real clock, crypto/rand and UUIDv7 ids. The
-// Platform supplies only what the Worker environment provides, and a
-// feature's tests supply their own fakes, so there is no switch for tests here.
+// which features exist. It collects each feature's auth.Routes, adds the health
+// check, hands the table to auth.Handler and puts CORS around the result. The
+// runtime is fixed: the real clock, crypto/rand and UUIDv7 ids.
 package app
 
 import (
@@ -44,29 +35,20 @@ import (
 // PathHealth is the health check.
 const PathHealth = "/healthz"
 
-// Platform carries the resources the Worker runtime provides, never services.
-// Every field is required.
+// Platform carries the resources the Worker runtime provides, never services. Every field is required.
 type Platform struct {
 	// Exec runs database statements as one atomic batch (D1 in production).
 	Exec store.Exec
-	// Getenv reads a deploy-time secret or variable. It is called per request,
-	// because the Worker's environment only exists while a request is handled.
+	// Getenv reads a deploy-time secret or variable, per request.
 	Getenv func(name string) string
-	// Log records an error the HTTP boundary turned into a response, with the
-	// request it failed on.
+	// Log records an error the HTTP boundary turned into a response.
 	Log httpapi.Logger
-	// Fetch sends an outbound HTTP request (the platform's fetch in
-	// production). It must not follow redirects; internal/fetch.GetJSON
-	// applies every other limit.
+	// Fetch sends an outbound HTTP request; it must not follow redirects.
 	Fetch fetch.Doer
 }
 
-// NewHandler returns the Worker's HTTP handler. Every feature is built here
-// from platform.
-//
-// It panics when a Platform field is nil, as every constructor in this
-// codebase does for a missing dependency: the wiring is fixed in code, so the
-// mistake is found by the first start, never by a request.
+// NewHandler returns the Worker's HTTP handler, built from platform. It panics
+// when a Platform field is nil.
 func NewHandler(platform Platform) http.Handler {
 	for name, missing := range map[string]bool{
 		"Exec": platform.Exec == nil, "Getenv": platform.Getenv == nil, "Log": platform.Log == nil,
@@ -108,34 +90,24 @@ func NewHandler(platform Platform) http.Handler {
 		Credentials: db, Resources: audience.Select, Now: time.Now, Getenv: platform.Getenv, Log: platform.Log,
 	}
 
-	// The MCP endpoint runs each tool as a request to the routes above, through
-	// a table that does not hold the endpoint itself, so a tool can reach every
-	// route but /mcp and the route's own declaration is the rule that applies.
+	// The MCP endpoint runs each tool through a table that does not hold itself.
 	api := auth.Handler(routes, deps)
 	tools := mcp.Routes(mcp.Deps{Do: httpapi.Local(api)})
 
 	handler := auth.Handler(slices.Concat(routes, tools), deps)
 
 	// CORS is outermost so a preflight is answered before routing, which would
-	// otherwise answer OPTIONS with 405. The one allowed origin is the UI's,
-	// with credentials; the OAuth paths a client calls from a browser on any
-	// origin are the public ones, without (oauth.PublicPaths); and the ones that
-	// are navigated to or called by servers get no CORS at all
-	// (oauth.NoCORSPaths); and UserInfo is public for a bearer token and the UI's
-	// for the cookie (oauth.SplitPaths).
+	// otherwise answer OPTIONS with 405.
 	paths := httpapi.CORSPaths{Public: oauth.PublicPaths(), None: oauth.NoCORSPaths(), Split: oauth.SplitPaths()}
 
 	return httpapi.CORS(func() string { return allowedOrigin(platform.Getenv) }, paths, handler)
 }
 
-// newID returns a fresh UUIDv7 in canonical text form, the id of every row the
-// services create.
+// newID returns a fresh UUIDv7 in canonical text form.
 func newID() string { return uuid.NewV7().String() }
 
-// allowedOrigin returns the one origin allowed to call the API from a browser:
-// UI_ORIGIN, the origin the UI is served from and the only one a passkey
-// ceremony is accepted from. It is empty when it is unset or is not a bare
-// origin, so "null", a wildcard or a path is never trusted.
+// allowedOrigin returns UI_ORIGIN, the one origin allowed to call the API from a
+// browser, or "" when it is unset or not a bare origin.
 func allowedOrigin(getenv func(string) string) string {
 	ui, err := config.ParseOrigin(getenv(config.VarUIOrigin))
 	if err != nil {
@@ -150,9 +122,8 @@ type healthBody struct {
 	Status string `json:"status"`
 }
 
-// healthRoute is the liveness check. It needs no credential and touches
-// neither the configuration nor the database, so it answers while the rest of
-// the service is misconfigured or its database is down.
+// healthRoute is the liveness check. It touches neither the configuration nor
+// the database, so it answers while the rest of the service is down.
 func healthRoute() auth.Route {
 	return auth.Route{
 		Method: http.MethodGet, Path: PathHealth, MaxBody: 0, Credential: auth.None,

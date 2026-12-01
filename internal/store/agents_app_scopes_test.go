@@ -12,23 +12,15 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file holds the schema of agents.app_scopes (migrations/0006): against the
-// migrations' text for the bound and the backfill literal, and against a real
-// SQLite for what the SQL does (the other tests of the package run against a
-// fake). The backfill of the agents that existed when 0006 ran is held only by
-// the literal's test: a test that filled the old table and compared every column
-// after the rewrite would have to be kept in step with every later change to the
-// agents table.
+// This file holds the schema of agents.app_scopes (migrations/0006): the bound and the
+// backfill literal against the migrations' text, and the SQL against a real SQLite.
 
-// appScopeNamesInOrder are the App resource's own scopes spelled out, in the
-// order of its table, and not derived from the package under test: adding a scope
-// to the App resource must change this list and the backfill's literal with it.
+// appScopeNamesInOrder is written out, not derived: adding an App scope must change this list
+// and the backfill's literal with it.
 func appScopeNamesInOrder() []string {
 	return []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}
 }
 
-// appScopesBackfill reads the literal list the migration gives every existing
-// agent, from the statement itself.
 func appScopesBackfill(t *testing.T) string {
 	t.Helper()
 
@@ -40,9 +32,6 @@ func appScopesBackfill(t *testing.T) string {
 	return matches[0][1]
 }
 
-// TestAppScopesBackfillIsEveryAppScope pins the literal the migration writes to
-// the Go list, so the two cannot drift: it is every scope the App resource owns,
-// in its table's order, as the JSON the store writes a list as.
 func TestAppScopesBackfillIsEveryAppScope(t *testing.T) {
 	t.Parallel()
 
@@ -80,9 +69,6 @@ func TestAppScopesBackfillIsEveryAppScope(t *testing.T) {
 	}
 }
 
-// TestAppScopeBoundFitsTheSchema holds the bound beside the type to the CHECK
-// of the column, and the longest list there is, every app scope once, well
-// inside it.
 func TestAppScopeBoundFitsTheSchema(t *testing.T) {
 	t.Parallel()
 
@@ -102,39 +88,27 @@ func TestAppScopeBoundFitsTheSchema(t *testing.T) {
 		lowest: len(audience.NoAppScopes().JSON()), highest: audience.MaxAppScopeListJSONBytes, exact: false,
 	}, matches[0][1:])
 
-	// The bound is the CHECK's upper limit, not merely below it.
 	if limit := strconv.Itoa(audience.MaxAppScopeListJSONBytes); matches[0][2] != limit {
 		t.Errorf("the CHECK allows %s bytes and the constant is %s", matches[0][2], limit)
 	}
 
-	// Every app scope once is far below the bound, so a scope added to the App
-	// resource is noticed before the longest list could overflow it.
 	if longest > audience.MaxAppScopeListJSONBytes/4 {
 		t.Errorf("every app scope once is %d bytes, over a quarter of the %d bound: raise the bound deliberately",
 			longest, audience.MaxAppScopeListJSONBytes)
 	}
 }
 
-// TestFirstPartyColumnsAreGone holds, against the text of the migrations, that
-// nothing of the first-party remnants is declared any more, and that the test's
-// reading of the schema (migrations) is what drops them: a declaration the
-// migrations still made would fail here.
 func TestFirstPartyColumnsAreGone(t *testing.T) {
 	t.Parallel()
 
 	text := migrations(t)
 
-	// A declaration of the remnants, not the statements that drop them (which
-	// name them too): a column is `first_party<suffix> <TYPE>`, an index is a
-	// CREATE INDEX.
 	for _, pattern := range []string{`first_party\w* (?:INTEGER|TEXT)`, `INDEX agents_first_party `, `first_party = 1`} {
 		if regexp.MustCompile(pattern).MatchString(text) {
 			t.Errorf("the schema still declares %s", pattern)
 		}
 	}
 
-	// The columns around the dropped ones are still declared: the reading drops
-	// only what the migration drops.
 	for _, pattern := range []string{
 		`sandbox_kind TEXT NOT NULL DEFAULT 'sandbox' CHECK \(sandbox_kind = 'sandbox'\)`,
 		`FOREIGN KEY \(sandbox_id, sandbox_kind\) REFERENCES orgs \(id, kind\) ON DELETE CASCADE`,
@@ -147,10 +121,6 @@ func TestFirstPartyColumnsAreGone(t *testing.T) {
 	}
 }
 
-// TestMigratedSchemaReadingDropsColumns holds withoutDroppedColumns and
-// withoutDroppedIndexes on their own text, which no migration is: a column in the
-// middle, at the end and at the start of a table, with a CHECK that holds commas
-// and parentheses, an index, and a table or column that is not the one dropped.
 func TestMigratedSchemaReadingDropsColumns(t *testing.T) {
 	t.Parallel()
 
@@ -195,9 +165,6 @@ func TestMigratedSchemaReadingDropsColumns(t *testing.T) {
 	}
 }
 
-// TestAgentAppScopesSchema applies every migration and holds what 0006 leaves:
-// the first-party columns and index are gone, the columns the table keeps are the
-// ones it should have, and the app_scopes column's own rules hold.
 func TestAgentAppScopesSchema(t *testing.T) {
 	t.Parallel()
 
@@ -209,9 +176,6 @@ func TestAgentAppScopesSchema(t *testing.T) {
 	db.holdsAppScopesColumn()
 }
 
-// holdsFirstPartyGone holds that no column, index or constraint of the
-// first-party remnants is left in the schema SQLite holds, and that the columns
-// the table keeps are the ones it should.
 func (d testDB) holdsFirstPartyGone() {
 	d.t.Helper()
 
@@ -245,14 +209,11 @@ func (d testDB) holdsFirstPartyGone() {
 	}
 }
 
-// holdsAppScopesColumn runs the column's own rules: its default, and what its CHECK
-// accepts and refuses, which D1 would hold to the same text.
 func (d testDB) holdsAppScopesColumn() {
 	d.t.Helper()
 
 	const insert = "INSERT INTO agents (id, user_id, name, scopes, created_at%s) VALUES (?, ?, 'n', '[]', 1%s)"
 
-	// Without app_scopes, an agent has none.
 	d.must(strings.Replace(strings.Replace(insert, "%s", "", 1), "%s", "", 1), sqCredential, sqOwner)
 
 	var got string
@@ -280,7 +241,6 @@ func (d testDB) holdsAppScopesColumn() {
 	}
 }
 
-// holdsStored holds that the agent's app_scopes is the text want, typed as text.
 func (d testDB) holdsStored(id, name, want string) {
 	d.t.Helper()
 
@@ -293,9 +253,6 @@ func (d testDB) holdsStored(id, name, want string) {
 	}
 }
 
-// appScopesColumnCase is one value offered to agents.app_scopes: whether the
-// CHECK refuses it and, for an accepted one, the text the column then holds ("" to
-// leave that unchecked).
 type appScopesColumnCase struct {
 	name   string
 	value  any
@@ -303,16 +260,12 @@ type appScopesColumnCase struct {
 	stored string
 }
 
-// appScopesColumnCases are the values holdsAppScopesColumn offers, the bounds in
-// bytes derived from the constant the bound is held equal to.
 func appScopesColumnCases() []appScopesColumnCase {
 	limit := audience.MaxAppScopeListJSONBytes
 
-	// A list of one name, padded with ASCII to exactly this many bytes.
 	ofBytes := func(n int) string { return `["` + strings.Repeat("a", n-4) + `"]` }
 
-	// "é" is two bytes and one character: a list of it is as many bytes as the
-	// CHECK counts and half as many characters as length() of text would.
+	// "é" is two bytes and one character: the CHECK counts bytes, length() of text counts characters.
 	multibyte := func(pairs int) string { return `["` + strings.Repeat("é", pairs) + `"]` }
 
 	longest := ofBytes(limit)
@@ -335,17 +288,12 @@ func appScopesColumnCases() []appScopesColumnCase {
 		{"a NUL", "[\x00]", true, ""},
 		{"a NUL after a short list", "[]\x00" + strings.Repeat("x", 600), true, ""},
 		{"NULL", nil, true, ""},
-		// SQLite stores 12 in a TEXT column as the text '12', which is a
-		// well-formed value of the column (the backstop is not a validator).
+		// SQLite stores 12 in a TEXT column as '12', which is well-formed: the CHECK is a backstop, not a validator.
 		{"an integer is stored as its text", 12, false, "12"},
 		{"a blob", []byte("[]"), true, ""},
 	}
 }
 
-// TestCreateAgentWritesNoAppScopes runs both agent creates, a user's and an
-// agent's, against the migrated schema and holds that the row each writes has no
-// app scopes, that the column list and the values line up (name, scopes, profile,
-// sandbox), and that the agent is read back as it was written.
 func TestCreateAgentWritesNoAppScopes(t *testing.T) {
 	t.Parallel()
 
@@ -386,14 +334,11 @@ func TestCreateAgentWritesNoAppScopes(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// An agent's create copies the creating agent's scopes, which seedWorld
-			// gives as the text mcp:read; the create reports what the row holds.
 			if gotApp != "[]" || gotName != name.String() || gotScopes != result.Scopes || gotProfile != profile.JSON() {
 				t.Errorf("row = name %q scopes %q app_scopes %q profile %q; want %q, %q, [], %q",
 					gotName, gotScopes, gotApp, gotProfile, name.String(), result.Scopes, profile.JSON())
 			}
 
-			// The agent the create wrote reads back with no app scopes.
 			read, err := db.store().GetAgent(t.Context(), store.OwnAgents(sqOwner), mustIDOf(t, created))
 			if err != nil {
 				t.Fatalf("GetAgent: %v", err)

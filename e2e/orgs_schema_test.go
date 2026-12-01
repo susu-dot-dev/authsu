@@ -3,26 +3,9 @@
 //nolint:goconst,funlen,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// orgs_schema_test.go holds the constraints of migrations/0001_schema.sql that
-// belong to the organizations design (docs/orgs_design.md): what an
-// organization, an administrator and the organization an invitation names may
-// hold, which kind of organization a user and an agent may point at, and what
-// deleting one removes.
-//
-// Like schema_test.go these are schema tests and not behaviour tests: no request
-// goes to the Worker. The store's unit tests can only read the migration's
-// text, so whether a composite foreign key refuses a user pointing at a
-// sandbox, whether SQLite treats a NULL in a UNIQUE as distinct, and above all
-// whether deleting a sandbox reaches an agent's keys, labels and OAuth grants
-// and the secrets behind them without D1's trigger-depth limit refusing it, are
-// facts that only running the statements shows. They go through db_test.go for
-// every statement, and each test starts from reset.
-//
-// REVIEW.md categories covered: permission confusion (a user is never in a
-// sandbox, an agent never in a standard organization, an invitation never naming a
-// sandbox), type and bound confusion (the CHECKs at their bounds and one past,
-// text against BLOB, NUL), and the database half of interleaving (a delete from
-// either side leaves nothing dangling and no secret without its row).
+// orgs_schema_test.go holds the constraints of migrations/0001_schema.sql that belong
+// to organizations, run against the real SQLite with no request to the Worker. See
+// docs/orgs_design.md.
 
 import (
 	"strings"
@@ -48,9 +31,8 @@ const (
 	famDeletion = "0f89"
 )
 
-// orgSchemaWorld resets the deployment and seeds the accounts the organization
-// rows refer to: idUserB, idUserC and an invitation that has no accounts, so
-// that it can also be deleted.
+// orgSchemaWorld resets the deployment and seeds the accounts and the unused
+// invitation that the organization rows refer to.
 func orgSchemaWorld(t *testing.T) {
 	t.Helper()
 
@@ -59,13 +41,11 @@ func orgSchemaWorld(t *testing.T) {
 	seedInvitation(t, idInvitationB, 5)
 }
 
-// insertOrg is an organization's row with every column given: id, kind, name,
-// created_by, expires_at, created_at.
+// insertOrg is an organization's row with every column given.
 const insertOrg = "INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at) " +
 	"VALUES (?, ?, ?, ?, ?, ?)"
 
-// orgArgs are the arguments of a well-formed standard organization, id
-// idN(famOrg, 1), for insertOrg, changed by mutate.
+// orgArgs are the arguments of a well-formed standard organization, changed by mutate.
 func orgArgs(mutate func(args []any)) []any {
 	args := []any{idN(famOrg, 1), schemaKindStandard, "Acme", idUserB, nil, int64(1_700_000_000)}
 
@@ -74,10 +54,8 @@ func orgArgs(mutate func(args []any)) []any {
 	return args
 }
 
-// sandboxArgs are the arguments of a well-formed sandbox, id idN(famSandbox, 1),
-// for insertOrg, changed by mutate. It expires a week from the real clock the
-// Worker reads, so a test that needs a live sandbox gets one, and the schema
-// itself does not look at the clock.
+// sandboxArgs are the arguments of a well-formed sandbox, changed by mutate. It
+// expires a week from the real clock, so it is live.
 func sandboxArgs(mutate func(args []any)) []any {
 	now := time.Now()
 	args := []any{
@@ -96,8 +74,7 @@ func seedOrg(t *testing.T, id string) {
 	seed(t, insertOrg, orgArgs(func(a []any) { a[0] = id })...)
 }
 
-// seedSandbox inserts a sandbox created by creator that expires in a week, and
-// makes the creator its administrator.
+// seedSandbox inserts a live sandbox created by creator, who administers it.
 func seedSandbox(t *testing.T, id, creator string) {
 	t.Helper()
 
@@ -105,19 +82,14 @@ func seedSandbox(t *testing.T, id, creator string) {
 	seed(t, "INSERT INTO org_admins (org_id, user_id, created_at) VALUES (?, ?, strftime('%s','now'))", id, creator)
 }
 
-// TestSchemaOrgs: the backstop CHECKs and keys of orgs against the real SQLite,
-// each at its bound and one past it. The two kinds are told apart by what they
-// must and must not hold (a sandbox expires, a standard organization never
-// does), the name is bounded in bytes and refuses NUL
-// (length() on TEXT stops at one), and the creator is required and is a real
-// account.
+// TestSchemaOrgs: the CHECKs and keys of orgs, each at its bound and one past it.
+// The name check refuses NUL because length() on TEXT stops at one.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaOrgs(t *testing.T) {
 	orgSchemaWorld(t)
 	seedOrg(t, idN(famOrg, 2))
 
-	// The positions of the columns in orgArgs.
 	const (
 		id = iota
 		kind
@@ -138,13 +110,11 @@ func TestSchemaOrgs(t *testing.T) {
 		{"a well-formed standard organization", orgArgs(func([]any) {}), false},
 		{"a well-formed sandbox", sandboxArgs(func([]any) {}), false},
 
-		// The rules that define each kind.
 		{"a sandbox with no expiry", sandbox(expires, nil), true},
 		{"a sandbox that has already expired", sandbox(expires, int64(1)), false},
 		{"a standard organization with an expiry", standard(expires, int64(1_700_600_000)), true},
 		{"a standard organization expiring at the epoch", standard(expires, int64(0)), true},
-		// Go owns the set of kinds, so a kind the code does not know is the code's
-		// to refuse, and the two rules above do not apply to it.
+		// Go owns the set of kinds, so an unknown kind is the code's to refuse.
 		{"a kind the schema has no rule for", standard(kind, "other"), false},
 		{"an empty kind", standard(kind, ""), true},
 		{"a kind of 64 characters", standard(kind, strings.Repeat("k", 64)), false},
@@ -154,7 +124,6 @@ func TestSchemaOrgs(t *testing.T) {
 		{"a sandbox kind in another case has no expiry rule", sandbox(kind, "SANDBOX"), false},
 		{"no kind", standard(kind, nil), true},
 
-		// name: bytes, never NUL.
 		{"a name of 1024 bytes", standard(name, strings.Repeat("a", 1024)), false},
 		{"a name of 1025 bytes", standard(name, strings.Repeat("a", 1025)), true},
 		{"a name of 256 four-byte characters", standard(name, strings.Repeat("😀", 256)), false},
@@ -167,7 +136,6 @@ func TestSchemaOrgs(t *testing.T) {
 		{"a name that is a blob", standard(name, []byte("Acme")), true},
 		{"no name", standard(name, nil), true},
 
-		// The identity and creation.
 		{"an id of 35 characters", standard(id, idN(famOrg, 1)[1:]), true},
 		{"an id in upper case", standard(id, strings.ToUpper(idN(famOrg, 1))), true},
 		{"an id that is already used", standard(id, idN(famOrg, 2)), true},
@@ -186,9 +154,7 @@ func TestSchemaOrgs(t *testing.T) {
 	}
 
 	t.Run("an organization's creator cannot be deleted", func(t *testing.T) {
-		// Accounts are revoked and never deleted, and what an organization's
-		// creator made stays answerable: no ON DELETE action. Only when the
-		// organizations it created go with it can the account be deleted.
+		// created_by has no ON DELETE action: accounts are revoked, never deleted.
 		if !refused(t, "DELETE FROM users WHERE id = ?", idUserB) {
 			t.Error("deleting the creator of an organization was accepted")
 		}
@@ -201,13 +167,9 @@ func TestSchemaOrgs(t *testing.T) {
 	})
 }
 
-// TestSchemaUsersBelongOnlyToAStandardOrganization: users.org_id points at an
-// organization by its id and the kind 'standard' together, so an account belongs
-// to a standard organization and to nothing else: not a sandbox, not an
-// organization that does not exist, and not none, because the column is NOT NULL.
-// The key is deferred, so what the commit would refuse is read from the
-// transaction's violations (refused), and a transaction that writes an account and
-// its organization together is accepted in either order.
+// TestSchemaUsersBelongOnlyToAStandardOrganization: users.org_id keys on the id and
+// the kind 'standard' together, so an account belongs to a standard organization and
+// nothing else. The key is deferred, so refusals are read from the transaction's violations.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaUsersBelongOnlyToAStandardOrganization(t *testing.T) {
@@ -262,11 +224,8 @@ func TestSchemaUsersBelongOnlyToAStandardOrganization(t *testing.T) {
 		}
 	})
 
-	// An account and the organization it creates are written together, as
-	// registration writes them: the account first, because the organization's key
-	// to its creator is checked at once, and the account's key to the organization
-	// at the commit. A transaction that leaves an account without its organization
-	// is refused at the commit.
+	// The account is written first: the organization's key to its creator is checked at
+	// once, and the account's key to the organization at the commit.
 	const personal = "INSERT INTO orgs (id, kind, name, created_by, created_at) VALUES (?, 'standard', 'Own', ?, 1)"
 
 	idNew, idOwn := idN(famDeletion, 2), idN(famOrg, 3)
@@ -298,11 +257,8 @@ func TestSchemaUsersBelongOnlyToAStandardOrganization(t *testing.T) {
 	})
 }
 
-// TestSchemaAgentsAreConfinedOnlyToASandbox: agents.sandbox_id points at an
-// organization by its id and the kind 'sandbox' together, so an agent is in a
-// sandbox or in none, never in a standard organization (which is not a
-// boundary) and never in one that does not exist. The key is ON DELETE CASCADE
-// (TestSchemaDeletingASandbox).
+// TestSchemaAgentsAreConfinedOnlyToASandbox: agents.sandbox_id keys on the id and the
+// kind 'sandbox' together, so an agent is in a sandbox or in none.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaAgentsAreConfinedOnlyToASandbox(t *testing.T) {
@@ -352,8 +308,7 @@ func TestSchemaAgentsAreConfinedOnlyToASandbox(t *testing.T) {
 	})
 }
 
-// TestSchemaOrgAdmins: an administrator is a row per (organization, user), of
-// a real organization and a real account, and the row dies with either.
+// TestSchemaOrgAdmins: an administrator row needs a real organization and account, and dies with either.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaOrgAdmins(t *testing.T) {
@@ -411,13 +366,11 @@ func TestSchemaOrgAdmins(t *testing.T) {
 	})
 }
 
-// insertInvitationOrg is the row of the organization an invitation names, with
-// every column given: invitation_id, org_id, kind, role, created_at.
+// insertInvitationOrg is the row of the organization an invitation names, with every column given.
 const insertInvitationOrg = "INSERT INTO invitation_orgs (invitation_id, org_id, kind, role, created_at) " +
 	"VALUES (?, ?, ?, ?, ?)"
 
-// invitationOrgArgs are the arguments of a well-formed row naming the standard
-// organization idN(famOrg, 1) on the invitation idInvitationB, changed by mutate.
+// invitationOrgArgs are the arguments of a well-formed row, changed by mutate.
 func invitationOrgArgs(mutate func(args []any)) []any {
 	args := []any{idInvitationB, idN(famOrg, 1), schemaKindStandard, "member", int64(1_700_000_000)}
 
@@ -426,8 +379,7 @@ func invitationOrgArgs(mutate func(args []any)) []any {
 	return args
 }
 
-// TestSchemaInvitationOrgs: an invitation names at most one organization, which
-// is standard, with a role that is a size-bounded text that Go owns.
+// TestSchemaInvitationOrgs: an invitation names at most one standard organization.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaInvitationOrgs(t *testing.T) {
@@ -437,7 +389,6 @@ func TestSchemaInvitationOrgs(t *testing.T) {
 	seedSandbox(t, idN(famSandbox, 1), idUserB)
 	seed(t, insertInvitationOrg, invitationOrgArgs(func([]any) {})...)
 
-	// The positions of the columns in invitationOrgArgs.
 	const (
 		invitation = iota
 		org
@@ -461,7 +412,6 @@ func TestSchemaInvitationOrgs(t *testing.T) {
 		args []any
 		want bool // refused
 	}{
-		// The invitation: one organization each.
 		{"another invitation naming the same organization", with(nil), false},
 		{"another invitation naming another organization", with(map[int]any{org: idN(famOrg, 2)}), false},
 		{"a second organization on the invitation that names one",
@@ -470,7 +420,6 @@ func TestSchemaInvitationOrgs(t *testing.T) {
 		{"an invitation that does not exist", with(map[int]any{invitation: idMissing}), true},
 		{"no invitation", with(map[int]any{invitation: nil}), true},
 
-		// The organization: standard only.
 		{"an organization that does not exist", with(map[int]any{org: idMissing}), true},
 		{"a sandbox", with(map[int]any{org: idN(famSandbox, 1)}), true},
 		{"a sandbox restating the sandbox kind", with(map[int]any{org: idN(famSandbox, 1), kind: schemaKindSandbox}), true},
@@ -479,7 +428,6 @@ func TestSchemaInvitationOrgs(t *testing.T) {
 		{"no kind", with(map[int]any{kind: nil}), true},
 		{"no organization", with(map[int]any{org: nil}), true},
 
-		// The role: bounded text, Go's set.
 		{"a role of 64 characters", with(map[int]any{role: strings.Repeat("r", 64)}), false},
 		{"a role of 65 characters", with(map[int]any{role: strings.Repeat("r", 65)}), true},
 		{"an admin role", with(map[int]any{role: "admin"}), false},
@@ -513,11 +461,8 @@ func TestSchemaInvitationOrgs(t *testing.T) {
 	})
 }
 
-// TestSchemaOrgDeletion: a standard organization is never deleted, and the
-// schema is what stops a delete that would strand anything: members and the
-// invitations that name it hold it with no ON DELETE action. What an invitation
-// names dies with the invitation, and nothing its removal does touches the
-// invitation.
+// TestSchemaOrgDeletion: members and invitations hold an organization with no ON
+// DELETE action, so the schema stops a delete that would strand them.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaOrgDeletion(t *testing.T) {
@@ -620,8 +565,7 @@ func TestSchemaOrgDeletion(t *testing.T) {
 		seed(t, "INSERT INTO org_admins (org_id, user_id, created_at) VALUES (?, ?, 1)", idN(famOrg, 1), idUserC)
 		seed(t, "UPDATE users SET org_id = ? WHERE id = ?", idN(famOrg, 1), idUserC)
 
-		// idUserB created the organization and cannot be deleted: delete the
-		// member that did not, with the organization of its own that it left.
+		// idUserB created the organization and cannot be deleted, so delete the other member.
 		deleteAccount(t, idUserC)
 
 		expectCount(t, "orgs WHERE id = ?", "1", idN(famOrg, 1))
@@ -630,16 +574,9 @@ func TestSchemaOrgDeletion(t *testing.T) {
 	})
 }
 
-// worldOfSandboxes seeds what the depth test below deletes into, and what it
-// must leave alone: the doomed sandbox idN(famSandbox, 1) of idUserB with two
-// agents holding keys, labels and OAuth grants with access tokens, the same
-// things held by an ordinary agent of idUserB, by a second sandbox of the same
-// account, and by a sandbox of another account, a standard organization with
-// the account as a member and an administrator, and the account's own session
-// and key.
-//
-// It returns the ids that must be gone after the sandbox is deleted, and the
-// ids that must remain.
+// worldOfSandboxes seeds a doomed sandbox with agents holding keys, labels and OAuth
+// grants, and the same holdings outside it. It returns the ids that must be gone
+// after the sandbox is deleted, and the ids that must remain.
 func worldOfSandboxes(t *testing.T) ([]string, []string) {
 	t.Helper()
 
@@ -654,8 +591,6 @@ func worldOfSandboxes(t *testing.T) ([]string, []string) {
 	seedSandbox(t, sibling, idUserB)
 	seedSandbox(t, other, idUserC)
 
-	// holdings gives an agent a key, two labels and a grant with an access
-	// token, and returns the ids of the secrets behind them.
 	holdings := func(agent, sandbox, owner string, n int) []string {
 		var sandboxID any
 		if sandbox != "" {
@@ -695,24 +630,16 @@ func worldOfSandboxes(t *testing.T) ([]string, []string) {
 	return gone, kept
 }
 
-// TestSchemaDeletingASandbox is the required depth test of the organizations
-// design (docs/orgs_design.md, principle 5): deleting a sandbox reaches its
-// agents, and from them their keys, labels and OAuth grants with their access
-// tokens, and every secret behind them, in the one delete, on the real
-// database. It is one cascade deeper than any other delete and relies on the
-// four delete triggers there are, and D1 has refused deletes that nest too deep
-// before: if this test fails the design is wrong and not the test.
-//
-// What must stay: the sandbox's administrator and that account's other
-// sandboxes, agents, session and key, the other accounts', and the standard
-// organization the account belongs to with its administrator rows.
+// TestSchemaDeletingASandbox deletes a sandbox and, in the one delete, everything
+// below it and the secrets behind it. It is one cascade deeper than any other
+// delete and D1 has refused deletes that nest too deep, so a failure here means the
+// design is wrong. See docs/orgs_design.md.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaDeletingASandbox(t *testing.T) {
 	t.Run("deleting a sandbox deletes everything that was in it and every secret behind it", func(t *testing.T) {
 		gone, kept := worldOfSandboxes(t)
 
-		// seed fails the test if the database refuses the delete.
 		seed(t, "DELETE FROM orgs WHERE id = ?", idN(famSandbox, 1))
 
 		expectCount(t, "orgs WHERE id = ?", "0", idN(famSandbox, 1))
@@ -729,8 +656,6 @@ func TestSchemaDeletingASandbox(t *testing.T) {
 
 		expectCount(t, "agent_labels WHERE agent_id IN (?, ?)", "0", idN(famAgent, 1), idN(famAgent, 2))
 
-		// What was not in the sandbox is untouched: each kept id is either a
-		// secret that still has its row or an agent that is still there.
 		for _, id := range kept {
 			if count(t, "secrets WHERE id = ?", id) != "1" && count(t, "agents WHERE id = ?", id) != "1" {
 				t.Errorf("%s was deleted with the sandbox, but was not in it", id)
@@ -743,7 +668,6 @@ func TestSchemaDeletingASandbox(t *testing.T) {
 		expectCount(t, "oauth_access_tokens_v3", "3")
 		expectCount(t, "api_keys", "4")
 
-		// Its administrator was released, and kept everything of their own.
 		expectCount(t, "users WHERE id = ?", "1", idUserB)
 		expectCount(t, "users WHERE id = ? AND org_id = ?", "1", idUserB, idN(famOrg, 1))
 		expectCount(t, "orgs WHERE id = ?", "1", idN(famOrg, 1))
@@ -779,9 +703,8 @@ func TestSchemaDeletingASandbox(t *testing.T) {
 	})
 
 	t.Run("deleting a sandbox deletes the agents of every account in it", func(t *testing.T) {
-		// A sandbox is confined to its administrator's agents by the Worker, but
-		// the schema lets any account's agent be in it, and the delete must not
-		// leave one behind: it would read as an ordinary agent.
+		// The Worker confines a sandbox to its administrator's agents but the schema does not;
+		// a survivor would read as an ordinary agent.
 		orgSchemaWorld(t)
 		seedSandbox(t, idN(famSandbox, 1), idUserB)
 		seed(t, "INSERT INTO agents (id, user_id, name, scopes, sandbox_id, created_at) "+
@@ -796,9 +719,7 @@ func TestSchemaDeletingASandbox(t *testing.T) {
 	})
 
 	t.Run("deleting the account of an agent in a sandbox deletes the agent and leaves the sandbox", func(t *testing.T) {
-		// Accounts are never deleted in practice, and one that created an
-		// organization cannot be (orgs.created_by): this holds what the schema
-		// does for a delete that is allowed, an account that only owns an agent.
+		// Accounts are never deleted in practice; this holds an account that only owns an agent.
 		orgSchemaWorld(t)
 		seedSandbox(t, idN(famSandbox, 1), idUserB)
 		seed(t, "INSERT INTO agents (id, user_id, name, scopes, sandbox_id, created_at) "+
@@ -812,9 +733,8 @@ func TestSchemaDeletingASandbox(t *testing.T) {
 	})
 }
 
-// TestSchemaOrgIndexes: the indexes the queries of the organization design rely
-// on exist, with the shape the migration gives them: partial where most rows
-// have none of the column (agents' sandbox).
+// TestSchemaOrgIndexes: the indexes the organization queries rely on exist, partial
+// where most rows have none of the column.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaOrgIndexes(t *testing.T) {
@@ -847,7 +767,6 @@ func TestSchemaOrgIndexes(t *testing.T) {
 	}
 }
 
-// boolText is how SQLite reports a flag.
 func boolText(v bool) string {
 	if v {
 		return "1"

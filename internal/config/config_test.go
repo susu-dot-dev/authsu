@@ -45,16 +45,14 @@ func TestLoadReadsTheConfiguration(t *testing.T) {
 		t.Errorf("config = %+v", cfg)
 	}
 
-	// The relying party is the UI's, not the API's: ceremonies run on the UI's
-	// pages, so the browser writes the UI's origin and the RP ID is its host.
+	// The relying party is the UI's, not the API's.
 	if cfg.RP.ID != "example.com" || cfg.RP.Origin != testUIOrigin || cfg.RPName != "example.com" {
 		t.Errorf("relying party = %+v name %q", cfg.RP, cfg.RPName)
 	}
 }
 
-// TestLoadDerivesTheRelyingPartyFromTheHost: the RP ID is the hostname alone, so
-// a port is never part of it (a browser refuses an RP ID with one) and the
-// scheme never is either.
+// TestLoadDerivesTheRelyingPartyFromTheHost: the RP ID is the hostname alone,
+// since a browser refuses an RP ID with a port.
 func TestLoadDerivesTheRelyingPartyFromTheHost(t *testing.T) {
 	t.Parallel()
 
@@ -135,8 +133,7 @@ func TestParseOrigin(t *testing.T) {
 		"https with port": {origin: "https://auth.example.com:8443", wantHost: hostAPI},
 		"localhost http":  {origin: "http://localhost:8787", wantHost: hostLocalhost},
 		"localhost bare":  {origin: "http://localhost", wantHost: hostLocalhost},
-		// Only the host "localhost" may be insecure. A prefix match would let a
-		// lookalike host through, so an http origin would be accepted for it.
+		// Only the host "localhost" may be insecure; a prefix match would let a lookalike through.
 		"localhost subdomain lookalike": {origin: "http://localhost.evil.com", wantErr: true},
 		"localhost suffix lookalike":    {origin: "http://localhostx", wantErr: true},
 		"localhost lookalike with port": {origin: "http://localhost.evil.com:8787", wantErr: true},
@@ -151,12 +148,10 @@ func TestParseOrigin(t *testing.T) {
 		"empty query":                   {origin: "https://auth.example.com?", wantErr: true},
 		"fragment":                      {origin: "https://auth.example.com#x", wantErr: true},
 		"opaque":                        {origin: "https:auth.example.com", wantErr: true},
-		// A browser sends the origin lower-cased, so another spelling would
-		// never match an Origin header or clientDataJSON.
+		// A browser sends the origin lower-cased, so another spelling never matches.
 		"upper-case host":   {origin: "https://AUTH.example.com", wantErr: true},
 		"upper-case scheme": {origin: "HTTPS://auth.example.com", wantErr: true},
-		// Plain http is for localhost only: anywhere else it would put the
-		// session cookie on a network.
+		// Plain http elsewhere would put the session cookie on a network.
 		"http elsewhere": {origin: "http://auth.example.com", wantErr: true},
 		"other scheme":   {origin: "ftp://auth.example.com", wantErr: true},
 		"null origin":    {origin: "null", wantErr: true},
@@ -190,9 +185,8 @@ func TestParseOrigin(t *testing.T) {
 	}
 }
 
-// TestLoadDerivesTheChallengeKeys pins each key to its context, spelled out
-// here as a literal on purpose: the strings are part of the signed format, so
-// changing one must be a deliberate edit of this test too.
+// TestLoadDerivesTheChallengeKeys pins each key to its context, spelled out as a
+// literal because the strings are part of the signed format.
 func TestLoadDerivesTheChallengeKeys(t *testing.T) {
 	t.Parallel()
 
@@ -254,9 +248,8 @@ func TestLoadDerivesTheChallengeKeys(t *testing.T) {
 	}
 }
 
-// TestChallengeKeysAreIndependent: a registration challenge must never verify
-// as a login one, so the two keys differ, and each differs from the root and
-// changes with it.
+// TestChallengeKeysAreIndependent: a registration challenge must never verify as
+// a login one, and each key differs from the root.
 func TestChallengeKeysAreIndependent(t *testing.T) {
 	t.Parallel()
 
@@ -342,9 +335,8 @@ func TestFirstRunSecretReadsTheNamedSecret(t *testing.T) {
 	}
 }
 
-// TestAppClientSecret: the app client's secret comes back exactly as configured,
-// with no judgement of it, "" when it is not set, and only APP_CLIENT_SECRET is
-// read: the root secret can never be mistaken for it.
+// TestAppClientSecret: the secret comes back exactly as configured, "" when
+// unset, and only APP_CLIENT_SECRET is read.
 func TestAppClientSecret(t *testing.T) {
 	t.Parallel()
 

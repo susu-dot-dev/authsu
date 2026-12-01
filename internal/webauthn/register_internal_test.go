@@ -49,18 +49,14 @@ func TestVerifyAccepts(t *testing.T) {
 		t.Errorf("transports = %v", cred.Transports)
 	}
 
-	// The stored key is our canonical re-encoding of the validated parts.
+	// The stored key is our canonical re-encoding.
 	if !bytes.Equal(cred.PublicKey, mustCBOR(t, resp.key)) {
 		t.Errorf("public key = %x, want the canonical encoding %x", cred.PublicKey, mustCBOR(t, resp.key))
 	}
 }
 
-// TestVerifiedCredentialFitsTheSchema is the seam between what registration
-// verifies and the credentials table that stores it: the longest credential id
-// Verify accepts is exactly what the schema allows (one byte more is refused
-// here and would be refused there), and the stored public key is within its
-// column. The limits are read from the migrations' text, so a changed CHECK is
-// noticed here and not by a failing insert.
+// TestVerifiedCredentialFitsTheSchema: the limits are read from the migrations' text, so a changed
+// CHECK is noticed here, not by a failing insert.
 func TestVerifiedCredentialFitsTheSchema(t *testing.T) {
 	t.Parallel()
 
@@ -111,8 +107,6 @@ func TestVerifyKeepsBackupBits(t *testing.T) {
 	}
 }
 
-// rejection is one way a response can be refused: mutate edits the response
-// before it is built, edit changes the built Registration. A case uses one.
 type rejection struct {
 	mutate  func(r *response)
 	edit    func(reg *Registration)
@@ -150,7 +144,6 @@ func runRejections(t *testing.T, tests map[string]rejection) {
 	}
 }
 
-// maxAttestationObjectForTest is spare capacity for hand-built CBOR in tests.
 const maxAttestationObjectForTest = 256
 
 func b64Of(n int) string { return base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte("a"), n)) }
@@ -212,8 +205,6 @@ func TestVerifyRejectsAttestationObject(t *testing.T) {
 	})
 }
 
-// rawObject builds an attestation object from the response's authData with the
-// given extra members, for cases a Go map cannot express.
 func rawObject(t *testing.T, r response, mutate func([]byte) []byte) func(*response) {
 	t.Helper()
 
@@ -245,7 +236,7 @@ func TestVerifyRejectsMalformedAttestationCBOR(t *testing.T) {
 		},
 		"duplicate key": {
 			mutate: func(r *response) {
-				// {"fmt":"none","fmt":"none",...} by hand: a Go map cannot hold a duplicate.
+				// Duplicate fmt by hand: a Go map cannot hold a duplicate.
 				obj := make([]byte, 1, maxAttestationObjectForTest)
 				obj[0] = 0xa4
 
@@ -367,8 +358,8 @@ func TestVerifyRejectsRawClientData(t *testing.T) {
 	}
 }
 
-// TestVerifyIgnoresUnknownClientDataMembers pins the one place we are lenient:
-// the spec allows extra members, so they must not fail an honest browser.
+// TestVerifyIgnoresUnknownClientDataMembers: the spec allows extra members, so they must not fail
+// an honest browser.
 func TestVerifyIgnoresUnknownClientDataMembers(t *testing.T) {
 	t.Parallel()
 
@@ -475,7 +466,6 @@ func TestNewDecoderRejectsBadEncodingOptions(t *testing.T) {
 	}
 }
 
-// Transport values (section 5.8.4) the transport tests use more than once.
 const (
 	transportNFC      = "nfc"
 	transportUSB      = "usb"
@@ -483,8 +473,6 @@ const (
 	transportInternal = "internal"
 )
 
-// verifyTransports runs Verify on a valid registration that reports
-// transports, and fails the test if the caller's slice is modified.
 func verifyTransports(t *testing.T, transports []string) (Verified, error) {
 	t.Helper()
 
@@ -501,8 +489,7 @@ func verifyTransports(t *testing.T, transports []string) (Verified, error) {
 	return got, err
 }
 
-// distinct returns n distinct printable-ASCII transports, in descending order
-// so a list of them is never already sorted.
+// distinct returns n transports in descending order, never already sorted.
 func distinct(n int) []string {
 	out := make([]string, n)
 	for i := range out {
@@ -512,16 +499,12 @@ func distinct(n int) []string {
 	return out
 }
 
-// repeated returns n copies of transport.
 func repeated(transport string, n int) []string {
 	return slices.Repeat([]string{transport}, n)
 }
 
-// TestVerifyCanonicalizesTransports covers the transport hints. Section 5.2.1
-// says clients report them sorted and unique, but real providers do not (one
-// sent "hybrid" after "internal"), and the hints are not security-relevant, so
-// Verify accepts any order and repeats and stores a canonical list: sorted,
-// duplicates removed. Unknown values are kept, and nothing is truncated.
+// TestVerifyCanonicalizesTransports: real providers send transports unsorted; Verify stores them
+// sorted and unique, keeps unknown values, truncates nothing.
 func TestVerifyCanonicalizesTransports(t *testing.T) {
 	t.Parallel()
 
@@ -585,11 +568,8 @@ func TestVerifyCanonicalizesTransports(t *testing.T) {
 	}
 }
 
-// TestVerifyRefusesBadTransports covers what is still refused, whole and not
-// truncated: a list over the count limit (counted as sent, so repeats do not
-// hide a flood and the list is refused before it is sorted), or an entry that
-// is empty, over the length limit or not printable ASCII, wherever it sits in
-// the list.
+// TestVerifyRefusesBadTransports: refused whole, not truncated; counted as sent so repeats do not
+// hide a flood.
 func TestVerifyRefusesBadTransports(t *testing.T) {
 	t.Parallel()
 

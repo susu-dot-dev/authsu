@@ -24,8 +24,7 @@ type call struct {
 	method string
 	target string
 	body   string
-	// contentType are the Content-Type header lines sent. Nil sends
-	// application/json; an empty, non-nil slice sends none.
+	// contentType are the Content-Type header lines sent: nil sends application/json, an empty slice none.
 	contentType []string
 }
 
@@ -53,8 +52,7 @@ func run(t *testing.T, in call, handler httpapi.Handler) outcome {
 	return out
 }
 
-// setContentType sets the Content-Type lines of req: application/json when
-// lines is nil, none when it is empty.
+// setContentType sets the Content-Type lines of req: application/json when lines is nil, none when empty.
 func setContentType(req *http.Request, lines []string) {
 	if lines == nil {
 		lines = []string{jsonType}
@@ -443,11 +441,9 @@ type nested struct {
 	Inner input `json:"inner"`
 }
 
-// TestDecodeIsStrict covers request bodies that encoding/json reads leniently:
-// it matches member names case-insensitively, keeps the last of a repeated
-// name, and replaces invalid UTF-8 with U+FFFD. Each means a body can say one
-// thing to another parser (a proxy, a log pipeline, a WAF) and another to us,
-// so each is refused. Member names are matched exactly.
+// TestDecodeIsStrict covers request bodies that encoding/json reads leniently
+// (case-insensitive names, the last of a repeated name, invalid UTF-8 replaced).
+// Each is refused so a body means the same thing to every parser.
 func TestDecodeIsStrict(t *testing.T) {
 	t.Parallel()
 
@@ -496,9 +492,8 @@ type shapes struct {
 	None []string `json:"none" maxitems:"0"`
 }
 
-// TestDecodeChecksEveryValue covers checkStrict's walk: the exact-name and
-// repeat rules hold inside arrays, maps and pointers, and inside values whose
-// Go type gives no structure.
+// TestDecodeChecksEveryValue: the exact-name and repeat rules hold inside
+// arrays, maps and pointers, and where the Go type gives no structure.
 func TestDecodeChecksEveryValue(t *testing.T) {
 	t.Parallel()
 
@@ -575,8 +570,7 @@ func TestServeReadsRequestCookies(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/x", strings.NewReader(""))
 	setContentType(req, nil)
-	// A browser returns only a cookie's name and value, so that is all a test
-	// request carries; the attributes belong to Set-Cookie.
+	// A browser returns only a cookie's name and value.
 	req.Header.Add("Cookie", "a=1; b=2")
 
 	serve(http.MethodPost, nil, handler).ServeHTTP(rec, req)
@@ -604,9 +598,7 @@ func TestServeSetsResponseCookies(t *testing.T) {
 func TestServeSetsNoCookiesOnFailure(t *testing.T) {
 	t.Parallel()
 
-	// A handler that failed must not have its cookies sent, whatever it
-	// built before failing: the cookies are part of a Response, and a failure
-	// has none.
+	// A failed handler must not have its cookies sent.
 	out := run(t, post(), failWith(errCause))
 
 	if got := out.rec.Header().Values("Set-Cookie"); len(got) != 0 {
@@ -617,19 +609,14 @@ func TestServeSetsNoCookiesOnFailure(t *testing.T) {
 const unsupportedBody = `{"error":{"code":"unsupported_media_type",` +
 	`"message":"request Content-Type must be application/json"}}` + "\n"
 
-// TestServeRefusesAnUnsafeRequestThatIsNotJSON is the CSRF defence. A request
-// another site can make a browser send without a CORS preflight (a form post,
-// or fetch with a CORS-safelisted Content-Type: text/plain,
-// application/x-www-form-urlencoded, multipart/form-data, or none) must never
-// reach a handler. Every case sends an empty body: the check is on the
-// request, not on what the body holds, so routes that read no body (login
-// begin, logout) are covered the same as those that do.
+// TestServeRefusesAnUnsafeRequestThatIsNotJSON is the CSRF defence: a request
+// another site can make a browser send without a preflight must never reach a
+// handler. Every case sends an empty body, since the check is on the request.
 func TestServeRefusesAnUnsafeRequestThatIsNotJSON(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string][]string{
-		// The CORS-safelisted types, and no header at all: what a cross-site
-		// form or a no-cors fetch sends.
+		// The CORS-safelisted types, and no header at all.
 		"no Content-Type":       {},
 		"text/plain":            {plainType},
 		"text/plain with UTF-8": {"text/plain;charset=UTF-8"},
@@ -673,9 +660,7 @@ func TestServeRefusesAnUnsafeRequestThatIsNotJSON(t *testing.T) {
 	}
 }
 
-// TestServeAcceptsJSON pins the spellings of application/json that pass:
-// media types are case-insensitive, and charset=utf-8 is the one parameter
-// JSON allows.
+// TestServeAcceptsJSON pins the spellings of application/json that pass.
 func TestServeAcceptsJSON(t *testing.T) {
 	t.Parallel()
 
@@ -692,8 +677,8 @@ func TestServeAcceptsJSON(t *testing.T) {
 	}
 }
 
-// TestServeReadsNoBodyBeforeTheContentTypeCheck requires the refusal before
-// the body is read, so an oversized non-JSON body is answered 415, not 413.
+// TestServeReadsNoBodyBeforeTheContentTypeCheck: an oversized non-JSON body is
+// answered 415, not 413.
 func TestServeReadsNoBodyBeforeTheContentTypeCheck(t *testing.T) {
 	t.Parallel()
 
@@ -706,8 +691,7 @@ func TestServeReadsNoBodyBeforeTheContentTypeCheck(t *testing.T) {
 	}
 }
 
-// TestServeSafeMethodsNeedNoContentType: a GET or HEAD changes nothing and has
-// no body, so it is not held to the JSON rule. A browser sends none on a GET.
+// TestServeSafeMethodsNeedNoContentType: a GET or HEAD is not held to the JSON rule.
 func TestServeSafeMethodsNeedNoContentType(t *testing.T) {
 	t.Parallel()
 
@@ -722,8 +706,7 @@ func TestServeSafeMethodsNeedNoContentType(t *testing.T) {
 	}
 }
 
-// TestDecodeBoundsArrays covers the maxitems tag: an array over its limit is
-// refused (never truncated), at the first item past the limit.
+// TestDecodeBoundsArrays covers the maxitems tag: an array over its limit is refused, never truncated.
 func TestDecodeBoundsArrays(t *testing.T) {
 	t.Parallel()
 
@@ -783,9 +766,8 @@ type negativeLimit struct {
 	Items []string `json:"items" maxitems:"-1"`
 }
 
-// TestDecodeRefusesAMalformedLimit: a bad tag is a bug in the code, not in the
-// request, so it must not silently leave the array unbounded. Decode panics,
-// which ServeRoutes turns into an Internal error.
+// TestDecodeRefusesAMalformedLimit: a bad tag must not silently leave the array
+// unbounded; Decode panics, which ServeRoutes turns into an Internal error.
 func TestDecodeRefusesAMalformedLimit(t *testing.T) {
 	t.Parallel()
 
@@ -811,8 +793,7 @@ func TestDecodeRefusesAMalformedLimit(t *testing.T) {
 	}
 }
 
-// echoMethod answers with the method the handler saw, so a test can tell which
-// of several handlers ran.
+// echoMethod answers with the method the handler saw.
 func echoMethod(req httpapi.Request) result.Result[httpapi.Response] {
 	return result.Ok(httpapi.JSON(http.StatusOK, req.Method))
 }
@@ -869,9 +850,8 @@ func TestServeRoutesRefusesOtherMethods(t *testing.T) {
 	}
 }
 
-// TestServeRoutesRequiresJSONForUnsafeMethods holds the CSRF rule per method:
-// GET needs no Content-Type, PATCH and DELETE need application/json, and the
-// refusal comes before the handler.
+// TestServeRoutesRequiresJSONForUnsafeMethods holds the CSRF rule per method,
+// before the handler.
 func TestServeRoutesRequiresJSONForUnsafeMethods(t *testing.T) {
 	t.Parallel()
 
@@ -907,8 +887,7 @@ func TestServeRoutesRequiresJSONForUnsafeMethods(t *testing.T) {
 	}
 }
 
-// TestPathValues checks that the wildcards a route names reach the handler, and
-// that one the route does not name, or that matched nothing, does not.
+// TestPathValues: the wildcards a route names reach the handler, and no others.
 func TestPathValues(t *testing.T) {
 	t.Parallel()
 
@@ -947,9 +926,7 @@ func TestPathValues(t *testing.T) {
 	}
 }
 
-// routeLimits are the caps the ServeRoutes tests give each method of one path:
-// two tight ones, the default three ways (zero, negative and an absurd value,
-// which is clamped) and nothing in between.
+// routeLimits are the caps the ServeRoutes tests give each method of one path.
 func routeLimits() map[string]int64 {
 	return map[string]int64{
 		http.MethodPatch:  10,
@@ -960,8 +937,7 @@ func routeLimits() map[string]int64 {
 	}
 }
 
-// recordingRoutes gives every method of limits a handler that records how much
-// body it received.
+// recordingRoutes gives every method of limits a handler that records how much body it received.
 func recordingRoutes(limits map[string]int64, delivered *int) map[string]httpapi.MethodRoute {
 	routes := map[string]httpapi.MethodRoute{}
 
@@ -978,11 +954,8 @@ func recordingRoutes(limits map[string]int64, delivered *int) map[string]httpapi
 	return routes
 }
 
-// TestServeRoutesLimitsBodiesPerMethod: each method of one path is measured
-// against its own cap. A tight cap on one method does not constrain another,
-// a body exactly at the cap is delivered whole and one byte more is refused
-// before the handler, and a cap of zero, below or above the default means the
-// default (a route can only tighten it).
+// TestServeRoutesLimitsBodiesPerMethod: each method is measured against its own
+// cap, and a cap of zero, below or above the default means the default.
 func TestServeRoutesLimitsBodiesPerMethod(t *testing.T) {
 	t.Parallel()
 
@@ -1040,8 +1013,7 @@ func TestServeRoutesLimitsBodiesPerMethod(t *testing.T) {
 	}
 }
 
-// TestServeRoutesAnswersOtherMethodsWithAllow: a method the path does not have
-// is 405 with the others listed, sorted, whatever the limits are.
+// TestServeRoutesAnswersOtherMethodsWithAllow: a method the path does not have is 405 with Allow, sorted.
 func TestServeRoutesAnswersOtherMethodsWithAllow(t *testing.T) {
 	t.Parallel()
 
@@ -1063,8 +1035,7 @@ func TestServeRoutesAnswersOtherMethodsWithAllow(t *testing.T) {
 }
 
 // TestServeRoutesKeepsTheContentTypeAndWildcardRules: ServeRoutes is the same
-// boundary for every method, so an unsafe method still needs application/json
-// (checked before the body is read) and named wildcards reach the handler.
+// boundary for every method.
 func TestServeRoutesKeepsTheContentTypeAndWildcardRules(t *testing.T) {
 	t.Parallel()
 
@@ -1114,8 +1085,7 @@ func TestServeRoutesKeepsTheContentTypeAndWildcardRules(t *testing.T) {
 	}
 }
 
-// TestServeAnyHasNoContentTypeRule: the catch-all answers every method as it
-// comes, so an unsafe request with any Content-Type, or none, reaches it.
+// TestServeAnyHasNoContentTypeRule: the catch-all accepts any Content-Type, or none.
 func TestServeAnyHasNoContentTypeRule(t *testing.T) {
 	t.Parallel()
 

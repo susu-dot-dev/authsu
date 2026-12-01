@@ -7,8 +7,7 @@ import (
 	"testing"
 )
 
-// TestSmoke is the end-to-end walk the foundation must support: first run,
-// registration, login, session read, logout, all through the real Worker.
+// TestSmoke walks first run, login, session read and logout through the Worker.
 //
 //nolint:paralleltest // resets the shared database
 func TestSmoke(t *testing.T) {

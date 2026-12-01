@@ -22,9 +22,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// createBody builds a create request body in JSON. Parts that are empty are
-// left out, so a field can be missing, and a part that is given is written
-// verbatim, so a field can have any value, valid or not.
 func createBody(invitationType, numInvites, label, expiresAt string) string {
 	var parts []string
 
@@ -39,25 +36,16 @@ func createBody(invitationType, numInvites, label, expiresAt string) string {
 	return "{" + strings.Join(parts, ",") + "}"
 }
 
-// text is a JSON string literal of s with no escaping, for values the test has
-// already written as JSON.
 func text(s string) string { return `"` + s + `"` }
 
-// secs formats a Unix time as a JSON number.
 func secs(value int64) string { return strconv.FormatInt(value, 10) }
 
-// typed is a create body of the creatable type with the given other fields (see
-// createBody).
 func typed(numInvites, label, expiresAt string) string {
 	return createBody(text(typeCustom), numInvites, label, expiresAt)
 }
 
-// invalidCase is a create body that must be refused, and the wire code that
-// names why.
 type invalidCase struct{ name, body, code string }
 
-// invalidTypes are the refusals of the type: it is a creatable one, never first
-// run, and exactly as spelled.
 func invalidTypes() []invalidCase {
 	const code = invitations.CodeInvalidType
 
@@ -75,8 +63,6 @@ func invalidTypes() []invalidCase {
 	}
 }
 
-// invalidNumInvites are the refusals of numInvites: 1 to 10000, a whole JSON
-// integer.
 func invalidNumInvites() []invalidCase {
 	const code = input.CodeInvalidNumInvites
 
@@ -95,8 +81,6 @@ func invalidNumInvites() []invalidCase {
 	}
 }
 
-// invalidLabels are the refusals of the label: display text of at most 256
-// characters.
 func invalidLabels() []invalidCase {
 	const code = input.CodeInvalidLabel
 
@@ -112,8 +96,6 @@ func invalidLabels() []invalidCase {
 	}
 }
 
-// invalidExpiries are the refusals of expiresAt: a whole number of seconds, in
-// the future, at most ten years ahead.
 func invalidExpiries() []invalidCase {
 	const code = input.CodeInvalidExpiresAt
 
@@ -133,8 +115,6 @@ func invalidExpiries() []invalidCase {
 	}
 }
 
-// invalidPrecedence are bodies with several wrong fields: the first in the
-// order type, numInvites, label, expiresAt is the one reported.
 func invalidPrecedence() []invalidCase {
 	tooLong := text(strings.Repeat("é", input.MaxInvitationLabelRunes+1))
 
@@ -145,7 +125,6 @@ func invalidPrecedence() []invalidCase {
 	}
 }
 
-// invalidShapes are bodies that are not a create request at all.
 func invalidShapes() []invalidCase {
 	return []invalidCase{
 		{"unknown field", `{"type":"member","numInvites":1,"role":"admin"}`, codeUnknownField},
@@ -161,10 +140,7 @@ func invalidShapes() []invalidCase {
 	}
 }
 
-// TestCreateRefusesInvalidInput: every refusal is a 400 that comes before
-// anything is generated or stored: no entropy is taken, no id is issued, no
-// store call is made. Each field has invalid values of its own, and each
-// refusal carries that field's code.
+// TestCreateRefusesInvalidInput: every refusal is a 400 before anything is generated or stored.
 func TestCreateRefusesInvalidInput(t *testing.T) {
 	t.Parallel()
 
@@ -189,8 +165,6 @@ func TestCreateRefusesInvalidInput(t *testing.T) {
 	}
 }
 
-// TestCreateAcceptsEachCreatableType: member and admin are each accepted and
-// stored under their own name.
 func TestCreateAcceptsEachCreatableType(t *testing.T) {
 	t.Parallel()
 
@@ -217,19 +191,15 @@ func TestCreateAcceptsEachCreatableType(t *testing.T) {
 	}
 }
 
-// validCase is a create body that must be accepted, and the invitation it
-// asks for.
 type validCase struct {
 	name  string
 	body  string
 	label string
 	num   int64
-	// expires is the expiry the invitation must be stored and returned with:
-	// the one asked for, or the default, input.ExpiryHorizon after now.
+	// expires is the expiry the invitation must be stored and returned with: the one.
 	expires int64
 }
 
-// validCreates are the shapes a create accepts, at the edge of each field.
 func validCreates() []validCase {
 	now := fixedNow().Unix()
 	horizon := int64(input.ExpiryHorizon / time.Second)
@@ -251,8 +221,6 @@ func validCreates() []validCase {
 	}
 }
 
-// stored is the invitation the store must be asked to create for this case, made
-// by the same parsers the package uses, so the comparison is of parsed values.
 func (tt validCase) stored(t *testing.T, creator string) store.NewInvitation {
 	t.Helper()
 
@@ -279,7 +247,6 @@ func (tt validCase) stored(t *testing.T, creator string) store.NewInvitation {
 	return want
 }
 
-// response is the invitation a client must be told of for this case.
 func (tt validCase) response(creator string) wireInvitation {
 	return wireInvitation{
 		ID: newInvID, Type: typeCustom, Label: tt.label, NumInvites: tt.num, Uses: 0, Status: statusActive,
@@ -287,9 +254,6 @@ func (tt validCase) response(creator string) wireInvitation {
 	}
 }
 
-// TestCreateStoresTheHashAndReturnsTheRow: every valid shape reaches the store
-// with the parsed values, the hash of the token, the creating admin and the
-// clock; the response is 201 with the row and the token (in "code").
 func TestCreateStoresTheHashAndReturnsTheRow(t *testing.T) {
 	t.Parallel()
 
@@ -298,8 +262,7 @@ func TestCreateStoresTheHashAndReturnsTheRow(t *testing.T) {
 			t.Parallel()
 
 			harn := newHarness(t)
-			// Another admin than the one the other tests use: the creator is the
-			// session's owner, whoever that is.
+			// The creator is the session's owner, whoever that is.
 			const creator = "00000000-0000-7000-8000-0000000000cc"
 
 			rec := harn.do(request{
@@ -332,8 +295,6 @@ func TestCreateStoresTheHashAndReturnsTheRow(t *testing.T) {
 	}
 }
 
-// TestCreateResponseIsTheWireShape pins the whole body of a create, field by
-// field, as a client reads it.
 func TestCreateResponseIsTheWireShape(t *testing.T) {
 	t.Parallel()
 
@@ -352,8 +313,6 @@ func TestCreateResponseIsTheWireShape(t *testing.T) {
 	}
 }
 
-// TestCreateResponseWithoutAnExpiryHasTheDefault pins the body of a create that
-// names no expiry: expiresAt is still present, ten years out.
 func TestCreateResponseWithoutAnExpiryHasTheDefault(t *testing.T) {
 	t.Parallel()
 
@@ -371,8 +330,8 @@ func TestCreateResponseWithoutAnExpiryHasTheDefault(t *testing.T) {
 	}
 }
 
-// TestCreateResponseIsTheStoredRow: the invitation in the response is what the
-// database returned, not the request echoed, with its status derived at now.
+// TestCreateResponseIsTheStoredRow: the response is what the database returned, not the request
+// echoed.
 func TestCreateResponseIsTheStoredRow(t *testing.T) {
 	t.Parallel()
 
@@ -402,13 +361,11 @@ func TestCreateResponseIsTheStoredRow(t *testing.T) {
 	}
 }
 
-// sameInvitation compares two wire invitations by value, following pointers.
 func sameInvitation(a, b wireInvitation) bool {
 	return a.ID == b.ID && a.Type == b.Type && a.Label == b.Label && a.NumInvites == b.NumInvites &&
 		a.Uses == b.Uses && a.Status == b.Status && a.CreatedAt == b.CreatedAt && samePointers(a, b)
 }
 
-// samePointers compares the optional members two wire invitations show.
 func samePointers(a, b wireInvitation) bool {
 	return equalPtr(a.ExpiresAt, b.ExpiresAt) && equalPtr(a.RevokedAt, b.RevokedAt) &&
 		equalPtr(a.CreatedBy, b.CreatedBy) && equalPtr(a.OrgID, b.OrgID) && equalPtr(a.OrgRole, b.OrgRole)
@@ -422,9 +379,7 @@ func equalPtr[T comparable](a, b *T) bool {
 	return *a == *b
 }
 
-// TestCreateShowsTheCodeOnce: the code is in the response exactly once, is the
-// base64url of the entropy, and is nowhere in what was stored; each create gets
-// its own.
+// TestCreateShowsTheCodeOnce: the code appears once in the response and nowhere in what was stored.
 func TestCreateShowsTheCodeOnce(t *testing.T) {
 	t.Parallel()
 
@@ -451,8 +406,6 @@ func TestCreateShowsTheCodeOnce(t *testing.T) {
 	}
 }
 
-// wantCodeOnce checks that the response carries code exactly once, and that
-// what the store was given is its hash and nothing that contains it.
 func wantCodeOnce(t *testing.T, rec *httptest.ResponseRecorder, stored store.NewInvitation, code string) {
 	t.Helper()
 
@@ -473,9 +426,7 @@ func wantCodeOnce(t *testing.T, rec *httptest.ResponseRecorder, stored store.New
 	}
 }
 
-// TestCreateTokenShape: the code is an invitation token, "susu_inv_" and 43
-// base64url characters, hashed whole (prefix included) for the store, and no
-// reading of the entropy beyond 32 bytes is made for it.
+// TestCreateTokenShape: the token is hashed whole, prefix included.
 func TestCreateTokenShape(t *testing.T) {
 	t.Parallel()
 
@@ -505,11 +456,8 @@ func TestCreateTokenShape(t *testing.T) {
 	}
 }
 
-// TestCreateDefaultExpiry: without expiresAt an invitation expires exactly
-// input.ExpiryHorizon after the request's clock reading, counted in whole
-// seconds, and that default passes the same parser as a chosen expiry for every
-// fraction of a second the clock may carry. A chosen expiry at the horizon is
-// accepted and one second past it is refused, whatever the fraction.
+// TestCreateDefaultExpiry: the default expiry passes the same parser as a chosen one for every
+// sub-second clock fraction.
 func TestCreateDefaultExpiry(t *testing.T) {
 	t.Parallel()
 
@@ -555,9 +503,8 @@ func TestCreateDefaultExpiry(t *testing.T) {
 	}
 }
 
-// TestCreateExpiryFollowsTheSubSecondClock: the clock's fraction counts, as the
-// parser documents: an expiry equal to the current whole second is already in
-// the past.
+// TestCreateExpiryFollowsTheSubSecondClock: an expiry equal to the current whole second is already
+// in the past.
 func TestCreateExpiryFollowsTheSubSecondClock(t *testing.T) {
 	t.Parallel()
 
@@ -588,9 +535,8 @@ func TestCreateExpiryFollowsTheSubSecondClock(t *testing.T) {
 	}
 }
 
-// TestCreateFailsWhenItCannotGenerateAToken: an entropy source that fails or
-// gives too little is the service's failure. Nothing is stored, no id is
-// issued, and the client sees a bare internal error with no cause.
+// TestCreateFailsWhenItCannotGenerateAToken: a failing or short entropy source is the service's
+// failure: nothing stored, no cause shown.
 func TestCreateFailsWhenItCannotGenerateAToken(t *testing.T) {
 	t.Parallel()
 
@@ -627,15 +573,13 @@ func TestCreateFailsWhenItCannotGenerateAToken(t *testing.T) {
 	}
 }
 
-// TestCreateFailsWhenTheStoreDoes: the store's failure is the response and the
-// code that was generated is not in it, since there is no invitation for it.
+// TestCreateFailsWhenTheStoreDoes: the generated code must not appear in the failure response.
 func TestCreateFailsWhenTheStoreDoes(t *testing.T) {
 	t.Parallel()
 
 	failures := append(storeFailures(store.CodeInvitationCreateFailed, store.CodeInvitationCreateRejected),
 		storeFailure{
-			// The store reports a collision as a defect, never as a conflict, so
-			// a bare conflict reaching the route is unclassified and not a 409.
+			// The store reports a collision as a defect, so a bare conflict is not a 409.
 			"an unclassified conflict", store.ErrConflict, http.StatusInternalServerError, codeInternal, codeInternal,
 		})
 

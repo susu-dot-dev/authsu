@@ -43,7 +43,7 @@ These changes cannot be undone, so the helpers refuse them unless you opt in:
 
 - Replacing an existing `AUTH_HMAC_SECRET` (`CONFIRM_SECRET_ROTATE=1`). Ceremonies begun but not finished, and authorization requests waiting for approval, are invalidated.
 - Replacing an existing `OAUTH_SIGNING_KEY` (`CONFIRM_SIGNING_KEY_ROTATE=1`, for `--local` too). Every ID token already issued stops verifying.
-- Replacing an existing `FIRST_RUN_SECRET` (`CONFIRM_FIRST_RUN_ROTATE=1`, for `--local` too). Before the first registration it replaces the token you would register with; after the first invitation exists it does nothing at all ([first_run_design.md](first_run_design.md#closing-the-hole)).
+- Replacing an existing `FIRST_RUN_SECRET` (`CONFIRM_FIRST_RUN_ROTATE=1`, for `--local` too). Before the first registration it replaces the token you would register with; after the first invitation exists it does nothing at all ([first_run_design.md](first_run_design.md)).
 - Replacing an existing `APP_CLIENT_SECRET` (`CONFIRM_APP_CLIENT_ROTATE=1`, for `--local` too). Until app.susu.dev is given the new value its token exchanges and introspections are refused with `invalid_client`; nothing else is affected.
 - Changing the host of a non-`localhost` `UI_ORIGIN` (`CONFIRM_RP_ID_CHANGE=1`). The relying party ID is that host and a passkey is bound to it, so this invalidates every registered passkey. Changing `API_ORIGIN` invalidates neither passkeys nor credentials.
 
@@ -53,17 +53,17 @@ Local runs never use the committed values: `make dev` overrides them with `local
 
 ### The OAuth signing key
 
-`OAUTH_SIGNING_KEY` is the RSA private key ID tokens are signed with ([oauth_design.md](oauth_design.md#the-id-token-is-the-only-jwt-and-authsu-only-signs-it)). It is a secret of its own and is never derived from `AUTH_HMAC_SECRET`; the public half is served at `/.well-known/jwks.json`.
+`OAUTH_SIGNING_KEY` is the RSA private key ID tokens are signed with ([oauth_design.md](oauth_design.md)). It is a secret of its own and is never derived from `AUTH_HMAC_SECRET`; the public half is served at `/.well-known/jwks.json`.
 
 - **Format.** The base64url encoding, without padding, of the key's PKCS#8 DER, on one line, so it fits a `.dev.vars` line and a stdin pipe. It must be RSA, 2048 to 4096 bits, with public exponent 65537; anything else, including a PKCS#1 key, a trailing newline or trailing data, is refused. `make config-set-signing-key` generates one in this form with `openssl`, piped end to end so the key is in no file and on no command line. To supply your own, produce the same encoding and `wrangler secret put OAUTH_SIGNING_KEY` it on stdin.
 - **Missing or invalid.** Only the token and key-set routes read it, and they answer 503 `not_configured`; the rest of the service works. If sign-in works and a client cannot get a token, check `make config-get`.
 - **Rotating.** There is no overlap: the key set publishes one key, so rotating invalidates every ID token already issued. They are short-lived (five minutes) and clients read them once, so the effect is a client that is mid-flow, and it succeeds when it starts again. Prefer a quiet moment, as for the other secret. Access and refresh tokens are not signed and are not affected.
 - **Locally.** `make setup-local` creates one, so `make dev` works at once. A `.dev.vars` that predates it needs `make config-set-signing-key ARGS=--local`.
-- **Which resources.** The two OAuth resources a deployment is the authorization server for (authsu's own API and the Pages app) are chosen as a pair by `API_ORIGIN`: an `http://localhost` origin selects the development pair, every other value the production pair ([oauth_design.md](oauth_design.md#one-authorization-server-two-resources)). No setting is involved beyond the origin.
+- **Which resources.** The two OAuth resources a deployment is the authorization server for (authsu's own API and the Pages app) are chosen as a pair by `API_ORIGIN`: an `http://localhost` origin selects the development pair, every other value the production pair ([oauth_design.md](oauth_design.md)). No setting is involved beyond the origin.
 
 ### The app client secret
 
-`APP_CLIENT_SECRET` is the symmetric secret shared between app.susu.dev and this Worker. app.susu.dev presents it at two endpoints, both of which only it may call: `POST /oauth/token`, to exchange a user's token for a short-lived one that works at this Worker's API (RFC 8693; [oauth_design.md](oauth_design.md#token-exchange)), and `POST /oauth/introspect`, to ask what a user's token for the app means (RFC 7662; [oauth_design.md](oauth_design.md#introspection)). No other client can use either. This Worker compares it in constant time.
+`APP_CLIENT_SECRET` is the symmetric secret shared between app.susu.dev and this Worker. app.susu.dev presents it at two endpoints, both of which only it may call: `POST /oauth/token`, to exchange a user's token for a short-lived one that works at this Worker's API (RFC 8693; [oauth_design.md](oauth_design.md)), and `POST /oauth/introspect`, to ask what a user's token for the app means (RFC 7662; [oauth_design.md](oauth_design.md)). No other client can use either. This Worker compares it in constant time.
 
 - **Format.** 32 to 256 printable ASCII characters with no space; `make config-set-app-client-secret` generates 43 base64url characters, like `AUTH_HMAC_SECRET`. A secret that is missing or does not fit makes the token exchange and introspection, and only them, answer 503 `temporarily_unavailable`; every other route works, the token endpoint's other grants included. If the app's exchanges or introspections fail with 503, check `make config-get`.
 - **Both sides.** The same value must be set on app.susu.dev (as its own secret, never in its repository or a `vars` entry). The app sends it as HTTP Basic (`client_id` `app.susu.dev`, form-urlencoded, then base64) or as the `client_secret` body parameter with `client_id=app.susu.dev`, at either endpoint.
@@ -72,7 +72,7 @@ Local runs never use the committed values: `make dev` overrides them with `local
 
 ### Frontend on another origin
 
-The UI may be served from a different origin than the API (`https://susu.dev` calling `https://auth.susu.dev`). The Worker allows exactly one origin to call it from a browser, and it is `UI_ORIGIN`: there is no separate CORS setting. Why, and what that does and does not allow, is in [login_design.md](login_design.md#the-ui-on-another-origin).
+The UI may be served from a different origin than the API (`https://susu.dev` calling `https://auth.susu.dev`). The Worker allows exactly one origin to call it from a browser, and it is `UI_ORIGIN`: there is no separate CORS setting. Why, and what that does and does not allow, is in [login_design.md](login_design.md).
 
 - **`UI_ORIGIN` is the UI's origin**, not the Worker's, and **`API_ORIGIN` is the Worker's**. Passkey ceremonies run on the UI's page, so a `UI_ORIGIN` that is the API's host makes every registration and login fail with a wrong-origin error. The relying party ID and name are the host of `UI_ORIGIN`; there is nothing else to set.
 - **The UI and API must share a registrable domain** (`susu.dev` and `auth.susu.dev`), or the session cookie, which is `SameSite=Lax`, will not be sent. Nothing checks this: a login that succeeds followed by an unauthenticated request is the symptom.

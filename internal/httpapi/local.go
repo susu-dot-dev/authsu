@@ -8,9 +8,8 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 )
 
-// CodeLocalRequestFailed is the error code of a request Local could not build.
-// It is a programming error (a method or path that is not a request), so it is
-// Internal and the client sees a bare "internal".
+// CodeLocalRequestFailed is the error code of a request Local could not build,
+// a programming error that is Internal.
 const CodeLocalRequestFailed = "local_request_failed"
 
 // LocalResponse is what a handler answered a request made with Local.
@@ -22,18 +21,11 @@ type LocalResponse struct {
 }
 
 // Local returns a function that sends a request to handler in the same process,
-// as if it had arrived over the network, and returns the answer. It is how one
-// endpoint runs another endpoint's route, so that everything the route does
-// before its handler (credential, access, parsing) happens exactly as for a
-// request from outside, and nothing is copied.
-//
-// Only what the caller passes is on the request: the method, the path, the
-// body, and the Authorization header values. The Content-Type is always JSON.
-// No cookie, no Origin and no other header is carried, so a credential the
-// caller did not present on purpose is never forwarded.
-//
-// The function returns an error only for a request that cannot be built, which
-// is a method or path that is not a request: a programming error and Internal.
+// as if it had arrived over the network, so one endpoint can run another's route
+// with its credential, access and parsing checks intact. Only the method, path,
+// body and Authorization header values are carried, with a JSON Content-Type,
+// so no credential is forwarded that the caller did not present. It errors only
+// for a request that cannot be built.
 func Local(handler http.Handler) func(
 	ctx context.Context, method, path string, body []byte, authorization []string,
 ) (LocalResponse, error) {

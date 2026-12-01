@@ -1,11 +1,4 @@
-# Dependency updates. See docs/CI.md ("Lint, size and dependencies").
-#
-# Weekly and grouped to limit noise: one PR per ecosystem per week. Security
-# updates are separate and immediate, and are not delayed by grouping.
-#
-# Not covered here (bumped by hand, see docs/runbook.md "Upkeep"): TinyGo and
-# golangci-lint versions and checksums in tools.env, and the workers-go fork
-# `replace` in go.mod.
+# See docs/CI.md. Hand-bumped pins (tools.env, the workers-go replace): docs/runbook.md.
 version: 2
 updates:
   - package-ecosystem: gomod
@@ -24,8 +17,6 @@ updates:
       npm-dependencies:
         patterns: ["*"]
 
-  # Keeps the full-SHA pins in .github/workflows current. Dependabot rewrites
-  # the SHA and the trailing "# vX.Y.Z" comment together.
   - package-ecosystem: github-actions
     directory: /
     schedule:

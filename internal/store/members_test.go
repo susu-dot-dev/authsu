@@ -10,29 +10,20 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// memberRowOf is the row of a member: id, org_id, is_admin, revoked_at,
-// created_at.
 func memberRowOf(id string, admin int64, revoked any) []any {
 	return row(id, orgTestID, admin, revoked, int64(1_700_000_001))
 }
 
-// memberStandingOf is the standing statement's row for a member: the member's row
-// and whether the caller administers their organization.
 func memberStandingOf(admin int64, revoked any, administers int64) []any {
 	return append(memberRowOf(targetID, admin, revoked), administers)
 }
 
-// memberKinds are the column kinds of a member row, for defectResults.
 func memberKinds() []string { return []string{"text", "text", "integer", "optInteger", "integer"} }
 
-// wantMember is the member a row of memberRowOf decodes to.
 func wantMember(id string, admin bool, revoked *int64) store.Member {
 	return store.Member{ID: id, OrgID: orgTestID, Admin: admin, RevokedAt: revoked, CreatedAt: 1_700_000_001}
 }
 
-// TestListMembers: the members and why there may be none are read in one batch,
-// and the organization decides first.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestListMembers(t *testing.T) {
 	t.Parallel()
@@ -140,9 +131,7 @@ func TestListMembers(t *testing.T) {
 	})
 }
 
-// TestSetMemberAdmin: the standing statement and the one change of the batch
-// say what happened. Promoting an administrator and demoting a member who is not
-// one succeed.
+// Promoting an administrator and demoting a non-administrator both succeed.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestSetMemberAdmin(t *testing.T) {
@@ -156,8 +145,6 @@ func TestSetMemberAdmin(t *testing.T) {
 
 	revoked := int64(1_700_000_100)
 
-	// batch is the outcome of the three statements: the standing, the change and
-	// the caller's standing, which is read only when the standing found no one.
 	batch := func(standing []any, changed bool) outcome {
 		changes := [][]any(nil)
 		if changed {
@@ -244,10 +231,9 @@ func TestSetMemberAdmin(t *testing.T) {
 		checkNumberedStatements(t, promoting, standingStatement, wantStatement{
 			fragments: append([]string{
 				"INSERT INTO org_admins (org_id, user_id, created_at) SELECT tu.org_id, tu.id, ?4 FROM users tu",
-				// A revoked member is never promoted: the write itself says so.
+
 				"WHERE tu.id = ?1 AND tu.revoked_at IS NULL AND",
-				// Promoting an administrator matches and changes nothing, so a row
-				// is returned either way.
+
 				"ON CONFLICT (org_id, user_id) DO UPDATE SET created_at = org_admins.created_at RETURNING user_id",
 			}, targetAdministersFragments...),
 			args: []any{targetID, callerID, adminRole, now.Unix()},
@@ -262,7 +248,7 @@ func TestSetMemberAdmin(t *testing.T) {
 			fragments: append([]string{
 				"DELETE FROM org_admins WHERE user_id = ?1 AND EXISTS (SELECT 1 FROM users tu",
 				"WHERE tu.id = ?1 AND tu.org_id = org_admins.org_id AND",
-				// The last-administrator guard is part of the delete.
+
 				otherAdminFragment,
 				"RETURNING user_id",
 			}, targetAdministersFragments...),
@@ -280,27 +266,16 @@ func TestSetMemberAdmin(t *testing.T) {
 	})
 }
 
-// targetAdministersFragments and targetSeesFragments are the conditions of the
-// writes whose subject is a user: the same as for an organization, over the
-// organization of the user (tu.org_id), with the user's id as ?1.
-//
 //nolint:gochecknoglobals // fixed lists shared by the table tests
 var (
 	targetAdministersFragments = administersOf("tu.org_id")
 	targetSeesFragments        = seesOf("tu.org_id")
 )
 
-// otherAdminFragment is the guard that an organization keeps an unrevoked
-// administrator besides the member, or that the member is revoked and so does
-// not count.
 const otherAdminFragment = "(tu.revoked_at IS NOT NULL OR EXISTS (SELECT 1 FROM org_admins oa2 " +
 	"JOIN users u2 ON u2.id = oa2.user_id WHERE oa2.org_id = tu.org_id AND oa2.user_id <> tu.id " +
 	"AND u2.revoked_at IS NULL))"
 
-// TestRevokeMember: the member is read off the standing statement and the account
-// statement's row, with the time of the revocation. The refusals are those of
-// RevokeUser; its statements are held by TestRevokeUserStatements.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestRevokeMember(t *testing.T) {
 	t.Parallel()
@@ -314,14 +289,10 @@ func TestRevokeMember(t *testing.T) {
 	justNow := now.Unix()
 	earlier := int64(1_700_000_100)
 
-	// standing is the first statement's row: the member, whether they administer
-	// the organization and are revoked, and then what the caller may do to them.
 	standing := func(admin int64, revoked any, platform, administers, may int64) []any {
 		return append(memberRowOf(targetID, admin, revoked), platform, administers, may)
 	}
 
-	// done is a revocation that took effect, of a member who administers the
-	// organization or not, and whose account was revoked at the time.
 	done := func(admin int64, at int64) outcome {
 		return revokeBatch(standing(admin, nil, 0, 1, 1), userRowOf(targetID, "member", at, 1))
 	}

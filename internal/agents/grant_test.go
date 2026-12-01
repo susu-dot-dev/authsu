@@ -15,12 +15,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
-// This file is the OAuth grant's half of the agent routes
-// (docs/oauth_design.md): an OAuth access token, whoever holds its grant, lists and
-// reads the agents of the sandboxes the user administers, and creates agents only
-// inside one, with lists both the token and its agent (when an agent holds the
-// grant) hold. It drives the real boundary, so the route declarations are what is
-// tested.
+// This file is the OAuth grant's half of the agent routes (docs/oauth_design.md).
 
 const (
 	// tokenAgents is the scope text of a login grant that holds the agent scopes,
@@ -192,13 +187,8 @@ func grantCreates() []grantCreate {
 		grantCreatesWithinTheGrant(), grantCreatesBoundByTheAgent(), grantCreatesRefused(), grantCreatesUserHeld())
 }
 
-// grantCreatesUserHeld are the creates through a grant the user holds. It has no
-// agent, so no agent list bounds what it issues: the token's own list is the
-// ceiling and the default, and nothing narrows it (auth.Principal.Common is the
-// whole token list, and MayIssueWithAgent asks only the token). The rules that
-// are the grant's, not the agent's, hold all the same: a sandbox must be named
-// and administered, a bundle or an admin scope is never an entry, and the new
-// agent is the user's, with no creating agent.
+// grantCreatesUserHeld are the creates through a grant the user holds: it has no
+// agent, so only the token's own list bounds what it issues.
 func grantCreatesUserHeld() []grantCreate {
 	named := namedBody
 	held := func(tokenScope string) grantSpec { return grantSpec{scope: tokenScope, noAgent: true} }

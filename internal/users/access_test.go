@@ -11,9 +11,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// TestAccess is who may call each route: credential × role × route. Only an
-// administrator with a live session reaches the store; everyone else is refused
-// at the boundary, and the store is not called at all.
+// TestAccess: only an administrator with a live session reaches the store.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestAccess(t *testing.T) {
@@ -21,7 +19,7 @@ func TestAccess(t *testing.T) {
 
 	actors := []struct {
 		name string
-		// cookies builds the cookies the request carries.
+		// cookies builds the request cookies.
 		cookies func(*rig) []*http.Cookie
 		status  int
 		body    string
@@ -146,12 +144,8 @@ func TestAccess(t *testing.T) {
 	}
 }
 
-// TestMalformedSessionTokensAreNotLookedUp: a cookie that is not a session
-// token in the exact shape (another kind of token, a wrong length, padding,
-// surrounding whitespace, a non-canonical last character) is refused as signed
-// out before the credential store is read, so a stranger's input never costs a
-// query. (A client library may also drop or quote a value it cannot put in a
-// Cookie header; the cases are still refused, which is the point.)
+// TestMalformedSessionTokensAreNotLookedUp: a malformed cookie is refused before the credential
+// store is read, so a stranger's input never costs a query.
 func TestMalformedSessionTokensAreNotLookedUp(t *testing.T) {
 	t.Parallel()
 
@@ -191,8 +185,6 @@ func TestMalformedSessionTokensAreNotLookedUp(t *testing.T) {
 	}
 }
 
-// expectedCall is the one call a route makes for an administrator: a revocation
-// carries the admin role and the clock, a read neither.
 func expectedCall(rt route, rg *rig) storeCall {
 	switch rt.op {
 	case opList:
@@ -206,9 +198,7 @@ func expectedCall(rt route, rg *rig) storeCall {
 	}
 }
 
-// TestRoleIsReadOnEveryRequest: the same session, whose account loses its role
-// between two requests, is an administrator on the first and a member on the
-// second, because the role comes from the account's row and not the token.
+// TestRoleIsReadOnEveryRequest: the role comes from the account's row, not the token.
 func TestRoleIsReadOnEveryRequest(t *testing.T) {
 	t.Parallel()
 
@@ -233,9 +223,7 @@ func TestRoleIsReadOnEveryRequest(t *testing.T) {
 	wantCalls(t, rg.store.calls, []storeCall{listCall("", input.DefaultPageLimit)})
 }
 
-// TestInvalidIDs: an id that is not a canonical lower-case UUID is refused
-// before anything else, whoever asks: the boundary parses path ids first, so
-// the answer is 400 even without a session, and the store is never called.
+// TestInvalidIDs: the boundary parses path ids first, so even without a session the answer is 400.
 func TestInvalidIDs(t *testing.T) {
 	t.Parallel()
 
@@ -283,8 +271,8 @@ func TestInvalidIDs(t *testing.T) {
 						cookies: actor.cookies(rg),
 					})
 
-					// The credential is judged before the id: only a caller the route
-					// lets in is told the id is malformed.
+					// The credential is judged before the id: only a caller the route lets in is told the id is
+					// malformed.
 					switch actor.name {
 					case "no session":
 						wantResponse(t, rg, rec, http.StatusUnauthorized, bodyUnauthenticated, "unauthenticated")
@@ -301,8 +289,7 @@ func TestInvalidIDs(t *testing.T) {
 	}
 }
 
-// TestIDReachesTheStoreAsSent: a canonical id is passed on exactly, with no
-// normalisation, on both routes that take one.
+// TestIDReachesTheStoreAsSent: no normalisation of a canonical id.
 func TestIDReachesTheStoreAsSent(t *testing.T) {
 	t.Parallel()
 
@@ -334,8 +321,7 @@ func TestIDReachesTheStoreAsSent(t *testing.T) {
 	}
 }
 
-// TestMethods: a path answers only the methods it declares, with 405 and an
-// Allow header, before authentication and with no store call.
+// TestMethods: 405 with an Allow header, before authentication.
 func TestMethods(t *testing.T) {
 	t.Parallel()
 
@@ -379,9 +365,8 @@ func TestMethods(t *testing.T) {
 	}
 }
 
-// TestRequestShape: what the boundary requires of a request before a route's
-// handler may run. DELETE changes data, so it needs the JSON content type that
-// forces a CORS preflight; a body over the routes' small cap is refused unread.
+// TestRequestShape: DELETE needs the JSON content type that forces a CORS preflight; an oversized
+// body is refused unread.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestRequestShape(t *testing.T) {
@@ -396,7 +381,7 @@ func TestRequestShape(t *testing.T) {
 		status int
 		body   string
 		logged string
-		// reached is whether the route's handler must have run.
+		// reached is whether the handler must have run.
 		reached bool
 	}{
 		{
@@ -478,8 +463,6 @@ func TestRequestShape(t *testing.T) {
 	}
 }
 
-// TestUnroutedPaths: paths next to the routes are not routes. Each answers the
-// JSON 404 for an unknown route, to an administrator too, and calls nothing.
 func TestUnroutedPaths(t *testing.T) {
 	t.Parallel()
 

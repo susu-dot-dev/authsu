@@ -24,25 +24,19 @@ import (
 )
 
 // This file runs the grant writes and the schema's own rules against a real
-// SQLite with every migration applied. The rest of this package runs against a
-// fake, which can only assume what SQLite says and in which order it says it:
-// these tests are where those assumptions are held to the real thing. D1 is
-// SQLite and words its constraint failures the same way, and the e2e tests hold
-// the text D1 itself gives.
-//
-// The database has foreign keys on, as D1 does. Nothing here is shared between
-// tests: each opens its own in-memory database. This file is the one host test
-// that opens a database, which .golangci.yml allows it by name.
+// SQLite with every migration applied, to hold the fake's assumptions about what
+// SQLite says and in which order. D1 words constraint failures the same way; the
+// e2e tests hold D1's own text. It is the one host test that opens a database,
+// which .golangci.yml allows it by name.
 
-// testDB is a real database of one test.
 type testDB struct {
 	t  *testing.T
 	db *sql.DB
 }
 
 // openDB returns an in-memory SQLite with the migrations up to and including
-// last applied in order ("" for all of them). One connection, because every
-// in-memory connection is a database of its own.
+// last applied ("" for all). One connection: every in-memory connection is its
+// own database.
 func openDB(t *testing.T, last string) testDB {
 	t.Helper()
 
@@ -68,7 +62,6 @@ func openDB(t *testing.T, last string) testDB {
 	return d
 }
 
-// migrationPaths are the migrations, in the order they are applied.
 func migrationPaths(t *testing.T) []string {
 	t.Helper()
 
@@ -82,7 +75,6 @@ func migrationPaths(t *testing.T) []string {
 	return paths
 }
 
-// apply runs a migration file.
 func (d testDB) apply(path string) {
 	d.t.Helper()
 
@@ -97,7 +89,6 @@ func (d testDB) apply(path string) {
 	}
 }
 
-// try runs one statement and returns its failure.
 func (d testDB) try(query string, args ...any) error {
 	d.t.Helper()
 
@@ -109,7 +100,6 @@ func (d testDB) try(query string, args ...any) error {
 	return nil
 }
 
-// must runs one statement of a seed, which must succeed.
 func (d testDB) must(query string, args ...any) {
 	d.t.Helper()
 
@@ -119,7 +109,6 @@ func (d testDB) must(query string, args ...any) {
 	}
 }
 
-// count is the one integer a query selects.
 func (d testDB) count(query string, args ...any) int {
 	d.t.Helper()
 
@@ -133,8 +122,8 @@ func (d testDB) count(query string, args ...any) int {
 	return n
 }
 
-// seedAll runs the statements in one transaction, as a batch is one: the account
-// and its organization refer to each other through a deferred key.
+// seedAll runs the statements in one transaction: the account and its
+// organization refer to each other through a deferred key.
 func (d testDB) seedAll(statements ...store.Statement) {
 	d.t.Helper()
 
@@ -156,7 +145,6 @@ func (d testDB) seedAll(statements ...store.Statement) {
 	}
 }
 
-// foreignKeysAreClean holds that PRAGMA foreign_key_check reports nothing.
 func (d testDB) foreignKeysAreClean() {
 	d.t.Helper()
 
@@ -177,17 +165,15 @@ func (d testDB) foreignKeysAreClean() {
 	}
 }
 
-// secretDeletingTriggers is how many triggers the schema has that delete a secret,
-// of which D1 allows four ("Why only four triggers" in 0001_schema.sql).
+// secretDeletingTriggers counts the triggers that delete a secret; D1 allows four.
 func (d testDB) secretDeletingTriggers() int {
 	d.t.Helper()
 
 	return d.count("SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%DELETE FROM secrets%'")
 }
 
-// d1Error words a driver's constraint failure as D1 does: SQLite's message and an
-// extended code, which the store's Classify reads. The message is the part the
-// store reads a constraint's name from.
+// d1Error words a driver's constraint failure as D1 does, which is what the
+// store's Classify reads.
 func d1Error(err error) error {
 	var failure *sqlite.Error
 	if !errors.As(err, &failure) {
@@ -205,9 +191,8 @@ func d1Error(err error) error {
 	return dbError("D1_ERROR: " + failure.Error() + ": " + suffix)
 }
 
-// exec is the store's platform port over this database: the statements run in
-// one transaction, and a failure is worded as D1 words it and classified as the
-// Worker classifies it.
+// exec is the store's platform port over this database, failures worded and
+// classified as the Worker does.
 func (d testDB) exec(ctx context.Context, statements ...store.Statement) ([]store.Result, error) {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -233,12 +218,10 @@ func (d testDB) exec(ctx context.Context, statements ...store.Statement) ([]stor
 	return results, nil
 }
 
-// classified is a driver's failure as the Worker hands it to the store.
 func classified(err error) error {
 	return store.Classify(d1Error(err)) //nolint:wrapcheck // Classify wraps the cause, which is the point
 }
 
-// runStatement runs one statement in the transaction and reads its rows.
 func runStatement(ctx context.Context, tx *sql.Tx, statement store.Statement) (store.Result, error) {
 	var result store.Result
 
@@ -270,19 +253,16 @@ func runStatement(ctx context.Context, tx *sql.Tx, statement store.Statement) (s
 	return result, rows.Err() //nolint:wrapcheck // the driver's error, which d1Error words
 }
 
-// store is the Store over this database.
 func (d testDB) store() *store.Store { return store.New(d.exec) }
 
-// sha256Of is a distinct 32-byte hash for each text.
 func sha256Of(text string) []byte {
 	sum := sha256.Sum256([]byte(text))
 
 	return sum[:]
 }
 
-// Ids of the rows a grant needs. The fixtures' grantOwner is not an id the schema
-// accepts, so the account these tests seed has an id of its own, and the grants
-// they write are made its own (ownedBy).
+// The fixtures' grantOwner is not an id the schema accepts, so the seeded account
+// has an id of its own and the grants are made its own (ownedBy).
 const (
 	sqInvitation = "01900000-0000-7000-8000-000000000a01"
 	sqOrg        = "01900000-0000-7000-8000-000000000a02"
@@ -291,7 +271,6 @@ const (
 	sqOwner      = "01900000-0000-7000-8000-000000000a05"
 )
 
-// Texts of the schema these tests name.
 const (
 	heldByAgent = "agent"
 	heldByUser  = "user"
@@ -306,15 +285,12 @@ const (
 	countGrants = "SELECT count(*) FROM oauth_grants_v3"
 )
 
-// ownedBy returns a grant request of the seeded account, approved in its session.
 func ownedBy(grant store.GrantRequest) store.GrantRequest {
 	grant.Owner, grant.SessionID = sqOwner, grantSession
 
 	return grant
 }
 
-// seedWorld inserts an active account (sqOwner) and its organization, an active
-// session (grantSession) of it, and an active agent (grantAgent).
 func (d testDB) seedWorld() {
 	d.t.Helper()
 
@@ -357,19 +333,15 @@ func (d testDB) seedWorld() {
 	)
 }
 
-// seedGrantSecret inserts the secret a grant row needs.
 func (d testDB) seedGrantSecret(id string, hash []byte) {
 	d.t.Helper()
 
 	d.must(insertGrantSecret, id, hash, farFuture.Unix(), now.Unix())
 }
 
-// TestGrantHeldByCheck runs the schema's own rule about who holds a grant: every
-// combination of held_by and agent_id, and a held_by outside its two values. It
-// is named, and it is the only thing the database says about it: the schema has
-// no list of trusted clients, so a client that may not hold a user's grant is
-// refused by the write (TestUserGrantRefusesAnUntrustedClientInTheWrite) and a
-// trusted client added to the code needs no migration (TestSchemaHasNoTrustedList).
+// TestGrantHeldByCheck runs the schema's own rule about who holds a grant. The
+// schema has no trusted-client list; the write refuses an untrusted client
+// (TestUserGrantRefusesAnUntrustedClientInTheWrite).
 func TestGrantHeldByCheck(t *testing.T) {
 	t.Parallel()
 
@@ -416,10 +388,8 @@ func TestGrantHeldByCheck(t *testing.T) {
 	}
 }
 
-// TestHeldByCheckIsTheMissingAgent holds the text the store reads: SQLite names a
-// failed named CHECK by its name, exactly as the store's constant says, and the
-// store's classification (Classify) takes it for a conflict, which no other CHECK
-// of the grant is.
+// TestHeldByCheckIsTheMissingAgent: SQLite names a failed CHECK by its name, as
+// the store's constant says, and Classify takes it for a conflict.
 func TestHeldByCheckIsTheMissingAgent(t *testing.T) {
 	t.Parallel()
 
@@ -441,10 +411,8 @@ func TestHeldByCheckIsTheMissingAgent(t *testing.T) {
 	}
 }
 
-// TestSchemaHasNoTrustedList holds the reason for the held_by design: the schema
-// does not list the trusted clients, so none has to be added by migration. The
-// grant of a client the code does not know is accepted by the schema as a user's
-// grant, and what keeps it out is the write.
+// TestSchemaHasNoTrustedList: the schema accepts any client as a user's grant, so
+// a newly trusted client needs no migration; the write keeps others out.
 func TestSchemaHasNoTrustedList(t *testing.T) {
 	t.Parallel()
 
@@ -467,10 +435,8 @@ func TestSchemaHasNoTrustedList(t *testing.T) {
 	}
 }
 
-// TestUserGrantRefusesAnUntrustedClientInTheWrite keeps the authorization where
-// it lives now that the schema holds none: the write writes a user's grant only
-// for a client of the list it was bound, and a client outside it creates nothing
-// (neither the grant nor its secret).
+// TestUserGrantRefusesAnUntrustedClientInTheWrite: a client outside the bound list
+// creates neither the grant nor its secret.
 func TestUserGrantRefusesAnUntrustedClientInTheWrite(t *testing.T) {
 	t.Parallel()
 
@@ -526,7 +492,6 @@ func TestUserGrantRefusesAnUntrustedClientInTheWrite(t *testing.T) {
 	}
 }
 
-// Conditions a grant is written against, each a change to the seeded world.
 func (d testDB) revokeAccount() {
 	d.t.Helper()
 
@@ -545,8 +510,6 @@ func (d testDB) revokeAgent() {
 	d.must("UPDATE agents SET revoked_at = ? WHERE id = ?", now.Unix()-1, grantAgent)
 }
 
-// useConsent writes a grant that has the hash of the consent the tests send
-// (hashOf(2)), so that the consent is a replay: granted_from is UNIQUE.
 func (d testDB) useConsent() {
 	d.t.Helper()
 
@@ -554,13 +517,10 @@ func (d testDB) useConsent() {
 	d.must(insertGrantRow, sqOther, sqOwner, heldByAgent, grantAgent, "c", strings.Repeat("c", 43), hashOf(2))
 }
 
-// TestAgentGrantRefusalOrderIsTheDatabases runs the agent grant against every
-// combination of the conditions that can fail and holds which refusal is
-// reported when several do. SQLite checks NOT NULL constraints before CHECK ones
-// and in column order, so a revoked account (user_id) is the account's refusal
-// even though it also leaves the agent unusable, and an ended session
-// (auth_time) is reported before a missing agent too. The store's refusal table
-// is ordered the same way, and this holds it to that against the real database.
+// TestAgentGrantRefusalOrderIsTheDatabases: SQLite checks NOT NULL before CHECK,
+// in column order, so a revoked account is reported before the unusable agent it
+// also causes, and an ended session before a missing agent. The store's refusal
+// table must be ordered the same way.
 func TestAgentGrantRefusalOrderIsTheDatabases(t *testing.T) {
 	t.Parallel()
 
@@ -595,7 +555,6 @@ func TestAgentGrantRefusalOrderIsTheDatabases(t *testing.T) {
 				t.Fatalf("error = %v, want %v", err, test.want)
 			}
 
-			// A refused consent creates nothing: not the grant, its secret or the agent.
 			if got := db.count("SELECT count(*) FROM secrets WHERE id = ?", grant.ID); got != 0 {
 				t.Errorf("a refused consent left its secret")
 			}
@@ -607,8 +566,6 @@ func TestAgentGrantRefusalOrderIsTheDatabases(t *testing.T) {
 	}
 }
 
-// agentRefusalCase is an agent grant, the changes made to the seeded world, and
-// the refusal the database must give for it.
 type agentRefusalCase struct {
 	name  string
 	grant store.AgentGrant
@@ -616,8 +573,6 @@ type agentRefusalCase struct {
 	want  error
 }
 
-// agentRefusalCases are the combinations of conditions the agent grant is written
-// against.
 func agentRefusalCases(t *testing.T) []agentRefusalCase {
 	t.Helper()
 
@@ -650,10 +605,8 @@ func agentRefusalCases(t *testing.T) []agentRefusalCase {
 	}
 }
 
-// TestNewAgentAtTheLimitIsTheLimit holds that a consent that creates an agent for
-// a user who has the most they may is the limit, and creates nothing, whatever
-// the reason the grant row then fails on (the agent insert matched nothing, so the
-// grant row finds no agent).
+// TestNewAgentAtTheLimitIsTheLimit: the limit is reported whatever the grant row
+// then fails on, and nothing is created.
 func TestNewAgentAtTheLimitIsTheLimit(t *testing.T) {
 	t.Parallel()
 
@@ -677,8 +630,6 @@ func TestNewAgentAtTheLimitIsTheLimit(t *testing.T) {
 	}
 }
 
-// TestUserGrantRefusalOrderIsTheDatabases is the same for a user's grant: the
-// account first, then the client, then the session.
 func TestUserGrantRefusalOrderIsTheDatabases(t *testing.T) {
 	t.Parallel()
 
@@ -725,8 +676,6 @@ func TestUserGrantRefusalOrderIsTheDatabases(t *testing.T) {
 	}
 }
 
-// TestCreateGrantsOnTheRealSchema runs the happy path of both writes and reads
-// the row back: who holds the grant is written with it, as the discriminator.
 func TestCreateGrantsOnTheRealSchema(t *testing.T) {
 	t.Parallel()
 
@@ -777,7 +726,6 @@ func TestCreateGrantsOnTheRealSchema(t *testing.T) {
 	}
 }
 
-// Ids of the rows the migration test fills the old tables with.
 const (
 	mgGrantOfAgent = "01900000-0000-7000-8000-000000000b01"
 	mgGrantOfUser  = "01900000-0000-7000-8000-000000000b02"
@@ -786,9 +734,6 @@ const (
 	mgTokenOfUser  = "01900000-0000-7000-8000-000000000b05"
 )
 
-// seedOldOAuth fills the tables 0004 made the way the service wrote them: a grant
-// held by an agent with two access tokens (its own and one a token exchange
-// issued), and a grant the user holds, with its own.
 func (d testDB) seedOldOAuth() {
 	d.t.Helper()
 
@@ -815,13 +760,11 @@ func (d testDB) seedOldOAuth() {
 	d.must(insertToken, mgTokenOfUser, "openid", mgGrantOfUser, "https://app.susu.dev", 0)
 }
 
-// migratedGrant is a grant row as the migration leaves it.
 type migratedGrant struct {
 	heldBy, agent, client, scope, resource, nonce string
 	authTime                                      int
 }
 
-// readGrantRow reads the columns of a migrated grant, "" for a NULL.
 func (d testDB) readGrantRow(id string) migratedGrant {
 	d.t.Helper()
 
@@ -841,7 +784,6 @@ func (d testDB) readGrantRow(id string) migratedGrant {
 	return grant
 }
 
-// migrationPath is the path of the migration with this file name.
 func migrationPath(t *testing.T, name string) string {
 	t.Helper()
 
@@ -856,11 +798,9 @@ func migrationPath(t *testing.T, name string) string {
 	return ""
 }
 
-// TestOAuthMigrationKeepsItsData applies 0001 to 0004, fills the OAuth tables the
-// way the service wrote them, applies 0005 and holds what the rebuild promises:
-// every row is kept with its secret and its key, held_by says what agent_id said,
-// the delete trigger still deletes the secrets, the schema still has exactly four
-// triggers that delete a secret, and the foreign keys are clean.
+// TestOAuthMigrationKeepsItsData applies 0001 to 0004, fills the OAuth tables,
+// applies 0005 and holds that every row is kept, held_by says what agent_id said,
+// the delete trigger and the four-trigger budget hold, and the keys are clean.
 func TestOAuthMigrationKeepsItsData(t *testing.T) {
 	t.Parallel()
 
@@ -878,7 +818,6 @@ func TestOAuthMigrationKeepsItsData(t *testing.T) {
 
 	db.foreignKeysAreClean()
 
-	// The old tables, with their indexes and trigger, are gone.
 	for _, gone := range []string{"oauth_grants_v2", "oauth_access_tokens_v2", "oauth_grants_v2_delete_secret",
 		"oauth_grants_v2_user_id", "oauth_grants_v2_agent_id", "oauth_access_tokens_v2_grant_id"} {
 		if got := db.count("SELECT count(*) FROM sqlite_master WHERE name = ?", gone); got != 0 {
@@ -886,7 +825,6 @@ func TestOAuthMigrationKeepsItsData(t *testing.T) {
 		}
 	}
 
-	// held_by says what agent_id said, and every other column is as it was.
 	for id, want := range map[string]migratedGrant{
 		mgGrantOfAgent: {heldByAgent, grantAgent, oauthClient, "openid mcp:read", "https://app.susu.dev", "nonce-1", 7},
 		mgGrantOfUser:  {heldByUser, "", oauthTrustedClient, "openid mcp:read", "https://app.susu.dev", "", 7},
@@ -904,8 +842,6 @@ func TestOAuthMigrationKeepsItsData(t *testing.T) {
 	db.holdsDeletes()
 }
 
-// holdsTokens holds that the access tokens were copied with their columns, and
-// that the partial unique index is back under its name on the new table.
 func (d testDB) holdsTokens() {
 	d.t.Helper()
 
@@ -941,9 +877,6 @@ func (d testDB) holdsTokens() {
 	}
 }
 
-// holdsDeletes holds that deleting a grant still deletes its secret and its
-// access tokens' secrets, and nothing else, and that the schema keeps four
-// triggers that delete a secret.
 func (d testDB) holdsDeletes() {
 	d.t.Helper()
 
@@ -966,8 +899,6 @@ func (d testDB) holdsDeletes() {
 	}
 }
 
-// TestMigrationsFromEmptyKeepTheTriggerBudget holds the same four triggers and
-// clean keys for a fresh database: every migration applied to nothing.
 func TestMigrationsFromEmptyKeepTheTriggerBudget(t *testing.T) {
 	t.Parallel()
 
@@ -980,11 +911,10 @@ func TestMigrationsFromEmptyKeepTheTriggerBudget(t *testing.T) {
 	db.foreignKeysAreClean()
 }
 
-// --- the token exchange, on the real schema ---
+// The token exchange, on the real schema.
 
-// Ids and hashes of the grants these tests make. Each grant is made as the service
-// makes one (CreateUserGrant, CreateAgentGrant, ExchangeCode), so its secret, row
-// and tokens are what the writes leave and not what a test imagines.
+// Each grant is made as the service makes one, so its secret, row and tokens are
+// what the writes leave and not what a test imagines.
 const (
 	exUserGrant  = "01900000-0000-7000-8000-000000000c01"
 	exAgentGrant = "01900000-0000-7000-8000-000000000c02"
@@ -992,20 +922,16 @@ const (
 	exSandbox    = "01900000-0000-7000-8000-000000000c0f"
 )
 
-// exchangeWorld is a seeded world with two live grants of the one account, each
-// for the app resource and each with its own access token: the trusted client's
-// (held by the user) and an ordinary client's (held by the agent). The tokens are
-// the ones the access statements write at the code exchange.
+// exchangeWorld is a seeded world with two live grants of one account, each with
+// its own access token: a trusted client's (user-held) and an ordinary client's
+// (agent-held).
 type exchangeWorld struct {
 	testDB
 
-	// userToken and agentToken are the grants' own access tokens, userRefresh and
-	// agentRefresh their refresh tokens, as the code exchange wrote them.
 	userToken, agentToken     input.AccessToken
 	userRefresh, agentRefresh input.RefreshToken
 }
 
-// newExchangeWorld makes the world.
 func newExchangeWorld(t *testing.T) exchangeWorld {
 	t.Helper()
 
@@ -1019,9 +945,6 @@ func newExchangeWorld(t *testing.T) exchangeWorld {
 	return world
 }
 
-// makeGrant writes a grant for the app resource, held by the user or by the agent,
-// exchanges its code and returns the access and refresh token the exchange wrote.
-// seed distinguishes the hashes of the grants.
 func (d testDB) makeGrant(t *testing.T, seed byte, id string, byUser bool) (input.AccessToken, input.RefreshToken) {
 	t.Helper()
 
@@ -1068,8 +991,6 @@ func (d testDB) makeGrant(t *testing.T, seed byte, id string, byUser bool) (inpu
 	return access, refresh
 }
 
-// exchange runs the exchange of subject for a token with the id, for the app
-// resource's subject and the Auth resource's token, at at.
 func (d testDB) exchange(
 	t *testing.T, subject input.AccessToken, subjectResource, issuedResource input.ResourceID, seed byte, at time.Time,
 ) (input.AccessToken, error) {
@@ -1089,8 +1010,6 @@ func (d testDB) exchange(
 	return issued, nil
 }
 
-// live reports whether the token resolves at authsu's API, which takes only a token
-// of the Auth resource, at at.
 func (d testDB) live(t *testing.T, token input.AccessToken, at time.Time) bool {
 	t.Helper()
 
@@ -1102,9 +1021,9 @@ func (d testDB) live(t *testing.T, token input.AccessToken, at time.Time) bool {
 	return found
 }
 
-// liveAnywhere reports whether the token is live at the instant whatever resource it is for,
-// which is how UserInfo asks: it is the liveness of a grant's own token, which is for
-// the App resource and so is no credential at authsu's API (live).
+// liveAnywhere is the liveness UserInfo asks about: whatever resource the token
+// is for, so a grant's own App token counts although it is no credential at
+// authsu's API (live).
 func (d testDB) liveAnywhere(t *testing.T, token input.AccessToken, at time.Time) bool {
 	t.Helper()
 
@@ -1116,7 +1035,6 @@ func (d testDB) liveAnywhere(t *testing.T, token input.AccessToken, at time.Time
 	return found
 }
 
-// introspected reports whether the token is active for the resource at at.
 func (d testDB) introspected(t *testing.T, token input.AccessToken, target input.ResourceID, at time.Time) bool {
 	t.Helper()
 
@@ -1128,7 +1046,6 @@ func (d testDB) introspected(t *testing.T, token input.AccessToken, target input
 	return found
 }
 
-// mustIDOf parses an id.
 func mustIDOf(t *testing.T, raw string) input.ID {
 	t.Helper()
 
@@ -1140,11 +1057,8 @@ func mustIDOf(t *testing.T, raw string) input.ID {
 	return id
 }
 
-// exchangedCounts is how many rows the exchange wrote: exchanged tokens and their
-// secrets.
 type exchangedCounts struct{ rows, secrets int }
 
-// exchanged counts the rows the exchange wrote: exchanged tokens and their secrets.
 func (d testDB) exchanged() exchangedCounts {
 	return exchangedCounts{
 		rows: d.count("SELECT count(*) FROM oauth_access_tokens_v3 WHERE exchanged = 1"),
@@ -1153,8 +1067,6 @@ func (d testDB) exchanged() exchangedCounts {
 	}
 }
 
-// exchangeScenario is a subject, what the exchange accepts of it, a change to the
-// world before the exchange, when it is made, and the outcome.
 type exchangeScenario struct {
 	name    string
 	subject func(exchangeWorld) input.AccessToken
@@ -1165,7 +1077,6 @@ type exchangeScenario struct {
 	want     error
 }
 
-// exchangeScenarios are the subjects the exchange refuses and the ones it accepts.
 func exchangeScenarios(t *testing.T) []exchangeScenario {
 	t.Helper()
 
@@ -1214,11 +1125,9 @@ func exchangeScenarios(t *testing.T) []exchangeScenario {
 	}
 }
 
-// TestExchangeOnTheRealSchema runs the exchange write for each subject that is
-// refused and each that is accepted, against the real database, and holds the
-// outcome and that a refusal leaves nothing behind: not the token's row and not its
-// secret, which the same batch wrote first. The conditions are all in the write
-// (the batch reads nothing first), so each is a change to the world before it.
+// TestExchangeOnTheRealSchema holds each refused and accepted subject, and that a
+// refusal leaves nothing behind, not the row and not the secret the batch wrote
+// first. All conditions are in the write.
 func TestExchangeOnTheRealSchema(t *testing.T) {
 	t.Parallel()
 
@@ -1249,9 +1158,6 @@ func TestExchangeOnTheRealSchema(t *testing.T) {
 	}
 }
 
-// holdsWritten holds how much one exchange wrote after the counts before it: the
-// token's row and its secret, both or neither, and that the grants' own tokens are
-// as they began.
 func (d testDB) holdsWritten(before exchangedCounts, want int) {
 	d.t.Helper()
 
@@ -1261,13 +1167,11 @@ func (d testDB) holdsWritten(before exchangedCounts, want int) {
 			after.rows-before.rows, after.secrets-before.secrets, want)
 	}
 
-	// A refusal rolls the secret back with the row: no secret is left over.
 	if got := d.count("SELECT count(*) FROM secrets s WHERE s.kind = 'oauth_access' " +
 		"AND s.id NOT IN (SELECT id FROM oauth_access_tokens_v3)"); got != 0 {
 		d.t.Errorf("%d access token secrets have no row: a refusal must roll the secret back", got)
 	}
 
-	// The grant's own token is never replaced or changed by an exchange.
 	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v3 WHERE exchanged = 0"); got != 2 {
 		d.t.Errorf("%d primary tokens, want the 2 the grants began with", got)
 	}
@@ -1275,11 +1179,8 @@ func (d testDB) holdsWritten(before exchangedCounts, want int) {
 	d.foreignKeysAreClean()
 }
 
-// TestExchangedTokenIsNotASubject holds, on the real schema, that the token an
-// exchange issued is no subject of another: it is for the Auth resource, and it is
-// not the grant's primary token, so each condition refuses it alone. The first is
-// shown by asking the exchange to accept the Auth resource as a subject's, which
-// would admit it were the second not there.
+// TestExchangedTokenIsNotASubject: an exchanged token is refused as a subject by
+// each of two conditions alone (Auth resource; not the primary token).
 func TestExchangedTokenIsNotASubject(t *testing.T) {
 	t.Parallel()
 
@@ -1304,12 +1205,9 @@ func TestExchangedTokenIsNotASubject(t *testing.T) {
 	}
 }
 
-// TestExchangedTokenAtTheAPIAndIntrospection holds, on the real schema, where an
-// exchanged token is live and where it is not: it resolves at authsu's API (its own
-// resource is the Auth resource) with the exchange's scope and its grant's user and
-// agent; introspected for the Auth resource it is active, and for the App resource
-// it is not, whatever its grant is for; and the grant's own token, for the app, is
-// the other way round at introspection and still resolves at the API for now.
+// TestExchangedTokenAtTheAPIAndIntrospection holds where an exchanged token is
+// live: at authsu's API and introspected for the Auth resource only, while the
+// grant's own App token is the other way round at introspection.
 func TestExchangedTokenAtTheAPIAndIntrospection(t *testing.T) {
 	t.Parallel()
 
@@ -1337,9 +1235,6 @@ func TestExchangedTokenAtTheAPIAndIntrospection(t *testing.T) {
 	}
 }
 
-// holdsResolution holds what the exchanged token resolves to at authsu's API: its
-// grant's user and agent, the exchange's scope, and the agent's list as the row
-// holds it now, which narrows it there.
 func (d testDB) holdsResolution(t *testing.T, issued input.AccessToken, agent string) {
 	t.Helper()
 
@@ -1358,11 +1253,9 @@ func (d testDB) holdsResolution(t *testing.T, issued input.AccessToken, agent st
 	}
 }
 
-// holdsAudiences holds where each of the grant's two tokens is live: the exchanged
-// one for the Auth resource only, the grant's own for the App resource only. At the
-// API only the exchanged one resolves (the grant's own, for the App, is not found),
-// both are live at UserInfo's read, which asks for no resource, and neither is live
-// for a resource that is not the deployment's.
+// holdsAudiences holds where each of the grant's two tokens is live: the
+// exchanged one for the Auth resource only, the grant's own for the App resource
+// only, and both at UserInfo's read.
 //
 //nolint:cyclop // the case table is the test; splitting it would only scatter the cases
 func (d testDB) holdsAudiences(t *testing.T, issued, subject input.AccessToken, agent string) {
@@ -1408,8 +1301,6 @@ func (d testDB) holdsAudiences(t *testing.T, issued, subject input.AccessToken, 
 	d.holdsNotForOtherResources(t, issued)
 }
 
-// holdsNotForOtherResources holds that a token resolves for neither of two resources
-// that are not its own, whatever its grant is for.
 func (d testDB) holdsNotForOtherResources(t *testing.T, token input.AccessToken) {
 	t.Helper()
 
@@ -1424,10 +1315,9 @@ func (d testDB) holdsNotForOtherResources(t *testing.T, token input.AccessToken)
 	}
 }
 
-// revocationEnding is a way a grant ends, the subject whose grant it ends, and
-// whether it revokes the secrets of the grant's tokens (the revocation statements do,
-// a bare change of the account's or the agent's row does not: the read refuses them
-// all the same).
+// revocationEnding is a way a grant ends and whether it revokes the secrets of
+// its tokens; a bare change of the account's or agent's row does not, and the read
+// refuses the tokens all the same.
 type revocationEnding struct {
 	name           string
 	subject        func(exchangeWorld) input.AccessToken
@@ -1435,7 +1325,6 @@ type revocationEnding struct {
 	revokesSecrets bool
 }
 
-// revocationEndings are the ways a grant, its agent or its account end.
 func revocationEndings() []revocationEnding {
 	user := func(w exchangeWorld) input.AccessToken { return w.userToken }
 	agent := func(w exchangeWorld) input.AccessToken { return w.agentToken }
@@ -1482,12 +1371,9 @@ func revocationEndings() []revocationEnding {
 	}
 }
 
-// TestRevocationReachesExchangedTokens holds, on the real schema, that everything
-// that ends a grant ends the tokens an exchange issued from it: the user's revoking
-// the grant, the client's revoking its refresh token, the agent's and the account's
-// revocation. It is held both ways: the tokens resolve and are introspected as live
-// before, and neither after, and, where the statements revoke the secrets, every
-// exchanged token's secret is revoked with them.
+// TestRevocationReachesExchangedTokens holds that everything that ends a grant
+// ends the tokens an exchange issued from it, as the read sees it and, where the
+// statements revoke secrets, in the secrets table.
 //
 //nolint:gocognit,cyclop // the case table is the test; splitting it would only scatter the cases
 func TestRevocationReachesExchangedTokens(t *testing.T) {
@@ -1502,8 +1388,6 @@ func TestRevocationReachesExchangedTokens(t *testing.T) {
 			world := newExchangeWorld(t)
 			issued := world.exchangeTwice(t, test.subject(world))
 
-			// Every token the grant has, the grant's own (for the App resource) and the
-			// exchanged ones (for the Auth resource), is live at UserInfo's read.
 			every := append([]input.AccessToken{test.subject(world)}, issued...)
 
 			for _, token := range issued {
@@ -1540,8 +1424,6 @@ func TestRevocationReachesExchangedTokens(t *testing.T) {
 	}
 }
 
-// holdsExchangedSecretsRevoked holds that every exchanged token's secret is
-// revoked, so the table is honest and not just the read.
 func (d testDB) holdsExchangedSecretsRevoked() {
 	d.t.Helper()
 
@@ -1551,7 +1433,6 @@ func (d testDB) holdsExchangedSecretsRevoked() {
 	}
 }
 
-// exchangeTwice exchanges the subject for two tokens of the Auth resource, at now.
 func (d testDB) exchangeTwice(t *testing.T, subject input.AccessToken) []input.AccessToken {
 	t.Helper()
 
@@ -1569,10 +1450,8 @@ func (d testDB) exchangeTwice(t *testing.T, subject input.AccessToken) []input.A
 	return issued
 }
 
-// TestRevokingOneExchangedTokenIsOnlyIt holds, on the real schema, that RFC 7009's
-// revocation of an exchanged access token ends that token and nothing else: not the
-// grant's own token, another exchanged token, the refresh token or the grant, and
-// that another client's revocation of it ends nothing.
+// TestRevokingOneExchangedTokenIsOnlyIt: revoking an exchanged token ends that
+// token and nothing else, and another client's revocation ends nothing.
 func TestRevokingOneExchangedTokenIsOnlyIt(t *testing.T) {
 	t.Parallel()
 
@@ -1583,7 +1462,6 @@ func TestRevokingOneExchangedTokenIsOnlyIt(t *testing.T) {
 	at := now.Add(2 * time.Second)
 	revokedAt := now.Add(time.Second)
 
-	// Another client's revocation finds nothing.
 	err := world.store().RevokeAccessToken(t.Context(), first, mustClientID(t, oauthTrustedClient, oauthTable), revokedAt)
 	if err != nil || !world.live(t, first, at) {
 		t.Fatalf("another client's revocation: %v, live %t", err, world.live(t, first, at))
@@ -1608,9 +1486,8 @@ func TestRevokingOneExchangedTokenIsOnlyIt(t *testing.T) {
 	}
 }
 
-// TestRefreshLeavesExchangedTokensOnTheRealSchema holds that a refresh replaces the
-// grant's own token in place, once, and leaves every exchanged token as it was: the
-// same rows, hashes and expiries, still live, while the grant's own old token stops.
+// TestRefreshLeavesExchangedTokensOnTheRealSchema: a refresh replaces the grant's
+// own token in place and leaves every exchanged token as it was.
 func TestRefreshLeavesExchangedTokensOnTheRealSchema(t *testing.T) {
 	t.Parallel()
 
@@ -1649,9 +1526,6 @@ func TestRefreshLeavesExchangedTokensOnTheRealSchema(t *testing.T) {
 	world.holdsRowsAsTheyWere(before, issued, secretBefore)
 }
 
-// holdsRowsAsTheyWere holds that a refresh added and removed no access token row,
-// left the exchanged token's secret as it was, and left the grant one primary token
-// (the unique index).
 func (d testDB) holdsRowsAsTheyWere(before int, issued input.AccessToken, secretBefore int) {
 	d.t.Helper()
 
@@ -1669,10 +1543,8 @@ func (d testDB) holdsRowsAsTheyWere(before int, issued input.AccessToken, secret
 	}
 }
 
-// TestSupersessionReachesExchangedTokens holds that a new grant's code exchange
-// revokes the older grants' tokens of both kinds, on the real schema: the older
-// grant of the same user, client and resource ends with its own token and the ones
-// an exchange issued from it, while a grant of another client is untouched.
+// TestSupersessionReachesExchangedTokens: a new grant's code exchange revokes the
+// older grant's tokens of both kinds; a grant of another client is untouched.
 func TestSupersessionReachesExchangedTokens(t *testing.T) {
 	t.Parallel()
 
@@ -1688,8 +1560,6 @@ func TestSupersessionReachesExchangedTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A newer grant of the same user, client and resource: its id sorts after the
-	// older's, and its code exchange supersedes it.
 	code := mustAuthorizationCode(t, 81)
 	newer := ownedBy(grantRequestOf(t))
 	newer.ID, newer.GrantedFrom, newer.CodeHash = "01900000-0000-7000-8000-000000000c09", hashOf(80), code.Hash()
@@ -1729,9 +1599,8 @@ func TestSupersessionReachesExchangedTokens(t *testing.T) {
 	}
 }
 
-// TestDeletingAGrantDeletesItsExchangedTokens holds that the grant's delete
-// trigger, which names the grant's access tokens by grant_id alone, takes the
-// exchanged tokens' secrets with it: no exchanged token outlives its grant's row.
+// TestDeletingAGrantDeletesItsExchangedTokens: the grant's delete trigger takes
+// the exchanged tokens' secrets with it.
 func TestDeletingAGrantDeletesItsExchangedTokens(t *testing.T) {
 	t.Parallel()
 
@@ -1755,10 +1624,9 @@ func TestDeletingAGrantDeletesItsExchangedTokens(t *testing.T) {
 	world.foreignKeysAreClean()
 }
 
-// TestUserInfoReadsOnTheRealSchema holds, against the real database, what
-// UserInfo's two reads find: a token of any resource at ResolveAccessToken, and
-// only the Auth resource's at ResolveAPIAccessToken, with the same user, agent, role, scope
-// and organization at both; and the profile of an account that is not revoked.
+// TestUserInfoReadsOnTheRealSchema holds what UserInfo's two reads find: any
+// resource at ResolveAccessToken, only the Auth resource's at
+// ResolveAPIAccessToken.
 //
 //nolint:cyclop // the case table is the test; splitting it would only scatter the cases
 func TestUserInfoReadsOnTheRealSchema(t *testing.T) {
@@ -1820,8 +1688,6 @@ func TestUserInfoReadsOnTheRealSchema(t *testing.T) {
 	})
 }
 
-// userInfoLivenessCase is a subject, a change to the seeded world, when the read
-// is made, and whether UserInfo's read still finds the token.
 type userInfoLivenessCase struct {
 	name   string
 	token  func(exchangeWorld) input.AccessToken
@@ -1830,8 +1696,6 @@ type userInfoLivenessCase struct {
 	want   bool
 }
 
-// userInfoLivenessCases are the endings of an access token that UserInfo's read
-// must honour, for a grant an agent holds and for one the user holds.
 func userInfoLivenessCases() []userInfoLivenessCase {
 	user := func(w exchangeWorld) input.AccessToken { return w.userToken }
 	agent := func(w exchangeWorld) input.AccessToken { return w.agentToken }
@@ -1851,8 +1715,7 @@ func userInfoLivenessCases() []userInfoLivenessCase {
 		{"a user's live token", user, none, now, true},
 		{"an agent's agent is revoked", agent, func(w exchangeWorld) { w.revokeAgent() }, now, false},
 		{"a user's grant ignores a revoked agent", user, func(w exchangeWorld) { w.revokeAgent() }, now, true},
-		// An agent's revoked_at is not compared with the time (agentLiveOrAbsent): any
-		// value ends it, unlike a secret's, which a future revocation does not.
+		// An agent's revoked_at is not compared with the time (agentLiveOrAbsent).
 		{"an agent's agent is revoked later", agent, func(w exchangeWorld) {
 			w.must("UPDATE agents SET revoked_at = ? WHERE id = ?", now.Unix()+60, grantAgent)
 		}, now, false},
@@ -1876,11 +1739,8 @@ func userInfoLivenessCases() []userInfoLivenessCase {
 	}
 }
 
-// TestResolveAccessTokenLivenessOnTheRealSchema holds, against the real database,
-// that UserInfo's read honours every ending of a token: the token's own revocation
-// and expiry, the grant's, the account's, and an agent's revocation or sandbox, and
-// that a grant the user holds is not ended by an agent it has none of. A token that
-// is not live reads as absent, never as a different answer, so UserInfo is no oracle.
+// TestResolveAccessTokenLivenessOnTheRealSchema: UserInfo's read honours every
+// ending of a token and reads a dead one as absent, so UserInfo is no oracle.
 func TestResolveAccessTokenLivenessOnTheRealSchema(t *testing.T) {
 	t.Parallel()
 
@@ -1900,8 +1760,6 @@ func TestResolveAccessTokenLivenessOnTheRealSchema(t *testing.T) {
 	}
 }
 
-// TestUserProfileOnTheRealSchema holds the profile read: the stored text of an
-// account that is not revoked, and nothing for one that is or does not exist.
 func TestUserProfileOnTheRealSchema(t *testing.T) {
 	t.Parallel()
 
@@ -1938,12 +1796,9 @@ func TestUserProfileOnTheRealSchema(t *testing.T) {
 	}
 }
 
-// TestIntrospectedAgentAndItsListAreNullTogether pins what the effective scope relies
-// on (oauth.effectiveScope reads "no agent narrows" off the agent id, not the list):
-// on the real schema a token's agent id and the agent's stored list are both empty
-// for a grant the user holds and both set for a grant an agent holds, never one
-// without the other, whatever list the agent has (a damaged one and the empty list
-// are lists, so they are not mistaken for the absence of an agent).
+// TestIntrospectedAgentAndItsListAreNullTogether pins what oauth.effectiveScope
+// relies on: the agent id and the agent's list are both empty for a user-held
+// grant and both set for an agent's, never one without the other.
 func TestIntrospectedAgentAndItsListAreNullTogether(t *testing.T) {
 	t.Parallel()
 
@@ -1987,8 +1842,7 @@ func TestIntrospectedAgentAndItsListAreNullTogether(t *testing.T) {
 					got.AgentID, got.AgentScopes, test.wantAgent, test.wantList)
 			}
 
-			// "" is never the list of an agent: the empty list is "[]", and a list that is
-			// there cannot read as the absence of one.
+			// "" is never the list of an agent: the empty list is "[]".
 			if test.user == hasAgent || test.user == hasList {
 				t.Errorf("agent id present %t and list present %t for a user's grant: %t", hasAgent, hasList, test.user)
 			}
@@ -1996,13 +1850,9 @@ func TestIntrospectedAgentAndItsListAreNullTogether(t *testing.T) {
 	}
 }
 
-// TestIntrospectedAppScopesAreTheAgentsRowNow holds, on the real schema, what the
-// effective scope's app term reads: the app_scopes of the agent that holds the
-// grant, as the row holds them in the statement that finds the token, however the
-// text came to be (a list, the empty one, a damaged one, one of names the app does
-// not own), and none for a grant the user holds, whose agent is NULL on the left
-// join. The lenient reading is the store's (audience.ReadAppScopes), so a damaged
-// value is the empty list and a foreign name is dropped, in the table's order.
+// TestIntrospectedAppScopesAreTheAgentsRowNow: the app scopes are the agent's row
+// as read now, however the text came to be; the lenient reading
+// (audience.ReadAppScopes) turns damage into the empty list.
 func TestIntrospectedAppScopesAreTheAgentsRowNow(t *testing.T) {
 	t.Parallel()
 
@@ -2053,7 +1903,6 @@ func TestIntrospectedAppScopesAreTheAgentsRowNow(t *testing.T) {
 	}
 }
 
-// orEmpty is names, or the empty non-nil list for nil, as AppScopes.Claim is.
 func orEmpty(names []string) []string {
 	if names == nil {
 		return []string{}
@@ -2062,10 +1911,8 @@ func orEmpty(names []string) []string {
 	return names
 }
 
-// TestIntrospectedAppScopesAreReadLive holds that a PATCH of the agent's appScopes
-// is what the next introspection of a token issued before it reads: the same token,
-// asked about again after each write of the row, reports the list the row holds at
-// that question, narrowing and widening alike, with nothing written to the token.
+// TestIntrospectedAppScopesAreReadLive: the next introspection reads the list the
+// row holds at that moment, narrowing and widening alike.
 func TestIntrospectedAppScopesAreReadLive(t *testing.T) {
 	t.Parallel()
 

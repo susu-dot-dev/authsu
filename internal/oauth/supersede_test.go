@@ -13,13 +13,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/secret"
 )
 
-// This file holds what an exchange does to the other grants of the same user,
-// client and resource (docs/oauth_design.md, "One live grant per user, client and
-// resource"): a code that is exchanged ends the grants consented before it, with
-// their access tokens, and nothing else. The fake store models the write as plain
-// Go and the real statement is held in internal/store and e2e; what is held here is
-// the feature's side, through the routes: which grant stays live in every order of
-// consent and exchange, and that a refused exchange ends nothing.
+// This file holds what an exchange does to other grants of the same user, client and resource
+// (docs/oauth_design.md), through the routes. The real statement is held in internal/store and
+// e2e.
 
 // grantSpec is one grant a scenario consents to: whose, for which client and
 // resource.
@@ -128,12 +124,8 @@ func supersedeScenarios() map[string]supersedeScenario {
 	}
 }
 
-// TestExchangeSupersedesOlderGrants: through the routes, with every combination of
-// consent order and exchange order the table names, exactly the grants that are
-// newest for their user, client and resource are live, and their tokens work while
-// every other exchanged grant's access token is inactive and its refresh token is
-// refused. A grant ends only because a newer consent of the same user, client and
-// resource was exchanged.
+// TestExchangeSupersedesOlderGrants: over every consent and exchange order, exactly the newest
+// grants are live, and a grant ends only because a newer one was exchanged.
 func TestExchangeSupersedesOlderGrants(t *testing.T) {
 	t.Parallel()
 
@@ -175,9 +167,7 @@ func (r *rig) consentAll(specs []grantSpec) []consented {
 	return codes
 }
 
-// exchangeAll exchanges the codes in the scenario's order and returns the tokens of
-// the exchanges that succeeded, by grant. An exchange that fails must be of a grant
-// a newer one had already ended, and is refused as invalid_grant.
+// exchangeAll exchanges the codes in order; a failure must be of an already-superseded grant.
 func (r *rig) exchangeAll(tt supersedeScenario, codes []consented) map[int]tokenBody {
 	r.t.Helper()
 
@@ -202,10 +192,8 @@ func (r *rig) exchangeAll(tt supersedeScenario, codes []consented) map[int]token
 	return issued
 }
 
-// activeAt reports whether the access token is live at the resource it is for. The
-// app's tokens are asked of introspection, which is the app's to ask; authsu's own
-// API is the credential's own resource server, so a token for it is asked of the
-// boundary, as a request to a route of the API that needs no scope.
+// activeAt reports whether the token is live at its resource: introspection for the app, the
+// boundary for authsu's API.
 func (r *rig) activeAt(token, target string) bool {
 	r.t.Helper()
 
@@ -218,9 +206,7 @@ func (r *rig) activeAt(token, target string) bool {
 	return r.active(token)
 }
 
-// supersededBefore reports whether grant i was ended by an exchange earlier in the
-// scenario than its own: a grant of the same user, client and resource consented
-// after it and exchanged before it.
+// supersededBefore reports whether an earlier exchange ended grant i.
 func supersededBefore(tt supersedeScenario, i int) bool {
 	position := map[int]int{}
 	for at, grant := range tt.exchanges {
@@ -237,9 +223,7 @@ func supersededBefore(tt supersedeScenario, i int) bool {
 	return false
 }
 
-// TestFailedExchangeSupersedesNothing: an exchange that is refused ends no other
-// grant, whatever it was refused for: the older grant's tokens work after, and the
-// newer grant's code is still good for the client that presents it right.
+// TestFailedExchangeSupersedesNothing: a refused exchange ends no other grant.
 func TestFailedExchangeSupersedesNothing(t *testing.T) {
 	t.Parallel()
 
@@ -355,9 +339,8 @@ func TestFailedExchangeSupersedesNothing(t *testing.T) {
 	})
 }
 
-// TestSupersessionKeepsTheEarlierRevocation: an older grant that was already revoked
-// keeps the time of its revocation, and one that was never exchanged is ended at the
-// exchange of the newer.
+// TestSupersessionKeepsTheEarlierRevocation: an already revoked older grant keeps its revocation
+// time.
 func TestSupersessionKeepsTheEarlierRevocation(t *testing.T) {
 	t.Parallel()
 
@@ -424,11 +407,8 @@ func TestSupersessionNeverRevokesTheAgent(t *testing.T) {
 	}
 }
 
-// TestSupersessionOfTrustedLogins: a person signing in again at the trusted client
-// ends the earlier login's grant and its access token at the exchange. The new
-// login's access token is active at the app resource, which is where it is for,
-// and the old one is not; and neither is a credential at authsu's own API, which
-// accepts only tokens of the Auth resource. Both grants are held by the user, and no agent is made.
+// TestSupersessionOfTrustedLogins: signing in again at the trusted client ends the earlier login;
+// neither is a credential at authsu's API.
 func TestSupersessionOfTrustedLogins(t *testing.T) {
 	t.Parallel()
 

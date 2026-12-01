@@ -40,11 +40,8 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// *store.Store is what runs in production, so it must satisfy the interface
-// registration reads and writes through.
 var _ registration.Store = (*store.Store)(nil)
 
-// Causes the tests inject. They are only ever in the log, never in a response.
 var (
 	errDB      = errors.New("INSERT INTO users: database is on fire")
 	errEntropy = errors.New("entropy source is broken")
@@ -55,11 +52,10 @@ const (
 	testRPID   = "example.com"
 	testUI     = "https://example.com"
 	testAPI    = "https://auth.example.com"
-	// testCode and otherCode are canonical invitation tokens: the prefix, 42
-	// body characters and a last character whose two unused low bits are zero.
+	// Canonical tokens: the last character's low bits are zero.
 	testCode  = "susu_inv_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefA"
 	otherCode = "susu_inv_zyxwvutsrqponmlkjihgfedcba9876543210-_-_-_E"
-	// unknownCode is well formed, and no invitation has it.
+	// Well formed, but no invitation has it.
 	unknownCode = "susu_inv_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	testName    = "Alice"
 	testEmail   = "alice@example.com"
@@ -75,8 +71,6 @@ const (
 	transportUSB      = "usb"
 )
 
-// Error codes the tests expect, spelled out so that renaming one in the code
-// is a visible change here.
 const (
 	codeInvalidInvitation = "invalid_invitation"
 	codeInvalidName       = "invalid_name"
@@ -89,7 +83,6 @@ const (
 	codeAcceptFailed      = "registration_accept_failed"
 )
 
-// Messages clients see. They are fixed text: a cause never reaches a client.
 const (
 	msgInvalidInvitation = "invitation token must be susu_inv_ followed by 43 base64url characters"
 	msgInvalidName       = "name must be 1 to 128 bytes of normalised text without control or formatting characters"
@@ -107,23 +100,16 @@ const (
 		"the invitation was already used or this registration was already submitted"
 )
 
-// The answers a client is given. A response carries a code and a fixed message,
-// and never a cause.
 const (
 	bodyInternal = `{"error":{"code":"internal","message":"internal error"}}` + "\n"
 )
 
-// errorBody is the exact body of a failure with this code and message.
 func errorBody(code, message string) string {
 	return `{"error":{"code":"` + code + `","message":"` + message + `"}}` + "\n"
 }
 
-// testNow is the fixed time the tests run at, on a whole second so a
-// challenge's expiry (stored in whole seconds) is exact.
 func testNow() time.Time { return time.Date(2026, time.November, 16, 12, 0, 0, 0, time.UTC) }
 
-// counterEntropy is deterministic entropy: each byte is the previous plus one,
-// starting at 1.
 func counterEntropy() io.Reader {
 	next := byte(1)
 
@@ -141,14 +127,10 @@ type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
-// brokenEntropy fails every read.
 func brokenEntropy() io.Reader {
 	return readerFunc(func([]byte) (int, error) { return 0, errEntropy })
 }
 
-// redeemCall is one RedeemableInvitationType call: the token as the store
-// received it, the hash the store would look it up by, the configured first-run
-// token it was given ("" for none) and the time.
 type redeemCall struct {
 	token    string
 	hash     [sha256.Size]byte
@@ -156,20 +138,14 @@ type redeemCall struct {
 	now      time.Time
 }
 
-// wantRedeem is the call a store receives for token at now when the deployment
-// has no first-run secret configured.
 func wantRedeem(token string, now time.Time) redeemCall {
 	return wantRedeemWith(token, "", now)
 }
 
-// wantRedeemWith is the call a store receives for token at now when firstRun is
-// the configured first-run secret.
 func wantRedeemWith(token, firstRun string, now time.Time) redeemCall {
 	return redeemCall{token: token, hash: secret.Hash(token), firstRun: firstRun, now: now}
 }
 
-// fakeStore is the database as registration sees it. It records every call and
-// can be programmed to return any outcome.
 type fakeStore struct {
 	enrollment store.EnrollmentAccount
 	live       bool
@@ -178,17 +154,12 @@ type fakeStore struct {
 	addLive    bool
 	added      []store.NewAccountPasskey
 
-	// invitations maps the token of each redeemable invitation to its type.
 	invitations map[string]string
-	// organizations maps the token of an invitation that names an organization to
-	// the organization's name and the role in it. An invitation not in it names
-	// none.
+	// organizations maps a token to the organization it names.
 	organizations map[string]invitedOrg
-	// redeemErr, when set, is returned by every RedeemableInvitationType and
-	// InvitationOffer.
+	// redeemErr is returned by every lookup.
 	redeemErr error
-	// createErrs are the outcomes of successive CreateAccount calls; a call
-	// past the end succeeds.
+	// createErrs are the outcomes of successive CreateAccount calls.
 	createErrs []error
 
 	redeemed []redeemCall
@@ -215,7 +186,6 @@ func (f *fakeStore) RedeemableInvitationType(
 	return invitationType, ok, nil
 }
 
-// invitedOrg is the organization an invitation names, as the store reads it.
 type invitedOrg struct{ name, role string }
 
 func (f *fakeStore) InvitationOffer(
@@ -256,8 +226,6 @@ func (f *fakeStore) CreateAccount(_ context.Context, account store.NewAccount) e
 	return nil
 }
 
-// noCredentials is the credential store of a deployment under a route that
-// needs no session: reading it at all is a defect.
 type noCredentials struct{ t *testing.T }
 
 func (c noCredentials) ResolveSession(
@@ -292,8 +260,6 @@ func (c noCredentials) ResolveAccessToken(
 	return store.ActiveOAuthAccess{}, false, nil
 }
 
-// rig is one deployment under test: the real boundary and routes over a fake
-// store, with a clock, entropy and ids the test controls.
 type rig struct {
 	credentials auth.CredentialReader
 	t           *testing.T
@@ -302,7 +268,7 @@ type rig struct {
 	now         time.Time
 	entropy     io.Reader
 	ids         int
-	// logged records every error the boundary turned into a response.
+	// logged is every error the boundary turned into a response.
 	logged []*apierr.Error
 }
 
@@ -327,14 +293,12 @@ func newRig(t *testing.T) *rig {
 	}
 }
 
-// with sets, or with "" removes, deployment settings.
 func (r *rig) with(settings map[string]string) *rig {
 	maps.Copy(r.env, settings)
 
 	return r
 }
 
-// newID is the id source: ids are numbered from 1 in the order they are asked.
 func (r *rig) newID() string {
 	r.ids++
 
@@ -343,8 +307,6 @@ func (r *rig) newID() string {
 
 func (r *rig) getenv(name string) string { return r.env[name] }
 
-// config is the deployment configuration the handlers load, for tests that
-// build a challenge the way begin would.
 func (r *rig) config() config.Config {
 	r.t.Helper()
 
@@ -365,7 +327,6 @@ func (r *rig) deps() registration.Deps {
 	}
 }
 
-// handler is the real boundary over the real routes.
 func (r *rig) handler() http.Handler {
 	return auth.Handler(registration.Routes(r.deps()), auth.Deps{
 		Credentials: r.credentials,
@@ -376,7 +337,6 @@ func (r *rig) handler() http.Handler {
 	})
 }
 
-// request is one request to send.
 type request struct {
 	method, target, body string
 	bearer               string
@@ -417,36 +377,29 @@ func (r *rig) serve(req request) *httptest.ResponseRecorder {
 	return rec
 }
 
-// post sends body to path.
 func (r *rig) post(path, body string) *httptest.ResponseRecorder {
 	r.t.Helper()
 
 	return r.serve(request{target: path, body: body})
 }
 
-// beginJSON is the body of a begin request.
 func beginJSON(code, name string) string {
 	return beginJSONWithEmail(code, name, testEmail)
 }
 
-// beginJSONWithEmail is beginJSON with an email address of the test's choosing.
 func beginJSONWithEmail(code, name, email string) string {
 	return mustJSON(jsonBody{memberCode: code, memberName: name, memberEmail: email})
 }
 
-// beginJSONWithOrg is beginJSON with an organization name in the body. A nil
-// orgName is sent as null.
 func beginJSONWithOrg(name string, orgName any) string {
 	return mustJSON(jsonBody{memberCode: testCode, memberName: name, memberEmail: testEmail, "orgName": orgName})
 }
 
-// orgNameCase is an organization name a registrant may send, and what the
-// organization is named when they do.
 type orgNameCase struct {
 	name string
-	// sent is the orgName member: nil is null, "" is empty.
+	// sent is the orgName member: nil is null.
 	sent any
-	// want is the organization's name at the store.
+	// want is the organization name at the store.
 	want string
 }
 
@@ -462,8 +415,6 @@ const (
 	paddedAcmeName = "  Acme  "
 )
 
-// orgNameCases are the organization names a registration may carry. A name that
-// is not chosen (null or empty) is the default after the account.
 func orgNameCases() []orgNameCase {
 	longest := strings.Repeat("\U0001F600", input.MaxOrgNameRunes)
 	escaped := strings.Repeat("<", input.MaxOrgNameRunes)
@@ -483,15 +434,12 @@ func orgNameCases() []orgNameCase {
 	}
 }
 
-// begin runs a begin and returns the response.
 func (r *rig) begin(name string) *httptest.ResponseRecorder {
 	r.t.Helper()
 
 	return r.post(registration.PathBegin, beginJSON(testCode, name))
 }
 
-// beginWithOrg runs a begin that carries orgName (nil leaves the member out, and
-// is how a client that never heard of the member begins) and must succeed.
 func (r *rig) beginWithOrg(orgName any) creationOptions {
 	r.t.Helper()
 
@@ -510,7 +458,6 @@ func (r *rig) beginWithOrg(orgName any) creationOptions {
 	return options
 }
 
-// creationOptions is the part of the begin response a browser uses.
 type creationOptions struct {
 	PublicKey struct {
 		User struct {
@@ -526,7 +473,6 @@ type creationOptions struct {
 	} `json:"publicKey"`
 }
 
-// beginOK runs a begin that must succeed and returns its options.
 func (r *rig) beginOK() creationOptions {
 	r.t.Helper()
 
@@ -545,10 +491,8 @@ func (r *rig) beginOK() creationOptions {
 	return options
 }
 
-// jsonBody is a JSON object a test builds and edits.
 type jsonBody map[string]any
 
-// set puts value at a dotted path, creating objects on the way.
 func (b jsonBody) set(path string, value any) {
 	head, rest, nested := strings.Cut(path, ".")
 	if !nested {
@@ -566,7 +510,6 @@ func (b jsonBody) set(path string, value any) {
 	child.set(rest, value)
 }
 
-// remove deletes the member at a dotted path.
 func (b jsonBody) remove(path string) {
 	head, rest, nested := strings.Cut(path, ".")
 	if !nested {
@@ -589,7 +532,6 @@ func mustJSON(value any) string {
 	return string(out)
 }
 
-// b64 is unpadded base64url.
 func b64(data []byte) string { return base64.RawURLEncoding.EncodeToString(data) }
 
 func unb64(t *testing.T, text string) []byte {
@@ -603,26 +545,22 @@ func unb64(t *testing.T, text string) []byte {
 	return out
 }
 
-// authenticator is a software authenticator: it turns the creation options
-// begin returned into the response a browser would send, and can be told to
-// misbehave in one way at a time.
 type authenticator struct {
 	rpID   string
 	origin string
-	// flags are the authenticator data flags: UP | UV | AT by default.
+	// flags default to UP | UV | AT.
 	flags  byte
 	credID []byte
 	aaguid [16]byte
 	// transports are what the client reports.
 	transports []string
-	// clientDataType is the clientData type; "webauthn.create" when empty.
+	// clientDataType defaults to webauthn.create.
 	clientDataType string
-	// challenge replaces the challenge echoed in clientDataJSON.
+	// challenge replaces the echoed challenge.
 	challenge []byte
-	// format replaces the attestation format; "none" when empty.
+	// format defaults to none.
 	format string
-	// cose is the credential's public key, as the COSE_Key the verifier stores,
-	// and spki the same key in the DER form toJSON() reports as publicKey.
+	// cose is the stored COSE_Key; spki is the same key as DER.
 	cose []byte
 	spki []byte
 }
@@ -645,7 +583,6 @@ func newAuthenticator(t *testing.T) authenticator {
 	}.withNewKey(t)
 }
 
-// withNewKey gives the authenticator a fresh ES256 credential key.
 func (a authenticator) withNewKey(t *testing.T) authenticator {
 	t.Helper()
 
@@ -680,7 +617,6 @@ func ctap2() cbor.EncMode {
 	return mode
 }
 
-// authData is the authenticator data with attested credential data.
 func (a authenticator) authData() []byte {
 	hash := sha256.Sum256([]byte(a.rpID))
 
@@ -696,7 +632,6 @@ func (a authenticator) authData() []byte {
 	return authData
 }
 
-// attestationObject is an attestation over the credential's key.
 func (a authenticator) attestationObject(t *testing.T) []byte {
 	t.Helper()
 
@@ -713,7 +648,6 @@ func (a authenticator) attestationObject(t *testing.T) []byte {
 	return object
 }
 
-// clientData is the clientDataJSON the browser would write for options.
 func (a authenticator) clientData(t *testing.T, options creationOptions) []byte {
 	t.Helper()
 
@@ -732,8 +666,6 @@ func (a authenticator) clientData(t *testing.T, options creationOptions) []byte 
 	}))
 }
 
-// respond builds the finish request a browser would post for options, for the
-// invitation token and name it was begun with.
 func (a authenticator) respond(t *testing.T, options creationOptions) jsonBody {
 	t.Helper()
 
@@ -755,22 +687,18 @@ func (a authenticator) respond(t *testing.T, options creationOptions) jsonBody {
 	}
 }
 
-// finish posts a finish body.
 func (r *rig) finish(body jsonBody) *httptest.ResponseRecorder {
 	r.t.Helper()
 
 	return r.post(registration.PathFinish, mustJSON(body))
 }
 
-// ceremony is a full registration: begin, then the authenticator's answer.
 func (r *rig) ceremony(a authenticator) jsonBody {
 	r.t.Helper()
 
 	return a.respond(r.t, r.beginOK())
 }
 
-// forgeChallenge creates a challenge the way begin would, with whatever key,
-// expiry and associated data the test chooses.
 func forgeChallenge(t *testing.T, key []byte, expires time.Time, ad ...[]byte) []byte {
 	t.Helper()
 
@@ -782,19 +710,14 @@ func forgeChallenge(t *testing.T, key []byte, expires time.Time, ad ...[]byte) [
 	return made
 }
 
-// registrationAD is the associated data a registration challenge is bound to.
-// The organization name is the empty string when none was chosen.
 func registrationAD(code, name, email string) [][]byte {
 	return registrationADWithOrg(code, name, email, "")
 }
 
-// registrationADWithOrg is registrationAD for a chosen organization name.
 func registrationADWithOrg(code, name, email, orgName string) [][]byte {
 	return [][]byte{[]byte(code), []byte(name), []byte(email), []byte(orgName)}
 }
 
-// wantFailure checks the status and the exact body of a failure response, and
-// that it was logged once under code with no cookies set.
 func wantFailure(t *testing.T, r *rig, rec *httptest.ResponseRecorder, status int, body, code string) {
 	t.Helper()
 
@@ -819,20 +742,14 @@ func wantFailure(t *testing.T, r *rig, rec *httptest.ResponseRecorder, status in
 	}
 }
 
-// invalidToken is a value of the invitationCode member that is not an
-// invitation token.
 type invalidToken struct{ name, value string }
 
-// invalidInvitationTokens are values that must be refused as malformed (400
-// invalid_invitation) before the store is touched, whatever the route. Each is
-// derived from testCode, so a case differs from a valid token in one respect.
 func invalidInvitationTokens() []invalidToken {
 	prefix := secret.Prefix(secret.TagInvitation)
 	body := strings.TrimPrefix(testCode, prefix)
 	last := len(testCode) - 1
 
-	// A token whose last body character is not zero in its two low bits is one
-	// of four spellings of the same 256 bits.
+	// A last character with nonzero low bits is a non-canonical spelling of the same bits.
 	noncanonical := func(c string) string { return testCode[:last] + c }
 
 	return []invalidToken{
@@ -877,18 +794,15 @@ func invalidInvitationTokens() []invalidToken {
 	}
 }
 
-// requestCookie is a cookie as a browser returns it: only a name and a value.
 func requestCookie(name, value string) *http.Cookie {
 	//nolint:gosec // a request cookie carries no attributes; G124 is about Set-Cookie
 	return &http.Cookie{Name: name, Value: value}
 }
 
-// classified is an error as the store returns it for a failed operation.
 func classified(kind apierr.Kind, code string) error {
 	return apierr.Wrap(errDB, kind, code, msgUnavailable)
 }
 
-// mustName parses an account name the test knows is valid.
 func mustOrgName(t *testing.T, raw string) input.OrgName {
 	t.Helper()
 
@@ -911,7 +825,6 @@ func mustName(t *testing.T, raw string) input.AccountName {
 	return name
 }
 
-// mustEmail parses an email address the test knows is valid.
 func mustEmail(t *testing.T, raw string) input.Email {
 	t.Helper()
 
@@ -923,7 +836,6 @@ func mustEmail(t *testing.T, raw string) input.Email {
 	return email
 }
 
-// mustToken parses an invitation token the test knows is valid.
 func mustToken(t *testing.T, raw string) input.InvitationToken {
 	t.Helper()
 
@@ -935,9 +847,6 @@ func mustToken(t *testing.T, raw string) input.InvitationToken {
 	return token
 }
 
-// asToJSONWrites sets the members PublicKeyCredential.toJSON() adds to a
-// registration response, derived from the authenticator: the attachment, a copy
-// of the authenticator data, the public key as DER and its algorithm.
 func (a authenticator) asToJSONWrites(body jsonBody) {
 	body.set("credential.authenticatorAttachment", "platform")
 	body.set("credential.response.authenticatorData", b64(a.authData()))
@@ -945,8 +854,6 @@ func (a authenticator) asToJSONWrites(body jsonBody) {
 	body.set("credential.response.publicKeyAlgorithm", -7)
 }
 
-// wantQuietSuccess checks what every successful response has in common: JSON,
-// not cacheable, no cookie, and nothing logged.
 func wantQuietSuccess(t *testing.T, r *rig, rec *httptest.ResponseRecorder) {
 	t.Helper()
 
@@ -964,10 +871,8 @@ func wantQuietSuccess(t *testing.T, r *rig, rec *httptest.ResponseRecorder) {
 	}
 }
 
-// migrationLimits reads the numbers a CHECK of the migrations states, by a
-// pattern whose capture groups are the numbers, over the migrations' text with
-// whitespace collapsed. A pattern that matches nothing fails the test, so a
-// reworded migration is noticed.
+// migrationLimits reads the numbers a migration CHECK states; a pattern matching nothing fails, so a reworded migration
+// is noticed.
 func migrationLimits(t *testing.T, pattern string) []int {
 	t.Helper()
 

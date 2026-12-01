@@ -4,25 +4,8 @@
 package e2e_test
 
 // orgs_test.go drives the organization routes (/api/org and /api/member) against
-// the real Worker: the TinyGo wasm, the real D1 driver and the real SQLite the
-// migrations created. The unit tests fake the database, so this file proves what
-// only the real build can:
-//
-//   - that every conditional write of internal/store/orgs.go and members.go does
-//     what its SQL text says, for each caller standing;
-//   - that races between requests (two creates at the sandbox limit, a sandbox
-//     deleted against what is created in it, two administrators demoting or
-//     revoking each other at once) end in a state no sequential order could not
-//     have produced, and never leave an organization without an administrator;
-//   - and, through the Worker, the depth test of the design: deleting a sandbox
-//     that holds agents with keys, labels and OAuth grants with access tokens
-//     leaves none of them and no secret without its row.
-//
-// REVIEW.md categories covered: permission confusion (an outsider, a member, an
-// administrator, a former administrator, a platform administrator, an agent and
-// an agent of a sandbox, on every route), interleaving (above), payload size
-// (the body caps, a name at its bounds in runes) and type and bound confusion
-// (limits at their boundaries, an expiry that is this very second).
+// the real Worker and D1: each caller's standing, races between requests, and the
+// deletion of a sandbox with everything in it. See docs/orgs_design.md.
 
 import (
 	"encoding/json"
@@ -124,22 +107,16 @@ func orgDecode[T any](t *testing.T, r reply) T {
 	return out
 }
 
-// orgWorld is a deployment with five accounts, each signed in: an administrator
-// and a member of the organization org (who both belong to it), a second
-// administrator of it, an outsider and a platform administrator, who each belong
-// to an organization of their own, whose id is not the account's (a route that
-// took a user id for an organization id, or the other way, would be found out).
-// Its sessions are seeded, so a test spends its requests on the routes under test.
+// orgWorld is a deployment with five signed-in accounts: an administrator, a member
+// and a second administrator of org, and an outsider and a platform administrator
+// who each belong to an organization whose id differs from the account's.
 type orgWorld struct {
 	admin, member, second, outsider, platform string
 	adminToken, memberToken, secondToken      string
 	outsiderToken, platformToken              string
 
-	// org is a standard organization of admin, member and second.
 	org string
 
-	// outsiderOrg and platformOrg are the organizations the outsider and the
-	// platform administrator belong to: their own, with ids of their own.
 	outsiderOrg, platformOrg string
 }
 
@@ -158,8 +135,6 @@ func orgNewWorld(t *testing.T) orgWorld {
 		org: idN(orgFamOrg, 1), outsiderOrg: idN(orgFamOrg, 21), platformOrg: idN(orgFamOrg, 22),
 	}
 
-	// The administrator is written with the organization it created, which the
-	// member and the second administrator join; the others have one of their own.
 	seedUserWithOrg(t, world.admin, roleMember, world.org, "Acme")
 	seedUserIn(t, world.member, roleMember, world.org)
 	seedUserIn(t, world.second, roleMember, world.org)
@@ -294,8 +269,7 @@ func orgAdminCount(t *testing.T, org string) string {
 
 // ---- access ----------------------------------------------------------------
 
-// TestOrgRoutesNeedASession: signed out is 401 on every route and writes
-// nothing; a revoked account's session is 401 as well.
+// TestOrgRoutesNeedASession: signed out or revoked is 401 on every route and writes nothing.
 //
 //nolint:paralleltest // shares one database
 func TestOrgRoutesNeedASession(t *testing.T) {
@@ -334,9 +308,7 @@ func TestOrgRoutesNeedASession(t *testing.T) {
 // ---- create ----------------------------------------------------------------
 
 // TestOrgCreateIsOnlyASandbox: POST /api/org makes a sandbox whoever asks, and no
-// body can make a standard organization: a member of an organization, an
-// administrator of one and a platform administrator are all given a sandbox, and
-// keep the organization they have.
+// body can make a standard organization.
 //
 //nolint:paralleltest // shares one database
 func TestOrgCreateIsOnlyASandbox(t *testing.T) {
@@ -361,8 +333,6 @@ func TestOrgCreateIsOnlyASandbox(t *testing.T) {
 		}
 	}
 
-	// A kind cannot be asked for: a standard organization is not created through
-	// the API, and neither is a sandbox said to be one.
 	for _, body := range []string{`{"kind":"standard","name":"Mine"}`, `{"kind":"sandbox","name":"Mine"}`} {
 		post(t, pathOrg, []byte(body), world.outsiderToken).expect(t, body, http.StatusBadRequest, "unknown_field")
 	}
@@ -372,8 +342,8 @@ func TestOrgCreateIsOnlyASandbox(t *testing.T) {
 	expectCount(t, "orgs", "6")
 }
 
-// TestOrgCreateSandbox: a sandbox expires a week after it is made, its creator
-// administers it and does not belong to it, and the response is the stored row.
+// TestOrgCreateSandbox: the creator administers the sandbox without belonging to it,
+// and the response is the stored row.
 //
 //nolint:paralleltest // shares one database
 func TestOrgCreateSandbox(t *testing.T) {
@@ -398,7 +368,6 @@ func TestOrgCreateSandbox(t *testing.T) {
 		t.Errorf("the sandbox's creator belongs to %s, want its own organization", got)
 	}
 
-	// Its administrator reads it, and it is listed for them.
 	get(t, orgItem(view.ID), world.outsiderToken).expect(t, "read", http.StatusOK, "")
 
 	page := orgDecode[orgPage](t, get(t, pathOrg, world.outsiderToken))
@@ -406,7 +375,6 @@ func TestOrgCreateSandbox(t *testing.T) {
 		t.Errorf("list = %+v, want the sandbox and then their own organization", page.Orgs)
 	}
 
-	// A sandbox has no members.
 	get(t, orgItem(view.ID)+"/member", world.outsiderToken).expect(t, "members", http.StatusConflict, orgCodeNotStandard)
 }
 
@@ -416,11 +384,8 @@ type orgNameCase struct {
 	name, body, code, stored string
 }
 
-// orgNameCases are the names at their bounds, which a create and a rename
-// treat alike: the bound is 256 runes, and not bytes (a four-byte rune is the
-// widest, 1024 bytes in all, which is also what the column's CHECK allows), and
-// a name that is not text a person could read, or that no JSON parser reads
-// the same way, is refused.
+// orgNameCases are the names at their bounds, which a create and a rename treat
+// alike. The bound counts runes, not bytes.
 func orgNameCases() []orgNameCase {
 	four := "\U0001F600"
 
@@ -447,8 +412,7 @@ func orgNameCases() []orgNameCase {
 	}
 }
 
-// TestOrgCreateInput: what a create refuses before anything is written, and the
-// bounds of a name in runes, not bytes.
+// TestOrgCreateInput: a create refuses bad input before writing anything.
 //
 //nolint:paralleltest // shares one database
 func TestOrgCreateInput(t *testing.T) {
@@ -535,20 +499,17 @@ func orgSeedSandboxes(t *testing.T, fam string, n int, creator string, expires i
 	}
 }
 
-// TestOrgSandboxLimit: 25 sandboxes that have not expired, no more; an expired
-// one does not count, a deleted one does not, and two creates at the limit
-// cannot both pass.
+// TestOrgSandboxLimit: expired and deleted sandboxes do not count against the limit,
+// and two creates at the limit cannot both pass.
 //
 //nolint:paralleltest // shares one database
 func TestOrgSandboxLimit(t *testing.T) {
 	world := orgNewWorld(t)
 	now := time.Now().Unix()
 
-	// Twelve that expired are no part of the count.
 	orgSeedSandboxes(t, orgFamExpired, 12, world.outsider, now-1)
 	orgSeedSandboxes(t, orgFamSandbox, orgMaxSandboxes-2, world.outsider, now+3600)
 
-	// 23 live ones: two creates at once, one place left... and one more.
 	first := orgCreate(t, world.outsiderToken, "24th")
 	first.expect(t, "24th", http.StatusCreated, "")
 
@@ -564,15 +525,12 @@ func TestOrgSandboxLimit(t *testing.T) {
 
 	orgCreate(t, world.outsiderToken, "26th").expect(t, "26th", http.StatusConflict, orgCodeSandboxLimit)
 
-	// The limit is per user: another account has all 25 of its own.
 	orgCreate(t, world.memberToken, "other user").expect(t, "another user", http.StatusCreated, "")
 
-	// Deleting one makes room, and only one.
 	del(t, orgItem(first.mustView(t).ID), world.outsiderToken).expect(t, "delete", http.StatusOK, "")
 	orgCreate(t, world.outsiderToken, "again").expect(t, "after delete", http.StatusCreated, "")
 	orgCreate(t, world.outsiderToken, "over").expect(t, "over again", http.StatusConflict, orgCodeSandboxLimit)
 
-	// A sandbox that expires this very second no longer counts.
 	seed(t, "UPDATE orgs SET expires_at = strftime('%s','now') WHERE id = ?", idN(orgFamSandbox, 1))
 	orgCreate(t, world.outsiderToken, "after expiry").expect(t, "expired one", http.StatusCreated, "")
 }
@@ -586,10 +544,8 @@ func (r reply) mustView(t *testing.T) orgView {
 
 // ---- reads and standing -----------------------------------------------------
 
-// TestOrgStanding is the permission-confusion matrix: for each account's
-// standing to the organization, what each route that names it answers. An
-// outsider is told 404 as for an id that does not exist; a member is told 403
-// for what only an administrator may do; a platform administrator may do all.
+// TestOrgStanding is the permission-confusion matrix: what each route answers for
+// each standing. An outsider is told 404, as for an id that does not exist.
 //
 //nolint:paralleltest // shares one database
 func TestOrgStanding(t *testing.T) {
@@ -630,8 +586,6 @@ func TestOrgStanding(t *testing.T) {
 		})
 	}
 
-	// A member who is not an administrator cannot change the organization or its
-	// people: nothing below changes a row.
 	for what, got := range map[string]reply{
 		"delete":  del(t, orgItem(world.org), world.memberToken),
 		"promote": patch(t, pathMember+"/"+world.member, []byte(`{"admin":true}`), world.memberToken),
@@ -656,7 +610,6 @@ func TestOrgStanding(t *testing.T) {
 	expectCount(t, "users WHERE revoked_at IS NOT NULL", "0")
 	expectCount(t, "orgs WHERE id = ? AND name <> 'Acme'", "0", world.org)
 
-	// A missing organization is the outsider's answer, byte for byte.
 	missing := get(t, orgItem(idMissing), world.adminToken)
 	hiddenOrg := get(t, orgItem(idN(orgFamOrg, 2)), world.adminToken)
 	missing.expect(t, "missing", http.StatusNotFound, orgCodeNotFound)
@@ -671,8 +624,7 @@ func TestOrgStanding(t *testing.T) {
 	}
 }
 
-// orgCode is the code of the 404 an outsider is told on each route of
-// TestOrgStanding: an organization is hidden, and so is a user in one.
+// orgCode is the 404 code an outsider is told on each route of TestOrgStanding.
 func orgCode(what string) string {
 	if what == "promote" || what == "revoke" || what == "demote" {
 		return orgCodeMemberMissing
@@ -681,16 +633,13 @@ func orgCode(what string) string {
 	return orgCodeNotFound
 }
 
-// TestOrgListAndPaging: a member lists their organization, an outsider their own
-// organization and their sandboxes, a platform administrator all of them, with keyset paging that
+// TestOrgListAndPaging: each standing lists what it may see, and keyset paging
 // neither skips nor repeats a row.
 //
 //nolint:paralleltest // shares one database
 func TestOrgListAndPaging(t *testing.T) {
 	world := orgNewWorld(t)
 
-	// Seven more organizations nobody here belongs to, and three sandboxes of the
-	// outsider, who has an organization of their own besides.
 	for i := range 7 {
 		seed(t, insertOrg, idN(orgFamOrg, 10+i), schemaKindStandard, "other", world.platform, nil, int64(1_700_000_000))
 	}
@@ -710,8 +659,7 @@ func TestOrgListAndPaging(t *testing.T) {
 		t.Errorf("a member lists %+v, want only their organization", page.Orgs)
 	}
 
-	// An administrator who also belongs to the organization is listed once, though
-	// two of the three sources the list reads from name it.
+	// An administrator who also belongs to the organization is listed once.
 	if page := list(world.adminToken, ""); len(page.Orgs) != 1 || page.Orgs[0].ID != world.org {
 		t.Errorf("an administrator who is a member lists %+v, want their organization once", page.Orgs)
 	}
@@ -720,9 +668,6 @@ func TestOrgListAndPaging(t *testing.T) {
 		t.Errorf("an outsider lists %d, want their organization and their three sandboxes", len(page.Orgs))
 	}
 
-	// The outsider's three sandboxes and their own organization, one to a page,
-	// come newest first and none is skipped or repeated: each source of the list
-	// is cut at the cursor.
 	var ids []string
 
 	for cursor, pages := "", 0; pages < 5; pages++ {
@@ -747,7 +692,6 @@ func TestOrgListAndPaging(t *testing.T) {
 		t.Errorf("the outsider paged through %v, want %v", ids, want)
 	}
 
-	// All of them, 13 in all, three at a time: ids newest first, none twice.
 	seen := map[string]bool{}
 	cursor := ""
 
@@ -789,8 +733,8 @@ func TestOrgListAndPaging(t *testing.T) {
 
 // ---- change ----------------------------------------------------------------
 
-// TestOrgRename: renaming, and the platform administrator's override. A rename
-// changes the name and nothing else.
+// TestOrgRename: a rename changes the name and nothing else, and a platform
+// administrator may rename anything.
 //
 //nolint:paralleltest // shares one database
 func TestOrgRename(t *testing.T) {
@@ -808,8 +752,6 @@ func TestOrgRename(t *testing.T) {
 	patch(t, orgItem(world.org), []byte(`{"name":"`+strings.Repeat("x", orgNameRunes+1)+`"}`), world.adminToken).
 		expect(t, "a long name", http.StatusBadRequest, "invalid_org_name")
 
-	// The names at the bounds of the parser, as a create has them: a refusal
-	// leaves the name as it was, and an acceptance stores it as sent.
 	for _, tc := range orgNameCases() {
 		t.Run("a name of "+tc.name, func(t *testing.T) {
 			current := scalar(t, "SELECT name FROM orgs WHERE id = ?", world.org)
@@ -832,7 +774,6 @@ func TestOrgRename(t *testing.T) {
 		})
 	}
 
-	// The same bound holds for a sandbox, whose name its administrator changes.
 	sandbox := idN(orgFamSandbox, 1)
 	orgSeedSandboxes(t, orgFamSandbox, 1, world.outsider, time.Now().Unix()+3600)
 
@@ -851,7 +792,6 @@ func TestOrgRename(t *testing.T) {
 		})
 	}
 
-	// The platform administrator renames anything.
 	patch(t, orgItem(world.org), []byte(`{"name":"By platform"}`), world.platformToken).
 		expect(t, "platform rename", http.StatusOK, "")
 
@@ -860,10 +800,8 @@ func TestOrgRename(t *testing.T) {
 	expectCount(t, "org_admins WHERE org_id = ?", "2", world.org)
 }
 
-// TestOrgDeleteRefusesAStandardOrganization: a standard organization is never
-// deleted, by anyone. Whoever can see it is told so (409), after the checks on
-// who may act: a member who does not administer it is told that first (403), and
-// an outsider is told it is not found, as for an id that does not exist.
+// TestOrgDeleteRefusesAStandardOrganization: nobody deletes a standard organization;
+// the checks on who may act come first (403 for a member, 404 for an outsider).
 //
 //nolint:paralleltest // shares one database
 func TestOrgDeleteRefusesAStandardOrganization(t *testing.T) {
@@ -883,7 +821,6 @@ func TestOrgDeleteRefusesAStandardOrganization(t *testing.T) {
 		del(t, orgItem(world.org), tc.token).expect(t, tc.name, tc.status, tc.code)
 	}
 
-	// The refusal is the same each time, and nothing changed.
 	del(t, orgItem(world.org), world.adminToken).expect(t, "again", http.StatusConflict, orgCodeNotSandbox)
 
 	expectCount(t, "orgs WHERE id = ? AND kind = 'standard'", "1", world.org)
@@ -904,8 +841,8 @@ func orgMembers(t *testing.T, org, token, query string) orgPage {
 	return orgDecode[orgPage](t, got)
 }
 
-// TestOrgRosterDisplayNames checks names independently of the roster's existing
-// membership visibility. Some readers may list the same rows without names.
+// TestOrgRosterDisplayNames checks the roster's display names independently of its
+// membership visibility.
 //
 //nolint:paralleltest // shares one database
 func TestOrgRosterDisplayNames(t *testing.T) {
@@ -968,10 +905,8 @@ func TestOrgRosterDisplayNames(t *testing.T) {
 	}
 }
 
-// TestOrgMembers: the member list with who administers, paging, the body of a
-// promotion or a demotion, and how a revoked member is listed. Who may promote
-// and demote whom, each idempotent, with the last unrevoked administrator never
-// demoted and a revoked member never promoted, is TestOrgMemberAuthority.
+// TestOrgMembers: the member list, paging, the body of a promotion or demotion, and
+// how a revoked member is listed. Who may promote or demote whom is TestOrgMemberAuthority.
 //
 //nolint:paralleltest // shares one database
 func TestOrgMembers(t *testing.T) {
@@ -995,7 +930,6 @@ func TestOrgMembers(t *testing.T) {
 		t.Errorf("administrators = %v, want admin and second, not member", admins)
 	}
 
-	// Paged, newest first, none skipped.
 	first := orgMembers(t, world.org, world.adminToken, "?limit=2")
 	if len(first.Members) != 2 || first.Next == "" {
 		t.Fatalf("first page = %+v", first)
@@ -1006,10 +940,7 @@ func TestOrgMembers(t *testing.T) {
 		t.Fatalf("second page = %+v", rest)
 	}
 
-	// A body that does not say whether the member is to administer, or says it as
-	// no boolean, is refused before anyone's authority is asked: nothing is
-	// written. Who may promote or demote whom, with what answer, is
-	// TestOrgMemberAuthority's table.
+	// A malformed body is refused before anyone's authority is asked.
 	for _, body := range []string{`{}`, `{"admin":null}`} {
 		patch(t, pathMember+"/"+world.member, []byte(body), world.adminToken).
 			expect(t, body, http.StatusBadRequest, orgCodeMissingAdmin)
@@ -1021,8 +952,6 @@ func TestOrgMembers(t *testing.T) {
 
 	expectCount(t, "org_admins WHERE org_id = ?", "2", world.org)
 
-	// A revoked member stays listed, as revoked and never as an administrator
-	// whatever they administered.
 	seed(t, "UPDATE users SET revoked_at = 5 WHERE id = ?", world.second)
 
 	for _, m := range orgMembers(t, world.org, world.adminToken, "").Members {
@@ -1048,21 +977,14 @@ func orgRevoked(t *testing.T, what string, got reply, id string) {
 	}
 }
 
-// TestOrgRevokeMember is what a revocation through DELETE /api/member/{id} does
-// (docs/users_design.md), told as one sequence: a revoked account stays in the
-// organization, listed as revoked and no longer as an administrator, its keys and
-// agents end with it, a second revocation keeps the first time, and a platform
-// administrator reaches the last administrator of an organization. Who may
-// revoke whom, and that every refusal changes nothing, is the table of
-// TestOrgRevokeMemberAuthority.
+// TestOrgRevokeMember tells what a revocation through DELETE /api/member/{id} does,
+// as one sequence. Who may revoke whom is TestOrgRevokeMemberAuthority.
+// See docs/users_design.md.
 //
 //nolint:paralleltest // shares one database
 func TestOrgRevokeMember(t *testing.T) {
 	world := orgNewWorld(t)
 
-	// The platform administrator also belongs to the organization, as an
-	// account of one does, without administering it. A key and an agent for
-	// each of the member and the second administrator.
 	orgJoin(t, world.org, world.platform, false)
 
 	seedAgent(t, idN(orgFamAgent, 1), world.member, "agent")
@@ -1070,10 +992,6 @@ func TestOrgRevokeMember(t *testing.T) {
 	seedAgent(t, idN(orgFamAgent, 3), world.second, "agent")
 	seedAPIKey(t, idN(orgFamKey, 3), world.second, idN(orgFamAgent, 3))
 
-	// Who may revoke whom, and that a refusal changes nothing, is the table of
-	// TestOrgRevokeMemberAuthority. What follows is what a revocation does.
-
-	// A foreign administrator is told what a missing user is told, byte for byte.
 	other := idN(orgFamOrg, 2)
 	orgSeedStandard(t, other, world.outsider)
 	orgJoin(t, other, world.outsider, true)
@@ -1086,8 +1004,6 @@ func TestOrgRevokeMember(t *testing.T) {
 		t.Errorf("foreign administrator is told %q, a missing user %q", foreign.body, missing.body)
 	}
 
-	// An administrator revokes a member: shown as revoked, kept in the
-	// organization, its secrets and agents revoked, nobody else's touched.
 	orgRevoked(t, "revoke a member", del(t, pathMember+"/"+world.member, world.adminToken), world.member)
 
 	if got := orgMembership(t, world.member); got != world.org {
@@ -1100,8 +1016,6 @@ func TestOrgRevokeMember(t *testing.T) {
 	expectCount(t, "users WHERE revoked_at IS NOT NULL", "1")
 	get(t, pathUserInfo, world.memberToken).expect(t, "the revoked member's session", http.StatusUnauthorized, "")
 
-	// Revoking again keeps the first time, for the administrator and for a platform
-	// administrator, and a revoked account is still listed with its organization.
 	first := scalar(t, "SELECT revoked_at FROM users WHERE id = ?", world.member)
 
 	orgRevoked(t, "revoke again", del(t, pathMember+"/"+world.member, world.adminToken), world.member)
@@ -1111,9 +1025,6 @@ func TestOrgRevokeMember(t *testing.T) {
 		t.Errorf("revoked_at moved from %s to %s", first, got)
 	}
 
-	// An administrator revokes the other administrator, who stays listed as
-	// revoked and is no longer an administrator, and the organization keeps the
-	// one who revoked.
 	orgRevoked(t, "revoke an administrator", del(t, pathMember+"/"+world.second, world.adminToken), world.second)
 	expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NOT NULL", "1", world.second)
 	expectCount(t, "api_keys k JOIN secrets s ON s.id = k.id WHERE k.user_id = ? AND s.revoked_at IS NOT NULL", "1",
@@ -1137,14 +1048,9 @@ func TestOrgRevokeMember(t *testing.T) {
 		t.Errorf("%d revoked members listed, want 2", listed)
 	}
 
-	// The revoked administrator can do nothing, and the one left cannot be
-	// demoted into an organization without one.
 	patch(t, pathMember+"/"+world.admin, []byte(`{"admin":false}`), world.adminToken).
 		expect(t, "demoting the last administrator", http.StatusConflict, orgCodeLastAdmin)
 
-	// A platform administrator revokes a platform administrator, an
-	// administrator of an organization and the last administrator of one, and
-	// then may revoke themself only while another remains.
 	extra := orgUser(6)
 	seedUser(t, extra, roleAdmin)
 	orgJoin(t, world.org, extra, false)
@@ -1156,8 +1062,8 @@ func TestOrgRevokeMember(t *testing.T) {
 	orgSoleStillRefused(t, world)
 }
 
-// orgSoleStillRefused holds that the only platform administrator, who has revoked
-// everyone else they could, still cannot revoke themself, through either route.
+// orgSoleStillRefused holds that the only platform administrator cannot revoke
+// themself, through either route.
 func orgSoleStillRefused(t *testing.T, world orgWorld) {
 	t.Helper()
 
@@ -1170,43 +1076,32 @@ func orgSoleStillRefused(t *testing.T, world orgWorld) {
 
 // ---- races -----------------------------------------------------------------
 
-// orgRound is one round of a race: the requests that are released together and
-// what must hold when they have all answered.
+// orgRound is the requests of one race, released together, and the check on their replies.
 type orgRound struct {
-	// racers each send their request, all at the same moment.
 	racers []func() reply
 
-	// judge checks the replies, and what the outcome must be whichever order the
-	// requests ran in. The invariants every round shares are checked after it
-	// (orgExpectSound), so it states only what is particular to the race.
+	// judge states only what is particular to the race; orgExpectSound runs after it.
 	judge func(t *testing.T, replies []reply)
 }
 
-// orgRace is a race between requests: a state it builds, the requests that run
-// against it and the invariant that holds whatever their order. The same table
-// serves every interleaving, so a new one is a row and not another loop.
+// orgRace is a race between requests and the invariant that holds whatever their order.
 type orgRace struct {
 	name string
 
-	// rounds is how many times the race is run, each from a fresh world, so that
-	// the order it happened to take is not the only one tried.
+	// rounds is how many times the race runs, each from a fresh world.
 	rounds int
 
-	// build seeds the race's state on top of a fresh world and returns the round.
 	build func(t *testing.T, world orgWorld) orgRound
 }
 
-// orgExpectSound holds what no interleaving may ever produce, whatever the
-// race: an administrator of a standard organization who is not a member; a
-// standard organization with no administrator; an agent that survives its
-// sandbox, or a key its agent; and a secret with no row.
+// orgExpectSound holds what no interleaving may ever produce: an orphaned
+// administrator, agent, key or secret, or a standard organization with no administrator.
 func orgExpectSound(t *testing.T) {
 	t.Helper()
 
 	expectCount(t, "org_admins a JOIN orgs o ON o.id = a.org_id WHERE o.kind = 'standard' "+
 		"AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id AND u.org_id = a.org_id)", "0")
-	// The own organization a seeded account is given (seedAccount) is named
-	// "seeded" and has no administrator row.
+	// seedAccount's own organization is named "seeded" and has no administrator row.
 	expectCount(t, "orgs o WHERE o.kind = 'standard' AND o.name <> 'seeded' "+
 		"AND NOT EXISTS (SELECT 1 FROM org_admins a WHERE a.org_id = o.id)", "0")
 	expectCount(t, "agents WHERE sandbox_id IS NOT NULL AND sandbox_id NOT IN (SELECT id FROM orgs)", "0")
@@ -1223,8 +1118,7 @@ func orgOneOf(t *testing.T, what string, got reply, statuses ...int) {
 	}
 }
 
-// orgRaceDemote: two administrators demote each other at once. Exactly one request may succeed, and an
-// administrator remains.
+// orgRaceDemote: two administrators demote each other at once; exactly one succeeds.
 func orgRaceDemote() orgRace {
 	return orgRace{
 		name: "two administrators demote each other", rounds: 12,
@@ -1256,9 +1150,8 @@ func orgRaceDemote() orgRace {
 	}
 }
 
-// orgRaceRevokeEachOther: two administrators revoke each other at once. Exactly one revocation succeeds:
-// the other was made by an account that was revoked first, which is told it is signed out or that
-// the member is not found, and the organization keeps one unrevoked administrator.
+// orgRaceRevokeEachOther: two administrators revoke each other at once; exactly one
+// revocation succeeds and one unrevoked administrator remains.
 func orgRaceRevokeEachOther() orgRace {
 	return orgRace{
 		name: "two administrators revoke each other", rounds: 12,
@@ -1292,9 +1185,8 @@ func orgRaceRevokeEachOther() orgRace {
 	}
 }
 
-// orgRaceDemoteWhileRevoking: an administrator is demoted by the other while they revoke the other.
-// Whichever is first, the second finds the state it left: a demoted administrator may not revoke, and
-// a revoked one may not demote. One administrator is left whichever order the two take.
+// orgRaceDemoteWhileRevoking: an administrator is demoted by the other while revoking
+// the other. One administrator is left whichever order the two take.
 func orgRaceDemoteWhileRevoking() orgRace {
 	return orgRace{
 		name: "an administrator is demoted while they revoke the one who demotes them", rounds: 12,
@@ -1326,8 +1218,8 @@ func orgRaceDemoteWhileRevoking() orgRace {
 	}
 }
 
-// orgRaceDemoteAndRevoke: both administrators demote each other and revoke each other at once. However
-// the four requests fall, one unrevoked administrator remains.
+// orgRaceDemoteAndRevoke: both administrators demote and revoke each other at once;
+// one unrevoked administrator remains.
 func orgRaceDemoteAndRevoke() orgRace {
 	return orgRace{
 		name: "two administrators demote and revoke each other at once", rounds: 12,
@@ -1356,8 +1248,8 @@ func orgRaceDemoteAndRevoke() orgRace {
 	}
 }
 
-// orgRaceSandboxAgainstUserCreates: a sandbox is deleted while its administrator creates agents in it. An
-// agent is either refused or deleted with the sandbox: none survives, and no key or secret is left.
+// orgRaceSandboxAgainstUserCreates: a sandbox is deleted while its administrator
+// creates agents in it; none survives, and no key or secret is left.
 func orgRaceSandboxAgainstUserCreates() orgRace {
 	return orgRace{
 		name: "a sandbox is deleted while its administrator creates agents in it", rounds: 8,
@@ -1394,9 +1286,8 @@ func orgRaceSandboxAgainstUserCreates() orgRace {
 	}
 }
 
-// orgRaceSandboxAgainstAgentCreates: a sandbox is deleted while an agent of it creates agents in it with
-// its key. As the sandbox is deleted the key stops resolving, and what was created in the meantime goes
-// with the sandbox.
+// orgRaceSandboxAgainstAgentCreates: a sandbox is deleted while an agent of it creates
+// agents in it with its key; what was created goes with the sandbox.
 func orgRaceSandboxAgainstAgentCreates() orgRace {
 	return orgRace{
 		name: "a sandbox is deleted while its agent creates agents in it", rounds: 8,
@@ -1419,11 +1310,8 @@ func orgRaceSandboxAgainstAgentCreates() orgRace {
 
 					orgOneOf(t, "the delete", replies[0], http.StatusOK)
 
-					// A create that was refused is told the key is dead (401), the
-					// write found no sandbox to create in (404 or 409), or the creating
-					// agent was gone with its sandbox (409: the create asks for no app
-					// scopes, which are within any bound, so the write's refusal is the
-					// creating agent's join in its WHERE, the limit's kind).
+					// A refused create is told the key is dead (401), the sandbox is gone
+					// (404 or 409), or the creating agent is gone with it (409).
 					for i, created := range replies[1:] {
 						orgOneOf(t, "create "+strconv.Itoa(i+1), created,
 							http.StatusCreated, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
@@ -1439,10 +1327,9 @@ func orgRaceSandboxAgainstAgentCreates() orgRace {
 	}
 }
 
-// orgRaces returns every interleaving of requests that the organization routes must
-// survive. Each states its invariant in terms of the outcome, never of the
-// order: D1 runs one batch at a time, so what is under test is that each write
-// carries its own condition.
+// orgRaces returns every interleaving the organization routes must survive. Each
+// states its invariant on the outcome, never the order, so each write must carry
+// its own condition.
 func orgRaces() []orgRace {
 	return []orgRace{
 		orgRaceDemote(),
@@ -1454,8 +1341,7 @@ func orgRaces() []orgRace {
 	}
 }
 
-// TestOrgRaces runs each interleaving of orgRaces, over and over, each round
-// from a fresh world, and then holds what no interleaving may produce.
+// TestOrgRaces runs each interleaving of orgRaces, then holds what none may produce.
 //
 //nolint:paralleltest // shares one database
 func TestOrgRaces(t *testing.T) {
@@ -1476,32 +1362,22 @@ func TestOrgRaces(t *testing.T) {
 	}
 }
 
-// TestOrgRevokingTheLastAdministratorsAccountIsNotRefused: the last-administrator
-// rule is that demoting the last unrevoked administrator is refused, and that an
-// organization's own administrators never revoke each other or themselves down to
-// none. A platform administrator revoking their ACCOUNT is not refused, because
-// refusing it would let an organization administrator shield themselves from
-// platform revocation. The organization is then left with no unrevoked
-// administrator, which no organization administrator can change, and a platform
-// administrator's override is how it is managed: they promote a member, who is then
-// the administrator.
+// TestOrgRevokingTheLastAdministratorsAccountIsNotRefused: a platform administrator may
+// revoke the last administrator's account, or an administrator could shield themselves
+// from platform revocation; the platform administrator then promotes a member.
 //
 //nolint:paralleltest // shares one database
 func TestOrgRevokingTheLastAdministratorsAccountIsNotRefused(t *testing.T) {
 	world := orgNewWorld(t)
 
-	// The second administrator steps down, so the first is the last.
 	patch(t, pathMember+"/"+world.second, []byte(`{"admin":false}`), world.adminToken).
 		expect(t, "the second administrator steps down", http.StatusOK, "")
 
-	// The last one cannot be demoted, and cannot revoke themself.
 	patch(t, pathMember+"/"+world.admin, []byte(`{"admin":false}`), world.adminToken).
 		expect(t, "demoting the last administrator", http.StatusConflict, orgCodeLastAdmin)
 	del(t, pathMember+"/"+world.admin, world.adminToken).
 		expect(t, "the last administrator revoking themself", http.StatusForbidden, orgCodeSelfRevoke)
 
-	// Their account may be revoked by a platform administrator all the same, by
-	// either route.
 	del(t, usrItem(world.admin), world.platformToken).
 		expect(t, "revoking the last administrator's account", http.StatusOK, "")
 
@@ -1509,12 +1385,9 @@ func TestOrgRevokingTheLastAdministratorsAccountIsNotRefused(t *testing.T) {
 	expectCount(t, "orgs WHERE id = ?", "1", world.org)
 	expectCount(t, "org_admins a JOIN users u ON u.id = a.user_id WHERE a.org_id = ? AND u.revoked_at IS NULL", "0", world.org)
 
-	// Nobody an organization administrator can act as is left, so the members
-	// are refused what only an administrator may do.
 	patch(t, pathMember+"/"+world.member, []byte(`{"admin":true}`), world.memberToken).
 		expect(t, "a member promoting themself", http.StatusForbidden, orgCodeNotAdmin)
 
-	// The platform administrator manages it: promotes a member, who now administers.
 	patch(t, pathMember+"/"+world.member, []byte(`{"admin":true}`), world.platformToken).
 		expect(t, "a platform administrator promoting a member", http.StatusOK, "")
 	patch(t, pathMember+"/"+world.second, []byte(`{"admin":true}`), world.memberToken).
@@ -1524,8 +1397,8 @@ func TestOrgRevokingTheLastAdministratorsAccountIsNotRefused(t *testing.T) {
 
 // ---- size ------------------------------------------------------------------
 
-// TestOrgBodyCaps: a body over a route's cap is refused 413 before anything
-// else, signed in or not, and a body exactly at the cap is read.
+// TestOrgBodyCaps: a body over a route's cap is refused 413 before anything else,
+// and a body exactly at the cap is read.
 //
 //nolint:paralleltest // shares one database
 func TestOrgBodyCaps(t *testing.T) {
@@ -1558,8 +1431,7 @@ func TestOrgBodyCaps(t *testing.T) {
 		})
 	}
 
-	// The largest legitimate name, 256 four-byte runes with every one escaped as
-	// a surrogate pair (12 bytes each), fits the cap of a create.
+	// The largest legitimate name, every rune escaped as a surrogate pair, fits a create's cap.
 	escaped := strings.Repeat(`\ud83d\ude00`, orgNameRunes)
 	body := []byte(`{"name":"` + escaped + `"}`)
 
@@ -1579,10 +1451,9 @@ func TestOrgBodyCaps(t *testing.T) {
 
 // ---- credentials -----------------------------------------------------------
 
-// TestOrgAgentsAndKeys: an agent never changes an organization, whatever scopes
-// it was given, and may read them when it has the scope; an agent of a sandbox
-// reaches no organization route at all; a user's own key with the scope may do
-// what the user may.
+// TestOrgAgentsAndKeys: an agent never changes an organization whatever its scopes,
+// an agent of a sandbox reaches no organization route, and a user's own key does
+// what the user may within its scopes.
 //
 //nolint:paralleltest // shares one database
 func TestOrgAgentsAndKeys(t *testing.T) {
@@ -1610,7 +1481,6 @@ func TestOrgAgentsAndKeys(t *testing.T) {
 		return send(t, request{method: method, path: path, body: body, bearer: key})
 	}
 
-	// An agent with every scope reads, and cannot change anything.
 	as(freeKey, http.MethodGet, pathOrg, nil).expect(t, "agent list", http.StatusOK, "")
 	as(freeKey, http.MethodGet, orgItem(world.org), nil).expect(t, "agent get", http.StatusOK, "")
 	as(freeKey, http.MethodGet, orgItem(world.org)+"/member", nil).expect(t, "agent members", http.StatusOK, "")
@@ -1625,7 +1495,6 @@ func TestOrgAgentsAndKeys(t *testing.T) {
 		got.expect(t, "agent "+what, http.StatusForbidden, "")
 	}
 
-	// An agent confined to a sandbox reaches no organization route.
 	for what, got := range map[string]reply{
 		"list":   as(confinedKey, http.MethodGet, pathOrg, nil),
 		"get":    as(confinedKey, http.MethodGet, orgItem(sandbox), nil),
@@ -1638,14 +1507,11 @@ func TestOrgAgentsAndKeys(t *testing.T) {
 	expectCount(t, "orgs", "4")
 	expectCount(t, "users WHERE org_id = ?", "3", world.org)
 
-	// The user's own key with the scopes does what the user may, and nothing the
-	// user may not.
 	as(userKey, http.MethodGet, pathOrg, nil).expect(t, "user key list", http.StatusOK, "")
 	as(userKey, http.MethodPatch, orgItem(world.org), []byte(`{"name":"By key"}`)).
 		expect(t, "user key rename", http.StatusOK, "")
 	as(userKey, http.MethodDelete, orgItem(sandbox), nil).expect(t, "user key deletes its sandbox", http.StatusOK, "")
 
-	// Narrowed to one scope, the key may do that and no more.
 	seed(t, "UPDATE api_keys SET scope = '[\"org:read\"]' WHERE id = ?", idN(orgFamKey, 3))
 	as(userKey, http.MethodGet, pathOrg, nil).expect(t, "narrowed read", http.StatusOK, "")
 	as(userKey, http.MethodPatch, orgItem(world.org), []byte(`{"name":"x"}`)).
@@ -1654,13 +1520,9 @@ func TestOrgAgentsAndKeys(t *testing.T) {
 
 // ---- the depth test --------------------------------------------------------
 
-// TestOrgDeleteSandboxThroughTheWorker is the required depth test of the design
-// (docs/orgs_design.md, principle 5), driven through the Worker: DELETE
-// /api/org/{id} of a sandbox that holds agents with keys, labels and OAuth
-// grants with access tokens removes all of them and every secret behind them in
-// the one request, through D1's trigger limits, and leaves what was not in the
-// sandbox. It is the schema test of the same name run end to end: the SQL is the
-// store's own, and the caller is a real session.
+// TestOrgDeleteSandboxThroughTheWorker deletes a sandbox holding agents, keys, labels
+// and OAuth grants in one request, through D1's trigger limits, and leaves everything
+// outside it. See docs/orgs_design.md.
 //
 //nolint:paralleltest // shares one database
 func TestOrgDeleteSandboxThroughTheWorker(t *testing.T) {
@@ -1680,13 +1542,10 @@ func TestOrgDeleteSandboxThroughTheWorker(t *testing.T) {
 
 		orgExpectSandboxGone(t, gone, kept)
 
-		// Six secrets went (two agents' keys, grants and access tokens), and the
-		// session this test signed in with is not one of them.
 		if after := count(t, "secrets"); parseInt(t, before)-parseInt(t, after) != 6 {
 			t.Errorf("secrets %s -> %s, want six fewer (2 keys, 2 grants, 2 access tokens)", before, after)
 		}
 
-		// A second delete is the answer for an id that does not exist.
 		del(t, orgItem(idN(famSandbox, 1)), token).expect(t, "delete again", http.StatusNotFound, orgCodeNotFound)
 		get(t, orgItem(idN(famSandbox, 1)), token).expect(t, "read it", http.StatusNotFound, orgCodeNotFound)
 	})
@@ -1750,9 +1609,8 @@ func TestOrgDeleteSandboxThroughTheWorker(t *testing.T) {
 	})
 }
 
-// orgExpectSandboxGone checks the state worldOfSandboxes' first sandbox leaves
-// when it is deleted: everything in it is gone, every secret behind it with it,
-// and everything outside it is where it was.
+// orgExpectSandboxGone checks that everything in the deleted sandbox and its secrets
+// is gone and everything outside it remains.
 func orgExpectSandboxGone(t *testing.T, gone, kept []string) {
 	t.Helper()
 
@@ -1782,14 +1640,12 @@ func orgExpectSandboxGone(t *testing.T, gone, kept []string) {
 	expectCount(t, "oauth_access_tokens_v3", "3")
 	expectCount(t, "api_keys", "4")
 
-	// Its administrator was released, and kept everything of their own.
 	expectCount(t, "users WHERE id = ? AND org_id = ?", "1", idUserB, idN(famOrg, 1))
 	expectCount(t, "orgs WHERE id = ?", "1", idN(famOrg, 1))
 	expectCount(t, "org_admins WHERE org_id = ? AND user_id = ?", "1", idN(famOrg, 1), idUserB)
 	expectCount(t, "org_admins WHERE org_id = ? AND user_id = ?", "1", idN(famSandbox, 2), idUserB)
 	expectCount(t, "org_admins WHERE org_id = ? AND user_id = ?", "1", idN(famSandbox, 3), idUserC)
 
-	// No secret without its row, and no row without its secret.
 	expectNoOrphanSecrets(t)
 	expectCount(t, "api_keys WHERE id NOT IN (SELECT id FROM secrets)", "0")
 	expectCount(t, "oauth_grants_v3 WHERE id NOT IN (SELECT id FROM secrets)", "0")

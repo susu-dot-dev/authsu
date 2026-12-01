@@ -12,11 +12,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// maxSafeInteger is 2^53-1, the largest integer D1 moves exactly.
+// maxSafeInteger is the largest integer D1 moves exactly.
 const maxSafeInteger = 1<<53 - 1
 
-// TestList is GET /api/user: every store outcome and the exact body it becomes.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestList(t *testing.T) {
 	t.Parallel()
@@ -136,9 +134,7 @@ func TestList(t *testing.T) {
 	runOutcomes(t, routeNamed(opList), cases)
 }
 
-// TestListPaging: the limit and cursor query parameters reach the store parsed,
-// and a parameter that is not what the parsers accept is refused before the
-// store is called, with the parser's own code.
+// TestListPaging: a parameter the parsers refuse never reaches the store.
 func TestListPaging(t *testing.T) {
 	t.Parallel()
 
@@ -186,8 +182,6 @@ func TestListPaging(t *testing.T) {
 	runOutcomes(t, routeNamed(opList), cases)
 }
 
-// TestListFailureCauseIsLoggedNotSent: the response says what failed and never
-// why; the cause is in the log.
 func TestListFailureCauseIsLoggedNotSent(t *testing.T) {
 	t.Parallel()
 

@@ -24,18 +24,14 @@ const (
 	testChalText = "0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
-// testRP is the relying party the tests verify against.
 func testRP() RelyingParty { return RelyingParty{ID: testRPID, Origin: testOrigin} }
 
-// Attestation object member names.
 const (
 	memberFmt      = "fmt"
 	memberAttStmt  = "attStmt"
 	memberAuthData = "authData"
 )
 
-// response describes a registration response to build. The zero value is not
-// valid; use validResponse and change fields to make a case fail.
 type response struct {
 	clientData    map[string]any
 	rawClient     []byte // used instead of clientData when set
@@ -52,10 +48,8 @@ type response struct {
 	id, rawID     string // reported ids; default to the credential id
 }
 
-// coseMap is a COSE_Key as a CBOR map with integer labels.
 type coseMap map[int64]any
 
-// keyWith returns validKey with edit applied. Tests use it to break one thing.
 func keyWith(tb testing.TB, edit func(coseMap)) coseMap {
 	tb.Helper()
 
@@ -68,8 +62,7 @@ func keyWith(tb testing.TB, edit func(coseMap)) coseMap {
 func validKey(tb testing.TB) coseMap {
 	tb.Helper()
 
-	// A fresh key on every call: since Go 1.26 GenerateKey ignores its
-	// reader, so a test that needs one key twice must keep it.
+	// A fresh key per call: GenerateKey ignores its reader since Go 1.26, so keep one to reuse it.
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.NewChaCha8([32]byte{1}))
 	if err != nil {
 		tb.Fatalf("generate key: %v", err)
@@ -95,7 +88,7 @@ func validResponse(tb testing.TB) response {
 		},
 		format: noneFormat,
 		rpID:   testRPID,
-		// UP | UV | AT
+		// UP | UV | AT.
 		flags:  0x01 | 0x04 | 0x40,
 		aaguid: [16]byte{0xaa, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
 		credID: []byte("credential-id-0123456789"),
@@ -147,7 +140,6 @@ func (r response) authData(tb testing.TB) []byte {
 	return append(out, r.trailing...)
 }
 
-// build returns the Registration as the browser would send it.
 func (r response) build(tb testing.TB) Registration {
 	tb.Helper()
 
@@ -182,7 +174,7 @@ func (r response) build(tb testing.TB) Registration {
 		RawID:             id,
 		ClientDataJSON:    base64.RawURLEncoding.EncodeToString(client),
 		AttestationObject: base64.RawURLEncoding.EncodeToString(object),
-		// Sorted and unique, as section 5.2.1 says clients report them.
+		// Sorted and unique.
 		Transports: []string{"hybrid", "internal"},
 	}
 
@@ -197,10 +189,8 @@ func (r response) build(tb testing.TB) Registration {
 	return reg
 }
 
-// migrationLimits reads the numbers a CHECK of the migrations states, by a
-// pattern whose capture groups are the numbers, over the migrations' text with
-// whitespace collapsed. A pattern that matches nothing fails the test, so a
-// reworded migration is noticed.
+// migrationLimits reads the numbers a migration CHECK states; a pattern matching nothing fails, so
+// a reworded migration is noticed.
 func migrationLimits(t *testing.T, pattern string) []int {
 	t.Helper()
 

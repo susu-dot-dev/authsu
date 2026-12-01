@@ -19,23 +19,17 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// *store.Store is what runs in production, so it must satisfy the interface the
-// route reads through.
 var _ firstrun.Store = (*store.Store)(nil)
 
-// Causes the tests inject. They are only ever in the log, never in a response.
 var (
 	errDB        = errors.New("SELECT EXISTS: database is on fire")
 	errNotScript = errors.New("FirstRunState was called more often than the test scripted")
 	errCredsRead = errors.New("the credential store was read")
-	// errLeaky is a store failure that quotes the secret, as a careless driver
-	// message might.
+	// errLeaky is a store failure that quotes the secret, as a careless driver does.
 	errLeaky = errors.New("SELECT EXISTS ... " + validSecret)
 )
 
 const (
-	// validBody is a canonical token body: 43 base64url characters whose last
-	// one has its two unused bits clear.
 	validBody = "k3Jx9Qp-Zr2_LmN8vB5tYcD1fGhWaXeUoIiS7dTqA0E"
 	// validSecret is a complete invitation token, a valid FIRST_RUN_SECRET.
 	validSecret = "susu_inv_" + validBody
@@ -44,42 +38,31 @@ const (
 	unavailableText = "first-run status is temporarily unavailable"
 )
 
-// The snapshots the database can be in.
 func empty() store.FirstRunState { return store.FirstRunState{} }
 
-// invited is a database with a first-run invitation and no account.
 func invited() store.FirstRunState {
 	return store.FirstRunState{HasInvitations: true, HasFirstRunInvitation: true}
 }
 
-// otherInvited is a database with an invitation of another type and no account.
 func otherInvited() store.FirstRunState { return store.FirstRunState{HasInvitations: true} }
 
-// usersOnly is a database with an account and no invitation at all.
 func usersOnly() store.FirstRunState { return store.FirstRunState{HasUsers: true} }
 
-// usersAndInvitation is a database with an account and a first-run invitation.
 func usersAndInvitation() store.FirstRunState {
 	return store.FirstRunState{HasUsers: true, HasInvitations: true, HasFirstRunInvitation: true}
 }
 
-// usersAndOtherInvitation is a database with an account and an invitation of
-// another type.
 func usersAndOtherInvitation() store.FirstRunState {
 	return store.FirstRunState{HasUsers: true, HasInvitations: true}
 }
 
-// reading is a successful FirstRunState answer.
 func reading(state store.FirstRunState) stateAnswer { return stateAnswer{state: state, err: nil} }
 
-// requestCookie is a cookie as a browser returns it: only a name and a value.
 func requestCookie(name, value string) *http.Cookie {
 	//nolint:gosec // a request cookie carries no attributes; G124 is about Set-Cookie
 	return &http.Cookie{Name: name, Value: value}
 }
 
-// The exact bodies a client gets: the error code and the fixed message are the
-// contract, and a cause never appears.
 const (
 	bodyMissing  = `{"status":"missing_secret"}` + "\n"
 	bodyPending  = `{"status":"invitation_pending"}` + "\n"
@@ -89,25 +72,19 @@ const (
 		`"first-run setup cannot finish with this database: wipe it and redeploy"}}` + "\n"
 )
 
-// errorBody is the exact body of a failure with this code and message.
 func errorBody(code, message string) string {
 	return `{"error":{"code":"` + code + `","message":"` + message + `"}}` + "\n"
 }
 
-// unavailable is the failure the store reports for a database that failed.
 func unavailable(code string) error {
 	return apierr.Wrap(errDB, apierr.Unavailable, code, unavailableText)
 }
 
-// stateAnswer is what one FirstRunState call returns.
 type stateAnswer struct {
 	state store.FirstRunState
 	err   error
 }
 
-// fakeStore is the first-run store. FirstRunState answers from a script, one
-// answer per call in order, and a call past the script is a test failure: the
-// number of reads is part of the behaviour.
 type fakeStore struct {
 	t      *testing.T
 	states []stateAnswer
@@ -129,8 +106,6 @@ func (f *fakeStore) FirstRunState(context.Context) (store.FirstRunState, error) 
 	return answer.state, answer.err
 }
 
-// deadCredentials is the credential store of a boundary that must never read
-// it: first-run is a route with no credential.
 type deadCredentials struct{ calls int }
 
 func (c *deadCredentials) ResolveSession(
@@ -165,8 +140,6 @@ func (c *deadCredentials) ResolveAccessToken(
 	return store.ActiveOAuthAccess{}, false, errCredsRead
 }
 
-// rig is one deployment under test: the real boundary and the real route over a
-// fake store.
 type rig struct {
 	t     *testing.T
 	store *fakeStore
@@ -174,12 +147,10 @@ type rig struct {
 	env   map[string]string
 	now   time.Time
 
-	// reads counts reads of each environment name.
 	reads  map[string]int
 	logged []*apierr.Error
 }
 
-// newRig is a deployment whose database answers states in order.
 func newRig(t *testing.T, states ...stateAnswer) *rig {
 	t.Helper()
 
@@ -193,12 +164,10 @@ func newRig(t *testing.T, states ...stateAnswer) *rig {
 	}
 }
 
-// routes are the first-run routes over the rig's fakes.
 func (r *rig) routes() []auth.Route {
 	return firstrun.Routes(firstrun.Deps{Store: r.store})
 }
 
-// handler is the real boundary over the real routes.
 func (r *rig) handler() http.Handler {
 	return auth.Handler(r.routes(), auth.Deps{
 		Credentials: r.creds,
@@ -213,16 +182,14 @@ func (r *rig) handler() http.Handler {
 	})
 }
 
-// request is one request to send.
 type request struct {
 	method  string
 	cookies []*http.Cookie
 	body    string
-	// contentType defaults to none, which is what a GET sends; "" sends none.
+	// contentType defaults to none, as a GET sends.
 	contentType string
 }
 
-// serve sends req to the first-run path and returns the response.
 func (r *rig) serve(req request) *httptest.ResponseRecorder {
 	r.t.Helper()
 

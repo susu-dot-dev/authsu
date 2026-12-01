@@ -12,8 +12,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/fetch"
 )
 
-// testLimits are small so the tests are fast and the cap is easy to cross.
-// jsonType is the media type the client accepts.
 const jsonType = "application/json"
 
 func testLimits() fetch.Limits { return fetch.Limits{Timeout: 2 * time.Second, MaxBytes: 16} }
@@ -27,7 +25,6 @@ func TestDefaultLimits(t *testing.T) {
 	}
 }
 
-// TestGetJSONSucceeds: what is accepted, byte for byte.
 func TestGetJSONSucceeds(t *testing.T) {
 	t.Parallel()
 
@@ -73,8 +70,7 @@ func TestGetJSONSucceeds(t *testing.T) {
 	}
 }
 
-// answer is a scripted response. An empty contentType sends no header, and the
-// body is payload.
+// answer is a scripted response; an empty contentType sends no header.
 func answer(status int, contentType string, length int64, payload io.Reader) reply {
 	var types []string
 	if contentType != "" {
@@ -84,8 +80,7 @@ func answer(status int, contentType string, length int64, payload io.Reader) rep
 	return reply{status: status, contentTypes: types, contentLength: length, source: payload}
 }
 
-// TestGetJSONRefuses: every way a response is refused, with the sentinel that
-// names it and the root every one shares. The body is closed in each case.
+// TestGetJSONRefuses: every refusal wraps ErrFailed, and the body is closed in each case.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestGetJSONRefuses(t *testing.T) {
@@ -178,8 +173,7 @@ func TestGetJSONRefuses(t *testing.T) {
 	}
 }
 
-// TestGetJSONRequest: what is sent, which is all the client says to a
-// stranger's server.
+// TestGetJSONRequest: the client sends no body, cookie or credential to a stranger's server.
 func TestGetJSONRequest(t *testing.T) {
 	t.Parallel()
 
@@ -224,7 +218,6 @@ func TestGetJSONRequest(t *testing.T) {
 	}
 }
 
-// TestGetJSONRequestFailures: a Doer that fails, or answers with nothing.
 func TestGetJSONRequestFailures(t *testing.T) {
 	t.Parallel()
 
@@ -278,9 +271,7 @@ func TestGetJSONRequestFailures(t *testing.T) {
 	}
 }
 
-// TestGetJSONTimeout: a server that never answers ends the call at the
-// deadline, because the deadline is on the request's context and the Doer ends
-// the exchange when it is done. A zero timeout ends the call at once.
+// TestGetJSONTimeout: a server that never answers ends the call at the deadline.
 func TestGetJSONTimeout(t *testing.T) {
 	t.Parallel()
 
@@ -327,9 +318,8 @@ func TestGetJSONTimeout(t *testing.T) {
 // errPlatformAbort is how the platform's fetch reports an aborted request.
 var errPlatformAbort = errors.New("failed on promise: AbortError: The operation was aborted")
 
-// TestGetJSONFailureAfterTheDeadline: a failure is ErrAborted when the context
-// had ended by the time it was reported, whatever words the Doer used, and is
-// what the Doer said when it had not.
+// TestGetJSONFailureAfterTheDeadline: a failure is ErrAborted if the context had
+// ended, whatever words the Doer used.
 func TestGetJSONFailureAfterTheDeadline(t *testing.T) {
 	t.Parallel()
 
@@ -376,9 +366,7 @@ func TestGetJSONFailureAfterTheDeadline(t *testing.T) {
 	}
 }
 
-// TestGetJSONSlowBody: headers arrive and the body then stalls. The deadline
-// covers the body read too, not only the wait for headers, and the body is
-// closed when the call ends.
+// TestGetJSONSlowBody: the deadline covers the body read, not only the headers.
 func TestGetJSONSlowBody(t *testing.T) {
 	t.Parallel()
 

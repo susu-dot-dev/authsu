@@ -9,9 +9,8 @@ import (
 	"testing"
 )
 
-// TestDatabaseIsOnlyOpenedHere holds the rule of db_test.go: the SQLite driver
-// is a way to prepare and read back state, so only that file may import it or
-// open a connection. Anything under test must go through the Worker over HTTP.
+// TestDatabaseIsOnlyOpenedHere keeps the SQLite driver confined to db_test.go:
+// anything under test must go through the Worker over HTTP.
 func TestDatabaseIsOnlyOpenedHere(t *testing.T) {
 	t.Parallel()
 
@@ -23,9 +22,7 @@ func TestDatabaseIsOnlyOpenedHere(t *testing.T) {
 	forbidden := []string{`"database/sql"`, `modernc.org/sqlite`, "sql.Open(", `"os/exec"`}
 
 	for _, file := range files {
-		// This file names the forbidden strings; harness_test.go starts the
-		// Worker and shards_test.go starts the shards of the harness, which is
-		// why they alone may run a command.
+		// The harness and shards files alone may run a command.
 		if file == "db_test.go" || file == "guard_test.go" || file == "harness_test.go" || file == "shards_test.go" {
 			continue
 		}

@@ -26,14 +26,8 @@ var uuidV7 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-
 const pathFirstRun = "/api/first-run"
 
 // TestSessionRowSeam is the seam between what D1 hands the Worker and what the
-// Go code can trust. The real auth boundary, the real store and the real
-// route run over a fake database that answers with the session row exactly as
-// D1 produces values (int64 for integers, string for text), and then with
-// values the JS side could produce but must never be believed: float64
-// integers, NULL in a NOT NULL column, a blob where text belongs, a row of the
-// wrong width. Every one of those is a defect (500, a bare "internal" to the
-// client, the real code in the log), never a successful sign-in and never a
-// sign-out.
+// Go code can trust: values the JS side could produce but must never be believed
+// (float64 integers, NULL in a NOT NULL column, a short row) are a 500 with the real code in the log.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestSessionRowSeam(t *testing.T) {
@@ -44,8 +38,7 @@ func TestSessionRowSeam(t *testing.T) {
 	tests := map[string]struct {
 		// row builds the database's answer from the session.
 		row func(s session) step
-		// wantStatus is the response status; wantBody is a fragment of the body,
-		// or the whole of an error body.
+		// wantStatus is the response status; wantBody is a fragment of the body, or the whole of an error body.
 		wantStatus int
 		wantBody   string
 		wantLogged []string
@@ -199,11 +192,8 @@ func TestSessionRowSeam(t *testing.T) {
 	}
 }
 
-// TestAPIKeyRowSeam is TestSessionRowSeam for the lookup of an API key: the row
-// as D1 produces it is accepted, and every value it could produce but must
-// never be believed is a defect. The route is the agent list, which the key's
-// scope allows. (A stored scope that is damaged is not a defect: it reads as
-// empty and grants nothing, which the auth package pins.)
+// TestAPIKeyRowSeam is TestSessionRowSeam for the lookup of an API key. A
+// damaged stored scope is not a defect: it reads as empty and grants nothing.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestAPIKeyRowSeam(t *testing.T) {
@@ -356,8 +346,7 @@ func TestAPIKeyRowSeam(t *testing.T) {
 }
 
 // assertUserInfo checks the body of GET /oauth/userinfo against the session: the
-// user it speaks for, the profile claims the session holds, and no member of
-// authority (no role, no expiry).
+// profile claims it holds, and no member of authority.
 func assertUserInfo(t *testing.T, body []byte, signedIn session) {
 	t.Helper()
 
@@ -377,9 +366,8 @@ func assertUserInfo(t *testing.T, body []byte, signedIn session) {
 	}
 }
 
-// TestSessionReadIsScoped: the lookup the boundary makes is by the hash of the
-// token the cookie carries (the whole token, prefix included) and the session
-// kind, so an API key's secret is not found as a session, and the time is now.
+// TestSessionReadIsScoped: the lookup is by the hash of the whole token and the
+// session kind, so an API key's secret is not found as a session.
 func TestSessionReadIsScoped(t *testing.T) {
 	t.Parallel()
 
@@ -411,11 +399,9 @@ func TestSessionReadIsScoped(t *testing.T) {
 	}
 }
 
-// TestRolesAtTheRoutes is the permission-confusion test at the app level: the
-// same stack, signed in as an administrator and as a member, on the routes that
-// require an administrator and on those that do not. The role is the account's
-// as the database says, and a member never gets as far as the feature's own
-// read.
+// TestRolesAtTheRoutes is the permission-confusion test at the app level: signed
+// in as an administrator and as a member, on routes that require an
+// administrator and those that do not. A member never reaches the feature's own read.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestRolesAtTheRoutes(t *testing.T) {
@@ -525,10 +511,8 @@ func TestRolesAtTheRoutes(t *testing.T) {
 	}
 }
 
-// TestAgentsBelongToTheCaller: the agent routes act for the signed-in user. The
-// owner in the query is the token's account, never anything in the request, and
-// the label filter, when there is one, is the fourth argument (NULL for none). A
-// user's own reach is not confined, and there is no sandbox filter.
+// TestAgentsBelongToTheCaller: the owner in the agent query is the token's
+// account, never anything in the request, and a user's reach is not confined to a sandbox.
 func TestAgentsBelongToTheCaller(t *testing.T) {
 	t.Parallel()
 
@@ -580,10 +564,9 @@ func clearsSession(cookies []*http.Cookie) bool {
 	return false
 }
 
-// TestLogout: the whole flow through the real stack, with the one conditional
-// write deciding the outcome. A write that changed nothing (another request
-// ended the session first) is the 401 any request without a session gets, and
-// a write that changed more than one row is a defect.
+// TestLogout: a write that changed nothing (another request ended the session
+// first) is the 401 any request without a session gets, and one that changed
+// more than one row is a defect.
 func TestLogout(t *testing.T) {
 	t.Parallel()
 
@@ -640,9 +623,7 @@ func TestLogout(t *testing.T) {
 	}
 }
 
-// TestCookieHandling: how the session cookie is read at the app level. Nothing
-// but exactly one well-formed session token reaches the database, and none of
-// these is that.
+// TestCookieHandling: only exactly one well-formed session token reaches the database.
 func TestCookieHandling(t *testing.T) {
 	t.Parallel()
 
@@ -691,11 +672,8 @@ func TestCookieHandling(t *testing.T) {
 	}
 }
 
-// TestBearerHandling: how the Authorization header is read at the app level.
-// Nothing but exactly one well-formed API key token reaches the database, and
-// none of these is that: not a session's token, not the other kinds of
-// credential, not a token in any other form, and not a request that carries the
-// session cookie as well.
+// TestBearerHandling: only exactly one well-formed API key token reaches the
+// database, not another kind of credential or a request that also carries the session cookie.
 func TestBearerHandling(t *testing.T) {
 	t.Parallel()
 
@@ -744,10 +722,8 @@ func TestBearerHandling(t *testing.T) {
 const firstRunToken = "susu_inv_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA"
 
 // TestFirstRunStatusWritesNothing: with the secret configured and an empty
-// database, the status check says "pending" and only reads: it is one Exec call
-// of one statement, which is a SELECT. The first-run invitation is created by
-// the registration that redeems the secret, never by a request a stranger can
-// make.
+// database, the status check is one SELECT. The first-run invitation is created
+// only by the registration that redeems the secret.
 func TestFirstRunStatusWritesNothing(t *testing.T) {
 	t.Parallel()
 
@@ -774,9 +750,8 @@ func TestFirstRunStatusWritesNothing(t *testing.T) {
 	}
 }
 
-// TestFirstRunSecretMustBeAnInvitationToken: FIRST_RUN_SECRET is the first
-// invitation's token, so anything else is as good as no secret: the status
-// check reads the state and reports it missing.
+// TestFirstRunSecretMustBeAnInvitationToken: anything else is as good as no
+// secret, so the status check reports it missing.
 func TestFirstRunSecretMustBeAnInvitationToken(t *testing.T) {
 	t.Parallel()
 

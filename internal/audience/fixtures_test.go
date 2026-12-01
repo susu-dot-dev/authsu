@@ -15,9 +15,7 @@ const (
 // wantClaims are the OpenID Connect scopes both resources define.
 func wantClaims() []string { return []string{"profile", "email"} }
 
-// wantAuthOwn is the Auth resource's own scopes, spelled out as strings and not
-// derived from the package, so adding or removing one is a change to this test
-// too.
+// wantAuthOwn is spelled out as strings, so changing the table must change this test.
 func wantAuthOwn() []string {
 	return []string{
 		"agent:read", "agent:create", "agent:update", "agent:revoke",
@@ -39,9 +37,7 @@ func wantAppOwn() []string {
 func wantAuth() []string { return append(wantClaims(), wantAuthOwn()...) }
 func wantApp() []string  { return append(wantClaims(), wantAppOwn()...) }
 
-// everyConstant is every scope constant of internal/scope that a resource
-// defines. A scope added there must be added here, and then the table tests
-// hold it to one resource.
+// everyConstant is every scope constant a resource defines; a new one must be added here.
 func everyConstant() []scope.Scope {
 	return []scope.Scope{
 		scope.Profile, scope.Email,

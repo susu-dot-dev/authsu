@@ -1,21 +1,8 @@
-// Command covgate enforces the 100% statement coverage gate described in
-// docs/TESTING.md ("Coverage").
+// Command covgate enforces the 100% statement coverage gate (docs/TESTING.md).
 //
-// It reads a Go coverage profile and ignores:
-//
-//   - files under the excluded directories (default: cmd/worker, wasm-only glue
-//     that only e2e can exercise, and scripts, dev tooling that is not
-//     production code), and
-//
-//   - statements annotated with a comment of the form
-//
-//     // coverage:ignore: <reason>
-//
-//     placed on the line directly above the statement (or declaration). The
-//     whole statement, including any nested block, is ignored. A marker with no
-//     reason, or one that is not directly followed by a statement, is an error.
-//
-// Every honoured ignore is printed so it is visible in CI output and review.
+// It reads a Go coverage profile, skips the excluded directories, and skips any
+// statement directly preceded by a `// coverage:ignore: <reason>` comment. A
+// marker with no reason, or not directly followed by a statement, is an error.
 //
 // Usage: covgate [-profile coverage.out] [-module path] [-exclude dir,dir]
 package main
@@ -49,21 +36,18 @@ var (
 	errFlagsInvalid = errors.New("invalid flags")
 )
 
-// block is one line of a coverage profile.
 type block struct {
 	file               string // path relative to the module root
 	startLine, endLine int
 	stmts, count       int
 }
 
-// ignore is a reviewed exclusion.
 type ignore struct {
 	file               string
 	startLine, endLine int
 	reason             string
 }
 
-// config is the parsed command line.
 type config struct {
 	profile  string
 	module   string
@@ -127,7 +111,6 @@ func run(cfg config, out io.Writer) error {
 	return nil
 }
 
-// tally counts gated statements and returns the uncovered blocks, sorted.
 func tally(blocks []block, ignores []ignore, excluded []string) (int, int, []block) {
 	var total, covered int
 	var misses []block
@@ -170,7 +153,6 @@ func modulePath(gomod string) (string, error) {
 	return "", fmt.Errorf("%s: %w", gomod, errNoModule)
 }
 
-// readProfile parses a coverprofile: "file:l.c,l.c stmts count" per line.
 func readProfile(path, module string) ([]block, error) {
 	f, err := os.Open(filepath.Clean(path))
 	if err != nil {
@@ -237,7 +219,6 @@ func isIgnored(b block, ignores []ignore) bool {
 	return false
 }
 
-// collectIgnores parses each profiled file once and resolves its markers.
 func collectIgnores(blocks []block) ([]ignore, error) {
 	seen := map[string]bool{}
 	var all []ignore
@@ -297,8 +278,6 @@ func fileIgnores(path string) ([]ignore, error) {
 	return igs, nil
 }
 
-// statementSpans maps the start line of each statement or declaration to the
-// last line it covers.
 func statementSpans(fset *token.FileSet, f *ast.File) map[int]int {
 	spans := map[int]int{}
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -315,7 +294,6 @@ func statementSpans(fset *token.FileSet, f *ast.File) map[int]int {
 	return spans
 }
 
-// printer writes the report and remembers the first write error.
 type printer struct {
 	w   io.Writer
 	err error

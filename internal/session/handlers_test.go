@@ -14,16 +14,12 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// clearedCookie is the exact Set-Cookie a logout sends. The attributes are the
-// same as the cookie it replaces, because a browser only replaces a cookie with
-// the same name, path and domain; and it carries no Domain, which the __Host-
-// prefix forbids.
-// formType is a content type the JSON routes refuse.
 const formType = "application/x-www-form-urlencoded"
 
+// clearedCookie matches the cookie it replaces (a browser only replaces the same
+// name, path and domain) and has no Domain, which the __Host- prefix forbids.
 const clearedCookie = "__Host-session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"
 
-// wantNoCookies fails when the response sets a cookie.
 func wantNoCookies(t *testing.T, headers http.Header) {
 	t.Helper()
 
@@ -32,15 +28,12 @@ func wantNoCookies(t *testing.T, headers http.Header) {
 	}
 }
 
-// present is one way a caller presents a secret: a session cookie or an API key
-// as a bearer token.
 type present struct {
 	name string
-	// key presents an API key; otherwise a session is presented.
+	// key presents an API key; otherwise a session.
 	key bool
 }
 
-// presenters are the two kinds of credential the session routes accept.
 func presenters() []present {
 	return []present{
 		{name: "session", key: false},
@@ -48,8 +41,6 @@ func presenters() []present {
 	}
 }
 
-// secretFor stores an active secret of the kind p presents and returns the
-// request that presents it (a cookie or a bearer header) and its id.
 func (r *rig) secretFor(p present, role string, expiresAt time.Time) (request, string) {
 	r.t.Helper()
 
@@ -64,8 +55,7 @@ func (r *rig) secretFor(p present, role string, expiresAt time.Time) (request, s
 	return request{cookies: []*http.Cookie{cookie}}, id
 }
 
-// TestLogout checks a logout that takes effect, for a session and for an API
-// key: either ends the secret it presents, and the cookie is cleared either way.
+// TestLogout: either a session or an API key ends the secret it presents, and the cookie is cleared.
 func TestLogout(t *testing.T) {
 	t.Parallel()
 
@@ -101,9 +91,6 @@ func TestLogout(t *testing.T) {
 					t.Errorf("Set-Cookie = %q, want %q", got, clearedCookie)
 				}
 
-				// The secret is revoked as of the routes' clock, not the boundary's,
-				// by its own id and for the user who owns it: the write binds the
-				// owner too.
 				wantRevokes := []revokeCall{{userID: userID, id: id, now: rig.logoutNow}}
 				if !slices.Equal(rig.store.calls, wantRevokes) {
 					t.Errorf("revocations = %v, want %v", rig.store.calls, wantRevokes)
@@ -117,8 +104,7 @@ func TestLogout(t *testing.T) {
 	}
 }
 
-// TestLogoutByAnAgentsKeyEndsThatKey: a key that belongs to an agent speaks for
-// the agent's owner, and logging out with it revokes that key, for that user.
+// TestLogoutByAnAgentsKeyEndsThatKey: an agent's key speaks for its owner, and logging out revokes that key.
 func TestLogoutByAnAgentsKeyEndsThatKey(t *testing.T) {
 	t.Parallel()
 
@@ -139,8 +125,6 @@ func TestLogoutByAnAgentsKeyEndsThatKey(t *testing.T) {
 	}
 }
 
-// logoutOutcome is one case of TestLogoutOutcomes: what the store answers to
-// the revocation and what the client must then be told.
 type logoutOutcome struct {
 	name        string
 	revoked     bool
@@ -152,8 +136,6 @@ type logoutOutcome struct {
 	wantCookies bool
 }
 
-// checkLogoutOutcome logs out presenting a secret of the kind p does, against a
-// store that answers as tt says.
 func checkLogoutOutcome(t *testing.T, p present, tt logoutOutcome) {
 	t.Helper()
 
@@ -168,8 +150,6 @@ func checkLogoutOutcome(t *testing.T, p present, tt logoutOutcome) {
 		t.Errorf("response = %d %q, want %d %q", rec.Code, rec.Body.String(), tt.wantStatus, tt.wantBody)
 	}
 
-	// Whatever the outcome, the write was attempted once, for the
-	// presented secret.
 	wantRevokes := []revokeCall{{userID: userID, id: id, now: rig.logoutNow}}
 	if !slices.Equal(rig.store.calls, wantRevokes) {
 		t.Errorf("revocations = %v, want %v", rig.store.calls, wantRevokes)
@@ -198,18 +178,14 @@ func checkLogoutOutcome(t *testing.T, p present, tt logoutOutcome) {
 	}
 }
 
-// TestLogoutOutcomes checks what the store can answer to the revocation, for a
-// session and for an API key, and that none of the failures clears the cookie or
-// leaks a cause.
+// TestLogoutOutcomes: no failure clears the cookie or leaks a cause.
 func TestLogoutOutcomes(t *testing.T) {
 	t.Parallel()
 
 	tests := []logoutOutcome{
 		{name: "revoked", revoked: true, err: nil, wantStatus: http.StatusNoContent, wantBody: "", wantCookies: true},
 		{
-			// Another request revoked the secret between the boundary's read and
-			// this write. The secret is gone, which any request without one is
-			// told.
+			// A concurrent request revoked the secret first.
 			name: "revoked by a concurrent request", revoked: false, err: nil,
 			wantStatus: http.StatusUnauthorized, wantBody: bodyUnauthenticated, wantCode: auth.CodeUnauthenticated,
 		},
@@ -226,8 +202,7 @@ func TestLogoutOutcomes(t *testing.T) {
 			wantCode: store.CodeSessionLogoutRejected, wantCause: errDB,
 		},
 		{
-			// The store classifies its own failures; one that did not is still
-			// never shown to the client.
+			// An unclassified failure is never shown to the client.
 			name: "unclassified failure", revoked: false, err: errPlain,
 			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantCode: "internal", wantCause: errPlain,
 		},
@@ -244,9 +219,7 @@ func TestLogoutOutcomes(t *testing.T) {
 	}
 }
 
-// TestLogoutRaceIsIndistinguishable: a logout that lost a race with another
-// revocation is told exactly what a request without a secret is told, for a
-// session and for a key.
+// TestLogoutRaceIsIndistinguishable: losing a race is told exactly what a request without a secret is told.
 func TestLogoutRaceIsIndistinguishable(t *testing.T) {
 	t.Parallel()
 
@@ -273,9 +246,7 @@ func TestLogoutRaceIsIndistinguishable(t *testing.T) {
 	}
 }
 
-// TestLogoutTwice checks the replay: once the secret is revoked, the same one
-// is refused at the boundary, so the second logout is a plain 401 and does not
-// reach the store.
+// TestLogoutTwice: the second logout is a plain 401 at the boundary and never reaches the store.
 func TestLogoutTwice(t *testing.T) {
 	t.Parallel()
 
@@ -302,8 +273,7 @@ func TestLogoutTwice(t *testing.T) {
 	}
 }
 
-// TestLogoutRevokesOnlyThePresentedSecret checks that a logout ends the secret
-// presented, by its id, whoever else has secrets.
+// TestLogoutRevokesOnlyThePresentedSecret: only the presented secret, by id, is ended.
 func TestLogoutRevokesOnlyThePresentedSecret(t *testing.T) {
 	t.Parallel()
 
@@ -336,7 +306,6 @@ func TestLogoutRevokesOnlyThePresentedSecret(t *testing.T) {
 	}
 }
 
-// refusedRoutes are the routes that need a credential.
 func refusedRoutes() []struct {
 	name           string
 	method, target string
@@ -349,20 +318,16 @@ func refusedRoutes() []struct {
 	}
 }
 
-// refusal is one request the boundary refuses.
 type refusal struct {
 	name       string
 	arrange    func(rig *rig) request
 	wantStatus int
 	wantBody   string
 	wantCode   string
-	// wantReads are the kinds of credential resolved in the store: none when the
-	// request was refused before the store was read.
+	// wantReads is empty when the request was refused before the store was read.
 	wantReads []string
 }
 
-// refusals are the situations in which neither route runs.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func refusals() []refusal {
 	unauthenticated := func(name string, wantReads []string, arrange func(rig *rig) request) refusal {
@@ -462,9 +427,7 @@ func refusals() []refusal {
 	}
 }
 
-// TestRefusedRequests checks that a request the boundary refuses never reaches
-// either route: the answer is the boundary's, nothing is written and no cookie
-// is set or cleared.
+// TestRefusedRequests: a boundary refusal never reaches either route, writes nothing and touches no cookie.
 func TestRefusedRequests(t *testing.T) {
 	t.Parallel()
 
@@ -506,9 +469,7 @@ func TestRefusedRequests(t *testing.T) {
 	}
 }
 
-// TestUnconfiguredDeploymentStillServes: resolving a secret needs no deployment
-// configuration (a token carries nothing to check), so the route is not
-// affected by a deployment whose settings are missing.
+// TestUnconfiguredDeploymentStillServes: resolving a secret needs no deployment configuration.
 func TestUnconfiguredDeploymentStillServes(t *testing.T) {
 	t.Parallel()
 
@@ -524,9 +485,8 @@ func TestUnconfiguredDeploymentStillServes(t *testing.T) {
 	}
 }
 
-// TestHTTPContract checks what the boundary decides before either route runs:
-// the method, the content type of an unsafe method and the size of the body.
-// None of them reads a credential or writes.
+// TestHTTPContract: the method, content type and body size are decided before any
+// credential is read.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestHTTPContract(t *testing.T) {

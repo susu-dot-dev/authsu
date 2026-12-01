@@ -9,10 +9,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/registration"
 )
 
-// TestRoutesDeclarations is the permission-confusion test: registration has no
-// session to check, so both routes must be open (auth.None) and must not carry a
-// requirement, and each carries the body limit its request can legitimately
-// need.
+// TestRoutesDeclarations: registration has no session, so the first three routes must be open with no requirement.
 func TestRoutesDeclarations(t *testing.T) {
 	t.Parallel()
 
@@ -69,8 +66,7 @@ func TestRoutesDeclarations(t *testing.T) {
 	}
 }
 
-// TestRoutesPanicOnMissingDependency: the wiring is fixed in code, so a missing
-// dependency is found by the first test or start, and never by a request.
+// TestRoutesPanicOnMissingDependency: a missing dependency is found at start, never by a request.
 func TestRoutesPanicOnMissingDependency(t *testing.T) {
 	t.Parallel()
 
@@ -107,9 +103,7 @@ func TestRoutesPanicOnMissingDependency(t *testing.T) {
 	}
 }
 
-// TestRoutesAreServedByTheBoundary pins what the boundary does for these
-// routes before the handlers run: the method, the content type and the body
-// limit, each as its own answer.
+// TestRoutesAreServedByTheBoundary pins the boundary's method, content type and body limit answers.
 func TestRoutesAreServedByTheBoundary(t *testing.T) {
 	t.Parallel()
 
@@ -173,9 +167,8 @@ func TestRoutesAreServedByTheBoundary(t *testing.T) {
 	}
 }
 
-// TestSessionCookiesAreIgnored: an open route never reads the cookie or the key
-// store, so a request that carries a bad, or even a good-looking, session cookie
-// is answered as one without. (noKeys fails the test if the store is read.)
+// TestSessionCookiesAreIgnored: an open route never reads the cookie or the key store (noKeys fails the test if it
+// does).
 func TestSessionCookiesAreIgnored(t *testing.T) {
 	t.Parallel()
 

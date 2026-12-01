@@ -66,14 +66,10 @@ func catalog() []catalogRoute {
 	}
 }
 
-// TestRouteDeclarations is the permission-confusion test: each route is the
-// method and path that is documented, needs a credential and exactly its own
-// scope, refuses agents unless it only reads, and never opts in to a sandbox.
-// Five take an OAuth access token: the organization reads, directory lookup, and
-// creating and deleting a sandbox. The two writes refuse agents, so a token an
-// agent holds is refused there, as an agent's API key is, and one the user holds
-// is not. None is an admin scope: who looks after an organization is decided by the store, so a
-// member's credential is never turned away by the role gate.
+// TestRouteDeclarations is the permission-confusion test: each route needs a
+// credential and exactly its own scope, refuses agents unless it only reads, and
+// never opts in to a sandbox. None is an admin scope: the store decides who looks
+// after an organization, so the role gate never turns a member away.
 func TestRouteDeclarations(t *testing.T) {
 	t.Parallel()
 

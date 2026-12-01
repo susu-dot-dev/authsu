@@ -394,11 +394,8 @@ func labelDelegations() []labelDelegation {
 	}
 }
 
-// TestAnAgentCreatesAgentsWithLabels: labels are the owner's own bookkeeping and
-// are not bounded by the creating agent the way scopes are. An agent that may
-// create agents may give them any valid labels; they are written with the agent,
-// the creator's own labels are neither copied nor changed, and a creator that
-// was revoked in the meantime creates nothing, labels included.
+// TestAnAgentCreatesAgentsWithLabels: labels carry no authority, so the creating
+// agent does not bound them and they are not copied from it.
 func TestAnAgentCreatesAgentsWithLabels(t *testing.T) {
 	t.Parallel()
 

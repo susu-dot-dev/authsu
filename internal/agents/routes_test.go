@@ -13,14 +13,7 @@ import (
 )
 
 // TestRouteDeclarations is the permission-confusion test of the route table:
-// every route of the API, and for each the credential and the exact access it
-// declares. Every agent route is the caller's own business, so none is an admin
-// scope; renaming and revoking refuse agents (siblings are peers), and creating
-// is the one write an agent may do, with agent:create. The list, the read and
-// the create are the only routes an agent of a sandbox may use (InSandbox), and
-// the store confines their queries to the sandbox; renaming and revoking are
-// refused to it by the boundary. The same three are the only ones an OAuth grant
-// may use (FromOAuth), and renaming and revoking refuse it.
+// every route, its credential and its exact access.
 func TestRouteDeclarations(t *testing.T) {
 	t.Parallel()
 

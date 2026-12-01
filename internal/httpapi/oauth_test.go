@@ -76,8 +76,8 @@ func oauthErrorCases() map[string]oauthErrorCase {
 	}
 }
 
-// TestOAuthError: each code a handler can emit has its standard status, is sent
-// as itself with the handler's description, and is logged under the same code.
+// TestOAuthError: each code has its standard status, is sent as itself with the
+// handler's description, and is logged under the same code.
 func TestOAuthError(t *testing.T) {
 	t.Parallel()
 
@@ -110,8 +110,7 @@ func TestOAuthError(t *testing.T) {
 	}
 }
 
-// TestOAuthErrorOnAnAPIRoute: OAuthError is only a classified apierr, so on a
-// route that did not declare the OAuth format it is sent in the API's own.
+// TestOAuthErrorOnAnAPIRoute: OAuthError is only a classified apierr, so an API route sends it in the API's format.
 func TestOAuthErrorOnAnAPIRoute(t *testing.T) {
 	t.Parallel()
 
@@ -143,8 +142,7 @@ type failureCase struct {
 	wantDesc   string
 }
 
-// failure is an apierr of kind with code "x" and description "d", sent as code
-// under the status of kind.
+// failure is an apierr of kind with code "x" and description "d", sent as code under the status of kind.
 func failure(kind apierr.Kind, status int, code string) failureCase {
 	return failureCase{apierr.New(kind, "x", "d"), status, code, "d"}
 }
@@ -182,8 +180,7 @@ func failureCases() map[string]failureCase {
 			apierr.New(apierr.Unauthorized, errClient, "d"), http.StatusUnauthorized, errClient, "d",
 		},
 		"an oauth code on an internal failure": internalFailure(apierr.New(apierr.Internal, "invalid_grant", "d")),
-		// insufficient_scope is not in RFC 6749 section 5.2, so the token endpoints
-		// send a 403 carrying it as the code of its kind, and without a challenge.
+		// insufficient_scope is not in RFC 6749 section 5.2, so it is sent as the code of its kind.
 		"a resource's insufficient_scope": {
 			httpapi.BearerInsufficient(), http.StatusForbidden, codeUnauthorizedCl,
 			"the access token does not carry the scope this needs",
@@ -194,10 +191,8 @@ func failureCases() map[string]failureCase {
 	}
 }
 
-// TestOAuthFormatOfEveryFailure: whatever a handler (or the boundary around it)
-// fails with is sent in the RFC format, under the OAuth code of its kind, with
-// the status of its kind. An Internal failure never shows its description,
-// code or data, whatever code it carries.
+// TestOAuthFormatOfEveryFailure: every failure is sent in the RFC format under
+// the OAuth code and status of its kind; an Internal one never shows its description, code or data.
 func TestOAuthFormatOfEveryFailure(t *testing.T) {
 	t.Parallel()
 
@@ -215,9 +210,7 @@ func TestOAuthFormatOfEveryFailure(t *testing.T) {
 	}
 }
 
-// TestOAuthChallengeIsSentOnlyWithA401: RFC 6749 section 5.2 has a 401 carry the
-// scheme the client may authenticate with, and no other response is a challenge,
-// on an OAuth route or an API one.
+// TestOAuthChallengeIsSentOnlyWithA401: no other response is a challenge.
 func TestOAuthChallengeIsSentOnlyWithA401(t *testing.T) {
 	t.Parallel()
 
@@ -257,9 +250,7 @@ func TestOAuthChallengeIsSentOnlyWithA401(t *testing.T) {
 	}
 }
 
-// TestOAuthFormatOfBoundaryFailures: the failures the boundary itself produces,
-// before and around a handler, are in the route's format. An API route's are
-// unchanged.
+// TestOAuthFormatOfBoundaryFailures: the boundary's own failures are in the route's format.
 func TestOAuthFormatOfBoundaryFailures(t *testing.T) {
 	t.Parallel()
 
@@ -322,10 +313,8 @@ func TestOAuthFormatOfBoundaryFailures(t *testing.T) {
 	}
 }
 
-// TestOAuthRoutesAreNotCached: RFC 6749 section 5.1 asks for no-store and
-// Pragma: no-cache on a token response, and the OAuth format carries both on
-// every response, success and failure. A route in the API's format sends no
-// Pragma.
+// TestOAuthRoutesAreNotCached: the OAuth format carries no-store and Pragma:
+// no-cache on every response; an API route sends no Pragma.
 func TestOAuthRoutesAreNotCached(t *testing.T) {
 	t.Parallel()
 
@@ -364,9 +353,8 @@ func TestOAuthRoutesAreNotCached(t *testing.T) {
 	}
 }
 
-// TestPathLevelFailuresUseTheFormatTheMethodsAgreeOn: a 405 belongs to the path,
-// not to any method, so it is in the OAuth format only when every method of the
-// path declares it.
+// TestPathLevelFailuresUseTheFormatTheMethodsAgreeOn: a 405 is in the OAuth
+// format only when every method of the path declares it.
 func TestPathLevelFailuresUseTheFormatTheMethodsAgreeOn(t *testing.T) {
 	t.Parallel()
 

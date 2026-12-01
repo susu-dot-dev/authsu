@@ -20,8 +20,7 @@ func publicPaths() []string {
 	}
 }
 
-// noCORSPaths is the other set the app will pass: the paths that are navigated
-// to or called by servers, and get no CORS at all.
+// noCORSPaths are the paths that are navigated to or called by servers, and get no CORS at all.
 func noCORSPaths() []string { return []string{pathAuth, pathIntrospect} }
 
 // corsPaths is both sets, as the app passes them.
@@ -29,9 +28,8 @@ func corsPaths() httpapi.CORSPaths {
 	return httpapi.CORSPaths{Public: publicPaths(), None: noCORSPaths()}
 }
 
-// corsBoth is every route the tests ask about, behind CORS with both sets: the
-// public ones, the ones with no CORS, look-alikes of them and private ones, each
-// answering GET and POST.
+// corsBoth is every route the tests ask about, behind CORS with both sets,
+// each answering GET and POST.
 func corsBoth(allowed string) http.Handler {
 	mux := http.NewServeMux()
 	ok := respond(httpapi.JSON(http.StatusOK, 1))
@@ -76,8 +74,7 @@ func corsPublicCases() map[string]corsOutcome {
 		"private, the UI origin":  corsOutcomeOf("/x", uiOrigin, uiOrigin, credsTrue, originName),
 		"private, a stranger":     corsOutcomeOf("/x", evilOrigin, none, none, originName),
 		"private, no origin":      corsOutcomeOf("/x", "", none, none),
-		// A path with no CORS gets no header of any kind, the UI origin's too, and
-		// no Vary because the answer does not depend on the origin.
+		// A path with no CORS gets no header of any kind, the UI origin's too.
 		"authorize, a stranger":                corsOutcomeOf(pathAuth, evilOrigin, none, none),
 		"authorize, the UI origin":             corsOutcomeOf(pathAuth, uiOrigin, none, none),
 		"authorize, no origin":                 corsOutcomeOf(pathAuth, "", none, none),
@@ -96,12 +93,9 @@ func corsPublicCases() map[string]corsOutcome {
 	}
 }
 
-// TestCORSPublicPolicy: on a public path every origin, and none, gets
-// Allow-Origin: * and never credentials, even the UI's origin, which on any
-// other path is the one origin that gets credentials; on a path with no CORS
-// nobody, the UI's origin included, gets any header; and a path outside the sets
-// (a look-alike, a prefix, a sibling) keeps the credentialed policy exactly. The
-// sets are matched as whole strings.
+// TestCORSPublicPolicy: a public path gives every origin Allow-Origin: * and never
+// credentials, a no-CORS path gives nobody any header, and a look-alike path
+// keeps the credentialed policy.
 func TestCORSPublicPolicy(t *testing.T) {
 	t.Parallel()
 
@@ -190,8 +184,7 @@ func preflightCases() map[string]preflightCase {
 			}, nil,
 		},
 		"private from a stranger": refusedPreflight("/x", evilOrigin, post),
-		// A path with no CORS answers no preflight, for the UI's origin either: the
-		// preflight falls through to the route, which answers 405 with no header.
+		// A path with no CORS answers no preflight; it falls through to the route's 405.
 		"authorize from a stranger":            refusedPreflight(pathAuth, evilOrigin, get),
 		"authorize from the UI origin":         refusedPreflight(pathAuth, uiOrigin, get),
 		"authorize, a POST from the UI origin": refusedPreflight(pathAuth, uiOrigin, post),
@@ -205,10 +198,8 @@ func preflightCases() map[string]preflightCase {
 	}
 }
 
-// TestCORSPublicPreflight: a preflight on a public path is answered for any
-// origin, for GET and POST and the Content-Type header only, with no
-// credentials; on a private path it is answered for the UI origin alone, as
-// before; on a path with no CORS it is answered for nobody.
+// TestCORSPublicPreflight: a public preflight is answered for any origin
+// without credentials; a private one for the UI origin alone; a no-CORS one for nobody.
 func TestCORSPublicPreflight(t *testing.T) {
 	t.Parallel()
 
@@ -267,8 +258,7 @@ func TestCORSPublicBareOptionsIsNotAPreflight(t *testing.T) {
 }
 
 // TestCORSPublicPolicyNeedsNoConfiguration: the public policy does not depend on
-// UI_ORIGIN, so a deployment with none still serves discovery to browsers; and
-// an empty set makes every path credentialed.
+// UI_ORIGIN, and an empty set makes every path credentialed.
 func TestCORSPublicPolicyNeedsNoConfiguration(t *testing.T) {
 	t.Parallel()
 
@@ -295,8 +285,7 @@ func TestCORSPublicPolicyNeedsNoConfiguration(t *testing.T) {
 }
 
 // TestCORSPublicResponsesAreNotCredentialed: a public response, a failure
-// included, is readable by script from any origin and carries nothing that
-// would let a credentialed one read it.
+// included, carries nothing that would let a credentialed one read it.
 func TestCORSPublicResponsesAreNotCredentialed(t *testing.T) {
 	t.Parallel()
 
@@ -316,9 +305,8 @@ func TestCORSPublicResponsesAreNotCredentialed(t *testing.T) {
 	}
 }
 
-// TestCORSNoPolicyAnswersNoHeaderOfAnyKind: on a path with no CORS the real
-// response, a failure included, carries no header that starts with Access-Control-
-// and no Vary, whatever the origin and with the UI's configured or not.
+// TestCORSNoPolicyAnswersNoHeaderOfAnyKind: a no-CORS path's response carries no
+// Access-Control- header and no Vary, whatever the origin.
 func TestCORSNoPolicyAnswersNoHeaderOfAnyKind(t *testing.T) {
 	t.Parallel()
 
@@ -360,9 +348,7 @@ func TestCORSNoPolicyAnswersNoHeaderOfAnyKind(t *testing.T) {
 	}
 }
 
-// TestCORSAPathInTwoPoliciesPanics: a route is in exactly one policy, and a set
-// that says otherwise is refused when the handler is built, not when a request
-// arrives.
+// TestCORSAPathInTwoPoliciesPanics: a path in two policies is refused at construction.
 func TestCORSAPathInTwoPoliciesPanics(t *testing.T) {
 	t.Parallel()
 

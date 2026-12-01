@@ -14,13 +14,10 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// CodeGrantNotFound is a grant the user does not have: one that does not exist,
-// or one that belongs to someone else. 404, alike for both, so a request cannot
-// probe another user's grants. It is stable: clients and dashboards may match on
-// it.
+// CodeGrantNotFound is a grant the user does not have, whether it does not exist
+// or is someone else's.
 const CodeGrantNotFound = "grant_not_found"
 
-// grantRoute declares an authenticated grant route with its access.
 func grantRoute(
 	method, path string, access auth.Access, handle func(*auth.Call) result.Result[httpapi.Response],
 ) auth.Route {
@@ -30,46 +27,33 @@ func grantRoute(
 	}
 }
 
-// AgentRef is the agent that holds a grant, as the user sees it. A grant the
-// user holds (a trusted client's) has none, and is shown without one.
+// AgentRef is the agent that holds a grant, as the user sees it.
 type AgentRef struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
-// GrantView is one of a user's grants as the user sees it: what was approved
-// and for which agent. It never carries a token or a hash, because the store
-// never selects one.
+// GrantView is one of a user's grants as the user sees it. It never carries a
+// token or a hash.
 type GrantView struct {
 	ID string `json:"id"`
 
-	// Agent is the agent that holds the grant, with its name now. It is absent
-	// for a grant the user holds.
+	// Agent is absent for a grant the user holds.
 	Agent *AgentRef `json:"agent,omitempty"`
 
-	// ClientID is the client's metadata URL and ClientName the name its
-	// document gave when the user approved.
 	ClientID   string `json:"clientId"`
 	ClientName string `json:"clientName"`
 
-	// Resource is the resource server the grant is for, Scopes the resource's
-	// scopes it carries in the order they were approved, and OpenID whether it
-	// also gets an ID token.
 	Resource string   `json:"resource"`
 	Scopes   []string `json:"scopes"`
 	OpenID   bool     `json:"openid"`
 
-	// CreatedAt is when the user approved, ExpiresAt when the grant lapses if
-	// it is not used (30 days from its last exchange; for a grant whose code was
-	// not exchanged, when it may be removed, ten minutes after approval) and
-	// RevokedAt when it was revoked, absent if it was not. All are Unix seconds.
+	// The times are Unix seconds; RevokedAt is absent if not revoked.
 	CreatedAt int64  `json:"createdAt"`
 	ExpiresAt int64  `json:"expiresAt"`
 	RevokedAt *int64 `json:"revokedAt,omitempty"`
 }
 
-// presentGrant is the user's view of a stored grant. The scope is read as the
-// store keeps it, space-delimited, as input.OAuthScopes writes it.
 func presentGrant(stored store.Grant) GrantView {
 	names := strings.Split(stored.Scope, " ")
 
@@ -87,24 +71,21 @@ func presentGrant(stored store.Grant) GrantView {
 	}
 }
 
-// GrantList is the body of GET /api/grant: one page, newest first.
+// GrantList is one page of grants, newest first.
 type GrantList struct {
 	Grants []GrantView `json:"grants"`
 
-	// Next is the cursor of the following page, to send as the cursor query
-	// parameter. It is absent on the last page.
+	// Next is the cursor of the following page, absent on the last.
 	Next string `json:"next,omitempty"`
 }
 
-// page is a parsed list request.
 type page struct {
 	cursor input.Cursor
 	limit  input.PageLimit
 }
 
-// parsePage reads the limit and cursor from the query. Each may appear at most
-// once: a repeated parameter is ambiguous, and which value wins differs between
-// layers, so it is refused rather than guessed.
+// parsePage reads the limit and cursor; a repeated parameter is refused, because
+// which value wins differs between layers.
 func parsePage(query map[string][]string) result.Result[page] {
 	return result.Of(input.ParsePageLimit(query["limit"])).
 		Map(func(limit input.PageLimit) page { return page{limit: limit} }).
@@ -120,10 +101,7 @@ func parsePage(query map[string][]string) result.Result[page] {
 }
 
 // listGrants answers GET /api/grant: the caller's grants, revoked and expired
-// ones included, newest first. A grant whose code was not yet exchanged is one,
-// and can be revoked: whether it has an access token says nothing about whether
-// it exists (see store.Grant). Only the caller's are ever read: the store's every
-// read names the owner.
+// ones included, and those whose code was not yet exchanged.
 func (d Deps) listGrants(call *auth.Call) result.Result[httpapi.Response] {
 	return parsePage(call.Request.Query).
 		Then(func(p page) (store.GrantPage, error) {
@@ -141,7 +119,6 @@ func (d Deps) listGrants(call *auth.Call) result.Result[httpapi.Response] {
 		Map(func(out GrantList) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })
 }
 
-// getGrant answers GET /api/grant/{id}.
 func (d Deps) getGrant(call *auth.Call) result.Result[httpapi.Response] {
 	return result.Of(d.Store.GetGrant(call.Request.Context, call.Principal.UserID, call.ID())).
 		MapErr(grantNotFound).
@@ -149,11 +126,8 @@ func (d Deps) getGrant(call *auth.Call) result.Result[httpapi.Response] {
 		Map(func(out GrantView) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })
 }
 
-// revokeGrant answers DELETE /api/grant/{id}: it revokes the caller's grant, and
-// its refresh token and access token with it, and answers with the grant as the
-// write left it. Revoking a grant that is already revoked succeeds and keeps the
-// earlier time, so the call is idempotent. The agent that holds the grant, if
-// there is one, is not touched.
+// revokeGrant answers DELETE /api/grant/{id}. It is idempotent, and does not
+// touch the agent that holds the grant.
 func (d Deps) revokeGrant(call *auth.Call) result.Result[httpapi.Response] {
 	return result.Of(d.Store.RevokeGrant(call.Request.Context, call.Principal.UserID, call.ID(), d.Now())).
 		MapErr(grantNotFound).
@@ -161,10 +135,8 @@ func (d Deps) revokeGrant(call *auth.Call) result.Result[httpapi.Response] {
 		Map(func(out GrantView) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })
 }
 
-// grantNotFound turns the store's "no such row" into the client's 404. The store
-// matches by owner as well as id, so another user's grant comes back as the same
-// outcome, and so the same response, as one that does not exist. Anything else is
-// returned as it is.
+// grantNotFound turns the store's ErrNotFound into the 404; another user's grant
+// is indistinguishable from one that does not exist.
 func grantNotFound(err error) error {
 	if errors.Is(err, store.ErrNotFound) {
 		return noSuchGrant(err)
@@ -173,7 +145,6 @@ func grantNotFound(err error) error {
 	return err
 }
 
-// noSuchGrant is the client's 404 for a grant the user does not have.
 func noSuchGrant(cause error) *apierr.Error {
 	return apierr.New(apierr.NotFound, CodeGrantNotFound, "no such grant").WithCause(cause)
 }

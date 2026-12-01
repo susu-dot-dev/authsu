@@ -14,9 +14,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// Where the values are in the statements of a user key create (see
-// store.CreateKey): the key's secret insert (laid out as for a login), then the
-// key's own row, which takes its owner from a subselect on users.
+// Where the values are in the statements of a user key create (see store.CreateKey).
 const (
 	userKeyArgID      = 0
 	userKeyArgKind    = 1
@@ -39,8 +37,7 @@ type createdKey struct {
 	Token     string   `json:"token"`
 }
 
-// createKeyAs creates a key as the signed-in member through the real stack and
-// returns the response and the two statements of the batch the app wrote.
+// createKeyAs creates a key as the signed-in member and returns the response and the batch's two statements.
 func createKeyAs(t *testing.T, body string) (createdKey, []store.Statement) {
 	t.Helper()
 
@@ -66,10 +63,8 @@ func createKeyAs(t *testing.T, body string) (createdKey, []store.Statement) {
 }
 
 // TestKeyCreateWritesWhatTheSchemaAccepts crosses the key create's batch with the
-// real key issuing: the secret and the key's own row are written for the
-// signed-in account with the types and sizes the schema accepts, the hash is the
-// token's, the expiry is the one reported, the kind is bound and never written as
-// a literal, and the account is a subselect argument and not the key's column.
+// real key issuing: types and sizes fit the schema, the kind is bound and never a
+// literal, and the account is a subselect argument.
 func TestKeyCreateWritesWhatTheSchemaAccepts(t *testing.T) {
 	t.Parallel()
 
@@ -105,9 +100,7 @@ func TestKeyCreateWritesWhatTheSchemaAccepts(t *testing.T) {
 	})
 }
 
-// checkKeyValues asserts the values the request chose reached the write and the
-// response: the name, the scope text, the limit and the creation time, and an
-// expiry of the lifetime asked for (30 days) from the creation time.
+// checkKeyValues asserts the values the request chose reached the write and the response.
 func checkKeyValues(t *testing.T, created createdKey, secretArgs, key []any) {
 	t.Helper()
 
@@ -127,9 +120,7 @@ func checkKeyValues(t *testing.T, created createdKey, secretArgs, key []any) {
 }
 
 // TestKeyCreateIsNotAcceptedWithoutASession: issuing a key needs a passkey
-// session. The same request with a bearer token, even one that holds every
-// scope, is refused at the boundary and writes nothing: the only database call
-// is the key's own lookup.
+// session, so a bearer token is refused at the boundary and writes nothing.
 func TestKeyCreateIsNotAcceptedWithoutASession(t *testing.T) {
 	t.Parallel()
 
@@ -146,18 +137,15 @@ func TestKeyCreateIsNotAcceptedWithoutASession(t *testing.T) {
 	}
 }
 
-// TestUserKeyIsAcceptedAsABearerWithTheScopesItWasGiven: a key created by the API
-// is presented as a bearer token to a database that answers a lookup of that key
-// with the row the create wrote. It lists keys with the scope it was given and
-// cannot read agents, which it was not given.
+// TestUserKeyIsAcceptedAsABearerWithTheScopesItWasGiven: a created key, presented
+// as a bearer, may do what its scope says and nothing else.
 func TestUserKeyIsAcceptedAsABearerWithTheScopesItWasGiven(t *testing.T) {
 	t.Parallel()
 
 	created, batch := createKeyAs(t, `{"name":"ci","scopes":["key:read"]}`)
 	secretArgs, key := batch[0].Args, batch[1].Args
 
-	// The row the database would return for the lookup: the key's id and expiry,
-	// its owner, no agent, its own scope, and no organization and no sandbox.
+	// The row the database would return for the lookup.
 	row := []any{
 		secretArgs[secretArgID], memberID, roleMember, secretArgs[secretArgExpires], "", "", key[userKeyArgScope],
 		"", "",
@@ -178,8 +166,7 @@ func TestUserKeyIsAcceptedAsABearerWithTheScopesItWasGiven(t *testing.T) {
 		t.Errorf("key list args = %v, want the owner first", args)
 	}
 
-	// Reading agents needs agent:read, which the key was not given: refused at
-	// the boundary, so the only call is the key's own lookup.
+	// Reading agents needs agent:read, which the key lacks: refused at the boundary.
 	h2 := newHarness(t, fullEnv(), step{match: readAPIKey, results: rows(row), err: nil})
 	wantBearer(t, h2, request{method: http.MethodGet, path: "/api/agent", headers: bearer(created.Token)},
 		http.StatusForbidden, "insufficient_scope")
@@ -190,8 +177,7 @@ func TestUserKeyIsAcceptedAsABearerWithTheScopesItWasGiven(t *testing.T) {
 }
 
 // TestKeyRevokeSparesThePresentedKey: through the real SQL, the revoke binds the
-// time, the key to end, the owner and the secret the request presented, in the
-// order the statements number them, and the closing read binds the same ids.
+// time, the key, the owner and the presented secret in the order the statements number them.
 func TestKeyRevokeSparesThePresentedKey(t *testing.T) {
 	t.Parallel()
 
@@ -224,11 +210,9 @@ func TestKeyRevokeSparesThePresentedKey(t *testing.T) {
 	}
 }
 
-// TestKeyRowSeam: the key rows D1 hands back are trusted only in the exact shape
-// the query promises. Every row the JS side could produce but must never be
-// believed (a float64 integer, NULL in a NOT NULL column, a blob for text, a
-// short row) is a defect: a 500 with a bare "internal" and the real code in the
-// log, never a key shown wrong.
+// TestKeyRowSeam: key rows D1 hands back are trusted only in the exact shape the
+// query promises; any other (a float64 integer, NULL in a NOT NULL column, a
+// short row) is a 500 with the real code in the log.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestKeyRowSeam(t *testing.T) {
@@ -309,10 +293,8 @@ func TestKeyRowSeam(t *testing.T) {
 	}
 }
 
-// TestKeyLifetimeCrossesTheSeam: the lifetimes a client may choose are exactly
-// the ones that fit what a secret's expiry stores and the issuer accepts: the
-// longest, a year, is issued, and one day more is refused as the client's input
-// before any issuer is asked.
+// TestKeyLifetimeCrossesTheSeam: the lifetimes a client may choose are the ones
+// the schema and the issuer accept; one day over the longest is the client's input error.
 func TestKeyLifetimeCrossesTheSeam(t *testing.T) {
 	t.Parallel()
 

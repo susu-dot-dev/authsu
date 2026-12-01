@@ -24,7 +24,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// Where the parts of a challenge are (see package challenge).
 const (
 	offVersion = 0
 	offExpiry  = 1
@@ -32,7 +31,6 @@ const (
 	offTag     = 41
 )
 
-// flipByte alters the byte at i of the genuine challenge.
 func flipByte(i int) func(*testing.T, *rig, []byte) []byte {
 	return func(_ *testing.T, _ *rig, genuine []byte) []byte {
 		out := slices.Clone(genuine)
@@ -42,8 +40,6 @@ func flipByte(i int) func(*testing.T, *rig, []byte) []byte {
 	}
 }
 
-// madeAt is a challenge the login key made for the test's own choice of expiry
-// (relative to the clock), as a leaked key would let an attacker make.
 func madeAt(expires time.Duration) func(*testing.T, *rig, []byte) []byte {
 	return func(t *testing.T, r *rig, _ []byte) []byte {
 		t.Helper()
@@ -52,21 +48,19 @@ func madeAt(expires time.Duration) func(*testing.T, *rig, []byte) []byte {
 	}
 }
 
-// finishCase is one way a finish is refused. Cases are built with refusal and
-// refined by the methods below, so each states only what makes it different.
 type finishCase struct {
 	name string
 	// raw replaces the whole request body.
 	raw string
 	// authn makes the authenticator misbehave.
 	authn func(*authenticator)
-	// challenge replaces the challenge the browser echoes, given the genuine one.
+	// challenge replaces the echoed challenge.
 	challenge func(*testing.T, *rig, []byte) []byte
-	// edit changes the request body after the authenticator has built it.
+	// edit changes the body after the authenticator built it.
 	edit func(jsonBody)
-	// rewrite changes the request body's text, to make what a map cannot.
+	// rewrite changes the body text.
 	rewrite func(string) string
-	// between changes the world after begin and before finish.
+	// between changes the world after begin.
 	between func(*rig)
 	// stranger has the assertion signed by another key.
 	stranger bool
@@ -74,15 +68,12 @@ type finishCase struct {
 	status int
 	body   string
 	logged string
-	// cause is an error the logged failure must wrap: the reason, which is in
-	// the log and never in the response.
+	// cause is the error the log must wrap, never sent to the client.
 	cause error
-	// lookups, issues and writes are what the finish itself did: credential
-	// reads, session issuings and session writes.
+	// lookups, issues and writes count the finish's own store calls.
 	lookups, issues, writes int
 }
 
-// refusal is a case answered with a client-visible code and message.
 func refusal(name string, status int, code, message string) finishCase {
 	return finishCase{
 		name: name, raw: "", authn: nil, challenge: nil, edit: nil, rewrite: nil, between: nil, stranger: false,
@@ -91,7 +82,6 @@ func refusal(name string, status int, code, message string) finishCase {
 	}
 }
 
-// defective is a case answered with the opaque 500, logged under code.
 func defective(name, code string) finishCase {
 	c := refusal(name, http.StatusInternalServerError, "", "")
 	c.body, c.logged = bodyInternal, code
@@ -99,12 +89,10 @@ func defective(name, code string) finishCase {
 	return c
 }
 
-// badRequest is a 400 about the request itself.
 func badRequest(name, code, message string) finishCase {
 	return refusal(name, http.StatusBadRequest, code, message)
 }
 
-// invalid is the one answer to every assertion that does not verify.
 func invalid(name string) finishCase {
 	return refusal(name, http.StatusUnauthorized, codeInvalidLogin, msgInvalidLogin)
 }
@@ -126,20 +114,15 @@ func (c finishCase) afterBegin(f func(*rig)) finishCase { c.between = f; return 
 
 func (c finishCase) because(cause error) finishCase { c.cause = cause; return c }
 
-// readCredential says the finish got as far as reading the credential.
 func (c finishCase) readCredential() finishCase { c.lookups = 1; return c }
 
-// issuedSession says the finish got as far as issuing the session token.
 func (c finishCase) issuedSession() finishCase { c.issues = 1; return c }
 
-// wroteSession says the finish got as far as writing the session.
 func (c finishCase) wroteSession() finishCase { c.writes = 1; return c }
 
-// signedByAStranger has the assertion signed by a passkey the store does not hold.
 func (c finishCase) signedByAStranger() finishCase { c.stranger = true; return c }
 
-// shapeFailures are requests the decoder refuses, or a deployment that cannot
-// answer: these are the only refusals that are not the one 401.
+// shapeFailures are the only refusals that are not the one 401.
 func shapeFailures() []finishCase {
 	return []finishCase{
 		badRequest("not JSON", "invalid_json", "request body is not valid JSON").rawBody("{"),
@@ -159,7 +142,6 @@ func shapeFailures() []finishCase {
 	}
 }
 
-// envelopeFailures are credentials whose envelope is wrong.
 func envelopeFailures() []finishCase {
 	return []finishCase{
 		invalid("credential type missing").editing(func(b jsonBody) { b.remove("type") }),
@@ -170,8 +152,6 @@ func envelopeFailures() []finishCase {
 	}
 }
 
-// assertionFailures are assertions the verifier refuses before the credential
-// is read.
 func assertionFailures() []finishCase {
 	flags := func(f byte) func(*authenticator) { return func(a *authenticator) { a.flags = f } }
 
@@ -200,8 +180,6 @@ func assertionFailures() []finishCase {
 	}
 }
 
-// challengeFailures are valid assertions answering a challenge that is forged,
-// altered, stale, or made for another ceremony.
 func challengeFailures() []finishCase {
 	return []finishCase{
 		invalid("version byte flipped").echoing(flipByte(offVersion)),
@@ -232,7 +210,6 @@ func challengeFailures() []finishCase {
 	}
 }
 
-// credentialFailures are assertions refused once the credential was read.
 func credentialFailures() []finishCase {
 	read := finishCase.readCredential
 	stored := func(change func(*store.Credential)) func(*rig) {
@@ -257,10 +234,7 @@ func credentialFailures() []finishCase {
 	}
 }
 
-// corruptStoredKeys are stored public keys that registration would have refused
-// (see publicKeyFailures in the registration package), so
-// finding one is the database no longer holding what was written: a 500 that
-// pages someone, never the 401 a bad signature gets.
+// corruptStoredKeys: a corrupt stored key is a 500 that pages someone, never the 401 a bad signature gets.
 func corruptStoredKeys() []finishCase {
 	stored := func(key []byte) func(*rig) {
 		return func(r *rig) { r.setCredential(func(c *store.Credential) { c.PublicKey = key }) }
@@ -292,8 +266,7 @@ func corruptStoredKeys() []finishCase {
 	}
 }
 
-// databaseFailures are failures of the database or of session issuing. They are
-// the service's own fault, so each is answered as such, and none is the 401.
+// databaseFailures are the service's own fault, so none is the 401.
 func databaseFailures() []finishCase {
 	lookup := func(c finishCase, outcome error) finishCase {
 		return c.because(errDB).readCredential().afterBegin(func(r *rig) { r.store.lookupErr = outcome })
@@ -330,14 +303,12 @@ func databaseFailures() []finishCase {
 	}
 }
 
-// allFailures is every way a finish is refused.
 func allFailures() []finishCase {
 	return slices.Concat(
 		shapeFailures(), envelopeFailures(), assertionFailures(), challengeFailures(),
 		credentialFailures(), corruptStoredKeys(), databaseFailures())
 }
 
-// request builds the finish request the case sends, after begin has run.
 func (c finishCase) request(t *testing.T, r *rig) string {
 	t.Helper()
 
@@ -380,10 +351,8 @@ func (c finishCase) request(t *testing.T, r *rig) string {
 	return text
 }
 
-// TestFinishFailures: every way a finish is refused, with the exact answer and
-// proof of which store calls it made. Everything that can be refused without the
-// database is refused before it, and a session is issued only for an assertion
-// that verified.
+// TestFinishFailures: every refusal, with the exact answer and which store calls it made. A session is issued only for
+// an assertion that verified.
 func TestFinishFailures(t *testing.T) {
 	t.Parallel()
 
@@ -409,15 +378,12 @@ func TestFinishFailures(t *testing.T) {
 	}
 }
 
-// snapshot is everything a client can observe of a response.
 func snapshot(rec *httptest.ResponseRecorder) string {
 	return fmt.Sprintf("%d %v %q", rec.Code, rec.Header(), rec.Body.String())
 }
 
-// TestFinishVerificationFailuresAreIndistinguishable: a failed login must reveal
-// nothing about which check failed, so every refusal of an assertion is the same
-// response down to the byte: status, headers and body, whether the credential is
-// unknown, the signature bad, the challenge forged or a replay.
+// TestFinishVerificationFailuresAreIndistinguishable: every refusal of an assertion is the same bytes, so a failed
+// login reveals nothing about which check failed.
 func TestFinishVerificationFailuresAreIndistinguishable(t *testing.T) {
 	t.Parallel()
 
@@ -454,15 +420,13 @@ func TestFinishVerificationFailuresAreIndistinguishable(t *testing.T) {
 	}
 }
 
-// success is a finish that is accepted, and what must then be written.
 type success struct {
 	name  string
 	authn func(*authenticator)
 	edit  func(jsonBody)
-	// stored changes the passkey the store holds.
+	// stored changes the stored passkey.
 	stored func(*store.Credential)
-	// flags are what the store must be told the credential now has, and role
-	// and user the account the response must name.
+	// flags, role and user are what the store and response must carry.
 	flags uint8
 	role  string
 	user  string
@@ -512,8 +476,7 @@ func successes() []success {
 	}
 }
 
-// TestFinishSucceeds pins the whole of a successful finish: the response, the
-// session cookie, and exactly what is written, for each shape of passkey.
+// TestFinishSucceeds pins the response, the session cookie and exactly what is written, for each passkey shape.
 func TestFinishSucceeds(t *testing.T) {
 	t.Parallel()
 
@@ -547,8 +510,6 @@ func TestFinishSucceeds(t *testing.T) {
 	}
 }
 
-// checkLoggedIn checks the response of a login that was accepted: the body, the
-// headers, and the one cookie that carries the session.
 func checkLoggedIn(t *testing.T, r *rig, rec *httptest.ResponseRecorder, user, role string) {
 	t.Helper()
 
@@ -583,12 +544,9 @@ func checkLoggedIn(t *testing.T, r *rig, rec *httptest.ResponseRecorder, user, r
 	checkSessionCookie(t, rec, issued)
 }
 
-// sessionTokenPattern is a session token: the prefix and a 43 character body.
 var sessionTokenPattern = regexp.MustCompile(`^susu_ses_[A-Za-z0-9_-]{43}$`)
 
-// checkSessionCookie checks the cookie by its attributes and by its exact wire
-// form: a session cookie that loses HttpOnly, Secure or the __Host- rules would
-// be a vulnerability, not a style choice. Its value is a session token.
+// checkSessionCookie: losing HttpOnly, Secure or the __Host- rules would be a vulnerability.
 func checkSessionCookie(t *testing.T, rec *httptest.ResponseRecorder, issued auth.Issued) {
 	t.Helper()
 
@@ -613,11 +571,7 @@ func checkSessionCookie(t *testing.T, rec *httptest.ResponseRecorder, issued aut
 	}
 }
 
-// checkSessionWrite checks what the login did with the store and with session
-// issuing: one lookup by the credential id, one session issued at the clock's
-// time with the id source's first id, and one write carrying exactly what makes
-// the login single use and auditable: the hash of the cookie's token, never the
-// token.
+// checkSessionWrite: the write carries the hash of the cookie's token, never the token.
 func checkSessionWrite(t *testing.T, r *rig, challengeBytes []byte, flags uint8) {
 	t.Helper()
 
@@ -660,9 +614,7 @@ func checkSessionWrite(t *testing.T, r *rig, challengeBytes []byte, flags uint8)
 	checkTokenFromEntropy(t, issued.Token)
 }
 
-// checkTokenFromEntropy checks that the token's random body came from the
-// entropy the login was given: the counter entropy's bytes each follow the
-// previous.
+// checkTokenFromEntropy: the token's body came from the entropy the login was given.
 func checkTokenFromEntropy(t *testing.T, token string) {
 	t.Helper()
 
@@ -678,10 +630,8 @@ func checkTokenFromEntropy(t *testing.T, token string) {
 	}
 }
 
-// TestFinishChallengeClockBoundaries: the challenge is good from the second it
-// is issued until the second before its expiry, and an expiry further ahead
-// than one TTL is refused even when its tag is valid. The session starts, and
-// lasts two weeks, from the time of the finish.
+// TestFinishChallengeClockBoundaries: good until the second before expiry; an expiry over one TTL ahead is refused even
+// with a valid tag. The session lasts from the finish.
 func TestFinishChallengeClockBoundaries(t *testing.T) {
 	t.Parallel()
 
@@ -720,8 +670,7 @@ func TestFinishChallengeClockBoundaries(t *testing.T) {
 	}
 }
 
-// TestFinishForgedExpiryBoundaries: with a challenge forged for an exact expiry
-// (what a leaked key allows), the far-future rule bites at exactly one TTL.
+// TestFinishForgedExpiryBoundaries: with a leaked key, the far-future rule bites at exactly one TTL.
 func TestFinishForgedExpiryBoundaries(t *testing.T) {
 	t.Parallel()
 
@@ -752,10 +701,8 @@ func TestFinishForgedExpiryBoundaries(t *testing.T) {
 	}
 }
 
-// TestFinishReplay: the challenge is stateless, so a replay is stopped where the
-// session is written. The fake database refuses the second write as a conflict,
-// as the real one does for a repeated granted_from, and the client is told what
-// it is told for any failed login. Both attempts carry the same grant.
+// TestFinishReplay: the challenge is stateless, so a replay is stopped at the session write and answered as any failed
+// login.
 func TestFinishReplay(t *testing.T) {
 	t.Parallel()
 
@@ -785,9 +732,7 @@ func TestFinishReplay(t *testing.T) {
 	}
 }
 
-// TestFinishBodyLimitIsExact: a body of exactly MaxFinishBody bytes is read and
-// answered, one byte more is refused before it is parsed, and a real assertion
-// takes far less than the limit.
+// TestFinishBodyLimitIsExact: exactly MaxFinishBody is read; one byte more is refused before parsing.
 func TestFinishBodyLimitIsExact(t *testing.T) {
 	t.Parallel()
 
@@ -824,8 +769,7 @@ func TestFinishBodyLimitIsExact(t *testing.T) {
 	}
 }
 
-// isSessionCookie reports whether cookie is the session cookie for issued, with
-// every attribute the __Host- prefix and the threat model require.
+// isSessionCookie requires every attribute the __Host- prefix demands.
 func isSessionCookie(cookie *http.Cookie, issued auth.Issued) bool {
 	return cookie.Name == "__Host-session" && cookie.Value == issued.Token &&
 		cookie.Path == "/" && cookie.Domain == "" && cookie.MaxAge == 0 &&

@@ -11,10 +11,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/input"
 )
 
-// The organization kind and invitation role are closed sets that the parsers own:
-// each table lists every spelling a client might try, and only the exact values
-// are accepted. A refusal is the type's one fixed text, so it cannot echo the
-// input.
+// Only the exact kind and role values are accepted, and a refusal never echoes the input.
 
 // enumCases is the table for a parser of a closed set of lower-case words:
 // every member accepted as written, and every near miss refused.

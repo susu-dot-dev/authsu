@@ -18,28 +18,21 @@ import (
 )
 
 // This file is the pending authorization request: what the authorization
-// endpoint seals, and what the UI's two routes open. It is the one place that
-// knows the sealed layout and how it is read back.
+// endpoint seals and the UI's routes open.
 
-// randomBytes is the length of the random value a pending request carries. A
-// sealed value is deterministic in its key, expiry and payload
-// (challenge.Seal), so without it two identical requests in the same second
-// would produce the same sealed value, the same hash, and so one consent for
-// both. 16 bytes is the 128 bits of a UUID, and its base64url is
-// randomChars characters.
+// randomBytes is the length of the random value that keeps two identical requests
+// in the same second from sealing to the same value (challenge.Seal is
+// deterministic), and so from sharing one consent.
 const (
 	randomBytes = 16
 	randomChars = 22
 )
 
-// maxExactInt is the largest integer a JavaScript number holds exactly (2^53-1),
-// the bound of every integer this service sends to a browser.
+// maxExactInt is the largest integer a JavaScript number holds exactly (2^53-1).
 const maxExactInt = 1<<53 - 1
 
-// pendingRequest is an authorization request that has been parsed: every
-// field is an input type, whether it was just read from the client's query or
-// read back from a sealed value, so everything downstream of either holds only
-// parsed values.
+// pendingRequest is an authorization request whose every field is a parsed input
+// type, whether read from the client's query or back from a sealed value.
 type pendingRequest struct {
 	clientID    input.ClientID
 	clientName  input.ClientName
@@ -49,38 +42,30 @@ type pendingRequest struct {
 	nonce       *input.Nonce
 	resource    input.ResourceID
 	scope       input.OAuthScopes
-	// expiresAt is when a sealed request stops being accepted, in Unix seconds,
-	// as its payload says. It is zero for a request that was not read from a
-	// sealed value.
+	// expiresAt is in Unix seconds, and zero for a request not read from a sealed
+	// value.
 	expiresAt int64
 }
 
-// pendingWire is the sealed payload: the request's values as text, the
-// client_name read from the client's document when the request was made, a random
-// value, and when the request lapses. It is JSON, encoded without HTML
-// escaping and within the bounds input's TestPendingRequestFitsItsPayload
-// checks. The sealed value is signed and not encrypted, so it holds nothing
-// secret: every member is something the client sent or its public document said.
+// pendingWire is the sealed payload. It is signed and not encrypted, so it holds
+// nothing secret.
 type pendingWire struct {
 	ClientID      string `json:"clientId"`
 	ClientName    string `json:"clientName"`
 	RedirectURI   string `json:"redirectUri"`
 	CodeChallenge string `json:"codeChallenge"`
-	// State and Nonce are absent when the client sent none: a parser refuses
-	// an empty one, so empty is unambiguous.
+	// State and Nonce are absent when the client sent none.
 	State  string `json:"state,omitempty"`
 	Nonce  string `json:"nonce,omitempty"`
 	Scope  string `json:"scope"`
 	Random string `json:"random"`
-	// Resource is the URL of the resource server the request is for.
+	// Resource is the resource server's URL.
 	Resource string `json:"resource"`
-	// ExpiresAt is when the sealed value stops being accepted, in Unix seconds:
-	// the same instant as its own expiry, which the sealed form does not give
-	// back.
+	// ExpiresAt repeats the sealed value's own expiry, which opening does not
+	// return.
 	ExpiresAt int64 `json:"expiresAt"`
 }
 
-// wire is the payload of p, sealed with random until expires.
 func (p pendingRequest) wire(random string, expires time.Time) pendingWire {
 	wire := pendingWire{
 		ClientID: p.clientID.String(), ClientName: p.clientName.String(), RedirectURI: p.redirectURI.String(),
@@ -99,9 +84,7 @@ func (p pendingRequest) wire(random string, expires time.Time) pendingWire {
 	return wire
 }
 
-// optional parses raw with parse when it is present. The sealed payload leaves
-// out what the client did not send, and no parser accepts an empty value, so
-// absent is "".
+// optional parses raw with parse when it is present; absent is "".
 func optional[T any](raw string, parse func(string) (T, error)) (*T, error) {
 	if raw == "" {
 		return nil, nil //nolint:nilnil // absent is a value, and a nil pointer is how the request says so
@@ -115,15 +98,12 @@ func optional[T any](raw string, parse func(string) (T, error)) (*T, error) {
 	return &parsed, nil
 }
 
-// errRandom and errExpiry are why a payload's own bookkeeping members were
-// refused. They are only ever in the log.
+// Why a payload's bookkeeping members were refused, for the log only.
 var (
 	errRandom = errors.New("the random value is not 16 bytes of unpadded base64url")
 	errExpiry = errors.New("the expiry is not a positive integer a browser holds exactly")
 )
 
-// checkBookkeeping refuses a random value that is not what seal writes, and an
-// expiry that is not a plausible time.
 func (w pendingWire) checkBookkeeping() error {
 	random, err := base64.RawURLEncoding.Strict().DecodeString(w.Random)
 
@@ -137,8 +117,6 @@ func (w pendingWire) checkBookkeeping() error {
 	}
 }
 
-// parseScopes reads a scope against the resource it is for
-// (input.ParseOAuthScopes): the one reading for every client and resource.
 func parseScopes(raw string, present bool, target input.ResourceID) (input.OAuthScopes, error) {
 	scopes, err := input.ParseOAuthScopes(raw, present, target.Resource())
 	if err != nil {
@@ -149,18 +127,11 @@ func parseScopes(raw string, present bool, target input.ResourceID) (input.OAuth
 }
 
 // trustedClient reports whether the request is from the trusted client
-// (audience.Table.Trusted): the one fact about the client that matters, and only
-// when a grant is created. A trusted client's request goes to the UI's login
-// page, which only signs the person in, and its grant is held by the user. Any
-// other client's goes to the consent screen and its grant is held by an agent
-// the person approves.
+// (audience.Table.Trusted).
 func (p pendingRequest) trustedClient(table audience.Table) bool {
 	return table.Trusted(p.clientID.String())
 }
 
-// requireResourceScope refuses a scope that names nothing of the resource, as the
-// authorization endpoint does: such a request is never sealed, so one that is
-// read back is not one of ours.
 func requireResourceScope(scope input.OAuthScopes) error {
 	if len(scope.Resource()) == 0 {
 		return errNoResourceScope
@@ -169,16 +140,9 @@ func requireResourceScope(scope input.OAuthScopes) error {
 	return nil
 }
 
-// parse reads every member of the payload through its parser, against the
-// table of the deployment. The payload is signed by this server, so each of
-// these was a parsed value once; they are parsed again because what is read back
-// may come from another version of the service (a request in flight across a
-// deploy that changed a bound, or the table), and a value that no longer parses
-// must be refused here and not trusted because it was once sealed. Any failure
-// is CodeInvalidPending, with every cause in the log.
-//
-// The members do not feed one another, so they are parsed together and the
-// failures joined, which is the shape CONTRIBUTING allows over a chain here.
+// parse reads every member of the payload through its parser again, because a
+// sealed value may predate a change of bound or table. Any failure is
+// CodeInvalidPending, with every cause in the log.
 func (w pendingWire) parse(table audience.Table) result.Result[pendingRequest] {
 	clientID, idErr := input.ParseClientID(w.ClientID, table)
 	name, nameErr := input.ParseClientName(w.ClientName)
@@ -189,11 +153,7 @@ func (w pendingWire) parse(table audience.Table) result.Result[pendingRequest] {
 	target, targetErr := input.ParseResourceID(w.Resource, table)
 	scopes, scopeErr := parseScopes(w.Scope, true, target)
 
-	// The sealed value is read back as untrusted as any other, so the rule that
-	// bounds what a client that is not trusted may be given is applied again
-	// here, against the table of now: a value sealed before a client stopped
-	// being trusted, or one forged to carry a scope a third party may not have,
-	// is refused.
+	// The ceiling is applied again, against the table of now.
 	err := errors.Join(
 		idErr, nameErr, redirectErr, codeErr, stateErr, nonceErr, targetErr, scopeErr,
 		requireResourceScope(scopes), w.checkBookkeeping(), ceilingOfSealed(table, clientID, target, scopes, errors.Join(
@@ -208,10 +168,8 @@ func (w pendingWire) parse(table audience.Table) result.Result[pendingRequest] {
 	})
 }
 
-// ceilingOfSealed applies the third-party ceiling (ceiling) to what a sealed value
-// holds, when it all parsed. A member that did not parse is already an error of
-// its own, joined with this one by the caller, so there is nothing more to say
-// about it here.
+// ceilingOfSealed applies ceiling when everything parsed; a parse failure is
+// already an error of its own.
 func ceilingOfSealed(
 	table audience.Table, client input.ClientID, target input.ResourceID, scopes input.OAuthScopes, parseErr error,
 ) error {
@@ -222,15 +180,13 @@ func ceilingOfSealed(
 	return ceiling(table, client, target, scopes)
 }
 
-// invalidPending is the 400 for a pending request that cannot be used.
 func invalidPending(cause error) *apierr.Error {
 	return apierr.New(apierr.BadRequest, CodeInvalidPending,
 		"the authorization request is not valid or has expired; start again from the application").WithCause(cause)
 }
 
-// seal returns the pending request for p as the text the UI is sent: the
-// payload sealed with the deployment's request key until PendingLifetime from
-// now, as unpadded base64url. The random value comes from the injected entropy.
+// seal returns p as the text the UI is sent: the payload sealed with the request
+// key until PendingLifetime from now, as unpadded base64url.
 func (d Deps) seal(cfg config.Config, p pendingRequest, now time.Time) result.Result[string] {
 	random := make([]byte, randomBytes)
 
@@ -247,35 +203,22 @@ func (d Deps) seal(cfg config.Config, p pendingRequest, now time.Time) result.Re
 		Map(base64.RawURLEncoding.EncodeToString)
 }
 
-// opened is a pending request that was read back from the text the UI sent.
+// opened is a pending request read back from the text the UI sent.
 type opened struct {
-	// request is every member of the payload, parsed.
 	request pendingRequest
-	// sealed is the sealed value as it was sent, whose SHA-256 a grant records
-	// as its single-use guard.
+	// sealed is the value as sent, whose SHA-256 a grant records as its
+	// single-use guard.
 	sealed []byte
 }
 
-// errPendingTooLong and errPendingEncoding are why the text of a pending request
-// was refused before it was opened. They are only ever in the log.
+// Why the text of a pending request was refused before opening, for the log only.
 var (
 	errPendingTooLong  = errors.New("the pending request is longer than any sealed value")
 	errPendingEncoding = errors.New("the pending request is not unpadded base64url")
 )
 
-// open reads the pending request back from raw, the text the UI was sent. It
-// refuses, with CodeInvalidPending, anything that is not exactly what seal
-// returned and has not expired: a length that no sealed value has (checked
-// before it is decoded), anything but canonical unpadded base64url, a value
-// whose signature is not the deployment's request key's over exactly these bytes
-// (a login or registration challenge, or a value sealed for another purpose or
-// key, included: the layouts and the keys differ), a value past its expiry or
-// expiring later than PendingLifetime from now, and a payload that does not parse
-// (pendingWire.parse).
-//
-// The request key is the 32 bytes config derives, so the key length that
-// challenge.OpenSealed would call a server fault cannot occur and every failure
-// of it is the request's.
+// open reads the pending request back from raw. Anything that is not exactly what
+// seal returned, or has expired, is CodeInvalidPending.
 func (d Deps) open(cfg config.Config, raw string, now time.Time) result.Result[opened] {
 	table := d.table(cfg)
 
@@ -293,16 +236,14 @@ func (d Deps) open(cfg config.Config, raw string, now time.Time) result.Result[o
 		})
 }
 
-// decodePending decodes the text of a pending request, within the longest length
-// a sealed value has and in the one canonical spelling, so a sealed value has
-// exactly one text and the hash a grant records is of what was signed.
+// decodePending decodes in the one canonical spelling, so the hash a grant
+// records is of what was signed.
 func decodePending(raw string) result.Result[[]byte] {
 	if len(raw) > base64.RawURLEncoding.EncodedLen(challenge.MaxSealedLen) {
 		return result.Fail[[]byte](invalidPending(errPendingTooLong))
 	}
 
-	// The decoder skips carriage returns and line feeds, so they are refused
-	// first: a sealed value has one spelling.
+	// The decoder skips CR and LF, so they must be refused separately.
 	sealed, err := base64.RawURLEncoding.Strict().DecodeString(raw)
 	if err != nil || strings.ContainsAny(raw, "\r\n") {
 		return result.Fail[[]byte](invalidPending(errors.Join(errPendingEncoding, err)))

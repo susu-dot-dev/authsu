@@ -20,10 +20,8 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// Everything this file defines at package level is prefixed "grant" or "oauth" so
-// that it cannot collide with the helpers of another area's test file. The
-// builders for the OAuth input types are shared with oauth_tokens_test.go and
-// oauth_schema_test.go.
+// Package-level names here are prefixed "grant" or "oauth" to avoid collisions;
+// the OAuth input builders are shared with the other oauth test files.
 
 const (
 	grantsUnavailable = "grants are temporarily unavailable"
@@ -34,12 +32,8 @@ const (
 	grantNewAgent     = "01900000-0000-7000-8000-0000000000c1"
 )
 
-// grantIDAt returns the canonical id of the n-th grant. A larger n is a later
-// grant and sorts higher.
 func grantIDAt(n int) string { return fmt.Sprintf("01900000-0000-7000-8000-%012d", n) }
 
-// grantRowAt is a returned grant row: id, agent_id, agent_name, client_id,
-// client_name, resource, scope, expires_at, revoked_at, created_at.
 func grantRowAt(n int) []any {
 	return row(grantIDAt(n), agentIDAt(n), "bot "+strconv.Itoa(n), "https://client.example.com/app", "Client",
 		oauthAppResource, "mcp:read openid", int64(1_800_000_000+n), nil, int64(1_700_000_000+n))
@@ -74,8 +68,6 @@ const (
 	oauthClient   = "https://client.example.com/app"
 	oauthRedirect = "https://client.example/cb"
 
-	// oauthAppResource and oauthAuthResource are the two resources of the
-	// production table, spelled out.
 	oauthAppResource  = "https://app.susu.dev"
 	oauthAuthResource = "https://auth.susu.dev"
 
@@ -195,8 +187,6 @@ func mustAccessToken(tb testing.TB, seed byte) input.AccessToken {
 	return token
 }
 
-// mustExchangeScopes is the scope of a token exchange for the names, as the
-// exchange parses it (the allow-list and the Auth resource).
 func mustExchangeScopes(tb testing.TB, raw string) input.ExchangeScopes {
 	tb.Helper()
 
@@ -226,24 +216,17 @@ func mustGrantID(tb testing.TB) input.ID {
 	return id
 }
 
-// grantRead is one operation that reads a grant row, for the tables that hold for
-// all of them.
 type grantRead struct {
 	name     string
 	rejected string
 
-	// one is true when the operation reads exactly one row, false for a page.
 	one bool
 
-	// outcome is the batch the operation gets for the rows its read returned.
 	outcome func(rows ...[]any) outcome
 
-	// call runs the operation and returns the grants it read.
 	call func(*store.Store) ([]store.Grant, error)
 }
 
-// afterRevokes is the batch of the two writes of a grant revoke followed by the
-// read of the grant: the writes changed secrets, and the read returned rows.
 func afterRevokes(rows ...[]any) outcome {
 	return outcome{results: []store.Result{
 		{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 0, Rows: rows},
@@ -279,8 +262,6 @@ func grantReadOps(t *testing.T) []grantRead {
 	}
 }
 
-// TestGrantDecoding holds how a returned row becomes a Grant, for every operation
-// that reads one: they share a reader.
 func TestGrantDecoding(t *testing.T) {
 	t.Parallel()
 
@@ -337,15 +318,12 @@ func TestGrantDecoding(t *testing.T) {
 	}
 }
 
-// TestGrantDefects holds that a row that is not the grant the statement promises
-// is a defect and not a missing grant or a wrong one.
 func TestGrantDefects(t *testing.T) {
 	t.Parallel()
 
 	for _, op := range grantReadOps(t) {
 		for name, rows := range defectResults(grantRow(), grantColumnKinds()...) {
-			// Two rows is a defect only where one row is promised; a page may hold
-			// several.
+			// A page may hold several rows; one-row reads may not.
 			if name == "two rows" && !op.one {
 				continue
 			}
@@ -367,9 +345,6 @@ func TestGrantDefects(t *testing.T) {
 	}
 }
 
-// TestGrantNoRowIsNotFound holds that no row from a statement aimed at one grant
-// is the grant not being there, an unclassified sentinel for the feature to
-// name.
 func TestGrantNoRowIsNotFound(t *testing.T) {
 	t.Parallel()
 
@@ -412,8 +387,6 @@ func checkGrantPage(t *testing.T, page store.GrantPage, fake *fakeExec, test key
 		pageWant{size: test.size, ids: test.keys, next: test.next})
 }
 
-// listGrantsPage runs ListGrants over a database that returned the given number
-// of rows, newest first, for a page of the given size.
 func listGrantsPage(t *testing.T, returned int, limit input.PageLimit) (store.GrantPage, *fakeExec) {
 	t.Helper()
 
@@ -430,9 +403,8 @@ func listGrantsPage(t *testing.T, returned int, limit input.PageLimit) (store.Gr
 	return page, fake
 }
 
-// TestListGrantsPaging holds how the rows of a page become the page: the query
-// asks for one row more than the page holds, and that extra row only says there
-// is a next page, whose cursor is the last grant that is returned.
+// TestListGrantsPaging: the query asks for one row more than the page holds;
+// the extra row only says there is a next page.
 func TestListGrantsPaging(t *testing.T) {
 	t.Parallel()
 
@@ -455,8 +427,6 @@ func TestListGrantsPaging(t *testing.T) {
 	})
 }
 
-// TestListGrantsMoreRowsThanAsked holds that a database that returns more rows
-// than the LIMIT it was given is a defect.
 func TestListGrantsMoreRowsThanAsked(t *testing.T) {
 	t.Parallel()
 
@@ -471,11 +441,8 @@ func TestListGrantsMoreRowsThanAsked(t *testing.T) {
 	}
 }
 
-// grantReadFragments are the guards both reads of a grant carry: the grant's
-// secret is joined on the id and the kind together, and the agent for its name,
-// on the left, because a grant the user holds has none.
-// Nothing here may depend on the grant's access token (see
-// TestGrantVisibilityDoesNotDependOnAccessTokens).
+// grantReadFragments are the guards both grant reads carry. Nothing here may
+// depend on the access token (see TestGrantVisibilityDoesNotDependOnAccessTokens).
 func grantReadFragments() []string {
 	return []string{
 		"FROM oauth_grants_v3 g",
@@ -484,9 +451,6 @@ func grantReadFragments() []string {
 	}
 }
 
-// TestListGrantsStatement pins the query's guards and its arguments in
-// placeholder order: the owner scopes the page, the cursor is an exclusive upper
-// bound on the id, and the first page has a bound above every id.
 func TestListGrantsStatement(t *testing.T) {
 	t.Parallel()
 
@@ -528,7 +492,6 @@ func TestListGrantsStatement(t *testing.T) {
 	}
 }
 
-// TestListGrantsFailures holds how a failed or malformed batch is reported.
 func TestListGrantsFailures(t *testing.T) {
 	t.Parallel()
 
@@ -538,8 +501,6 @@ func TestListGrantsFailures(t *testing.T) {
 		})
 }
 
-// TestGetGrantStatement pins that the owner is part of the match, so another
-// user's grant is not found, and the arguments in order.
 func TestGetGrantStatement(t *testing.T) {
 	t.Parallel()
 
@@ -554,7 +515,6 @@ func TestGetGrantStatement(t *testing.T) {
 	})
 }
 
-// TestGetGrantFailures holds how a failed or malformed batch is reported.
 func TestGetGrantFailures(t *testing.T) {
 	t.Parallel()
 
@@ -564,8 +524,6 @@ func TestGetGrantFailures(t *testing.T) {
 		})
 }
 
-// grantRequestOf is the common part of every grant under test: an App-resource
-// grant of an untrusted client, for the owner, with a session and a consent.
 func grantRequestOf(t *testing.T) store.GrantRequest {
 	t.Helper()
 
@@ -663,8 +621,6 @@ func agentGrantCases(t *testing.T) []agentGrantCase {
 	}
 }
 
-// userGrantWant is the batch a UserGrant must write: the secret and the grant
-// row, with the trusted list bound as an argument and a NULL agent.
 func userGrantWant(grant store.UserGrant) []wantStatement {
 	var nonce any
 	if grant.Nonce != nil {
@@ -684,13 +640,10 @@ func userGrantWant(grant store.UserGrant) []wantStatement {
 					"redirect_uri, resource, scope, code_challenge, nonce, auth_time, granted_from)",
 				// The account must be active.
 				"(SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL)",
-				// The user holds the grant and no agent does, and the client is the
-				// presented one only if it is one of the trusted ids the code bound: that
-				// is the write's own authorization, NULL (and a failed batch) for any
-				// other client.
+				// The client is the presented one only if it is among the trusted ids the code
+				// bound: the write's own authorization.
 				"'user', NULL, (SELECT t.value FROM json_each(?15) t WHERE t.value = ?4)",
-				// auth_time is the approving session's secret's creation, and the
-				// session must be the owner's and active now.
+				// auth_time is the approving session's creation; the session must be live.
 				"(SELECT s.created_at FROM secrets s JOIN sessions x ON x.id = s.id AND x.kind = s.kind " +
 					"WHERE s.id = ?11 AND s.kind = ?12 AND x.user_id = ?3 " +
 					"AND (s.revoked_at IS NULL OR s.revoked_at > ?13) AND s.expires_at > ?13)",
@@ -705,8 +658,6 @@ func userGrantWant(grant store.UserGrant) []wantStatement {
 	}
 }
 
-// agentGrantWant is the batch an AgentGrant must write: the agent when it is
-// created, the secret, and the grant row, which finds the agent.
 func agentGrantWant(grant store.AgentGrant) []wantStatement {
 	var nonce any
 	if grant.Nonce != nil {
@@ -717,12 +668,10 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 
 	if grant.NewAgent != nil {
 		want = append(want, wantStatement{
-			// The same insert a user's create is: the owner is read from users and
-			// must be active, the limit counts the owner's active agents in the write.
+			// The owner must be active; the limit is counted in the write.
 			fragments: agentInsertFragments(),
-			// A consent never puts the agent it creates in a sandbox (?10 is NULL) and
-			// never bounds its app scopes (?9 is NULL). The scopes (?3), profile (?7)
-			// and app scopes (?8) are the ones the user chose.
+			// A consent never puts the agent it creates in a sandbox (?10 NULL) or bounds
+			// its app scopes (?9 NULL).
 			args: []any{
 				grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(),
 				grant.CreatedAt.Unix(), grant.Owner, int64(grant.NewAgent.MaxActive),
@@ -743,10 +692,8 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 				"INSERT INTO oauth_grants_v3 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
 					"redirect_uri, resource, scope, code_challenge, nonce, auth_time, granted_from)",
 				"(SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL)",
-				// An agent holds the grant, and its id is NULL (which the grant_held_by
-				// CHECK refuses, failing the batch) unless the agent is the owner's, active
-				// and in no sandbox: one created in this batch is found. An agent of a
-				// sandbox reads as unavailable.
+				// The agent id is NULL, failing grant_held_by, unless the agent is the owner's,
+				// active and unsandboxed.
 				"'agent', (SELECT a.id FROM agents a WHERE a.id = ?4 AND a.user_id = ?3 AND a.revoked_at IS NULL " +
 					"AND a.sandbox_id IS NULL)",
 				"(SELECT s.created_at FROM secrets s JOIN sessions x ON x.id = s.id AND x.kind = s.kind " +
@@ -763,8 +710,6 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 	)
 }
 
-// agentGrantStatements is how many statements an AgentGrant's batch has: the
-// secret and the grant, and one more for the agent a consent creates.
 func agentGrantStatements(newAgent bool) int {
 	if newAgent {
 		return 3
@@ -773,12 +718,8 @@ func agentGrantStatements(newAgent bool) int {
 	return 2
 }
 
-// userGrantStatements is how many statements a UserGrant's batch has: the secret
-// and the grant.
 const userGrantStatements = 2
 
-// TestCreateUserGrantStatements pins the batch of a trusted client's grant: the
-// secret, then the grant row with no agent and the trusted ids bound from code.
 func TestCreateUserGrantStatements(t *testing.T) {
 	t.Parallel()
 
@@ -801,9 +742,6 @@ func TestCreateUserGrantStatements(t *testing.T) {
 	}
 }
 
-// TestCreateAgentGrantStatements pins the batch of an agent's grant: the agent
-// when one is created (with its limit in the write), the secret of the code, then
-// the grant row that finds the agent.
 func TestCreateAgentGrantStatements(t *testing.T) {
 	t.Parallel()
 
@@ -825,10 +763,8 @@ func TestCreateAgentGrantStatements(t *testing.T) {
 	}
 }
 
-// TestUserGrantTrustedListIsBoundFromCode: the trusted list is an argument of the
-// write, as the JSON array of the ids the caller passed, so the authorization
-// reads nothing from the request: a different list is a different argument, and
-// an empty one authorizes no client.
+// TestUserGrantTrustedListIsBoundFromCode: the authorization reads nothing from
+// the request, and an empty list authorizes no client.
 func TestUserGrantTrustedListIsBoundFromCode(t *testing.T) {
 	t.Parallel()
 
@@ -859,8 +795,6 @@ func TestUserGrantTrustedListIsBoundFromCode(t *testing.T) {
 	}
 }
 
-// grantRefusal is a constraint failure of a grant batch, and the refusal it must
-// be named.
 type grantRefusal struct {
 	name string
 	text string
@@ -873,7 +807,6 @@ func notNullFailure(column string) string {
 
 const replayedFailure = "D1_ERROR: UNIQUE constraint failed: oauth_grants_v3.granted_from: SQLITE_CONSTRAINT_UNIQUE"
 
-// userGrantRefusals are the failures CreateUserGrant names, as D1 reports them.
 func userGrantRefusals() []grantRefusal {
 	return []grantRefusal{
 		{"the account is revoked", notNullFailure("oauth_grants_v3.user_id"), store.ErrUserInactive},
@@ -883,12 +816,8 @@ func userGrantRefusals() []grantRefusal {
 	}
 }
 
-// heldByFailure is how SQLite words the failure of the grant's named CHECK, which
-// is how an agent's grant that found no usable agent fails.
 const heldByFailure = "D1_ERROR: CHECK constraint failed: grant_held_by: SQLITE_CONSTRAINT_CHECK"
 
-// agentGrantRefusals are the failures CreateAgentGrant names. A missing agent is
-// the grant_held_by CHECK, and is the limit when the batch creates the agent.
 func agentGrantRefusals() []grantRefusal {
 	return []grantRefusal{
 		{"the account is revoked", notNullFailure("oauth_grants_v3.user_id"), store.ErrUserInactive},
@@ -898,7 +827,6 @@ func agentGrantRefusals() []grantRefusal {
 	}
 }
 
-// allGrantRefusals are every refusal a grant batch names.
 func allGrantRefusals() []error {
 	return []error{
 		store.ErrUserInactive, store.ErrAgentLimit, store.ErrAgentUnavailable, store.ErrSessionInactive,
@@ -906,8 +834,6 @@ func allGrantRefusals() []error {
 	}
 }
 
-// requireRefusal checks that err is exactly the refusal want, a kind of conflict
-// that is not classified and keeps the database's text for the log.
 func requireRefusal(t *testing.T, err, want error, text string) {
 	t.Helper()
 
@@ -917,7 +843,6 @@ func requireRefusal(t *testing.T, err, want error, text string) {
 		}
 	}
 
-	// Each is a kind of conflict, for a feature that does not tell them apart.
 	if !errors.Is(err, store.ErrConflict) {
 		t.Errorf("a refusal %v is not an ErrConflict", err)
 	}
@@ -931,8 +856,6 @@ func requireRefusal(t *testing.T, err, want error, text string) {
 	}
 }
 
-// TestCreateUserGrantRefusals holds that each way the batch fails is named, the
-// cause is kept for the log, and no other refusal is claimed.
 func TestCreateUserGrantRefusals(t *testing.T) {
 	t.Parallel()
 
@@ -954,9 +877,8 @@ func TestCreateUserGrantRefusals(t *testing.T) {
 	}
 }
 
-// TestCreateAgentGrantRefusals is the same for a grant held by an agent, with and
-// without a new agent: a missing agent is the limit only when the batch creates
-// one.
+// TestCreateAgentGrantRefusals: a missing agent is the limit only when the batch
+// creates one.
 func TestCreateAgentGrantRefusals(t *testing.T) {
 	t.Parallel()
 
@@ -985,11 +907,8 @@ func TestCreateAgentGrantRefusals(t *testing.T) {
 	}
 }
 
-// TestAgentGrantAttributesTheFirstFailureInTheOrderOfTheDatabase holds the order
-// the refusals are tried in when the database's text names more than one
-// constraint: the account, then the session, then the held_by CHECK (the agent),
-// then the replay. It is the order SQLite checks them in, so only the first of
-// them is ever in a real error, and this holds the code to the same order.
+// TestAgentGrantAttributesTheFirstFailureInTheOrderOfTheDatabase holds the
+// order SQLite checks constraints in: account, session, held_by CHECK, replay.
 func TestAgentGrantAttributesTheFirstFailureInTheOrderOfTheDatabase(t *testing.T) {
 	t.Parallel()
 
@@ -1017,10 +936,8 @@ func TestAgentGrantAttributesTheFirstFailureInTheOrderOfTheDatabase(t *testing.T
 	}
 }
 
-// TestCreateGrantUnattributedConflicts holds that a conflict the write cannot
-// attribute is the bare ErrConflict and never one of the named refusals: a
-// column of another table, another constraint on a column that is named, and
-// text that names no column.
+// TestCreateGrantUnattributedConflicts: a conflict that cannot be attributed is
+// the bare ErrConflict, never a named refusal.
 func TestCreateGrantUnattributedConflicts(t *testing.T) {
 	t.Parallel()
 
@@ -1074,12 +991,9 @@ func TestCreateGrantUnattributedConflicts(t *testing.T) {
 	}
 }
 
-// TestCreateGrantRuleFailureIsADefect holds that a CHECK or FOREIGN KEY refusal
-// is a defect even when it names a column of the grant: it is the code
-// disagreeing with the schema, not the consent being refused. The one CHECK that
-// is the consent's own refusal is the named grant_held_by (see
-// TestHeldByCheckIsTheMissingAgent), and that includes only the failure that
-// names it: the held_by enumeration's own CHECK is a defect.
+// TestCreateGrantRuleFailureIsADefect: a CHECK or FOREIGN KEY failure is the code
+// disagreeing with the schema, even when it names a grant column. Only
+// grant_held_by is a refusal.
 func TestCreateGrantRuleFailureIsADefect(t *testing.T) {
 	t.Parallel()
 
@@ -1100,9 +1014,6 @@ func TestCreateGrantRuleFailureIsADefect(t *testing.T) {
 	}
 }
 
-// TestCreateGrantFailures holds how a failed or malformed batch is reported, for
-// a user's grant (two statements) and an agent's, with an existing agent (two)
-// and a new one (three).
 func TestCreateGrantFailures(t *testing.T) {
 	t.Parallel()
 
@@ -1126,10 +1037,8 @@ func TestCreateGrantFailures(t *testing.T) {
 	}
 }
 
-// TestCreateAgentGrantNeverWritesAnAttachedAgent holds that the consent that
-// attaches an agent the user chose has no statement that writes an agent at all:
-// the batch is the code's secret and the grant row, and the grant row only reads
-// the agent. An agent's list is changed only through the agent routes.
+// TestCreateAgentGrantNeverWritesAnAttachedAgent: an agent's list is changed only
+// through the agent routes, so no statement here writes an existing agent.
 func TestCreateAgentGrantNeverWritesAnAttachedAgent(t *testing.T) {
 	t.Parallel()
 
@@ -1146,9 +1055,8 @@ func TestCreateAgentGrantNeverWritesAnAttachedAgent(t *testing.T) {
 	}
 }
 
-// TestNewAgentIsInsertedWithTheUsersList holds that an agent the consent creates
-// is inserted with the list the user chose, whatever the grant's scope holds: it
-// is never derived from it.
+// TestNewAgentIsInsertedWithTheUsersList: the new agent's list is the user's
+// choice, never derived from the grant's scope.
 func TestNewAgentIsInsertedWithTheUsersList(t *testing.T) {
 	t.Parallel()
 
@@ -1174,9 +1082,8 @@ func TestNewAgentIsInsertedWithTheUsersList(t *testing.T) {
 	}
 }
 
-// TestGrantQueriesNoLongerKnowFirstParty holds that nothing in the grant
-// statements reads or writes the first-party columns of agents or the removed
-// widening: the trust of a client matters only in the user grant's trusted list.
+// TestGrantQueriesNoLongerKnowFirstParty holds that no grant statement reads or
+// writes agent trust columns; trust matters only in the user grant's trusted list.
 func TestGrantQueriesNoLongerKnowFirstParty(t *testing.T) {
 	t.Parallel()
 
@@ -1197,8 +1104,6 @@ func TestGrantQueriesNoLongerKnowFirstParty(t *testing.T) {
 	}
 }
 
-// jsonList is the JSON array text of names, written independently of the code
-// under test.
 func jsonList(names []string) string {
 	encoded, err := json.Marshal(names)
 	if err != nil {
@@ -1208,7 +1113,6 @@ func jsonList(names []string) string {
 	return string(encoded)
 }
 
-// mustScopeOf parses scope for the resource.
 func mustScopeOf(tb testing.TB, target input.ResourceID, raw string) input.OAuthScopes {
 	tb.Helper()
 
@@ -1220,13 +1124,10 @@ func mustScopeOf(tb testing.TB, target input.ResourceID, raw string) input.OAuth
 	return scopes
 }
 
-// grantWriteFailures is infraFailures for an operation that writes nothing a
-// constraint of the data could refuse (a revoke): a conflict is a defect there.
 func grantWriteFailures(statements int, failed, rejected, description string) []failure {
 	return defectConflicts(infraFailures(statements, failed, rejected, description), rejected)
 }
 
-// revokeGrantStatements are the three statements a revoke runs, in order.
 func revokeGrantStatements() []wantStatement {
 	return []wantStatement{
 		{
@@ -1256,9 +1157,6 @@ func revokeGrantStatements() []wantStatement {
 	}
 }
 
-// TestRevokeGrant holds the outcomes of a revoke: the row is whatever the closing
-// read returns, so a grant revoked earlier is returned with its earlier time, and
-// revoking twice succeeds.
 func TestRevokeGrant(t *testing.T) {
 	t.Parallel()
 
@@ -1306,8 +1204,6 @@ func TestRevokeGrant(t *testing.T) {
 	}
 }
 
-// TestRevokeGrantFailures holds that a conflict is as much a defect as a schema
-// rule: a revoke sets nothing the data could collide with.
 func TestRevokeGrantFailures(t *testing.T) {
 	t.Parallel()
 
@@ -1330,10 +1226,6 @@ func TestRevokeGrantFailures(t *testing.T) {
 	}
 }
 
-// queryGuard is a rule about the text of some statements: each of queries must
-// start with prefix (when set), contain every mustContain fragment and none of
-// mustNotContain. The text is compared with its whitespace squashed; upper
-// folds its case first, for rules about SQL keywords.
 type queryGuard struct {
 	name           string
 	queries        []string
@@ -1343,7 +1235,6 @@ type queryGuard struct {
 	upper          bool
 }
 
-// runQueryGuards checks every guard against the package's own query constants.
 func runQueryGuards(t *testing.T, guards []queryGuard) {
 	t.Helper()
 
@@ -1367,8 +1258,6 @@ func runQueryGuards(t *testing.T, guards []queryGuard) {
 	}
 }
 
-// problems lists the ways a statement, with its whitespace squashed, breaks the
-// guard.
 func (g queryGuard) problems(text string) []string {
 	if g.upper {
 		text = strings.ToUpper(text)
@@ -1395,20 +1284,12 @@ func (g queryGuard) problems(text string) []string {
 	return problems
 }
 
-// accessTokenTable is the table of the access tokens a grant issues.
 const accessTokenTable = "oauth_access" + "_tokens"
 
-// TestGrantQueryGuards holds the text of the statements on grants. Every one that
-// reads or changes a user's grant names the owner in its match, so a grant of
-// another user can be neither seen nor changed, and the two that read one select
-// no hash.
-//
-// No statement that lists, reads or revokes a grant's own secret asks whether the
-// grant has an access token. That row goes when its secret has expired and been
-// swept (15 minutes after an exchange), while the grant lives 30 days, so a
-// condition on it would hide a live grant from its user, who could then neither
-// see nor revoke it. Revoking the access token's secret is a separate statement,
-// which names the table because it must.
+// TestGrantQueryGuards holds that every statement on a user's grant names the
+// owner in its match, and that none asks whether the grant has an access token:
+// that row is swept long before the grant lapses, so a condition on it would
+// hide a live grant from its user.
 func TestGrantQueryGuards(t *testing.T) {
 	t.Parallel()
 
@@ -1436,8 +1317,6 @@ func TestGrantQueryGuards(t *testing.T) {
 	})
 }
 
-// TestGrantCodes pins the wire codes the operations report. Clients and
-// dashboards match on them, so they change only deliberately.
 func TestGrantCodes(t *testing.T) {
 	t.Parallel()
 
@@ -1459,8 +1338,6 @@ func TestGrantCodes(t *testing.T) {
 	}
 }
 
-// TestGrantsFirstPageSortsAboveEveryID holds the property the first page relies on,
-// as for keys: its bound is not an id and sorts above every character an id holds.
 func TestGrantsFirstPageSortsAboveEveryID(t *testing.T) {
 	t.Parallel()
 

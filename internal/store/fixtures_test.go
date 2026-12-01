@@ -19,60 +19,40 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file is the package's one fixtures file: a recording fake for the
-// platform port, builders for what it returns, and the assertions every
-// operation's tests share. Fakes and helpers for the tests of one area belong
-// in that area's _test.go file.
-
-// now is the clock every test uses. Its second is not zero in any bound
-// argument, so a swapped argument is visible.
+// now's second is not zero, so a swapped argument is visible.
 //
 //nolint:gochecknoglobals // a fixed clock shared by the table tests
 var now = time.Unix(1_700_000_123, 0)
 
-// farFuture is an expiry well after now, for the first-run invitation a write
-// is offered. It is distinct from now so a swapped argument is visible.
+// farFuture is distinct from now so a swapped argument is visible.
 //
 //nolint:gochecknoglobals // a fixed time shared by the table tests
 var farFuture = time.Unix(1_900_000_456, 0)
 
-// activeFragment is the text of the one predicate every query that decides
-// whether a presented secret may be used includes, and that takes now twice.
-// It is written out here on purpose: changing what "active" means is a change
-// to security behaviour, and must change this line with it.
+// activeFragment is written out on purpose: changing what "active" means is a
+// security change and must change this line with it.
 const activeFragment = "(s.revoked_at IS NULL OR s.revoked_at > ?) AND s.expires_at > ?"
 
-// dbError is an error the platform reports, by its text: D1 gives nothing but
-// text to recognise a constraint failure by.
+// dbError is an error the platform reports by its text, as D1 does.
 type dbError string
 
 func (e dbError) Error() string { return string(e) }
 
-// passErr returns err; a test closure uses it to hand the error of an operation
-// to a shared check.
 func passErr(err error) error { return err }
 
-// lastErr returns the error of a call that also returned one value, so a test
-// closure can hand the error of any operation to a shared check.
 func lastErr[T any](_ T, err error) error { return err }
 
-// lastErr2 is lastErr for a call that returned two values.
 func lastErr2[T, U any](_ T, _ U, err error) error { return err }
 
-// errUnexpectedCall is what the fake returns when it is called more often than
-// it was programmed for.
 var errUnexpectedCall = errors.New("fake exec: more calls than programmed outcomes")
 
-// outcome is what one call of the fake returns.
 type outcome struct {
 	results []store.Result
 	err     error
 }
 
-// fakeExec is an Exec that records every call and returns the outcome
-// programmed for that call: the first call gets the first outcome. A call
-// beyond the programmed ones fails, so a test that expects no more calls sees
-// an extra one as an error.
+// fakeExec records every call and returns the outcome programmed for it; a call
+// beyond the programmed ones fails.
 type fakeExec struct {
 	outcomes []outcome
 	calls    [][]store.Statement
@@ -92,16 +72,11 @@ func (f *fakeExec) exec(_ context.Context, statements ...store.Statement) ([]sto
 	return next.results, next.err
 }
 
-// store returns a Store over the fake.
 func (f *fakeExec) store() *store.Store { return store.New(f.exec) }
 
-// Builders for outcomes and rows.
-
-// row is one returned row.
 func row(values ...any) []any { return values }
 
-// with returns a copy of a row with the value at index at replaced, so a table
-// can name a row by what is wrong with it.
+// with returns a copy of a row with the value at index at replaced.
 func with(base []any, at int, value any) []any {
 	out := slices.Clone(base)
 	out[at] = value
@@ -109,26 +84,19 @@ func with(base []any, at int, value any) []any {
 	return out
 }
 
-// returning is a one-statement batch that returned rows.
 func returning(rows ...[]any) outcome {
 	return outcome{results: []store.Result{{Changes: 0, Rows: rows}}, err: nil}
 }
 
-// changed is a one-statement batch that changed n rows.
 func changed(n int64) outcome {
 	return outcome{results: []store.Result{{Changes: n, Rows: nil}}, err: nil}
 }
 
-// applied is a batch of n statements that all succeeded without rows.
 func applied(n int) outcome { return outcome{results: make([]store.Result, n), err: nil} }
 
-// failing is a batch the platform failed with err.
 func failing(err error) outcome { return outcome{results: nil, err: err} }
 
-// Parsers for the input types, which only their parsers can build.
-
-// tokenOf is a valid token of the tag whose random body is the byte seed
-// repeated, so a test can name a distinct token by its seed.
+// tokenOf is a valid token of the tag whose body is the seed byte repeated.
 func tokenOf(tb testing.TB, tag secret.Tag, seed byte) string {
 	tb.Helper()
 
@@ -173,8 +141,7 @@ func mustAPIKeyToken(tb testing.TB, seed byte) input.APIKeyToken {
 	return token
 }
 
-// hashOf is a 32-byte hash that is not any token's, distinguishable by its
-// seed: what a caller hands the store as secret.Hash(token)[:].
+// hashOf is a 32-byte hash that is not any token's, distinguishable by its seed.
 func hashOf(seed byte) []byte { return bytes.Repeat([]byte{seed}, sha256.Size) }
 
 func mustEmail(tb testing.TB, raw string) input.Email {
@@ -210,12 +177,9 @@ func mustName(tb testing.TB, raw string) input.AccountName {
 	return name
 }
 
-// defectResults returns every way the rows a statement returned can fail to be
-// the one valid row, by a name for the case: for each column, NULL (unless the
-// column is nullable) and a value of each wrong type; a row cut short at every
-// length, including empty; a row with an extra column; and two rows. kinds names
-// each column: "text", "integer", "optText" or "optInteger". The platform reports
-// an integer column as int64, so a float64 is a defect even when whole.
+// defectResults returns every way the returned rows can fail to be the one valid
+// row. kinds names each column: "text", "integer", "optText" or "optInteger". The
+// platform reports integers as int64, so a whole float64 is still a defect.
 func defectResults(valid []any, kinds ...string) map[string][][]any {
 	wrong := map[string][]any{
 		"text":       {int64(1), 1.5, []byte("x")},
@@ -245,22 +209,17 @@ func defectResults(valid []any, kinds ...string) map[string][][]any {
 	return results
 }
 
-// Assertions.
-
-// squash collapses whitespace so a query can be matched regardless of layout.
 func squash(query string) string { return strings.Join(strings.Fields(query), " ") }
 
-// wantStatement is what a statement of a batch must be: the fragments of its
-// SQL that carry the guards (matched against the squashed text), and the exact
-// argument list in placeholder order.
+// wantStatement is the guard fragments of a statement's SQL (matched against the
+// squashed text) and its exact arguments in placeholder order.
 type wantStatement struct {
 	fragments []string
 	args      []any
 }
 
-// checkStatements asserts that the fake saw exactly one batch of the wanted
-// statements. It also asserts that each statement has as many placeholders as
-// arguments, so a numbering slip is caught even where a fragment is not.
+// checkStatements asserts the fake saw exactly one batch of the wanted statements,
+// each with as many placeholders as arguments, so a numbering slip is caught.
 func checkStatements(t *testing.T, fake *fakeExec, want ...wantStatement) {
 	t.Helper()
 
@@ -293,14 +252,12 @@ func checkStatements(t *testing.T, fake *fakeExec, want ...wantStatement) {
 	}
 }
 
-// wantErr is an apierr a store operation must return.
 type wantErr struct {
 	kind        apierr.Kind
 	code        string
 	description string
 }
 
-// checkErr asserts err is the wanted *apierr.Error, or nil when want is nil.
 func checkErr(t *testing.T, err error, want *wantErr) {
 	t.Helper()
 
@@ -323,23 +280,18 @@ func checkErr(t *testing.T, err error, want *wantErr) {
 	}
 }
 
-// failure is a way the platform can fail an operation, and what the operation
-// must make of it. Every operation faces the same ones, so they are one table.
+// failure is a way the platform can fail an operation and what it must become.
 type failure struct {
 	name    string
 	outcome outcome
 
-	// conflict means the error must be the ErrConflict sentinel and not an
-	// *apierr.Error: the feature, not the store, decides what a conflict means.
+	// conflict means the error must be the bare ErrConflict sentinel.
 	conflict bool
 	want     wantErr
 }
 
-// internalDescription is the fixed text of every defect.
 const internalDescription = "internal error"
 
-// infraFailures returns the platform failures of an operation that runs
-// the given number of statements as one batch, and what each must become.
 func infraFailures(statements int, failed, rejected, description string) []failure {
 	unavailable := dbError("D1 is down")
 	rule := store.Classify(dbError("D1_ERROR: SQLITE_CONSTRAINT_CHECK: CHECK constraint failed"))
@@ -362,7 +314,6 @@ func infraFailures(statements int, failed, rejected, description string) []failu
 	}
 }
 
-// checkFailure asserts what an operation returned for one of infraFailures.
 func checkFailure(t *testing.T, err error, f failure) {
 	t.Helper()
 
@@ -380,16 +331,12 @@ func checkFailure(t *testing.T, err error, f failure) {
 
 	checkErr(t, err, &f.want)
 
-	// The database's own error stays in the chain, for the log.
 	if f.outcome.err != nil && !errors.Is(err, f.outcome.err) {
 		t.Errorf("error %v lost its cause %v", err, f.outcome.err)
 	}
 }
 
-// defectConflicts is failures for an operation whose writes can violate no
-// constraint a client could cause: a conflict there is the schema disagreeing
-// with the code, so it comes back as the 500 "_rejected" and never as the bare
-// ErrConflict an operation hands to its feature.
+// defectConflicts is failures for an operation whose conflict is a defect, not the feature's.
 func defectConflicts(failures []failure, rejected string) []failure {
 	for i := range failures {
 		if failures[i].conflict {
@@ -401,7 +348,6 @@ func defectConflicts(failures []failure, rejected string) []failure {
 	return failures
 }
 
-// runDefectFailures is runFailures for an operation of that kind.
 func runDefectFailures(
 	t *testing.T, statements int, failed, rejected, description string, call func(*store.Store) error,
 ) {
@@ -422,8 +368,6 @@ func runDefectFailures(
 	}
 }
 
-// runFailures runs call against every platform failure of an operation of the
-// given number of statements.
 func runFailures(t *testing.T, statements int, failed, rejected, description string, call func(*store.Store) error) {
 	t.Helper()
 
@@ -442,8 +386,6 @@ func runFailures(t *testing.T, statements int, failed, rejected, description str
 	}
 }
 
-// defectOf is the wanted error for a result that is not the shape the query
-// promises.
 func defectOf(rejected string) *wantErr {
 	return &wantErr{kind: apierr.Internal, code: rejected, description: internalDescription}
 }

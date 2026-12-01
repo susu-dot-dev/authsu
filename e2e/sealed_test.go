@@ -2,16 +2,9 @@
 
 package e2e_test
 
-// sealed_test.go drives the sealed responses of POST /api/agent and POST
-// /api/invitation against the real Worker. The unit tests run Go's crypto/hpke
-// on the host; this file proves what only the real build can: that the TinyGo
-// wasm seals (X25519, its randomness, the AEAD), that a client's key opens the
-// result, that the token inside is the real one, and that a refused key leaves
-// nothing behind.
-//
-// REVIEW.md categories covered: permission confusion (a key without a
-// publicKey is refused, a session is not), input edge cases (the shape and the
-// low-order key) and type/bound confusion (the key through JSON and base64url).
+// This file drives the sealed responses of POST /api/agent and POST
+// /api/invitation: the TinyGo build must seal (X25519, randomness, AEAD) such
+// that a client's key opens the real token. See docs/secrets_design.md.
 
 import (
 	"bytes"
@@ -22,20 +15,15 @@ import (
 	"testing"
 )
 
-// lowOrderKey is the suite byte and 32 zero bytes: the shape of a key, and a
-// point the sealer refuses.
+// lowOrderKey is well-formed but a point the sealer refuses.
 func lowOrderKey() string {
 	return base64.RawURLEncoding.EncodeToString(append([]byte{1}, make([]byte, 32)...))
 }
 
-// sealedBodyOf is a create body carrying publicKey.
 func sealedBodyOf(name, publicKey string) []byte {
 	return []byte(`{"name":"` + name + `","publicKey":"` + publicKey + `"}`)
 }
 
-// TestACreateByAKeyIsSealedToTheRequestsPublicKey: a key creates an agent with a
-// publicKey and gets the agent's first key sealed to it. The response holds no
-// token; the client opens it, and the token it gets is the agent's real key.
 //
 //nolint:paralleltest // shares one database
 func TestACreateByAKeyIsSealedToTheRequestsPublicKey(t *testing.T) {
@@ -67,13 +55,11 @@ func TestACreateByAKeyIsSealedToTheRequestsPublicKey(t *testing.T) {
 		t.Errorf("opened %q from %s, want an API key that is not in the body", token, got.body)
 	}
 
-	// The token that was sealed is the one that was stored: it is the agent's key.
 	send(t, request{path: pathAgent, bearer: token}).expect(t, "the opened token as a bearer", http.StatusOK, "")
 }
 
-// TestACreateByAKeyNeedsAPublicKey: a key that sends none is refused with
-// nothing written, and a key that sends one that cannot be sealed to is refused
-// after the key was issued and sealed and before the write, so no row is left.
+// TestACreateByAKeyNeedsAPublicKey: a refused key (absent or unsealable) must
+// leave no agent row behind, even when the refusal comes after the key was issued.
 //
 //nolint:paralleltest,goconst // shares one database; the table repeats codes and bodies on purpose
 func TestACreateByAKeyNeedsAPublicKey(t *testing.T) {
@@ -108,8 +94,7 @@ func TestACreateByAKeyNeedsAPublicKey(t *testing.T) {
 	}
 }
 
-// TestASessionMayOmitThePublicKey: a session is a browser's and is sent the
-// token as it is, and it may also ask for a sealed one.
+// TestASessionMayOmitThePublicKey: a session gets the plain token but may ask for a sealed one.
 //
 //nolint:paralleltest // shares one database
 func TestASessionMayOmitThePublicKey(t *testing.T) {
@@ -133,8 +118,6 @@ func TestASessionMayOmitThePublicKey(t *testing.T) {
 	}
 }
 
-// TestAnInvitationByAKeyIsSealed: an admin's key creates an invitation sealed to
-// its publicKey, and without one is refused.
 //
 //nolint:paralleltest // shares one database
 func TestAnInvitationByAKeyIsSealed(t *testing.T) {
@@ -163,7 +146,6 @@ func TestAnInvitationByAKeyIsSealed(t *testing.T) {
 		t.Errorf("opened %q from %s, want an invitation token that is not in the body", code, got.body)
 	}
 
-	// What was sealed is what was stored: the hash of the opened token.
 	expectCount(t, "secrets WHERE hash = ?", "1", tokenHash(code))
 
 	refused := send(t, request{

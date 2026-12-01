@@ -16,8 +16,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
-// Why an authorization request was refused, for the log. The client is told only
-// the OAuth code (and the UI the same code), never these.
+// Why a request was refused, for the log only; the client is told the OAuth code.
 var (
 	errMissingParameter = errors.New("a required parameter is missing")
 	errNotRegistered    = errors.New("the client's document does not register the redirect URI")
@@ -25,49 +24,26 @@ var (
 	errAboveCeiling     = errors.New("the scope is one a client that is not trusted may not be given at the resource")
 )
 
-// trusted is a client and a redirect URI that the client's own document
-// vouches for: the document was fetched from the client_id, is the client_id's,
-// and lists the redirect URI. Only a value of this type may be redirected to.
+// trusted is a client and a redirect URI that the client's own document vouches
+// for. Only a value of this type may be redirected to.
 type trusted struct {
 	meta     input.ClientMetadata
 	redirect input.RedirectURI
 }
 
-// candidate is a client_id and a redirect URI that parse and are not yet
-// vouched for by anything.
 type candidate struct {
 	clientID input.ClientID
 	redirect input.RedirectURI
 }
 
-// authorize answers GET /oauth/authorize (RFC 6749 section 4.1.1, with PKCE, RFC
-// 7636, and resource indicators, RFC 8707). It answers 302 and only 302, whether
-// the request is acceptable or not (a failure of the configuration is the one
-// exception: it is the boundary's 503).
-//
-// The request is judged in two stages, and which stage a failure is in decides
-// where the browser is sent:
-//
-//   - Before the redirect URI is trusted: client_id and redirect_uri, the
-//     client's document, and that the document lists the redirect URI. Every
-//     failure is a 302 to the UI's error page with the error code and nothing
-//     else (trust). A duplicated client_id or redirect_uri is here too: which
-//     of the two was meant cannot be known.
-//   - After: every other parameter. Every failure is a 302 to the redirect URI,
-//     with error, error_description, state (only a state that parsed) and iss
-//     (answer).
-//
-// Parameters other than the ones this reads are ignored, as RFC 6749 section
-// 3.1 requires, and every one it reads must appear at most once.
-//
-// What a failure of either stage was, in full, is logged (Deps.Log): a redirect
-// carries only the code, because a cause can quote what the other server sent.
+// authorize answers GET /oauth/authorize. A failure before the redirect URI is
+// trusted goes to the UI's error page; one after it goes to the redirect URI.
+// See docs/oauth_design.md.
 func (d Deps) authorize(call *auth.Call) result.Result[httpapi.Response] {
 	return result.Of(call.Config()).
 		Map(func(cfg config.Config) httpapi.Response { return d.authorizeWith(call, cfg) })
 }
 
-// authorizeWith answers the request under cfg: see authorize.
 func (d Deps) authorizeWith(call *auth.Call, cfg config.Config) httpapi.Response {
 	table := d.table(cfg)
 
@@ -97,9 +73,6 @@ func (d Deps) authorizeWith(call *auth.Call, cfg config.Config) httpapi.Response
 	return redirect(location)
 }
 
-// uiPathFor is the page of the UI a request is sent to: the consent screen, or
-// for the trusted client, whose grant the user holds and which has nothing to
-// approve, the page that only signs the person in.
 func uiPathFor(table audience.Table, request pendingRequest) string {
 	if request.trustedClient(table) {
 		return uiLoginPath
@@ -108,10 +81,8 @@ func uiPathFor(table audience.Table, request pendingRequest) string {
 	return uiConsentPath
 }
 
-// errorURL is where the browser is sent for an error after the redirect URI is
-// trusted: the redirect URI with error and its fixed description, the state if
-// there is one, and the issuer (RFC 6749 section 4.1.2.1, RFC 9207). The
-// issuer is always sent, so a client can tell which server answered.
+// errorURL is the trusted redirect URI carrying the error, the state if there is
+// one, and the issuer (RFC 9207).
 func errorURL(cfg config.Config, to input.RedirectURI, state *input.State, code string) string {
 	params := url.Values{paramError: {code}, "error_description": {describe(code)}, "iss": {cfg.API.String}}
 
@@ -122,13 +93,8 @@ func errorURL(cfg config.Config, to input.RedirectURI, state *input.State, code 
 	return withQuery(to.String(), params)
 }
 
-// trust decides whether the redirect URI can be trusted, and returns it with
-// the client's document if so. The document is fetched as soon as client_id and
-// redirect_uri parse: the other parameters are not checked first, because a
-// failure of any of them is reported to the client at its redirect URI, which
-// is not trusted until the document lists it. So a request that is wrong in
-// every other parameter still costs one fetch, and the fetch is the cost the
-// package godoc names.
+// trust fetches the client's document as soon as client_id and redirect_uri
+// parse, before any other parameter is read. See docs/oauth_design.md.
 func (d Deps) trust(call *auth.Call, table audience.Table) result.Result[trusted] {
 	return call.Request.QueryParams("client_id", "redirect_uri").
 		MapErr(refusing(oauthInvalidRequest)).
@@ -136,8 +102,6 @@ func (d Deps) trust(call *auth.Call, table audience.Table) result.Result[trusted
 		Then(func(c candidate) (trusted, error) { return d.vouch(call, c).Get() })
 }
 
-// required returns the value of the parameter name, which the request must have
-// sent.
 func required(params httpapi.Params, name string) result.Result[string] {
 	value, present := params.Get(name)
 	if !present {
@@ -147,9 +111,6 @@ func required(params httpapi.Params, name string) result.Result[string] {
 	return result.Ok(value)
 }
 
-// candidateOf parses the client_id and the redirect_uri. A missing one is an
-// invalid_request, a client_id that does not parse is an invalid_client, and a
-// redirect_uri that does not is an invalid_redirect_uri.
 func candidateOf(params httpapi.Params, table audience.Table) result.Result[candidate] {
 	return required(params, "client_id").
 		MapErr(refusing(oauthInvalidRequest)).
@@ -167,10 +128,6 @@ func candidateOf(params httpapi.Params, table audience.Table) result.Result[cand
 		})
 }
 
-// vouch fetches the client's document and checks it: it must be the client_id's
-// document (input.ParseClientMetadata) and must list the redirect URI, matched
-// as input.RedirectURI.Matches says (exactly, except for the port of a loopback
-// URI).
 func (d Deps) vouch(call *auth.Call, c candidate) result.Result[trusted] {
 	return fetch.GetJSON(call.Request.Context, d.Fetch, fetch.DefaultLimits(), c.clientID.String()).
 		MapErr(unfetchable).
@@ -187,11 +144,8 @@ func (d Deps) vouch(call *auth.Call, c candidate) result.Result[trusted] {
 		Map(func(meta input.ClientMetadata) trusted { return trusted{meta: meta, redirect: c.redirect} })
 }
 
-// unfetchable classifies a failed fetch of a client's document. One that never
-// got an answer in time (the connection failed or the timeout ended) may succeed
-// if tried again, so the person is told to try again; every other failure (a
-// status, a redirect, a content type, a size) is a client that is wrong and will
-// stay wrong.
+// unfetchable classifies a failed fetch: only one that got no answer in time is
+// worth retrying.
 func unfetchable(err error) error {
 	if errors.Is(err, fetch.ErrTransport) || errors.Is(err, fetch.ErrAborted) {
 		return failure(oauthTemporarilyDown, err)
@@ -200,10 +154,8 @@ func unfetchable(err error) error {
 	return failure(oauthInvalidClient, err)
 }
 
-// echoable is the state to hand back to the client in an error, if there is a
-// usable one: it parses, and was sent once. It is read on its own so that a
-// repeated scope, say, does not cost the client its state. An unusable state is
-// never echoed, because what a parser refused must not go into a URL.
+// echoable is the state to hand back in an error, if it parsed and was sent once.
+// What a parser refused must never go into a URL.
 func echoable(req httpapi.Request) *input.State {
 	state, err := req.QueryParams(paramState).
 		Then(func(params httpapi.Params) (*input.State, error) {
@@ -218,17 +170,14 @@ func echoable(req httpapi.Request) *input.State {
 	return state
 }
 
-// parameters are the parameters of the authorization request that follow the
-// redirect URI being trusted.
 func parameters() []string {
 	return []string{
 		"response_type", "code_challenge", "code_challenge_method", paramState, "nonce", "resource", "scope",
 	}
 }
 
-// parseRequest parses the rest of the request, in the order of its checks, and
-// the first failure ends it. The request is the client's and the redirect URI
-// is trusted, so the failure is the client's to be told.
+// parseRequest parses the parameters that follow the trusted redirect URI; the
+// first failure ends it.
 func (d Deps) parseRequest(req httpapi.Request, table audience.Table, vouched trusted) result.Result[pendingRequest] {
 	return req.QueryParams(parameters()...).
 		MapErr(refusing(oauthInvalidRequest)).
@@ -249,18 +198,12 @@ func (d Deps) parseRequest(req httpapi.Request, table audience.Table, vouched tr
 		})
 }
 
-// step adapts a parsing step to the one-argument form of a chain. The steps keep
-// their Result, and this is where it ends: every failure of a step is already
-// the classified OAuth failure of its parameter.
 func step[T any](
 	params httpapi.Params, parse func(httpapi.Params, T) result.Result[T],
 ) func(T) (T, error) {
 	return func(req T) (T, error) { return parse(params, req).Get() }
 }
 
-// withResponseType requires response_type=code. Absent is an invalid_request, and
-// anything else (token, the implicit flow OAuth 2.1 removed, or a combination)
-// is an unsupported_response_type.
 func withResponseType(params httpapi.Params, req pendingRequest) result.Result[pendingRequest] {
 	return required(params, "response_type").
 		MapErr(refusing(oauthInvalidRequest)).
@@ -270,8 +213,6 @@ func withResponseType(params httpapi.Params, req pendingRequest) result.Result[p
 		Map(func(input.ResponseType) pendingRequest { return req })
 }
 
-// withChallenge requires a PKCE code_challenge (RFC 7636): a public client has
-// nothing else to bind the code to.
 func withChallenge(params httpapi.Params, req pendingRequest) result.Result[pendingRequest] {
 	return required(params, "code_challenge").
 		Then(input.ParseCodeChallenge).
@@ -283,10 +224,8 @@ func withChallenge(params httpapi.Params, req pendingRequest) result.Result[pend
 		})
 }
 
-// withMethod requires code_challenge_method=S256. RFC 7636 reads an absent
-// method as "plain", which makes the challenge the verifier and so protects
-// nothing, so it is not a default here: absent and plain are both refused, as an
-// invalid_request.
+// withMethod requires S256. An absent method is not read as "plain" (RFC 7636),
+// which would protect nothing.
 func withMethod(params httpapi.Params, req pendingRequest) result.Result[pendingRequest] {
 	return required(params, "code_challenge_method").
 		Then(input.ParseCodeChallengeMethod).
@@ -294,7 +233,6 @@ func withMethod(params httpapi.Params, req pendingRequest) result.Result[pending
 		Map(func(input.CodeChallengeMethod) pendingRequest { return req })
 }
 
-// withState reads the optional state.
 func withState(params httpapi.Params, req pendingRequest) result.Result[pendingRequest] {
 	raw, _ := params.Get(paramState)
 
@@ -307,7 +245,6 @@ func withState(params httpapi.Params, req pendingRequest) result.Result[pendingR
 		})
 }
 
-// withNonce reads the optional nonce of an OpenID Connect request.
 func withNonce(params httpapi.Params, req pendingRequest) result.Result[pendingRequest] {
 	raw, _ := params.Get("nonce")
 
@@ -320,13 +257,8 @@ func withNonce(params httpapi.Params, req pendingRequest) result.Result[pendingR
 		})
 }
 
-// withResource requires the resource indicator of RFC 8707, which must be a
-// resource of the table, exactly. A token is issued for exactly one resource
-// (docs/oauth_design.md), so the request must name it: it is not guessed from the
-// table, so a client that does not say which resource it wants is found out now.
-// Both a missing and an unknown resource are invalid_target. Either of the two
-// resources may be named by any client: what a client may be given at one is the
-// scope's to decide (withScope), not the resource's.
+// withResource requires the RFC 8707 resource indicator; it is never guessed.
+// Any client may name either resource: scope decides what it may be given.
 func withResource(table audience.Table) func(httpapi.Params, pendingRequest) result.Result[pendingRequest] {
 	return func(params httpapi.Params, req pendingRequest) result.Result[pendingRequest] {
 		return required(params, "resource").
@@ -340,15 +272,8 @@ func withResource(table audience.Table) func(httpapi.Params, pendingRequest) res
 	}
 }
 
-// withScope reads the scope against the resource's (input.ParseOAuthScopes): every
-// name must be one the resource defines, or openid, or offline_access (read and
-// dropped), each once; the scopes of the other resource, unknown names and
-// repeats are an invalid_scope. An absent scope is the resource's defaults
-// (audience.Defaults), written out. A scope that names no scope of the resource
-// (only openid) is refused: an ID token grants nothing, and a grant is the
-// delegation of access to a resource, which the user approves, so a request with
-// nothing to delegate has nothing to approve. Last, the third-party ceiling is
-// applied (ceiling), against the client that asked.
+// withScope reads the scope against the resource's, defaulting an absent one, and
+// refuses one that names nothing to delegate or that exceeds the ceiling.
 func withScope(table audience.Table) func(httpapi.Params, pendingRequest) result.Result[pendingRequest] {
 	return func(params httpapi.Params, req pendingRequest) result.Result[pendingRequest] {
 		raw, present := params.Get("scope")
@@ -365,14 +290,8 @@ func withScope(table audience.Table) func(httpapi.Params, pendingRequest) result
 	}
 }
 
-// ceiling is the one place the third-party ceiling is applied to a request: a
-// client that is not trusted, asking for authsu's own API (the Auth resource),
-// may not be given an admin scope, a key scope or a grant scope
-// (audience.ExceedsThirdPartyCeiling), whatever the person would approve. The
-// trusted client has no ceiling beyond what the resource defines, which the
-// scope's own parse has already held it to. It is applied where a request is made
-// and again where a sealed one is read back, so a value that was forged or
-// sealed under other rules is held to it too.
+// ceiling applies audience.ExceedsThirdPartyCeiling to a client that is not
+// trusted. It runs on a new request and again on a sealed one read back.
 func ceiling(
 	table audience.Table, client input.ClientID, target input.ResourceID, scopes input.OAuthScopes,
 ) error {

@@ -21,14 +21,11 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// *store.Store is what runs in production, so it must satisfy the interface the
-// routes write through and the boundary resolves credentials through.
 var (
 	_ session.Store         = (*store.Store)(nil)
 	_ auth.CredentialReader = (*store.Store)(nil)
 )
 
-// Causes the tests inject. They are only ever in the log, never in a response.
 var (
 	errDB    = errors.New("UPDATE secrets: database is on fire")
 	errPlain = errors.New("an error the store forgot to classify")
@@ -45,8 +42,6 @@ const (
 	roleMember = "member"
 )
 
-// The exact bodies a client gets: the code and the fixed message are the
-// contract, and a cause never appears.
 const (
 	bodyUnauthenticated = `{"error":{"code":"unauthenticated","message":"not signed in"}}` + "\n"
 	bodyVerifyFailed    = `{"error":{"code":"session_verify_failed",` +
@@ -56,23 +51,17 @@ const (
 	bodyInternal = `{"error":{"code":"internal","message":"internal error"}}` + "\n"
 )
 
-// revokeCall is one call of RevokeSecret.
 type revokeCall struct {
 	userID string
 	id     string
 	now    time.Time
 }
 
-// fakeStore is the session store: it records every revocation and answers as it
-// is programmed to.
 type fakeStore struct {
-	// revoked is what RevokeSecret reports; false is a secret another
-	// request revoked first.
 	revoked bool
 	// err, when set, is returned by RevokeSecret.
 	err error
 	// onRevoked runs when a revocation took effect, so the rest of the
-	// fake database can follow: a revoked secret is no longer active.
 	onRevoked func(id string)
 
 	calls []revokeCall
@@ -92,23 +81,18 @@ func (f *fakeStore) RevokeSecret(_ context.Context, userID, id string, now time.
 	return f.revoked, nil
 }
 
-// resolveCall is one read of the credential store: what kind of token was
-// resolved, by its hash, and when.
 type resolveCall struct {
 	kind string
 	hash string
 	now  time.Time
 }
 
-// held is a secret the fake database holds as active: exactly one of its
-// session and key is set.
 type held struct {
 	session store.ActiveSession
 	key     store.ActiveAPIKey
 	kind    string
 }
 
-// id is the secret id of the row.
 func (h held) id() string {
 	if h.kind == auth.KindSession {
 		return h.session.ID
@@ -117,9 +101,6 @@ func (h held) id() string {
 	return h.key.ID
 }
 
-// fakeCredentials is the credential store: the active secrets by the hash of
-// their token, as the database holds them, with a programmable failure. Each
-// resolution only finds a secret of its own kind, as the real ones do.
 type fakeCredentials struct {
 	rows  map[string]held
 	err   error
@@ -160,7 +141,6 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row.key, true, nil
 }
 
-// ResolveAPIAccessToken finds no grant, and is recorded like the other reads.
 func (f *fakeCredentials) ResolveAPIAccessToken(
 	_ context.Context, token input.AccessToken, _ input.ResourceID, now time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
@@ -169,7 +149,6 @@ func (f *fakeCredentials) ResolveAPIAccessToken(
 	return store.ActiveOAuthAccess{}, false, f.err
 }
 
-// ResolveAccessToken finds no token, and is recorded like the other reads.
 func (f *fakeCredentials) ResolveAccessToken(
 	_ context.Context, token input.AccessToken, now time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
@@ -178,7 +157,6 @@ func (f *fakeCredentials) ResolveAccessToken(
 	return store.ActiveOAuthAccess{}, false, f.err
 }
 
-// forget removes the active secret with this id, which is what revoking it does.
 func (f *fakeCredentials) forget(id string) {
 	for hash, row := range f.rows {
 		if row.id() == id {
@@ -187,32 +165,22 @@ func (f *fakeCredentials) forget(id string) {
 	}
 }
 
-// rig is one deployment under test: the real boundary and the real routes over
-// a fake credential store and a fake session store.
 type rig struct {
 	t     *testing.T
 	store *fakeStore
 	creds *fakeCredentials
 
-	// authNow is the boundary's clock and logoutNow the session routes'. They
-	// differ, so a test can tell which one a call used.
 	authNow, logoutNow time.Time
 
-	// entropy supplies the random bytes of every secret the rig issues, so
-	// each has its own token.
 	entropy io.Reader
 	// ids counts the ids the rig has handed out.
 	ids int
 
-	// logged records every error the boundary turned into a response.
 	logged []*apierr.Error
 
-	// org is the organization of the account of every secret the rig stores
-	// from now on.
 	org string
 }
 
-// rigOrg is the organization of the accounts of a new rig.
 const rigOrg = "00000000-0000-7000-8000-0000000000b1"
 
 func newRig(t *testing.T) *rig {
@@ -236,7 +204,6 @@ func newRig(t *testing.T) *rig {
 	}
 }
 
-// counterEntropy is deterministic entropy: each byte is the previous plus one.
 func counterEntropy() io.Reader {
 	next := byte(1)
 
@@ -254,19 +221,16 @@ type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
-// newID is the rig's id source: UUID-shaped ids that count up.
 func (r *rig) newID() string {
 	r.ids++
 
 	return fmt.Sprintf("00000000-0000-7000-8000-%012d", r.ids)
 }
 
-// routes are the session routes over the rig's fakes.
 func (r *rig) routes() []auth.Route {
 	return session.Routes(session.Deps{Store: r.store, Now: func() time.Time { return r.logoutNow }})
 }
 
-// handler is the real boundary over the real routes.
 func (r *rig) handler() http.Handler {
 	return auth.Handler(r.routes(), auth.Deps{
 		Credentials: r.creds,
@@ -277,7 +241,6 @@ func (r *rig) handler() http.Handler {
 	})
 }
 
-// request is one request to send.
 type request struct {
 	method, target string
 	// contentType defaults to application/json; "-" sends none.
@@ -288,7 +251,6 @@ type request struct {
 	body          string
 }
 
-// serve sends req to the boundary and returns the response.
 func (r *rig) serve(req request) *httptest.ResponseRecorder {
 	r.t.Helper()
 
@@ -316,18 +278,13 @@ func (r *rig) serve(req request) *httptest.ResponseRecorder {
 	return rec
 }
 
-// requestCookie is a cookie as a browser returns it: only a name and a value.
 func requestCookie(name, value string) *http.Cookie {
 	//nolint:gosec // a request cookie carries no attributes; G124 is about Set-Cookie
 	return &http.Cookie{Name: name, Value: value}
 }
 
-// bearer is the Authorization header value that presents token.
 func bearer(token string) string { return "Bearer " + token }
 
-// activeSession issues a real session of owner with role, stores its row as the
-// database would hold an active session that expires at expiresAt, and returns
-// the cookie a browser would send and the session's id.
 func (r *rig) activeSession(owner, role string, expiresAt time.Time) (*http.Cookie, string) {
 	r.t.Helper()
 
@@ -347,10 +304,6 @@ func (r *rig) activeSession(owner, role string, expiresAt time.Time) (*http.Cook
 	return requestCookie(auth.CookieName, issued.Token), issued.ID
 }
 
-// liveKey issues a real API key of the rig's user with role, stores its row as the
-// database would hold an active key that expires at expiresAt, and returns the
-// token a client would present and the key's id. agentID is "" for a user's own
-// key.
 func (r *rig) liveKey(role, agentID string, expiresAt time.Time) (string, string) {
 	r.t.Helper()
 
@@ -371,7 +324,6 @@ func (r *rig) liveKey(role, agentID string, expiresAt time.Time) (string, string
 	return issued.Token, issued.ID
 }
 
-// tokenHash is the hash the credential store resolves token by.
 func tokenHash(token string) string {
 	hash := secret.Hash(token)
 

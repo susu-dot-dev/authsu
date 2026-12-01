@@ -16,7 +16,6 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-// testHandle is the account's user handle.
 func testHandle() []byte { return []byte("user-handle-0123456789abcdef0123") }
 
 const (
@@ -24,8 +23,6 @@ const (
 	emptyCase = "empty"
 )
 
-// assertionCase describes an assertion to build and sign. Start from
-// validAssertion and change one field to make one check fail.
 type assertionCase struct {
 	key        *ecdsa.PrivateKey
 	clientData map[string]any
@@ -38,14 +35,13 @@ type assertionCase struct {
 	omitHandle bool
 	// tamper edits the signature after it is made.
 	tamper func([]byte) []byte
-	// storedFlags are the flags registration stored for the credential.
+	// storedFlags are the flags stored at registration.
 	storedFlags Flags
 	id, rawID   string
-	// post edits the built assertion's encoded members, after signing.
+	// post edits the encoded members after signing.
 	post func(*Assertion)
 }
 
-// verifyAssertion runs both phases of verification, as the login handler does.
 func verifyAssertion(a Assertion, stored Stored, rp RelyingParty) (Asserted, error) {
 	parsed, err := ParseAssertion(a, rp)
 	if err != nil {
@@ -71,7 +67,7 @@ func validAssertion(tb testing.TB) assertionCase {
 			"origin":    testOrigin,
 		},
 		rpID: testRPID,
-		// UP | UV
+		// UP | UV.
 		flags:       0x01 | 0x04,
 		credID:      []byte("credential-id-0123456789"),
 		handle:      testHandle(),
@@ -91,14 +87,12 @@ func (c assertionCase) cose(tb testing.TB) []byte {
 	})
 }
 
-// stored is what registration would have stored for this credential.
 func (c assertionCase) stored(tb testing.TB) Stored {
 	tb.Helper()
 
 	return Stored{PublicKey: c.cose(tb), Flags: c.storedFlags, UserHandle: testHandle()}
 }
 
-// authDataBytes returns the authenticator data the case builds.
 func (c assertionCase) authDataBytes() []byte {
 	if c.authData != nil {
 		return c.authData
@@ -112,7 +106,6 @@ func (c assertionCase) authDataBytes() []byte {
 	return binary.BigEndian.AppendUint32(out, 0)
 }
 
-// clientBytes returns the clientDataJSON the case builds.
 func (c assertionCase) clientBytes(tb testing.TB) []byte {
 	tb.Helper()
 
@@ -128,7 +121,6 @@ func (c assertionCase) clientBytes(tb testing.TB) []byte {
 	return client
 }
 
-// sign signs authData || SHA-256(client) with key, as an authenticator does.
 func sign(tb testing.TB, key *ecdsa.PrivateKey, authData, client []byte) []byte {
 	tb.Helper()
 
@@ -210,8 +202,7 @@ func TestVerifyAssertionAccepts(t *testing.T) {
 func TestVerifyAssertionReportsBackupStateChange(t *testing.T) {
 	t.Parallel()
 
-	// Backup state may change over a credential's life (it is synced later),
-	// and the new flags are what the caller stores.
+	// Backup state may change (synced later); the new flags are what the caller stores.
 	c := validAssertion(t)
 	c.storedFlags |= FlagBackupEligible
 	c.flags |= byte(FlagBackupEligible | FlagBackupState)
@@ -563,9 +554,8 @@ func TestStoredKeyFailsWhenTheDecoderCannotBeBuilt(t *testing.T) {
 	}
 }
 
-// paddableSignature returns an ES256 signature over digest whose r has no high
-// bit and whose lengths are short-form, so each of the non-canonical spellings
-// below can be built from it. It retries because only some signatures qualify.
+// paddableSignature returns a signature whose r has no high bit and short-form lengths, so
+// non-canonical spellings can be built from it.
 func paddableSignature(tb testing.TB, key *ecdsa.PrivateKey, digest []byte) []byte {
 	tb.Helper()
 
@@ -585,10 +575,8 @@ func paddableSignature(tb testing.TB, key *ecdsa.PrivateKey, digest []byte) []by
 	return nil
 }
 
-// nonCanonicalSpellings are other ways to write the DER of sig.
 func nonCanonicalSpellings(sig []byte) map[string][]byte {
-	// uint8 conversions of lengths that are all below 0x80 here (checked by
-	// paddableSignature), so none can overflow.
+	// Lengths are below 0x80 (checked by paddableSignature), so no conversion overflows.
 	rLen := sig[3]
 	padded := append([]byte{0x02, rLen + 1, 0x00}, sig[4:4+int(rLen)]...)
 	padded = append(padded, sig[4+int(rLen):]...)
@@ -602,9 +590,8 @@ func nonCanonicalSpellings(sig []byte) map[string][]byte {
 	}
 }
 
-// TestSignatureHasOneSpelling pins the property verifyES256 relies on: the
-// standard library's ASN.1 verifier accepts only the one strict DER encoding of
-// a signature. If a future Go release relaxed that, this fails.
+// TestSignatureHasOneSpelling: verifyES256 relies on the standard library accepting only strict
+// DER.
 func TestSignatureHasOneSpelling(t *testing.T) {
 	t.Parallel()
 
@@ -639,10 +626,8 @@ func TestParseAssertionReturnsTheRawID(t *testing.T) {
 	}
 }
 
-// TestParseAssertionNeedsNoStoredCredential pins the split the login handler
-// relies on to refuse before reading its database: parsing accepts what only
-// the stored credential can refuse (another account's handle, a changed
-// backup eligibility, another key's signature), and Verify refuses each.
+// TestParseAssertionNeedsNoStoredCredential: parsing accepts what only the stored credential can
+// refuse, so the handler can refuse before its database read.
 func TestParseAssertionNeedsNoStoredCredential(t *testing.T) {
 	t.Parallel()
 
@@ -675,8 +660,6 @@ func TestParseAssertionNeedsNoStoredCredential(t *testing.T) {
 	}
 }
 
-// TestAssertionClientDataIsStrict pins that the login path reads clientDataJSON
-// as strictly as registration does, using a case registration is tested on.
 func TestAssertionClientDataIsStrict(t *testing.T) {
 	t.Parallel()
 

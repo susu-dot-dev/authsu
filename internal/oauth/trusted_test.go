@@ -19,12 +19,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file holds what the trust of a client decides, which is one thing: who
-// holds the grant when it is created (docs/oauth_design.md). The trusted client
-// (audience.Table.Trusted, the Pages app) goes to the UI's login page and its
-// grant is held by the user, with no agent; every other client goes through
-// consent and names an agent. Either may ask for either resource. A client that is
-// not trusted may not be given an admin, key or grant scope at authsu's own API.
+// This file holds what the trust of a client decides: who holds the grant when it is created
+// (docs/oauth_design.md). An untrusted client may not be given an admin, key or grant scope at
+// authsu's API.
 
 const (
 	// trustedClient is the production table's trusted client and its one
@@ -91,9 +88,8 @@ func loginCodeForm(code string) url.Values {
 	}
 }
 
-// loginPending sends a request of the trusted client through the endpoint and
-// returns the sealed request the UI is sent to, checking it is the login page and
-// not the consent one.
+// loginPending sends a trusted client's request and returns the sealed request, checking it
+// went to the login page.
 func loginPending(t *testing.T, r *rig, params url.Values) string {
 	t.Helper()
 
@@ -182,11 +178,8 @@ func redirectFor(kind clientKind) string {
 	return redirectURL
 }
 
-// TestTheClientBranch: the trusted client is sent to the login page and an
-// ordinary one to the consent page, for either resource, and each is held to the
-// agent its kind needs: the trusted client's approval names none and creates a
-// grant the user holds (no agent), an ordinary client's names one and creates a
-// grant an agent holds. Nothing else is different.
+// TestTheClientBranch: the trusted client goes to login and creates a user-held grant; an
+// ordinary one goes to consent and an agent holds its grant. Nothing else differs.
 func TestTheClientBranch(t *testing.T) {
 	t.Parallel()
 
@@ -235,9 +228,8 @@ func TestTheClientBranch(t *testing.T) {
 	}
 }
 
-// TestTheTrustedClientNamesNoAgent: every way of naming an agent in the trusted
-// client's approval is refused before anything is written, and a refusal is as for
-// any request.
+// TestTheTrustedClientNamesNoAgent: any agent named in the trusted client's approval is refused
+// before anything is written.
 func TestTheTrustedClientNamesNoAgent(t *testing.T) {
 	t.Parallel()
 
@@ -292,9 +284,7 @@ type scopeRow struct {
 	want string
 }
 
-// commonScopeRows are the requests whose outcome is the same for both kinds of
-// client at a resource: the protocol words, the claims and the refusals of names
-// that no resource defines or the other does.
+// commonScopeRows are the requests whose outcome is the same for both kinds of client.
 func commonScopeRows(own, other string) map[string]scopeRow {
 	return map[string]scopeRow{
 		"openid and the claims":                  {scope: "openid profile email " + own, want: "openid profile email " + own},
@@ -361,10 +351,8 @@ func authScopeRows() map[string]scopeRow {
 	return rows
 }
 
-// TestScopesAtTheAppResource: what either kind of client may ask the app resource
-// for, and what is stored. Every name must be one the resource defines (the Pages
-// and MCP scopes and the OpenID Connect scopes), each once; openid is kept,
-// offline_access is dropped, email is stored as itself.
+// TestScopesAtTheAppResource: names must be defined by the resource, once; openid is kept,
+// offline_access dropped.
 func TestScopesAtTheAppResource(t *testing.T) {
 	t.Parallel()
 
@@ -379,9 +367,7 @@ func TestScopesAtTheAuthResource(t *testing.T) {
 	runScopeRows(t, authResourceURL, authScopeRows())
 }
 
-// runScopeRows runs the rows for both kinds of client, through the real
-// endpoints: a refused row is the one fixed error to the client's redirect with
-// nothing stored, and an accepted one is stored as written.
+// runScopeRows runs the rows for both kinds of client through the real endpoints.
 func runScopeRows(t *testing.T, target string, rows map[string]scopeRow) {
 	t.Helper()
 
@@ -423,9 +409,7 @@ func runScopeRows(t *testing.T, target string, rows map[string]scopeRow) {
 	}
 }
 
-// ceilingRows are the scopes of the Auth resource past the third-party ceiling,
-// each spelled out as a request would carry it: every admin scope, every key scope
-// and every grant scope.
+// ceilingRows are the Auth scopes past the third-party ceiling: admin, key and grant scopes.
 func ceilingRows() []string {
 	return []string{
 		"user:read", "user:revoke",
@@ -435,11 +419,8 @@ func ceilingRows() []string {
 	}
 }
 
-// TestTheThirdPartyCeiling: a client that is not trusted is refused, at the
-// authorization endpoint and as invalid_scope, every admin, key and grant scope at
-// authsu's own API, alone and beside an allowed one; the trusted client is held to
-// what the resource defines and no further. The same scopes at the app resource
-// are refused to both, as names the resource does not define.
+// TestTheThirdPartyCeiling: an untrusted client is refused every admin, key and grant scope at
+// Auth, alone or beside an allowed one; the trusted client is held to what the resource defines.
 func TestTheThirdPartyCeiling(t *testing.T) {
 	t.Parallel()
 
@@ -481,11 +462,8 @@ func TestTheThirdPartyCeiling(t *testing.T) {
 	}
 }
 
-// TestTheCeilingCoversEveryScopeOfTheAuthResource: the ceiling is exactly the admin
-// scopes, the key scopes and the grant scopes: an ordinary client is accepted for
-// every other scope of the Auth resource, one at a time, and refused for each of
-// those, so a scope added to the resource is either under the ceiling or not by a
-// stated rule and not by omission.
+// TestTheCeilingCoversEveryScopeOfTheAuthResource: every Auth scope is under the ceiling or not by
+// a stated rule and not by omission.
 func TestTheCeilingCoversEveryScopeOfTheAuthResource(t *testing.T) {
 	t.Parallel()
 
@@ -514,11 +492,8 @@ func TestTheCeilingCoversEveryScopeOfTheAuthResource(t *testing.T) {
 	}
 }
 
-// TestTheCeilingIsHeldWhereASealedRequestIsReadBack: a sealed request that carries
-// a scope past the ceiling for a client that is not trusted is refused when it is
-// read, though it is signed with this deployment's key, and the same payload with
-// the trusted client is accepted: the rule is applied to what is read, not only to
-// what authorize sealed.
+// TestTheCeilingIsHeldWhereASealedRequestIsReadBack: a validly signed request past the ceiling is
+// refused on read for an untrusted client, so the rule applies to what is read.
 func TestTheCeilingIsHeldWhereASealedRequestIsReadBack(t *testing.T) {
 	t.Parallel()
 
@@ -576,9 +551,8 @@ func TestTheCeilingIsHeldWhereASealedRequestIsReadBack(t *testing.T) {
 	}
 }
 
-// TestTrustIsExact: only the trusted client's exact client_id is trusted. Another
-// client on the app's host, or the development client at the production table, is
-// an ordinary client: it goes to consent and is held to the ceiling.
+// TestTrustIsExact: only the exact trusted client_id is trusted; lookalikes go to consent and the
+// ceiling.
 func TestTrustIsExact(t *testing.T) {
 	t.Parallel()
 
@@ -610,9 +584,8 @@ func TestTrustIsExact(t *testing.T) {
 	}
 }
 
-// TestTheTrustedClientOfTheDevelopmentTable: under a localhost API_ORIGIN the
-// trusted client is the development one, at its development origin, and the
-// resources are the development table's.
+// TestTheTrustedClientOfTheDevelopmentTable: under a localhost API_ORIGIN the trusted client and
+// resources are the development ones.
 func TestTheTrustedClientOfTheDevelopmentTable(t *testing.T) {
 	t.Parallel()
 
@@ -652,10 +625,8 @@ func TestTheTrustedClientOfTheDevelopmentTable(t *testing.T) {
 	}
 }
 
-// TestTheUserHeldGrantFlow: a trusted client's whole flow, for each resource, works
-// through the exchange, the ID token (with no actor and the claims its scope asks
-// for), the refresh, introspection, revocation and the grant routes, with a grant
-// that has no agent. Nothing downstream asks who the client was.
+// TestTheUserHeldGrantFlow: a trusted client's whole flow works with no agent; nothing downstream
+// asks who the client was.
 func TestTheUserHeldGrantFlow(t *testing.T) {
 	t.Parallel()
 
@@ -710,11 +681,8 @@ func TestTheUserHeldGrantFlow(t *testing.T) {
 	}
 }
 
-// wantUserHeldIntrospection holds what introspection says of the access token of a
-// grant the user holds. It answers for the app's tokens only: for one it is active
-// with no act and the token's own scope (no agent narrows a grant the user holds,
-// and openid is not reported); a token for authsu's own API is not the app's to ask
-// about, and is inactive.
+// wantUserHeldIntrospection holds what introspection says of a user-held grant's token: active
+// with no act and no agent narrowing; an Auth token is inactive.
 func wantUserHeldIntrospection(t *testing.T, r *rig, token, target string) {
 	t.Helper()
 
@@ -766,10 +734,8 @@ func assertUserHeldGrantRoutes(t *testing.T, r *rig, cookie *http.Cookie, target
 	}
 }
 
-// TestClaimsFollowTheScopeNotTheResource: the ID token's profile claims are read
-// from the scope alone: profile gives the name, email gives the email with
-// email_verified false, and neither gives neither, for either resource and either
-// kind of client.
+// TestClaimsFollowTheScopeNotTheResource: profile claims come from the scope alone, for either
+// resource and kind of client.
 func TestClaimsFollowTheScopeNotTheResource(t *testing.T) {
 	t.Parallel()
 
@@ -852,11 +818,8 @@ func idTokenOf(t *testing.T, r *rig, kind clientKind, target, scopes string) str
 	return wantTokens(t, r.postForm(oauth.PathToken, codeForm(code))).idToken
 }
 
-// TestAnUntrustedClientCannotMakeAUserGrant: the write of a user's grant carries
-// its own authorization, so one for a client the table does not trust creates
-// nothing, whatever the caller meant: the fake of the store refuses it as the real
-// write does, and the feature surfaces it as a defect and not as an answer to the
-// person.
+// TestAnUntrustedClientCannotMakeAUserGrant: the user-grant write carries its own authorization,
+// so an untrusted client creates nothing and it surfaces as a defect.
 func TestAnUntrustedClientCannotMakeAUserGrant(t *testing.T) {
 	t.Parallel()
 
@@ -878,10 +841,7 @@ func TestAnUntrustedClientCannotMakeAUserGrant(t *testing.T) {
 	}
 }
 
-// TestAGrantTheUserHoldsIsNotAnAgentsToRevoke: revoking an agent never touches a
-// grant the user holds, because it names no agent; and the grant of an ordinary
-// client held by the revoked agent is dead. Supersession and the grant list work
-// across the two kinds.
+// TestAGrantTheUserHoldsIsNotAnAgentsToRevoke: revoking an agent never touches a user-held grant.
 func TestAGrantTheUserHoldsIsNotAnAgentsToRevoke(t *testing.T) {
 	t.Parallel()
 
@@ -902,10 +862,8 @@ func TestAGrantTheUserHoldsIsNotAnAgentsToRevoke(t *testing.T) {
 	}
 }
 
-// TestSupersessionOfUserHeldGrants: signing in again at the trusted client for the
-// same resource ends the earlier grant, as for any client (one live grant per
-// user, client and resource), with no agent on either, and a grant for the other
-// resource is left alone.
+// TestSupersessionOfUserHeldGrants: signing in again ends the earlier grant for that resource
+// only, as for any client.
 func TestSupersessionOfUserHeldGrants(t *testing.T) {
 	t.Parallel()
 
@@ -1023,9 +981,7 @@ func TestNoIDTokenWithoutOpenID(t *testing.T) {
 	}
 }
 
-// TestResourceIsExact: a request names a resource of the table exactly: the
-// lookalikes of either are refused as any unknown resource, for both kinds of
-// client.
+// TestResourceIsExact: lookalikes of either resource are refused for both kinds of client.
 func TestResourceIsExact(t *testing.T) {
 	t.Parallel()
 
@@ -1053,9 +1009,8 @@ func TestResourceIsExact(t *testing.T) {
 	}
 }
 
-// TestIDTokenWithoutAnOrganizationIsADefect: an ID token cannot be signed for a
-// user that has no organization, whichever kind of grant holds it, and is the
-// service's defect and not the client's.
+// TestIDTokenWithoutAnOrganizationIsADefect: no ID token is signed for a user with no
+// organization; it is a service defect, not the client's.
 func TestIDTokenWithoutAnOrganizationIsADefect(t *testing.T) {
 	t.Parallel()
 

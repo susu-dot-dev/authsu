@@ -9,11 +9,9 @@ import (
 	"testing"
 )
 
-// testKeyID has the shape of the ones authsu uses: base64url of eight bytes.
 const testKeyID = "lUrNZ_imvj0"
 
-// testKey is an RSA key, parsed from a fixture: generating one is the slow part
-// of a test, and the signer takes the key it is given.
+// testKey is parsed from a fixture because generating a key is slow.
 func testKey(t *testing.T) *rsa.PrivateKey {
 	t.Helper()
 
@@ -35,8 +33,6 @@ func testKey(t *testing.T) *rsa.PrivateKey {
 	return key
 }
 
-// standardClaims has the shape of the claims authsu signs, with a nonce that
-// needs JSON escaping.
 func standardClaims() idTokenClaims {
 	return idTokenClaims{
 		Iss: "https://auth.example.com", Sub: "0123", Aud: "https://client.example/c.json",
@@ -44,7 +40,6 @@ func standardClaims() idTokenClaims {
 	}
 }
 
-// idTokenClaims has the shape of the claims authsu signs.
 type idTokenClaims struct {
 	Iss      string `json:"iss"`
 	Sub      string `json:"sub"`
@@ -57,8 +52,7 @@ type idTokenClaims struct {
 
 const safe = 1<<53 - 1
 
-// signCase is one call to Sign and whether it must succeed. A nil key is the
-// shared test key unless nilKey asks for no key at all.
+// signCase: a nil key is the shared test key unless nilKey asks for none.
 type signCase struct {
 	name   string
 	key    *rsa.PrivateKey
@@ -68,8 +62,6 @@ type signCase struct {
 	ok     bool
 }
 
-// signCases are the inputs Sign is tried with: every refusal, and the accepted
-// values that sit beside them.
 func signCases() []signCase {
 	var cases []signCase
 
@@ -84,8 +76,6 @@ func signCases() []signCase {
 	)
 }
 
-// numberCases are claims whose numbers must be integers within 2^53-1, wherever
-// they are.
 func numberCases() []signCase {
 	type single struct {
 		N any `json:"n"`
@@ -132,7 +122,6 @@ func numberCases() []signCase {
 	}
 }
 
-// notObjectCases are values that are valid JSON but not an object.
 func notObjectCases() []signCase {
 	notObject := func(name string, claims any) signCase {
 		return signCase{name: "not an object: " + name, kid: testKeyID, claims: claims}
@@ -150,7 +139,6 @@ func notObjectCases() []signCase {
 	}
 }
 
-// unencodableCases are values encoding/json refuses.
 func unencodableCases() []signCase {
 	unencodable := func(name string, claims any) signCase {
 		return signCase{name: "unencodable: " + name, kid: testKeyID, claims: claims}
@@ -164,7 +152,6 @@ func unencodableCases() []signCase {
 	}
 }
 
-// keyIDCases are key IDs Sign refuses.
 func keyIDCases() []signCase {
 	badKid := func(name, kid string) signCase {
 		return signCase{name: "bad key ID: " + name, kid: kid, claims: map[string]any{}}
@@ -187,8 +174,7 @@ func keyIDCases() []signCase {
 	}
 }
 
-// emptyKey is a key with no parameters, which the standard library refuses to
-// sign with rather than panic.
+// emptyKey is a key with no parameters, which the standard library refuses to sign with.
 func emptyKey() *rsa.PrivateKey { return &rsa.PrivateKey{} }
 
 // testKeyDER is a 2048 bit PKCS#8 RSA key, base64url, made with openssl for tests only.

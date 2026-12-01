@@ -34,13 +34,13 @@ Code that runs a sequence of fallible steps is written as a `result.Result` chai
 
 ## Where documentation goes
 
-Ask what kind of statement it is.
+[DOCS.md](DOCS.md) is the standard: what a design document may and may not contain, how to change one, and how to write comments. The short map follows. Ask what kind of statement it is.
 
 - **How the code is shaped** (layering, the handler and error contract, the rules a package must follow): [ARCHITECTURE.md](ARCHITECTURE.md), and only when a principle or convention changes.
 - **How code is tested**: [TESTING.md](TESTING.md). How one specific test works belongs in comments in that test file.
 - **Schema and migration conventions**: [DATABASE.md](DATABASE.md).
 - **How code is built, linted, gated and shipped**: [CI.md](CI.md).
-- **Product behaviour and its rationale** (what a feature does, its configuration, its failure codes, why it is shaped as it is): that feature's `docs/*_design.md`, and the package godoc beside the code.
+- **Product behaviour** (what a feature does, its configuration, its failure codes): the code and its godoc. **Product rationale** (why it is shaped as it is, and what was rejected): that feature's `docs/*_design.md`, and only that.
 - **Procedures for operating a deployment**: [runbook.md](runbook.md).
 
 The scaffolding documents hold no product nouns (passkeys, sessions, invitations) and no inventories such as package lists or current sizes: the code is the source for those. Feature work should not need to touch them.

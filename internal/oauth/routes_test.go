@@ -23,12 +23,8 @@ type routeWant struct {
 	maxBody      int64
 }
 
-// TestRouteDeclarations is the permission-confusion test of the route table:
-// every route, and for each the credential, the exact access, the media type,
-// the error format and the body cap it declares. Only consent authorizes, and it
-// needs a session and refuses agents; the token endpoints need no credential and
-// take a form; the grant routes are the user's own and need their scope, and
-// revoking refuses agents.
+// TestRouteDeclarations is the permission-confusion test of the route table: each route's
+// credential, access, media type, error format and body cap.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestRouteDeclarations(t *testing.T) {
@@ -123,10 +119,7 @@ func wantRoute(t *testing.T, route auth.Route, expected routeWant) {
 	}
 }
 
-// TestPublicPaths: the paths that get the credential-less CORS policy are
-// exactly the ones the design names. The authorization endpoint is navigated to
-// and introspection is called by servers, so neither is, and nor is anything of
-// the first party's.
+// TestPublicPaths: the credential-less CORS paths are exactly the ones the design names.
 func TestPublicPaths(t *testing.T) {
 	t.Parallel()
 
@@ -156,10 +149,8 @@ func TestPublicPaths(t *testing.T) {
 	}
 }
 
-// TestNoCORSPaths: the paths that get no CORS at all are exactly the authorization
-// endpoint, which is navigated to, and introspection, which servers call. They are
-// not public (disjoint from PublicPaths), and every route at one needs no
-// credential: with none there is nothing a cross-origin script could be handed.
+// TestNoCORSPaths: the no-CORS paths are the authorization endpoint and introspection, disjoint
+// from PublicPaths, and every route at one needs no credential.
 func TestNoCORSPaths(t *testing.T) {
 	t.Parallel()
 
@@ -194,10 +185,8 @@ func TestNoCORSPaths(t *testing.T) {
 	}
 }
 
-// TestSplitPaths: the one path whose CORS depends on the credential is UserInfo,
-// and every route at it is Identified (a session or a token and never a key), so a
-// cross-origin script is handed only what an access token it holds says of itself.
-// It is in no other policy.
+// TestSplitPaths: UserInfo is the one credential-dependent path, and every route at it is
+// Identified, so a cross-origin script learns only what its own token says.
 func TestSplitPaths(t *testing.T) {
 	t.Parallel()
 
@@ -232,10 +221,8 @@ func TestSplitPaths(t *testing.T) {
 	}
 }
 
-// TestRoutesAtAPublicPathAreNotAuthenticated: every route at a public path needs no
-// credential (a cookie can mean nothing there), every discovery route is public, and
-// every route that takes a form takes no credential a cookie can be, because a form
-// is no defence against a forged cross-site request: it is None or a bearer token.
+// TestRoutesAtAPublicPathAreNotAuthenticated: routes at a public path, and routes taking a form,
+// take no cookie credential, because a form is no defence against cross-site forgery.
 func TestRoutesAtAPublicPathAreNotAuthenticated(t *testing.T) {
 	t.Parallel()
 

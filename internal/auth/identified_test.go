@@ -16,11 +16,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file holds the Identified and IdentifiedBearer credentials: the route that
-// asks only who a credential speaks for (OpenID Connect's UserInfo), which takes
-// the session cookie or an OAuth access token of ANY resource and never an API key,
-// and an access token alone when a form is posted. What the credential resolves to
-// is the OAuth scope it holds, which the principal carries as OAuthScope.
+// This file holds the Identified and IdentifiedBearer credentials (UserInfo).
 
 const (
 	pathWho     = "/who"
@@ -31,8 +27,8 @@ const (
 	bodyBearerUnauth = `{"error":"invalid_token","error_description":"not signed in"}` + "\n"
 )
 
-// identifiedRoutes is a GET that takes a session or a token and a POST of a form
-// that takes a token alone, both answering failures in a protected resource's format.
+// identifiedRoutes is a GET that takes a session or a token and a form POST that
+// takes a token alone, both answering failures in a protected resource's format.
 func (r *rig) identifiedRoutes() []auth.Route {
 	return []auth.Route{
 		{
@@ -46,8 +42,7 @@ func (r *rig) identifiedRoutes() []auth.Route {
 	}
 }
 
-// identifiedGet sends a GET of pathWho (or a form POST of pathWhoForm when form)
-// presenting what a request carries.
+// identifiedAt sends a request to path presenting what it carries.
 func (r *rig) identifiedAt(path string, presented carried) *httptest.ResponseRecorder {
 	r.t.Helper()
 
@@ -75,11 +70,8 @@ func (r *rig) identifiedAt(path string, presented carried) *httptest.ResponseRec
 	return rec
 }
 
-// TestIdentifiedPrincipal: what a route sees for each credential it takes: the
-// user, the agent (none for a session or a grant the user holds), the organization,
-// the secret's kind and the OAuth scope: the token's own, as stored and never
-// narrowed, whatever resource it is for, or the session's three words. A token holds
-// no scope of authsu's API at this route.
+// TestIdentifiedPrincipal: what a route sees for each credential it takes. A
+// token holds no scope of authsu's API at this route.
 //
 //nolint:cyclop,funlen // the case table is the test; splitting it would only scatter the cases
 func TestIdentifiedPrincipal(t *testing.T) {
@@ -173,9 +165,8 @@ func TestIdentifiedPrincipal(t *testing.T) {
 	}
 }
 
-// TestIdentifiedReadsWhatItShould: an Identified route resolves a token with the
-// read of any resource and a session with the session's, never the read of authsu's
-// API, and the form route never reads a session.
+// TestIdentifiedReadsWhatItShould: a token is resolved with the read of any
+// resource, a session with the session's, and the form route never reads a session.
 func TestIdentifiedReadsWhatItShould(t *testing.T) {
 	t.Parallel()
 
@@ -201,10 +192,8 @@ func TestIdentifiedReadsWhatItShould(t *testing.T) {
 	}
 }
 
-// TestIdentifiedRefusals: everything else is the one 401 of the route's format with
-// its challenge: nothing, an API key, a session token in the header, a made-up token,
-// both carriers, a token the store does not know, another scheme, and, on the form
-// route, a cookie. The store is read only for a token or a session that is well-formed.
+// TestIdentifiedRefusals: everything else is the one 401 of the route's format
+// with its challenge; the store is read only for a well-formed token or session.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestIdentifiedRefusals(t *testing.T) {
@@ -304,8 +293,7 @@ func TestIdentifiedRefusals(t *testing.T) {
 	}
 }
 
-// TestIdentifiedOutage: a store that fails is a 503 in the route's format and with
-// no challenge (it is no verdict on the credential), for a session and a token.
+// TestIdentifiedOutage: a store failure is a 503 with no challenge, since it is no verdict on the credential.
 func TestIdentifiedOutage(t *testing.T) {
 	t.Parallel()
 
@@ -332,8 +320,7 @@ func TestIdentifiedOutage(t *testing.T) {
 	}
 }
 
-// TestIdentifiedNeedsNoDeploymentConfiguration: no origin is read to resolve a
-// session or a token for UserInfo, since the token's own resource is not compared.
+// TestIdentifiedNeedsNoDeploymentConfiguration: no origin is read, since the token's own resource is not compared.
 func TestIdentifiedNeedsNoDeploymentConfiguration(t *testing.T) {
 	t.Parallel()
 

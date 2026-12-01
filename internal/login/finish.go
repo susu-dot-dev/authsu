@@ -18,29 +18,22 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/webauthn"
 )
 
-// publicKeyCredentialType is the only credential type WebAuthn defines.
 const publicKeyCredentialType = "public-key"
 
-// finishBody is the body of POST /api/login/finish: what
-// PublicKeyCredential.toJSON() returns for an assertion
-// (AuthenticationResponseJSON, WebAuthn section 5.1), so a frontend can post
-// what the browser produced without editing it.
+// finishBody is AuthenticationResponseJSON, as the browser produces it.
 type finishBody struct {
 	ID       string        `json:"id"`
 	RawID    string        `json:"rawId"`
 	Type     string        `json:"type"`
 	Response assertionBody `json:"response"`
-	// AuthenticatorAttachment is the client's description of the authenticator.
-	// It is unverified and not used.
+	// AuthenticatorAttachment is unverified and unused.
 	AuthenticatorAttachment string `json:"authenticatorAttachment"`
-	// ClientExtensionResults are the client extension outputs. We request no
-	// extensions, so any output is unsolicited and refused.
+	// ClientExtensionResults must be empty: no extensions are requested.
 	ClientExtensionResults map[string]json.RawMessage `json:"clientExtensionResults"`
 }
 
 // assertionBody is AuthenticatorAssertionResponseJSON.
 type assertionBody struct {
-	// The member names are fixed by the WebAuthn specification.
 	ClientDataJSON    string `json:"clientDataJSON"` //nolint:tagliatelle // WebAuthn names this member clientDataJSON
 	AuthenticatorData string `json:"authenticatorData"`
 	Signature         string `json:"signature"`
@@ -48,7 +41,7 @@ type assertionBody struct {
 }
 
 // FinishResponse is the body of a successful POST /api/login/finish. The session
-// itself is in the cookie, never in the body.
+// itself is in the cookie.
 type FinishResponse struct {
 	UserID string `json:"userId"`
 	Role   string `json:"role"`
@@ -56,29 +49,23 @@ type FinishResponse struct {
 	ExpiresAt int64 `json:"expiresAt"`
 }
 
-// The stages of a login, each carrying what the next needs.
-
-// claimed is an assertion that passed every check that needs no stored
-// credential, to a challenge this deployment issued.
+// claimed is an assertion that passed every check that needs no stored credential.
 type claimed struct {
 	parsed webauthn.Parsed
 }
 
-// found adds the stored passkey the assertion names.
 type found struct {
 	claimed
 
 	credential store.Credential
 }
 
-// proved adds the proof: the signature verified with the stored key.
 type proved struct {
 	found
 
 	asserted webauthn.Asserted
 }
 
-// finished is a completed login.
 type finished struct {
 	userID  string
 	role    string
@@ -91,12 +78,8 @@ var (
 	errUnknownCredential     = errors.New("no such credential")
 )
 
-// finish answers POST /api/login/finish. Order matters: everything that can be
-// refused without touching the database is refused first (the envelope, the
-// client and authenticator data, and the challenge), then the credential is
-// read, then the assertion is verified against it, and only then is anything
-// written. So a response that is malformed, from another origin, or answers a
-// challenge we did not issue costs no read.
+// finish answers POST /api/login/finish. Whatever can be refused without the
+// database is refused before the credential is read and anything is written.
 func (h *handlers) finish(call *auth.Call) result.Result[httpapi.Response] {
 	now := h.now()
 	ctx := call.Request.Context
@@ -113,8 +96,6 @@ func (h *handlers) finish(call *auth.Call) result.Result[httpapi.Response] {
 		Map(present)
 }
 
-// claim checks the envelope, the assertion's client and authenticator data and
-// the challenge, none of which needs the database.
 func claim(cfg config.Config, body finishBody, now time.Time) (claimed, error) {
 	err := checkEnvelope(body)
 	if err != nil {
@@ -146,10 +127,6 @@ func claim(cfg config.Config, body finishBody, now time.Time) (claimed, error) {
 	return claimed{parsed: parsed}, nil
 }
 
-// checkEnvelope checks the members of the credential that are not part of the
-// authenticator's response: the type, and the client extension outputs. We
-// request no extensions, so any output is unsolicited, which section 7.2 lets
-// the relying party refuse.
 func checkEnvelope(body finishBody) error {
 	if body.Type != publicKeyCredentialType {
 		return fmt.Errorf("%w: %q", errCredentialType, body.Type)
@@ -162,25 +139,19 @@ func checkEnvelope(body finishBody) error {
 	return nil
 }
 
-// invalid is the one answer to every assertion that fails to verify. The cause
-// stays in the log; the client is told nothing about which check failed.
+// invalid is the one answer to every assertion that fails to verify; the cause
+// stays in the log.
 func invalid(cause error) error {
 	return apierr.Wrap(cause, apierr.Unauthorized, CodeInvalidLogin, "the passkey login response is not valid")
 }
 
-// storedCredentialInvalid is the answer to a stored passkey whose public key
-// does not parse. Registration refuses such a key before it is stored, so this
-// is the database no longer holding what was written (corruption or an edit by
-// hand), and it is the service's failure, not the caller's: 500, with the cause
-// in the log so that it is noticed, where a 401 would pass for a bad signature.
-// The client is told nothing but that an error occurred.
+// storedCredentialInvalid is a 500, not a 401, so a corrupt stored key is not
+// mistaken for a bad signature.
 func storedCredentialInvalid(cause error) *apierr.Error {
 	return apierr.New(apierr.Internal, CodeStoredCredentialInvalid, "internal error").
 		WithCause(fmt.Errorf("stored credential: %w", cause))
 }
 
-// lookup reads the passkey the assertion names. A credential that does not
-// exist, and one whose account is revoked, are the same absence.
 func (h *handlers) lookup(ctx context.Context, in claimed) (found, error) {
 	credential, exists, err := h.store.CredentialByID(ctx, in.parsed.CredentialID)
 	if err != nil {
@@ -194,8 +165,6 @@ func (h *handlers) lookup(ctx context.Context, in claimed) (found, error) {
 	return found{claimed: in, credential: credential}, nil
 }
 
-// prove checks the assertion against the stored passkey: the user handle is the
-// account's, backup eligibility is unchanged and the signature verifies.
 func prove(in found) (proved, error) {
 	asserted, err := in.parsed.Verify(webauthn.Stored{
 		PublicKey:  in.credential.PublicKey,
@@ -213,12 +182,8 @@ func prove(in found) (proved, error) {
 	return proved{found: in, asserted: asserted}, nil
 }
 
-// accept issues the session token and stores the session. The write records the challenge's hash in a unique
-// column, so a replay of this response collides with the row the first login
-// created; the flags update rides in the same operation, so a refused replay
-// changes nothing. A conflict is reported as any other failed login, because
-// telling a client that a response was already used is not something it can act
-// on.
+// accept issues the session token and stores the session. A conflict (a replay)
+// is reported as any other failed login.
 func (h *handlers) accept(ctx context.Context, in proved, now time.Time) (finished, error) {
 	credential := in.credential
 
@@ -247,8 +212,6 @@ func (h *handlers) accept(ctx context.Context, in proved, now time.Time) (finish
 	return finished{userID: credential.UserID, role: credential.Role, session: issued}, nil
 }
 
-// present is the response of a completed login: the session is the cookie, not
-// the body.
 func present(done finished) httpapi.Response {
 	return httpapi.JSON(http.StatusOK, FinishResponse{
 		UserID:    done.userID,

@@ -11,10 +11,8 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// TestRevokeReportsTheRowAsTheWriteLeftIt: the store records the revocation at
-// the request's clock and the response is the row it returns. Revoking an
-// already revoked invitation reports the earlier time the store kept, and never
-// moves it later, so a retry is safe.
+// TestRevokeReportsTheRowAsTheWriteLeftIt: revoking again reports the earlier time and never moves
+// it later.
 func TestRevokeReportsTheRowAsTheWriteLeftIt(t *testing.T) {
 	t.Parallel()
 
@@ -52,7 +50,6 @@ func TestRevokeReportsTheRowAsTheWriteLeftIt(t *testing.T) {
 	}
 }
 
-// wantRevoked checks a revoke's response and the one store call behind it.
 func wantRevoked(t *testing.T, harn *harness, rec *httptest.ResponseRecorder, revokedAt int64) {
 	t.Helper()
 
@@ -71,8 +68,7 @@ func wantRevoked(t *testing.T, harn *harness, rec *httptest.ResponseRecorder, re
 	}
 }
 
-// TestRevokeNamesTheInvitationInThePath: the id the store is asked about is the
-// one in the URL, and a body on a DELETE is not read.
+// TestRevokeNamesTheInvitationInThePath: a body on a DELETE is not read.
 func TestRevokeNamesTheInvitationInThePath(t *testing.T) {
 	t.Parallel()
 
@@ -94,7 +90,6 @@ func TestRevokeNamesTheInvitationInThePath(t *testing.T) {
 	}
 }
 
-// TestRevokeResponseIsTheWireShape pins the whole body of a revoke.
 func TestRevokeResponseIsTheWireShape(t *testing.T) {
 	t.Parallel()
 
@@ -114,8 +109,6 @@ func TestRevokeResponseIsTheWireShape(t *testing.T) {
 	}
 }
 
-// TestRevokeOfAnUnknownInvitationIsNotFound: the store's absence is a 404 under
-// the invitation's own code, however the error is wrapped.
 func TestRevokeOfAnUnknownInvitationIsNotFound(t *testing.T) {
 	t.Parallel()
 
@@ -136,8 +129,6 @@ func TestRevokeOfAnUnknownInvitationIsNotFound(t *testing.T) {
 	}
 }
 
-// TestRevokeFailsWhenTheStoreDoes: the store's classified failure is the
-// response, unchanged.
 func TestRevokeFailsWhenTheStoreDoes(t *testing.T) {
 	t.Parallel()
 

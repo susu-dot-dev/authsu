@@ -12,9 +12,7 @@ import (
 
 const clientURL = "https://client.example/cb?code=abc&state=xyz&iss=https%3A%2F%2Fauth.example"
 
-// redirectCase is a response a handler returns and what the boundary does
-// with it: the status it answers, the Location it sends, and the code it logs
-// for a handler bug.
+// redirectCase is a response a handler returns and what the boundary does with it.
 type redirectCase struct {
 	resp       httpapi.Response
 	wantStatus int
@@ -72,8 +70,7 @@ func redirectCases() map[string]redirectCase {
 }
 
 // TestRedirect: a Location is valid only with 302 or 303, and a 302 or 303 only
-// with a Location. Every other pair is a handler bug, answered Internal
-// invalid_status, and nothing of the response (not even a header) is sent.
+// with a Location; every other pair is a handler bug, answered Internal invalid_status.
 func TestRedirect(t *testing.T) {
 	t.Parallel()
 
@@ -109,8 +106,7 @@ func TestRedirect(t *testing.T) {
 	}
 }
 
-// TestRedirectCarriesNoBodyAndKeepsCookies: a redirect is a status, a Location
-// and any cookies, and has no Content-Type because it has no body.
+// TestRedirectCarriesNoBodyAndKeepsCookies: a redirect has no Content-Type because it has no body.
 func TestRedirectCarriesNoBodyAndKeepsCookies(t *testing.T) {
 	t.Parallel()
 
@@ -134,8 +130,7 @@ func TestRedirectCarriesNoBodyAndKeepsCookies(t *testing.T) {
 	}
 }
 
-// TestRedirectOnAnOAuthRoute: a redirect is not an error, so it is sent as is
-// and the OAuth format touches only failures.
+// TestRedirectOnAnOAuthRoute: a redirect is not an error, so the OAuth format does not touch it.
 func TestRedirectOnAnOAuthRoute(t *testing.T) {
 	t.Parallel()
 

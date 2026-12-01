@@ -11,12 +11,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/seal"
 )
 
-// openInfo is the info the package binds a sealed secret to. It is repeated
-// here on purpose: a change to it breaks every client that holds a key, so the
-// test must fail when it changes.
+// openInfo is repeated here on purpose: changing the package's info breaks every client.
 const openInfo = "authsu secret v1"
 
-// keyPair is a recipient as a client makes one.
 type keyPair struct {
 	private   hpke.PrivateKey
 	recipient []byte
@@ -33,7 +30,6 @@ func newKeyPair(t *testing.T) keyPair {
 	return keyPair{private: private, recipient: append([]byte{seal.SuiteX25519}, private.PublicKey().Bytes()...)}
 }
 
-// open is what a client does with a sealed secret.
 func open(t *testing.T, private hpke.PrivateKey, sealed string) string {
 	t.Helper()
 
@@ -76,7 +72,6 @@ func TestSealRoundTrips(t *testing.T) {
 				t.Errorf("opened %q, want %q", got, secret)
 			}
 
-			// suite byte, ephemeral key, the secret and the 16-byte tag.
 			raw, _ := base64.RawURLEncoding.DecodeString(sealed)
 			if want := 1 + seal.KeyLen + len(secret) + 16; len(raw) != want {
 				t.Errorf("sealed is %d bytes, want %d", len(raw), want)
@@ -85,9 +80,8 @@ func TestSealRoundTrips(t *testing.T) {
 	}
 }
 
-// TestSealIsFreshAndPrivate pins what makes a sealed secret safe to log: it
-// differs on every call, never contains the secret, and is not opened by a key
-// it was not sealed to.
+// TestSealIsFreshAndPrivate: a sealed secret differs on every call, never
+// contains the secret, and is opened only by its recipient.
 func TestSealIsFreshAndPrivate(t *testing.T) {
 	t.Parallel()
 

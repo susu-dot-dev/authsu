@@ -3,23 +3,11 @@
 //nolint:goconst,funlen,cyclop,gocognit // route x case sweeps nest loops and repeat case names on purpose
 package e2e_test
 
-// boundary_test.go proves everything that happens BEFORE a feature handler runs,
-// across the whole API, against the real TinyGo wasm behind workerd. Unit tests
-// drive httptest with Go's net/http; only here do TinyGo's ServeMux (which never
-// matches method-qualified patterns), its http.MaxBytesReader, its cookie and
-// header parsing and workerd's own request handling decide the outcome.
-//
-// The order of checks is the contract in docs/ARCHITECTURE.md and internal/auth:
-// method (405), media type (415), body limit (413), path ids (400), then
-// authentication (401), then the requirement (403), then the handler. Every
-// table below is generated from ONE route inventory (bndRoutes), which is
-// maintained by hand: nothing checks it against the routes the product declares.
-//
-// REVIEW.md categories covered: input edge cases (paths, ids, headers, cookies,
-// content types), payload size (every cap at -1/0/+1 and far over, including
-// chunked bodies and before authentication), permission confusion (role x route
-// x credential, role changes mid-session, token confusion), and no information
-// oracle (byte-identical 401 bodies; no internals in any error body).
+// This file proves what happens before a feature handler runs, across the whole
+// API: method, media type, body limit, path ids, authentication, then the
+// requirement. Only the real TinyGo build decides ServeMux, MaxBytesReader and
+// header parsing. Every table is generated from one hand-maintained route
+// inventory (bndRoutes). See docs/ARCHITECTURE.md.
 
 import (
 	"bufio"
@@ -41,7 +29,6 @@ import (
 
 // ---- the route inventory ----------------------------------------------------
 
-// bndAccess is what a route demands of the caller.
 type bndAccess int
 
 const (
@@ -50,20 +37,18 @@ const (
 	bndAdminOnly
 )
 
-// bndRoute is one route of the public surface.
 type bndRoute struct {
 	name   string
 	method string
 	// pattern is the declared path; {id} is replaced by an id for requests.
 	pattern string
 	access  bndAccess
-	// maxBody is the route's declared cap in bytes (httpapi.DefaultMaxBody = 1 MiB when unset).
+	// maxBody is the declared cap in bytes (1 MiB when the route declares none).
 	maxBody int
-	// body is a well-formed body the route's handler accepts or at least
-	// reaches its own validation with (used to prove "nothing written" on 401/403).
+	// body is one the handler accepts or at least validates.
 	body string
-	// writes names a table whose row count must not change when the request is
-	// refused before the handler (401/403/4xx at the boundary); "" for none.
+	// writes names a table whose count must not change when the request is
+	// refused before the handler; "" for none.
 	writes string
 }
 
@@ -73,17 +58,12 @@ const (
 	bndIDToken   = "{id}"
 )
 
-// bndRoutes is the hand-maintained route inventory, written from the Routes()
-// declarations of internal/{firstrun,registration,login,session,agents,
-// invitations,users,orgs} and internal/app/app.go (/healthz). The caps are the
-// production constants (MaxBeginBody, MaxFinishBody, invitations.MaxBody, the
-// users maxBody, the orgs maxBody and maxSmallBody) and httpapi.DefaultMaxBody
-// for a route that declares none.
+// bndRoutes is the route inventory. Nothing checks it against the routes the
+// product declares, so keep it in step with them by hand.
 func bndRoutes() []bndRoute {
 	return slices.Concat(bndPublicRoutes(), bndSessionInventory(), bndOrgInventory(), bndAdminInventory())
 }
 
-// bndPublicRoutes are the routes that need no credential.
 func bndPublicRoutes() []bndRoute {
 	const regBegin = `{"invitationCode":"x","name":"n","email":"n@example.com"}`
 
@@ -98,7 +78,6 @@ func bndPublicRoutes() []bndRoute {
 	}
 }
 
-// bndSessionInventory are the routes any signed-in caller may use.
 func bndSessionInventory() []bndRoute {
 	const (
 		item     = "/api/agent/" + bndIDToken
@@ -119,11 +98,8 @@ func bndSessionInventory() []bndRoute {
 	}
 }
 
-// bndOrgInventory are the organization routes. Each needs a session and its own
-// scope and no role: whether the caller may act on an organization is decided
-// in the write, so at the boundary they are any-session routes. The ids in the
-// patterns are an organization's or a user's (a member is named by its user);
-// bndWorld.idFor says which a pattern takes.
+// bndOrgInventory: whether the caller may act on an organization is decided in
+// the write, so at the boundary these are any-session routes.
 func bndOrgInventory() []bndRoute {
 	const (
 		org    = "/api/org/" + bndIDToken
@@ -145,7 +121,6 @@ func bndOrgInventory() []bndRoute {
 	}
 }
 
-// bndAdminInventory are the routes only an administrator may use.
 func bndAdminInventory() []bndRoute {
 	const (
 		inviteItem = "/api/invitation/" + bndIDToken
@@ -170,7 +145,6 @@ func bndAdminInventory() []bndRoute {
 	}
 }
 
-// bndRouteOf builds one inventory row.
 func bndRouteOf(name, method, pattern string, access bndAccess, maxBody int, body, writes string) bndRoute {
 	return bndRoute{
 		name:    name,
@@ -183,14 +157,12 @@ func bndRouteOf(name, method, pattern string, access bndAccess, maxBody int, bod
 	}
 }
 
-// path returns the request path of r with {id} replaced.
 func (r bndRoute) path(id string) string { return strings.ReplaceAll(r.pattern, bndIDToken, id) }
 
 func (r bndRoute) hasID() bool { return strings.Contains(r.pattern, bndIDToken) }
 
 func (r bndRoute) unsafe() bool { return r.method != http.MethodGet && r.method != http.MethodHead }
 
-// bndPatterns returns the distinct path patterns of the inventory, in order.
 func bndPatterns() []string {
 	var out []string
 
@@ -203,7 +175,6 @@ func bndPatterns() []string {
 	return out
 }
 
-// bndAllowed returns the sorted Allow header a path pattern must answer 405 with.
 func bndAllowed(pattern string) string {
 	var methods []string
 
@@ -218,7 +189,6 @@ func bndAllowed(pattern string) string {
 	return strings.Join(methods, ", ")
 }
 
-// bndSessionRoutes are the routes that need a session credential.
 func bndSessionRoutes() []bndRoute {
 	var out []bndRoute
 
@@ -231,7 +201,6 @@ func bndSessionRoutes() []bndRoute {
 	return out
 }
 
-// bndUnsafeRoutes are the routes that must carry Content-Type: application/json.
 func bndUnsafeRoutes() []bndRoute {
 	var out []bndRoute
 
@@ -256,34 +225,25 @@ const (
 	bndErrForbiddenBody = `{"error":{"code":"forbidden","message":"administrator access is required"}}` + "\n"
 )
 
-// bndWorld is a deployment with an admin and a member, each with a live session.
 type bndWorld struct {
-	admin       passkey
-	adminToken  string
-	member      passkey
-	memberToken string
-	// agentID is an agent of the admin, invitationID an invitation row and
-	// invitationToken that invitation's token.
+	admin           passkey
+	adminToken      string
+	member          passkey
+	memberToken     string
 	agentID         string
 	invitationID    string
 	invitationToken string
-	// orgID is a standard organization the admin created and administers. The
-	// admin does not belong to it: the schema does not ask that, and a world
-	// where the member and the admin are both outside it lets the matrix act
-	// on it without a state to undo beyond bndRestore's.
+	// orgID is an organization the admin administers but does not belong to, so
+	// the matrix can act on it without extra state to undo.
 	orgID string
-	// adminOrgID and adminOrgName are the organization registration created for
-	// the admin, which the admin belongs to and bndRestore keeps.
+	// adminOrgID and adminOrgName are the admin's own organization, which bndRestore keeps.
 	adminOrgID   string
 	adminOrgName string
 }
 
-// bndOrgID is the id of the organization a bndWorld holds.
 func bndOrgID() string { return idN("0b10", 1) }
 
-// idFor is the id a pattern's {id} takes in this world: the organization for
-// the organization routes, the member for a member (a user's id), and the
-// agent, the invitation or the user the older routes address.
+// idFor is the id a pattern's {id} takes in this world.
 func (w bndWorld) idFor(pattern string) string {
 	switch {
 	case strings.HasPrefix(pattern, "/api/invitation"):
@@ -297,8 +257,6 @@ func (w bndWorld) idFor(pattern string) string {
 	}
 }
 
-// bndSeedOrg seeds the world's organization, administered by the admin. It is
-// written only while the Worker is idle.
 func bndSeedOrg(t *testing.T, admin string) {
 	t.Helper()
 
@@ -307,19 +265,16 @@ func bndSeedOrg(t *testing.T, admin string) {
 	seed(t, "INSERT INTO org_admins (org_id, user_id, created_at) VALUES (?, ?, strftime('%s','now'))", bndOrgID(), admin)
 }
 
-// bndNewWorld resets the deployment and creates an admin (through the real
-// endpoints), a second account promoted to the member role, and one agent and
-// one invitation to address.
+// bndNewWorld resets the deployment and creates an admin, a member, an agent,
+// an invitation and an organization to address.
 func bndNewWorld(t *testing.T) bndWorld {
 	t.Helper()
 
 	admin := newAdmin(t)
 	adminToken := login(t, admin)
 
-	// A second account needs an invitation that grants a role, and none can be
-	// created through the API, so the member is seeded as an account with a
-	// real passkey: register through a seeded first-run style invitation is not
-	// possible, so seed the rows and log in through the real endpoints.
+	// No invitation can grant a role through the API, so the member is seeded
+	// with a real passkey and logs in through the real endpoints.
 	member := bndSeedMember(t)
 	memberToken := login(t, member)
 
@@ -341,10 +296,8 @@ func bndNewWorld(t *testing.T) bndWorld {
 	}
 }
 
-// bndSeedMember creates a second account and its passkey in the database, then
-// returns the passkey a login can sign with. Registration through the API
-// needs a role-granting invitation, which only first run creates (once, before
-// any account exists), so the account is seeded directly.
+// bndSeedMember seeds a second account and returns the passkey a login can sign
+// with; only first run issues a role-granting invitation.
 func bndSeedMember(t *testing.T) passkey {
 	t.Helper()
 
@@ -363,10 +316,8 @@ func bndSeedMember(t *testing.T) passkey {
 	return passkey{priv: priv, credID: credID, handle: handle, userID: userID}
 }
 
-// bndRaw sends a request over a raw TCP connection, so a test can send header
-// shapes net/http's client would refuse or normalise (duplicate headers, an
-// unusual request target, a chunked body of exact chunk sizes). It returns the
-// status line status, the headers and the body.
+// bndRaw sends over a raw TCP connection, for shapes net/http's client would
+// refuse or normalise (duplicate headers, odd request targets, exact chunks).
 func bndRaw(t *testing.T, raw string) reply {
 	t.Helper()
 
@@ -408,7 +359,6 @@ func bndRaw(t *testing.T, raw string) reply {
 	}
 }
 
-// bndNoCookies fails when r set any cookie.
 func bndNoCookies(t *testing.T, what string, r reply) {
 	t.Helper()
 
@@ -417,7 +367,6 @@ func bndNoCookies(t *testing.T, what string, r reply) {
 	}
 }
 
-// bndSnapshot is the row counts of every table, to prove nothing was written.
 func bndSnapshot(t *testing.T) string {
 	t.Helper()
 
@@ -427,7 +376,6 @@ func bndSnapshot(t *testing.T) string {
 		parts = append(parts, table+"="+count(t, table))
 	}
 
-	// Cell values that a write to an existing row would change.
 	parts = append(parts,
 		"revoked_secrets="+count(t, "secrets WHERE revoked_at IS NOT NULL"),
 		"secret_expiries="+scalar(t, "SELECT group_concat(expires_at) FROM (SELECT expires_at FROM secrets ORDER BY id)"),
@@ -450,14 +398,9 @@ func bndSnapshot(t *testing.T) string {
 
 // ---- 1. the route inventory -------------------------------------------------
 
-// TestBndInventoryRoutesAreRoutedAsDeclared proves, against the real TinyGo build,
-// that the inventory's routes are routed as declared: every inventory route is
-// served by the handler for its own path+method (a request with no
-// credential gets the answer its declared access promises), every other method
-// on its path is a 405 listing exactly the inventory's methods, and a sweep of
-// paths no route claims is a 404. TinyGo's mux never matches method-qualified
-// patterns, so this is where "routes each path+method to the right handler"
-// is proved.
+// TestBndInventoryRoutesAreRoutedAsDeclared: TinyGo's mux never matches
+// method-qualified patterns, so this is where each path+method is shown to reach
+// its own handler and every other method gets a 405.
 //
 //nolint:paralleltest // shares one database
 func TestBndInventoryRoutesAreRoutedAsDeclared(t *testing.T) {
@@ -467,8 +410,6 @@ func TestBndInventoryRoutesAreRoutedAsDeclared(t *testing.T) {
 
 	for _, route := range bndRoutes() {
 		t.Run(route.name+"/declared access", func(t *testing.T) {
-			// No cookie, a valid-shaped id (so only access decides). The
-			// content type is JSON for unsafe methods (send's default).
 			got := send(t, request{method: route.method, path: route.path(idMissing), body: bndBodyOf(route)})
 			exercised[route.method+" "+route.pattern] = true
 
@@ -504,8 +445,7 @@ func TestBndInventoryRoutesAreRoutedAsDeclared(t *testing.T) {
 			}
 
 			t.Run(pattern+" rejects "+method, func(t *testing.T) {
-				// 405 is decided before the media type, the body and the id, so
-				// no credential, no content type and a malformed id still get it.
+				// 405 is decided before media type, body and id.
 				got := send(t, request{
 					method: method, path: strings.ReplaceAll(pattern, bndIDToken, "not-an-id"),
 					noType: true, body: []byte("ignored"),
@@ -547,7 +487,6 @@ func TestBndInventoryRoutesAreRoutedAsDeclared(t *testing.T) {
 	})
 }
 
-// bndBodyOf returns the body to send a route: its own valid body, nil for none.
 func bndBodyOf(route bndRoute) []byte {
 	if route.body == "" {
 		return nil
@@ -556,10 +495,8 @@ func bndBodyOf(route bndRoute) []byte {
 	return []byte(route.body)
 }
 
-// TestBndUnknownPathsAreNotFound sweeps near-miss and hostile paths. None may
-// reach a handler, none may be answered with anything but the JSON 404 (or,
-// where Go's ServeMux itself redirects or cleans a path, the documented
-// behaviour of the real mux), with and without a session, for every method.
+// TestBndUnknownPathsAreNotFound: near-miss and hostile paths never reach a
+// handler and only ever get the JSON 404.
 //
 //nolint:paralleltest // shares one database
 func TestBndUnknownPathsAreNotFound(t *testing.T) {
@@ -639,7 +576,6 @@ func TestBndUnknownPathsAreNotFound(t *testing.T) {
 		}
 	}
 
-	// HEAD answers the 404 status with no body.
 	t.Run("HEAD unknown", func(t *testing.T) {
 		got := send(t, request{method: http.MethodHead, path: "/nope"})
 		if got.status != http.StatusNotFound || got.body != "" {
@@ -652,19 +588,14 @@ func TestBndUnknownPathsAreNotFound(t *testing.T) {
 		got.expect(t, "OPTIONS /nope", http.StatusNotFound, codeNotFound)
 	})
 
-	// Nothing above may have written anything: the first-run invitation and the
-	// seeded one, the seeded agent.
 	expectCount(t, "agents", "1")
 	expectCount(t, "invitations", "2")
 }
 
-// TestBndPathCleaningBehaviour records what Go's ServeMux does to a request
-// target before routing, on the real TinyGo build. These are NOT 404s: the mux
-// redirects a path with empty segments (301, to the cleaned path) and cleans
-// dot segments (so the cleaned path is what is routed and authenticated). A
-// client that follows a 301 on an unsafe method re-sends it, so it matters
-// that the redirect target is always an in-API path and that the cleaned
-// request is subject to the same authentication as a direct one.
+// TestBndPathCleaningBehaviour records what TinyGo's ServeMux does to a request
+// target before routing: 301 for empty segments and cleaned dot segments. A
+// client re-sends an unsafe method after a 301, so the redirect must stay an
+// in-API path and the cleaned request must be authenticated like a direct one.
 //
 //nolint:paralleltest // shares one database
 func TestBndPathCleaningBehaviour(t *testing.T) {
@@ -737,7 +668,6 @@ func TestBndPathCleaningBehaviour(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// A raw request line: the target is sent exactly as written.
 			authed := "Cookie: " + cookieName + "=" + world.adminToken + "\r\n"
 			content := ""
 
@@ -759,8 +689,7 @@ func TestBndPathCleaningBehaviour(t *testing.T) {
 				t.Errorf("redirect target %q is protocol-relative: an open redirect", tt.wantLocation)
 			}
 
-			// The same cleaned path with no cookie is 401, so cleaning never
-			// bypasses authentication.
+			// Cleaning must never bypass authentication.
 			if tt.wantStatus == http.StatusOK {
 				anon := bndRaw(t, tt.method+" "+tt.raw+" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
 				if anon.status != http.StatusUnauthorized || anon.body != bndErrUnauth {
@@ -770,15 +699,11 @@ func TestBndPathCleaningBehaviour(t *testing.T) {
 		})
 	}
 
-	// A redirected unsafe request must not have run anything.
 	expectCount(t, "secrets WHERE revoked_at IS NOT NULL", "0")
 }
 
-// TestBndRequestTargetsTheRuntimeRefuses records how a malformed request target
-// is answered. These never reach Go code in a well-behaved runtime; the test
-// pins the observed answer so a regression (a stack trace in a body, say) is
-// caught. A percent escape that is not valid is answered by workerd's own error
-// page, not by the Worker (see TestBndNoInternalsInErrorBodies).
+// TestBndRequestTargetsTheRuntimeRefuses: a malformed target must get a 4xx and
+// never a stack trace.
 //
 //nolint:paralleltest // shares one database
 func TestBndRequestTargetsTheRuntimeRefuses(t *testing.T) {
@@ -796,10 +721,8 @@ func TestBndRequestTargetsTheRuntimeRefuses(t *testing.T) {
 
 // ---- 2. content type ---------------------------------------------------------
 
-// bndContentTypes are the Content-Type header values (one header line each)
-// and whether the boundary accepts them. The oracle is httpapi.isJSON: exactly
-// one header line, media type application/json compared case-insensitively,
-// and only charset=utf-8 (case-insensitive) parameters.
+// bndContentTypes lists Content-Type header lines and whether the boundary
+// accepts them: exactly one line, application/json, only a charset=utf-8 parameter.
 func bndContentTypes() []struct {
 	name   string
 	values []string // header lines; nil = none
@@ -853,8 +776,7 @@ func bndContentTypes() []struct {
 	}
 }
 
-// bndContentTypeRequest sends route with exactly the given Content-Type header
-// lines, over a raw connection so duplicates survive.
+// bndContentTypeRequest sends the Content-Type lines over a raw connection so duplicates survive.
 func bndContentTypeRequest(t *testing.T, route bndRoute, token string, values []string, body string) reply {
 	t.Helper()
 
@@ -875,26 +797,18 @@ func bndContentTypeRequest(t *testing.T, route bndRoute, token string, values []
 	return bndRaw(t, head.String())
 }
 
-// TestBndContentTypeOnEveryUnsafeRoute: every route whose method is not
-// GET/HEAD requires exactly application/json (optionally charset=utf-8), even
-// with an empty body, and refuses anything else with 415 before anything else
-// is looked at: not before the 405 check, but before the body limit, the path
-// id and the credential. A refusal sets no cookie and writes nothing. This is
-// the CSRF defence for the whole API, and it runs through workerd's header
-// parsing, which can merge or reorder header lines.
+// TestBndContentTypeOnEveryUnsafeRoute is the CSRF defence for the whole API,
+// and runs through workerd's header parsing, which can merge or reorder header
+// lines. A refusal sets no cookie and writes nothing.
 //
 //nolint:paralleltest // shares one database
 func TestBndContentTypeOnEveryUnsafeRoute(t *testing.T) {
 	world := bndNewWorld(t)
 	before := bndSnapshot(t)
 
-	// Each route is tried with no credential, and the session routes also with
-	// an admin session: the media type is decided before the credential, so the
-	// answer is the same, and a valid session never makes a wrong type pass.
-	// An ACCEPTED type is let through to the handler, which may legitimately
-	// write (a logout revokes the session it is given), so the database is
-	// compared only across the refused cases, and the world is restored after
-	// each accepted one.
+	// An accepted type reaches the handler, which may write (logout revokes its
+	// session), so the world is restored after it and the database is compared
+	// only across refused cases.
 	for _, route := range bndUnsafeRoutes() {
 		for _, ct := range bndContentTypes() {
 			credentials := []struct{ name, token string }{{"anonymous", ""}}
@@ -907,8 +821,6 @@ func TestBndContentTypeOnEveryUnsafeRoute(t *testing.T) {
 					got := bndContentTypeRequest(t, route, credential.token, ct.values, route.body)
 
 					if ct.ok {
-						// Accepted: the boundary lets it through to id parsing,
-						// authentication and the handler, so it is anything but a 415.
 						if got.status == http.StatusUnsupportedMediaType {
 							t.Errorf("Content-Type %q was refused: %d %s", ct.values, got.status, got.body)
 						}
@@ -932,16 +844,12 @@ func TestBndContentTypeOnEveryUnsafeRoute(t *testing.T) {
 		}
 	}
 
-	// A refused request must leave the session it carried untouched: the
-	// logout the accepted cases above ran restored it, so it must be usable.
 	get(t, pathUserInfo, world.adminToken).expect(t, "the session after the refusals", http.StatusOK, "")
 	get(t, pathUserInfo, world.memberToken).expect(t, "the member session after the refusals", http.StatusOK, "")
 }
 
-// TestBndContentTypeRuleForSafeMethods: GET and HEAD need no Content-Type, and
-// a wrong one on them is harmless (the boundary ignores it); DELETE is an
-// unsafe method and needs one even with no body. The 415 never happens on a
-// GET route.
+// TestBndContentTypeRuleForSafeMethods: GET and HEAD ignore Content-Type; DELETE
+// needs one even with no body.
 //
 //nolint:paralleltest // shares one database
 func TestBndContentTypeRuleForSafeMethods(t *testing.T) {
@@ -1004,8 +912,7 @@ func TestBndContentTypeRuleForSafeMethods(t *testing.T) {
 
 // ---- 3. body limits ----------------------------------------------------------
 
-// bndStatusOf is a GET that reports a transport error instead of failing the
-// test, so it is safe to call from a goroutine other than the test's own.
+// bndStatusOf reports a transport error instead of failing, so it is safe in a goroutine.
 func bndStatusOf(t *testing.T, path, token string) (int, string, error) {
 	t.Helper()
 
@@ -1033,22 +940,14 @@ func bndStatusOf(t *testing.T, path, token string) (int, string, error) {
 	return resp.StatusCode, string(out), nil
 }
 
-// bndBodyOfLen returns a body of exactly n bytes that is whitespace: valid
-// leading and trailing JSON whitespace around nothing, so for a route that
-// reads no body it is irrelevant, and for one that decodes it is an empty-body
-// refusal (400) and never a size error when n <= cap.
+// bndBodyOfLen returns n bytes of JSON whitespace: an empty-body refusal, never a size error, when n <= cap.
 func bndBodyOfLen(n int) []byte { return bytes.Repeat([]byte(" "), n) }
 
-// TestBndBodyLimitOnEveryRoute: a body of cap-1 and cap bytes is read (so the
-// route answers as it decides, never 413), one of cap+1 is 413 body_too_large
-// for every route and every method, ahead of the path id and of
-// authentication (so a body that is too large is 413 even with no session and
-// even with a malformed id). Declared caps are the production constants.
+// TestBndBodyLimitOnEveryRoute: cap-1 and cap bytes are read, cap+1 is 413.
 //
-// Far-oversized and chunked uploads are not tested here: workerd races the
-// Worker's early 413 against the client's upload and can answer with its own
-// 500 "Network connection lost." or stall, which made those cases flaky without
-// saying anything about the Worker.
+// Far-oversized and chunked uploads are not tested: workerd races the Worker's
+// early 413 against the upload and can answer 500 "Network connection lost."
+// or stall, which says nothing about the Worker.
 //
 //nolint:paralleltest // shares one database
 func TestBndBodyLimitOnEveryRoute(t *testing.T) {
@@ -1073,8 +972,7 @@ func TestBndBodyLimitOnEveryRoute(t *testing.T) {
 					t.Errorf("cap-1 (%d bytes) = 413 %s", route.maxBody-1, got.body)
 				}
 
-				// A body within the cap is read, so a route that ignores it (logout)
-				// still acts: put back what it changed.
+				// A route that ignores the body (logout) still acts: restore it.
 				bndRestore(t, world)
 			})
 
@@ -1109,8 +1007,7 @@ func TestBndBodyLimitOnEveryRoute(t *testing.T) {
 	}
 }
 
-// TestBndBodyLimitOrder pins where 413 sits among the boundary's checks:
-// after the method and the media type, before authentication and the path id.
+// TestBndBodyLimitOrder: 413 comes after the method and media type, before authentication and the path id.
 //
 //nolint:paralleltest // shares one database
 func TestBndBodyLimitOrder(t *testing.T) {
@@ -1156,10 +1053,8 @@ func TestBndBodyLimitOrder(t *testing.T) {
 	}
 }
 
-// TestBndBodyOnSafeAndBodylessRoutes: a body on GET and DELETE is read like any
-// other and counted against the cap: the routes read no body, but they do not
-// let a client stream one in. A body within the cap on a route that reads none
-// is ignored.
+// TestBndBodyOnSafeAndBodylessRoutes: a body within the cap on a route that
+// reads none is ignored.
 //
 //nolint:paralleltest // shares one database
 func TestBndBodyOnSafeAndBodylessRoutes(t *testing.T) {
@@ -1167,9 +1062,7 @@ func TestBndBodyOnSafeAndBodylessRoutes(t *testing.T) {
 
 	for _, route := range bndRoutes() {
 		if route.body != "" || route.name == "logout" {
-			// Routes that read a body are covered by TestBndBodyLimitOnEveryRoute.
-			// Logout consumes the session it is given, so the second request of the
-			// comparison would see a different state.
+			// Logout consumes its session, so a second request would differ.
 			continue
 		}
 
@@ -1190,8 +1083,7 @@ func TestBndBodyOnSafeAndBodylessRoutes(t *testing.T) {
 
 // ---- 4. path ids -------------------------------------------------------------
 
-// bndBadIDs are path segments that are not a canonical lower-case UUID. The
-// value is the raw (already escaped) segment.
+// bndBadIDs are raw (already escaped) segments that are not a canonical lower-case UUID.
 func bndBadIDs() []struct{ name, segment string } {
 	valid := idMissing
 
@@ -1245,7 +1137,6 @@ func bndBadIDs() []struct{ name, segment string } {
 	}
 }
 
-// bndIDRoutes are the routes with an {id}.
 func bndIDRoutes() []bndRoute {
 	var out []bndRoute
 
@@ -1258,11 +1149,8 @@ func bndIDRoutes() []bndRoute {
 	return out
 }
 
-// TestBndMalformedPathIDs: every route with an {id} authenticates first. A
-// signed-out caller is 401 and a member on an admin route is 403 whatever the
-// id; only a caller who may use the route gets 400 invalid_id for a malformed
-// one. The parser refuses and never rewrites: no trimming, case-folding or
-// normalising, so an id the database would store differently is never accepted.
+// TestBndMalformedPathIDs: authentication comes first, so only a caller who may
+// use the route learns that an id is malformed. The parser never rewrites an id.
 //
 //nolint:paralleltest // shares one database
 func TestBndMalformedPathIDs(t *testing.T) {
@@ -1275,9 +1163,6 @@ func TestBndMalformedPathIDs(t *testing.T) {
 		{"member session", world.memberToken},
 	}
 
-	// want is what a credential is told about a malformed id on route: refused
-	// as a caller (401, or 403 on an admin route for a member) or, once allowed
-	// in, the id itself (400 invalid_id).
 	want := func(route bndRoute, token string) (int, string) {
 		switch {
 		case token == "":
@@ -1298,19 +1183,12 @@ func TestBndMalformedPathIDs(t *testing.T) {
 			for _, credential := range credentials {
 				t.Run(route.name+"/"+bad.name+"/"+credential.name, func(t *testing.T) {
 					path := strings.ReplaceAll(route.pattern, bndIDToken, bad.segment)
-					// A redirect is kept, not followed: a followed one lands on
-					// another route (an id in the middle of a path becomes the
-					// route of the cleaned path), which is that route's answer.
 					got := send(t, request{
 						method: route.method, path: path, token: credential.token, body: bndBodyOf(route), keepRedirect: true,
 					})
 
-					// An encoded slash or a dot-only segment changes the path
-					// the mux routes (see TestBndUnknownPathsAreNotFound and
-					// TestBndPathCleaningBehaviour), so those are 404, the
-					// redirect to the cleaned path (an in-API one, never
-					// protocol-relative) or the answer the credential would
-					// get; everything else is an id the boundary refuses.
+					// An encoded slash or dot segment changes the routed path, so
+					// those get a 404, an in-API redirect or the credential's answer.
 					status, code := want(route, credential.token)
 
 					if bndChangesRouting(bad.segment) {
@@ -1339,10 +1217,7 @@ func TestBndMalformedPathIDs(t *testing.T) {
 		}
 
 		t.Run(route.name+"/empty segment is not an id", func(t *testing.T) {
-			// "/api/agent/" is the trailing-slash path: a 404, never an id error.
-			// An id in the middle ("/api/org//member") leaves an empty segment,
-			// which the mux redirects to the cleaned path, again never an id
-			// error and never a handler.
+			// A trailing empty segment is a 404; a middle one is redirected. Never an id error.
 			path := strings.ReplaceAll(route.pattern, bndIDToken, "")
 			got := send(t, request{
 				method: route.method, path: path, token: world.adminToken, body: bndBodyOf(route), keepRedirect: true,
@@ -1367,8 +1242,7 @@ func TestBndMalformedPathIDs(t *testing.T) {
 	}
 }
 
-// bndChangesRouting reports whether an id segment is one that the mux treats as
-// path structure (an encoded slash, a dot segment) rather than as an id.
+// bndChangesRouting reports whether the mux treats the segment as path structure.
 func bndChangesRouting(segment string) bool {
 	switch segment {
 	case "%2F", "%5C", "..", "...", "%2e%2e%2e":
@@ -1378,13 +1252,8 @@ func bndChangesRouting(segment string) bool {
 	return strings.Contains(segment, "%2F")
 }
 
-// TestBndValidButMissingIDIsNoOracle: a well-formed id that names nothing is
-// answered 401 with no session (the credential check comes before any lookup),
-// byte-identical to the answer for an id that exists, so a signed-out caller
-// cannot tell whether a resource exists. A member asking about an admin-only
-// route gets 403 either way, for the same reason. With a session the
-// existing and missing ids answer differently, which is the feature's own
-// business and covered by its tests.
+// TestBndValidButMissingIDIsNoOracle: a signed-out caller, or a member on an
+// admin route, gets a byte-identical refusal for existing and missing ids.
 //
 //nolint:paralleltest // shares one database
 func TestBndValidButMissingIDIsNoOracle(t *testing.T) {
@@ -1396,8 +1265,6 @@ func TestBndValidButMissingIDIsNoOracle(t *testing.T) {
 		"/api/user/" + bndIDToken:       world.admin.userID,
 	}
 
-	// idOf is the existing id of a route: the organization, and member
-	// routes take the world's own, and the older ones their map entry.
 	idOf := func(route bndRoute) string {
 		if id, ok := existing[route.pattern]; ok {
 			return id
@@ -1451,16 +1318,13 @@ func TestBndValidButMissingIDIsNoOracle(t *testing.T) {
 
 // ---- 5. authentication boundary ----------------------------------------------
 
-// bndCookieRequest is a request whose Cookie header lines are given verbatim.
+// bndCookieCase gives its Cookie header lines verbatim; nil lines sends none.
 type bndCookieCase struct {
-	name string
-	// lines are the Cookie header lines; nil sends no Cookie header.
-	lines []string
-	// headers are extra header lines "Name: value".
+	name    string
+	lines   []string
 	headers []string
 }
 
-// bndAuthRequest sends route with the cookie case over a raw connection.
 func bndAuthRequest(t *testing.T, route bndRoute, c bndCookieCase) reply {
 	t.Helper()
 
@@ -1486,12 +1350,10 @@ func bndAuthRequest(t *testing.T, route bndRoute, c bndCookieCase) reply {
 	return bndRaw(t, head.String())
 }
 
-// bndOneCookie is a case that sends a single Cookie line.
 func bndOneCookie(name, line string) bndCookieCase {
 	return bndCookieCase{name: name, lines: []string{line}}
 }
 
-// bndFlip changes the character of s at the index, staying in the base64url alphabet.
 func bndFlip(s string, at int) string {
 	b := []byte(s)
 	if b[at] == 'A' {
@@ -1503,9 +1365,7 @@ func bndFlip(s string, at int) string {
 	return string(b)
 }
 
-// bndAgentKey creates an agent through the real endpoint and returns its API
-// key token: a genuine, active key, which is accepted as a bearer and as
-// nothing else.
+// bndAgentKey creates an agent through the API and returns its active key token.
 func bndAgentKey(t *testing.T, sessionToken string) string {
 	t.Helper()
 
@@ -1528,29 +1388,22 @@ func bndAgentKey(t *testing.T, sessionToken string) string {
 	return created.Key.Token
 }
 
-// Where a credential is accepted: the session cookie, the Authorization bearer
-// header, or nowhere.
+// Where a credential is accepted.
 const (
 	bndCarrierCookie = "cookie"
 	bndCarrierBearer = "bearer"
 	bndCarrierNone   = ""
 )
 
-// bndToken is a token a request may present, and the one carrier that accepts
-// it. A token with no carrier is refused wherever it is presented; one with a
-// carrier is refused in the other, and accepted in its own.
+// bndToken is a token and the one carrier that accepts it, if any.
 type bndToken struct {
 	name    string
 	token   string
 	carrier string
 }
 
-// bndTokens seeds every credential state the carrier x kind matrix covers, for
-// a world with a live admin session and the seeded invitation. Each state is a
-// real token whose hash is stored with the secret and kind row the state needs,
-// so a refusal is the state's doing and not the token's shape.
-//
-// The ids "0e.." are this function's own.
+// bndTokens seeds every credential state of the carrier x kind matrix as a real
+// stored token, so a refusal is the state's doing and not the token's shape.
 func bndTokens(t *testing.T, world bndWorld) []bndToken {
 	t.Helper()
 
@@ -1558,7 +1411,6 @@ func bndTokens(t *testing.T, world bndWorld) []bndToken {
 	past := "strftime('%s','now') - 1"
 	now := "strftime('%s','now')"
 
-	// Seeded state, one secret per row below. set changes the secret's column.
 	set := func(id, column, value string) {
 		seed(t, "UPDATE secrets SET "+column+" = "+value+" WHERE id = ?", id)
 	}
@@ -1587,7 +1439,6 @@ func bndTokens(t *testing.T, world bndWorld) []bndToken {
 	pastRevokedKey := seedAPIKey(t, idN("0e01", 7), admin, "")
 	set(idN("0e01", 7), "revoked_at", past)
 
-	// A key and a session of an account that was revoked afterwards.
 	seedUser(t, idN("0b00", 90), "e2e_member")
 
 	revokedUserSession := seedSession(t, idN("0e00", 5), idN("0b00", 90))
@@ -1595,18 +1446,15 @@ func bndTokens(t *testing.T, world bndWorld) []bndToken {
 
 	seed(t, "UPDATE users SET revoked_at = "+now+" WHERE id = ?", idN("0b00", 90))
 
-	// A key whose own secret is active but whose agent was revoked.
 	seedAgent(t, idN("0a10", 1), admin, "revoked agent")
 
 	revokedAgentKey := seedAPIKey(t, idN("0e01", 4), admin, idN("0a10", 1))
 
 	seed(t, "UPDATE agents SET revoked_at = "+now+" WHERE id = ?", idN("0a10", 1))
 
-	// The active ones: only their own carrier accepts them.
 	liveKey := bndAgentKey(t, world.adminToken)
 	ownKey := seedAPIKey(t, idN("0e01", 5), admin, "")
 
-	// A well-formed token no secret has the hash of, in each kind.
 	body := liveKey[len(tokenPrefix(tagAPIKey)):]
 	sessionBody := world.adminToken[len(tokenPrefix(tagSession)):]
 
@@ -1631,13 +1479,10 @@ func bndTokens(t *testing.T, world bndWorld) []bndToken {
 		{"key of a revoked user", revokedUserKey, bndCarrierNone},
 		{"key of a revoked agent", revokedAgentKey, bndCarrierNone},
 
-		// The same random body under another tag is another value, and nothing
-		// stores it.
 		{"the key's body under the session tag", tokenPrefix(tagSession) + body, bndCarrierNone},
 		{"the session's body under the key tag", tokenPrefix(tagAPIKey) + sessionBody, bndCarrierNone},
 		{"the session's body under the invitation tag", tokenPrefix(tagInvitation) + sessionBody, bndCarrierNone},
 
-		// Not tokens at all.
 		{"the prefix of a session alone", tokenPrefix(tagSession), bndCarrierNone},
 		{"the prefix of a key alone", tokenPrefix(tagAPIKey), bndCarrierNone},
 		{"a session truncated by one character", world.adminToken[:len(world.adminToken)-1], bndCarrierNone},
@@ -1655,10 +1500,7 @@ func bndTokens(t *testing.T, world bndWorld) []bndToken {
 	}
 }
 
-// bndCarrierCases presents every token in every carrier that does not accept
-// it: a cookie and a bearer header for a token with no carrier, and the other
-// carrier for one that has a carrier. An empty token is no credential and is
-// among the shape cases.
+// bndCarrierCases presents every token in every carrier that does not accept it.
 func bndCarrierCases(tokens []bndToken) []bndCookieCase {
 	var out []bndCookieCase
 
@@ -1677,8 +1519,6 @@ func bndCarrierCases(tokens []bndToken) []bndCookieCase {
 	return out
 }
 
-// bndAuthCases builds every credential shape the authentication boundary must
-// refuse with the one opaque 401, for a world with a live admin session.
 func bndAuthCases(t *testing.T, world bndWorld) []bndCookieCase {
 	t.Helper()
 
@@ -1704,7 +1544,6 @@ func bndAuthCases(t *testing.T, world bndWorld) []bndCookieCase {
 	return cases
 }
 
-// bndEmptyCases are credentials with nothing in them.
 func bndEmptyCases() []bndCookieCase {
 	const cookie = cookieName + "="
 
@@ -1717,8 +1556,6 @@ func bndEmptyCases() []bndCookieCase {
 	}
 }
 
-// bndCookieShapeCases are ways of presenting a token (genuine or an API key)
-// in cookies that must not authenticate: duplicates, other names, other casing.
 func bndCookieShapeCases(token, apiKey string) []bndCookieCase {
 	const cookie = cookieName + "="
 
@@ -1750,10 +1587,8 @@ func bndCookieShapeCases(token, apiKey string) []bndCookieCase {
 	}
 }
 
-// bndHeaderCredentialCases present a genuine session or API key where it must
-// not authenticate: another header, a scheme that is not Bearer, both carriers
-// at once, or the Authorization header twice. A genuine API key as a lone
-// bearer is a credential and is not a case here (see TestBndCredentialConfusion).
+// bndHeaderCredentialCases present a genuine credential where it must not
+// authenticate; a lone API key as a bearer is a credential, so is not a case.
 func bndHeaderCredentialCases(token, apiKey string) []bndCookieCase {
 	header := func(name string, h ...string) bndCookieCase { return bndCookieCase{name: name, headers: h} }
 
@@ -1767,8 +1602,7 @@ func bndHeaderCredentialCases(token, apiKey string) []bndCookieCase {
 		header("Authorization bearer with two spaces", "Authorization: Bearer  "+apiKey),
 		header("bearer in a custom header", "X-Session: "+token, "X-Auth-Token: "+apiKey),
 		header("token in a forwarded url", "X-Original-Url: /?"+cookieName+"="+token),
-		// Both carriers at once are ambiguous, whichever is valid and whichever
-		// is not.
+		// Both carriers at once are ambiguous.
 		header("a session cookie and an agent key as a bearer", "Cookie: "+cookieName+"="+token,
 			"Authorization: Bearer "+apiKey),
 		header("a session cookie and a garbage bearer", "Cookie: "+cookieName+"="+token, "Authorization: Bearer garbage"),
@@ -1777,7 +1611,6 @@ func bndHeaderCredentialCases(token, apiKey string) []bndCookieCase {
 		header("an empty cookie and an agent key as a bearer", "Cookie: "+cookieName+"=",
 			"Authorization: Bearer "+apiKey),
 		header("a session cookie and a session as a bearer", "Cookie: "+cookieName+"="+token, "Authorization: Bearer "+token),
-		// The Authorization header twice, whichever is valid.
 		header("a session as a bearer and the agent key beside it",
 			"Authorization: Bearer "+token, "Authorization: Bearer "+apiKey),
 		header("the agent key twice", "Authorization: Bearer "+apiKey, "Authorization: Bearer "+apiKey),
@@ -1786,9 +1619,6 @@ func bndHeaderCredentialCases(token, apiKey string) []bndCookieCase {
 	}
 }
 
-// bndOversizedCookieCases are cookies around and above the length of a token:
-// a value of the wrong length is refused by the parser before any lookup, as
-// the one opaque 401, never a 5xx.
 func bndOversizedCookieCases(token string) []bndCookieCase {
 	const cookie = cookieName + "="
 
@@ -1798,22 +1628,14 @@ func bndOversizedCookieCases(token string) []bndCookieCase {
 		bndOneCookie("valid token padded to 4097 bytes", cookie+token+strings.Repeat("A", 4097-len(token))),
 		bndOneCookie("cookie of 8 KiB", cookie+strings.Repeat("a", 8192)),
 		bndOneCookie("cookie of 60 KB", cookie+strings.Repeat("a", 60000)),
-		// net/http returns no cookies at all past 3000 (a defence against cookie
-		// floods), so even the genuine token beside them is not seen: a refusal.
+		// net/http returns no cookies at all past 3000, so even the genuine token is not seen.
 		bndOneCookie("3001 cookies with the valid one among them", strings.Repeat("a=1; ", 3000)+cookie+token),
 	}
 }
 
-// TestBndAuthenticationMatrix: every session route against every credential
-// that must NOT authenticate: each token state (active, unknown, expired,
-// revoked, its user or agent revoked, malformed) of each kind (session, API key,
-// invitation) in each carrier (the cookie, the bearer header) that does not
-// accept it, and the request shapes that are ambiguous (two cookies, a cookie
-// and a bearer, two Authorization headers). All of them are the same opaque 401
-// unauthenticated, with byte-identical bodies across causes (no oracle for
-// which check failed), no Set-Cookie, nothing written, and never a 5xx. The
-// cases run through the real wasm's cookie and header parsing, the token
-// parsers and the real D1 lookup.
+// TestBndAuthenticationMatrix: every credential that must not authenticate gets
+// the same opaque 401 on every session route, byte-identical across causes (no
+// oracle for which check failed), with no Set-Cookie and nothing written.
 //
 //nolint:paralleltest // shares one database
 func TestBndAuthenticationMatrix(t *testing.T) {
@@ -1821,7 +1643,6 @@ func TestBndAuthenticationMatrix(t *testing.T) {
 	cases := bndAuthCases(t, world)
 	before := bndSnapshot(t)
 
-	// The sanity check the matrix rests on: the genuine session works.
 	for _, route := range bndSessionRoutes() {
 		if route.name == "session" {
 			get(t, route.path(""), world.adminToken).expect(t, "the genuine session", http.StatusOK, "")
@@ -1860,7 +1681,6 @@ func TestBndAuthenticationMatrix(t *testing.T) {
 		}
 	})
 
-	// The genuine session survived every attack above (nothing revoked it).
 	get(t, pathUserInfo, world.adminToken).expect(t, "the genuine session afterwards", http.StatusOK, "")
 
 	if after := bndSnapshot(t); after != before {
@@ -1868,14 +1688,9 @@ func TestBndAuthenticationMatrix(t *testing.T) {
 	}
 }
 
-// TestBndCookieSpellingsThatDoAuthenticate records the lenient spellings of a
-// valid session cookie that Go's RFC 6265 cookie parser (and so the Worker)
-// accepts: surrounding whitespace, whitespace before the equals sign, a
-// trailing semicolon or attributes after a semicolon (the Cookie header carries
-// no attributes, so they parse as further cookies and are ignored), and a quoted
-// value. None of them lets anyone in who does not hold the token, so they are
-// harmless; the test pins them so a change in parsing is noticed. A different
-// cookie NAME never authenticates (see TestBndAuthenticationMatrix).
+// TestBndCookieSpellingsThatDoAuthenticate pins the lenient spellings of a valid
+// session cookie that Go's cookie parser accepts. They are harmless, since each
+// still needs the token; the test makes a parsing change visible.
 //
 //nolint:paralleltest // shares one database
 func TestBndCookieSpellingsThatDoAuthenticate(t *testing.T) {
@@ -1903,9 +1718,7 @@ func TestBndCookieSpellingsThatDoAuthenticate(t *testing.T) {
 	}
 }
 
-// bndStateBreaks are the ways the database can make a once-valid session
-// invalid. Each is the SQL that does it to the session whose secret id is {ID}.
-// The token carries nothing, so the stored rows are all there is to break.
+// bndStateBreaks are SQL statements that invalidate the session whose secret id is {ID}.
 func bndStateBreaks() []struct {
 	name string
 	sql  string
@@ -1931,11 +1744,7 @@ func bndStateBreaks() []struct {
 				"WHERE id = (SELECT user_id FROM sessions WHERE id = '{ID}')",
 		},
 		{
-			// An account and its organizations hold each other (the account its
-			// organization, the organization its creator), so the organizations it
-			// created and the invitations that name them go first, and the
-			// account's key to its organization is checked when the statements
-			// commit.
+			// Organizations and invitations naming them go first; the deferred key is checked at commit.
 			"user deleted",
 			"DELETE FROM invitation_orgs; " +
 				"DELETE FROM org_admins WHERE user_id = (SELECT user_id FROM sessions WHERE id = '{ID}'); " +
@@ -1945,21 +1754,18 @@ func bndStateBreaks() []struct {
 	}
 }
 
-// TestBndStoredSessionStateMatrix: a session whose stored rows say it is no
-// longer usable is the same opaque 401 on every session route, whatever the
-// reason, with an unchanged body, and the failure is never a 5xx. Each case
-// uses a fresh world: they destroy rows.
+// TestBndStoredSessionStateMatrix: whatever makes a stored session unusable, it
+// is the same opaque 401 on every session route and never a 5xx. Each case uses
+// a fresh world because they destroy rows.
 //
 //nolint:paralleltest // shares one database
 func TestBndStoredSessionStateMatrix(t *testing.T) {
 	for _, stateBreak := range bndStateBreaks() {
 		t.Run(stateBreak.name, func(t *testing.T) {
 			world := bndNewWorld(t)
-			// A second live session of another user, which no break of the first
-			// may touch.
+			// No break of the first session may touch another user's.
 			victim := login(t, world.member)
 
-			// Sanity: before the break every session route accepts the token.
 			get(t, pathUserInfo, world.adminToken).expect(t, "before", http.StatusOK, "")
 
 			id := idOfToken(t, world.adminToken)
@@ -1982,11 +1788,7 @@ func TestBndStoredSessionStateMatrix(t *testing.T) {
 }
 
 // TestBndActiveCredentialsAreAcceptedOnlyInTheirCarrier is the positive half of
-// the carrier x kind matrix: an active session is accepted from the cookie, an
-// active API key from the bearer header, each of an agent or of the user, and
-// a revocation scheduled for later has not happened yet, so such a secret is
-// still accepted. The same tokens in the other carrier are the matrix's
-// refusals.
+// the carrier x kind matrix; a revocation scheduled for later has not happened yet.
 //
 //nolint:paralleltest // shares one database
 func TestBndActiveCredentialsAreAcceptedOnlyInTheirCarrier(t *testing.T) {
@@ -2012,8 +1814,6 @@ func TestBndActiveCredentialsAreAcceptedOnlyInTheirCarrier(t *testing.T) {
 		t.Run(tok.name, func(t *testing.T) {
 			var accepted, refused reply
 
-			// The agent list takes a session and an API key alike (every key here holds
-			// agent:read), and each only in its carrier.
 			if tok.carrier == bndCarrierCookie {
 				accepted = send(t, request{path: pathAgent, token: tok.token})
 				refused = send(t, request{path: pathAgent, bearer: tok.token})
@@ -2035,39 +1835,31 @@ func TestBndActiveCredentialsAreAcceptedOnlyInTheirCarrier(t *testing.T) {
 
 // ---- 6. permission confusion -------------------------------------------------
 
-// bndOutcome is the status and code a role gets on a route.
 type bndOutcome struct {
 	status int
 	code   string
 }
 
-// TestBndPermissionMatrix: role x route x credential over EVERY route, with the
-// route's own valid body so a request that is let through reaches its handler.
-// The oracle is each route's declared access: public routes answer for anyone;
-// any-session routes need a valid session of any role; admin routes need the
-// admin role. A refusal (401 or 403) writes NOTHING (row counts and the cells
-// the mutations would change are compared before and after), and a request
-// that is let through is not a 401 or 403.
+// TestBndPermissionMatrix: role x route x credential over every route. A
+// refusal (401 or 403) must write nothing; a request let through must not be a
+// 401 or 403.
 //
 //nolint:paralleltest // shares one database
 func TestBndPermissionMatrix(t *testing.T) {
 	world := bndNewWorld(t)
 
-	// A revoked admin: a third account that is an admin and then revoked.
 	revokedAdmin := bndSeedExtraAccount(t, 3, roleAdmin)
 	revokedToken := login(t, revokedAdmin)
 
 	seed(t, "UPDATE users SET revoked_at = strftime('%s','now') - 1 WHERE id = ?", revokedAdmin.userID)
 
-	// A logged-out admin session is a revoked key.
 	loggedOut := login(t, world.admin)
 	post(t, pathLogout, nil, loggedOut).expect(t, "logout", http.StatusNoContent, "")
 
 	credentials := []struct {
 		name  string
 		token string
-		// who is what the credential is: anonymous, member, admin, or dead.
-		who string
+		who   string
 	}{
 		{"no session", "", "anonymous"},
 		{"member session", world.memberToken, "member"},
@@ -2106,24 +1898,19 @@ func TestBndPermissionMatrix(t *testing.T) {
 					return
 				}
 
-				// Let through: not an authentication or authorization refusal. A
-				// public route's own handler may still refuse the body (its own 401
-				// invalid_login, 403 invalid_invitation), which is not the boundary.
+				// A public route's own handler may still refuse the body, which is not the boundary.
 				boundaryRefusal := got.errorCode() == codeUnauthenticated || got.errorCode() == codeForbidden
 				if boundaryRefusal || got.status >= 500 {
 					t.Errorf("%s as %s = %d %q, want it to reach its handler", route.name, credential.name, got.status, got.body)
 				}
 
-				// The state is restored for the next case: the mutations above
-				// (a revoke, a rename, a cap) would change what later cases see.
 				bndRestore(t, world)
 			})
 		}
 	}
 }
 
-// bndExpected is the outcome the declared access promises a kind of caller;
-// status 0 means "let through".
+// bndExpected returns status 0 for "let through".
 func bndExpected(access bndAccess, who string) bndOutcome {
 	switch access {
 	case bndPublic:
@@ -2148,10 +1935,8 @@ func bndExpected(access bndAccess, who string) bndOutcome {
 	panic("unknown access")
 }
 
-// bndRestore puts back what a let-through request may have changed, so the
-// next case in the matrix starts from the same world: the admin's and the
-// member's sessions (a logout revokes one), the agent, the invitation, the
-// member, and the organization.
+// bndRestore puts back what a let-through request may have changed, so the next
+// case starts from the same world.
 func bndRestore(t *testing.T, world bndWorld) {
 	t.Helper()
 
@@ -2168,9 +1953,6 @@ func bndRestore(t *testing.T, world bndWorld) {
 	seed(t, "DELETE FROM invitations WHERE id <> ? AND type <> 'first_run'", world.invitationID)
 	seed(t, "UPDATE users SET revoked_at = NULL WHERE id IN (?, ?)", world.admin.userID, world.member.userID)
 
-	// The organizations: every account keeps its own, the admin administers the
-	// one registration created for it, and the world's own organization, which
-	// no account belongs to, is put back as it was.
 	seed(t, "DELETE FROM invitation_orgs")
 	seed(t, "DELETE FROM org_admins WHERE NOT (org_id = ? AND user_id = ?)", world.adminOrgID, world.admin.userID)
 	seed(t, "DELETE FROM orgs WHERE id NOT IN (SELECT org_id FROM users)")
@@ -2178,7 +1960,6 @@ func bndRestore(t *testing.T, world bndWorld) {
 	bndSeedOrg(t, world.admin.userID)
 }
 
-// bndSeedExtraAccount seeds another account with the role and a passkey.
 func bndSeedExtraAccount(t *testing.T, n int, role string) passkey {
 	t.Helper()
 
@@ -2198,9 +1979,7 @@ func bndSeedExtraAccount(t *testing.T, n int, role string) passkey {
 }
 
 // TestBndRoleChangeTakesEffectOnTheNextRequest: the role is read from the
-// account on every request and is in no token (a token carries nothing), so demoting an
-// admin makes their very next request 403 (with the same token), promoting a
-// member makes theirs succeed, and a revoked account's token is 401 at once.
+// account on every request and is in no token.
 //
 //nolint:paralleltest // shares one database
 func TestBndRoleChangeTakesEffectOnTheNextRequest(t *testing.T) {
@@ -2238,7 +2017,6 @@ func TestBndRoleChangeTakesEffectOnTheNextRequest(t *testing.T) {
 	setRole(t, world.member.userID, roleAdmin)
 	check(world.memberToken, http.StatusOK, "member promoted mid-session")
 
-	// The role is no claim of UserInfo: the admin route above is what shows it.
 	got := get(t, pathUserInfo, world.memberToken)
 	if got.status != http.StatusOK || strings.Contains(got.body, "role") {
 		t.Errorf("session after promotion = %d %s, want the user and no role", got.status, got.body)
@@ -2247,7 +2025,6 @@ func TestBndRoleChangeTakesEffectOnTheNextRequest(t *testing.T) {
 	seed(t, "UPDATE users SET revoked_at = strftime('%s','now') - 1 WHERE id = ?", world.member.userID)
 	check(world.memberToken, http.StatusUnauthorized, "promoted member revoked")
 
-	// A role string that merely looks like admin is not admin.
 	for _, role := range []string{"Admin", "ADMIN", "admin ", " admin", "administrator", "admin\u200b", "root"} {
 		seed(t, "UPDATE users SET role = ? WHERE id = ?", role, world.admin.userID)
 
@@ -2258,9 +2035,7 @@ func TestBndRoleChangeTakesEffectOnTheNextRequest(t *testing.T) {
 	}
 }
 
-// bndKeyMayNot reports whether a default-agent key may not use the route:
-// everything but reading agents and the open routes (whoami, logout), by scope
-// or by the rule that agents are refused.
+// bndKeyMayNot reports whether a default-agent key may not use the route.
 func bndKeyMayNot(route string) bool {
 	switch route {
 	case "session", "logout", "agent list", "agent get":
@@ -2270,11 +2045,8 @@ func bndKeyMayNot(route string) bool {
 	}
 }
 
-// TestBndCredentialConfusion: tokens that are genuine and stored, but not a
-// session for this caller, do not authenticate: an agent API key (a different
-// kind) is not a session whatever route it is presented to, and a session is
-// not an API key. (The carrier x kind matrix is TestBndAuthenticationMatrix,
-// here with every unsafe route and a write check.)
+// TestBndCredentialConfusion: a genuine API key is not a session, and a session
+// is not an API key.
 //
 //nolint:paralleltest // shares one database
 func TestBndCredentialConfusion(t *testing.T) {
@@ -2299,17 +2071,13 @@ func TestBndCredentialConfusion(t *testing.T) {
 
 	apiKey := parsed.Key.Token
 
-	// The key is a real secret of kind api_key for the admin, stored by the hash
-	// of its token; it must not resolve as a session even though the user is an
-	// admin and the token is genuine.
 	if stored := mustSecretOf(t, apiKey); stored.id != parsed.Key.ID || stored.kind != kindAPIKey || !stored.kindRow {
 		t.Fatalf("the key's secret = %+v, want kind api_key under %s with its row", stored, parsed.Key.ID)
 	}
 
 	routes := bndSessionRoutes()
 
-	// An account may have 25 active agents, and every route gets its own key, so
-	// the keys are spread over the two accounts, turn and turn about.
+	// An account may have 25 active agents, so the per-route keys alternate between two accounts.
 	owners := []string{world.adminToken, world.memberToken}
 
 	for i, route := range routes {
@@ -2322,11 +2090,7 @@ func TestBndCredentialConfusion(t *testing.T) {
 			}
 		})
 
-		// An API key is a credential as a bearer: it is verified, never refused
-		// as a bad token, and then judged by its scope. The admin's agent holds
-		// the default agent bundle, so it can read agents and nothing else, and
-		// the admin routes need the role AND an admin scope the bundle lacks.
-		// Each route gets its own key: logout ends the key it presents.
+		// Each route gets its own key because logout ends the key it presents.
 		t.Run(route.name+"/api key as bearer", func(t *testing.T) {
 			own := bndAgentKey(t, owner)
 
@@ -2354,20 +2118,14 @@ func TestBndCredentialConfusion(t *testing.T) {
 		})
 	}
 
-	// The agents this test created are the only writes: the first, and one per
-	// route for its own key. No refused request created, renamed or revoked
-	// anything, and no key was revoked except by logout ending its own key.
 	expectCount(t, "agents WHERE name = 'key'", "1")
 	expectCount(t, "agents WHERE name = 'audience'", strconv.Itoa(len(routes)))
 	expectCount(t, "agents WHERE revoked_at IS NOT NULL", "0")
 	expectCount(t, "agents WHERE name = 'renamed'", "0")
 }
 
-// TestBndLogoutBoundary: logout is the one unsafe route whose credential is
-// the cookie itself, so it is where the boundary's pieces meet: it needs the
-// media type, it clears the cookie with the attributes the session cookie had
-// (so a browser replaces it), it revokes that session and no other, and a second
-// logout is the same opaque 401 as any request without a session.
+// TestBndLogoutBoundary: logout clears the cookie with the attributes the
+// session cookie had, so a browser replaces it, and revokes that session only.
 //
 //nolint:paralleltest // shares one database
 func TestBndLogoutBoundary(t *testing.T) {
@@ -2393,7 +2151,6 @@ func TestBndLogoutBoundary(t *testing.T) {
 		t.Errorf("Set-Cookie %q has a Domain: __Host- cookies must not", got.setCookies[0])
 	}
 
-	// The secret is revoked and kept, not deleted.
 	expectCount(t, "secrets WHERE id = ? AND revoked_at <= strftime('%s','now')", "1", idOfToken(t, world.adminToken))
 	expectCount(t, "sessions WHERE id = ?", "1", idOfToken(t, world.adminToken))
 
@@ -2407,13 +2164,9 @@ func TestBndLogoutBoundary(t *testing.T) {
 	get(t, pathUserInfo, other).expect(t, "another session of the same user", http.StatusOK, "")
 }
 
-// TestBndConcurrentCredentialsDoNotLeakAcrossRequests: the boundary keeps no
-// per-connection or per-process authentication state, so requests released
-// together with different credentials each get the answer their own credential
-// earns: the admin and member sessions their own role, a logged-out session
-// and garbage the opaque 401, and the anonymous caller the same. Several rounds
-// of a start channel across all of them; a verdict that bled from one request
-// to another (a cached principal, a shared Call) would show as a wrong status.
+// TestBndConcurrentCredentialsDoNotLeakAcrossRequests releases requests with
+// different credentials together; a cached principal or shared state would show
+// as a wrong status.
 //
 //nolint:paralleltest // shares one database
 func TestBndConcurrentCredentialsDoNotLeakAcrossRequests(t *testing.T) {
@@ -2468,11 +2221,7 @@ func TestBndConcurrentCredentialsDoNotLeakAcrossRequests(t *testing.T) {
 	}
 }
 
-// TestBndInvitationCreateIsAdminOnly: POST /api/invitation is 401 with no
-// session and 403 for a member whatever the body holds (the credential is judged
-// before the body is read), and only an admin reaches the handler: an
-// uncreatable type is 400 invalid_invitation_type and writes nothing, a
-// creatable one is 201 and writes one row.
+// TestBndInvitationCreateIsAdminOnly: the credential is judged before the body is read.
 //
 //nolint:paralleltest // shares one database
 func TestBndInvitationCreateIsAdminOnly(t *testing.T) {
@@ -2488,7 +2237,6 @@ func TestBndInvitationCreateIsAdminOnly(t *testing.T) {
 		post(t, pathInvitation, body, world.memberToken).expect(t, "member", http.StatusForbidden, codeForbidden)
 	}
 
-	// An invalid body is the same 401/403 for a caller who may not create.
 	bad := []byte(`nope`)
 
 	post(t, pathInvitation, bad, "").expect(t, "no session, bad body", http.StatusUnauthorized, codeUnauthenticated)
@@ -2517,8 +2265,7 @@ func TestBndInvitationCreateIsAdminOnly(t *testing.T) {
 	expectCount(t, "invitations", strconv.Itoa(want+2))
 }
 
-// TestBndNoRefreshRoute: a session is never extended, and there is no route that
-// would: any attempt to find one is a plain 404.
+// TestBndNoRefreshRoute: a session is never extended.
 //
 //nolint:paralleltest // shares one database
 func TestBndNoRefreshRoute(t *testing.T) {
@@ -2540,9 +2287,7 @@ func TestBndNoRefreshRoute(t *testing.T) {
 
 // ---- 7. healthz, no internals in error bodies --------------------------------
 
-// TestBndHealthz: the liveness check answers 200 {"status":"ok"} for anyone,
-// reads neither the cookie nor the database (it answers with a garbage cookie
-// and an unreadable id), is cacheless, and is a GET only.
+// TestBndHealthz: liveness answers for anyone and reads neither the cookie nor the database.
 //
 //nolint:paralleltest // shares one database
 func TestBndHealthz(t *testing.T) {
@@ -2593,8 +2338,7 @@ func TestBndHealthz(t *testing.T) {
 	})
 }
 
-// bndLeakPatterns are fragments that must never appear in a response body: a
-// stack, SQL text, a driver error name, a file path or a runtime frame.
+// bndLeakPatterns are fragments that must never appear in a response.
 func bndLeakPatterns() []*regexp.Regexp {
 	return []*regexp.Regexp{
 		regexp.MustCompile(`D1_ERROR`),
@@ -2610,15 +2354,11 @@ func bndLeakPatterns() []*regexp.Regexp {
 		regexp.MustCompile(`(?i)stack`),
 		regexp.MustCompile(`AUTH_HMAC_SECRET|FIRST_RUN_SECRET|OAUTH_SIGNING_KEY|` +
 			regexp.QuoteMeta(authHMACSecret) + `|` + regexp.QuoteMeta(firstRunSecret)),
-		// The signing key's value, as the variable holds it and as the PEM a
-		// careless dump of the key would be. Never empty in a run with a Worker.
 		regexp.MustCompile(regexp.QuoteMeta(signingKeyValue()) + `|PRIVATE KEY`),
 	}
 }
 
-// signingKeyValue is the Worker's OAUTH_SIGNING_KEY, which fails the test run if
-// it is missing: an empty value would make a leak pattern match everything, or
-// nothing, and either would hide a leak.
+// signingKeyValue panics when unset: an empty value would make a leak pattern match everything or nothing.
 func signingKeyValue() string {
 	if signingKey == "" {
 		panic("e2e: the Worker's OAUTH_SIGNING_KEY is not set")
@@ -2627,7 +2367,6 @@ func signingKeyValue() string {
 	return signingKey
 }
 
-// bndLeaks returns the patterns that match body.
 func bndLeaks(body string) []string {
 	var found []string
 
@@ -2640,19 +2379,16 @@ func bndLeaks(body string) []string {
 	return found
 }
 
-// TestBndNoInternalsInErrorBodies: across a table of triggered failures at
-// every layer of the boundary (and a few the feature layer produces), the body
-// is always the JSON envelope with a code and a fixed message, and never
-// contains a stack, SQL text, a driver error name, a file path or a secret.
+// TestBndNoInternalsInErrorBodies: failures at every layer answer with the JSON
+// envelope and never leak a stack, SQL, a path or a secret.
 //
 //nolint:paralleltest // shares one database
 func TestBndNoInternalsInErrorBodies(t *testing.T) {
 	world := bndNewWorld(t)
 
 	cases := []struct {
-		name string
-		req  request
-		// raw, when set, is sent over a raw connection instead.
+		name   string
+		req    request
 		raw    string
 		status int
 	}{
@@ -2774,9 +2510,7 @@ func TestBndNoInternalsInErrorBodies(t *testing.T) {
 				}
 			}
 
-			// Anything the Worker itself answers is the JSON envelope; a body
-			// that is not one means the request never reached the Worker
-			// (workerd answered it), which is the only way a stack can appear.
+			// A body that is not the envelope means workerd answered, not the Worker.
 			if got.status < 500 && got.status != http.StatusNoContent && got.body != "" {
 				var envelope struct {
 					Error *struct {
@@ -2797,11 +2531,8 @@ func TestBndNoInternalsInErrorBodies(t *testing.T) {
 	}
 }
 
-// TestBndRuntimeErrorPagesAreNotTheWorkers: a request target the runtime itself
-// cannot parse (a bad percent escape) is refused inside workers-go before any
-// handler runs. It must be a 4xx with no stack trace or file paths in the body,
-// not the runtime's error page (which was a 500 carrying both, fixed in the
-// workers-go fork).
+// TestBndRuntimeErrorPagesAreNotTheWorkers: a target the runtime cannot parse
+// (a bad percent escape) must get a 4xx, not a runtime error page with a stack.
 //
 //nolint:paralleltest // shares one database
 func TestBndRuntimeErrorPagesAreNotTheWorkers(t *testing.T) {

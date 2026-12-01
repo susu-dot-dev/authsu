@@ -16,10 +16,8 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/secret"
 )
 
-// This file drives OpenID Connect's UserInfo endpoint (userinfo.go) through the
-// real route boundary: GET and POST /oauth/userinfo, with the session cookie or an
-// access token of any resource, over the fake store and real tokens issued by real
-// logins and consents through the routes.
+// This file drives UserInfo through the real route boundary with real tokens issued through the
+// routes.
 
 const (
 	// challengeInvalid and challengeScope are the exact WWW-Authenticate values of
@@ -128,11 +126,8 @@ func userInfoClaims(held string, agent bool) map[string]any {
 	return claims
 }
 
-// TestUserInfoClaimsFollowTheScope: for an access token of any resource, of a
-// grant the user holds or one an agent holds, the claims are exactly sub and oid,
-// act only when an agent holds the grant, name only with profile, and email with
-// email_verified false only with email: nothing else is ever sent, and the answer
-// is the same by GET and by POST.
+// TestUserInfoClaimsFollowTheScope: claims are exactly sub and oid, act only when an agent holds
+// the grant, name with profile, email with email; GET and POST agree.
 func TestUserInfoClaimsFollowTheScope(t *testing.T) {
 	t.Parallel()
 
@@ -176,9 +171,8 @@ func TestUserInfoClaimsFollowTheScope(t *testing.T) {
 	}
 }
 
-// TestUserInfoOfASession: the session cookie holds openid, profile and email: a
-// person who is signed in is described by every claim, and there is never an act.
-// The POST takes no cookie.
+// TestUserInfoOfASession: a session holds openid, profile and email, never an act; POST takes no
+// cookie.
 func TestUserInfoOfASession(t *testing.T) {
 	t.Parallel()
 
@@ -219,9 +213,8 @@ func TestUserInfoReadsTheProfileLive(t *testing.T) {
 	}
 }
 
-// TestUserInfoOpenIDOnlyNeedsNoProfile: an access token whose scope holds neither
-// profile nor email reads no profile at all, so the claims are the subject and the
-// organization without the store being asked.
+// TestUserInfoOpenIDOnlyNeedsNoProfile: a token with neither profile nor email never asks the
+// store for a profile.
 func TestUserInfoOpenIDOnlyNeedsNoProfile(t *testing.T) {
 	t.Parallel()
 
@@ -239,9 +232,7 @@ func TestUserInfoOpenIDOnlyNeedsNoProfile(t *testing.T) {
 	}
 }
 
-// TestUserInfoWithoutOpenID: UserInfo is what the openid scope opens. A live token
-// that was not issued with it, of either resource, a grant's own or an exchange's,
-// is 403 insufficient_scope with the challenge that says so.
+// TestUserInfoWithoutOpenID: a live token without openid is 403 insufficient_scope.
 func TestUserInfoWithoutOpenID(t *testing.T) {
 	t.Parallel()
 
@@ -284,11 +275,8 @@ func TestUserInfoWithoutOpenID(t *testing.T) {
 	}
 }
 
-// TestUserInfoRefusesWhatIsNotLive: an unknown token, a refresh token, a code, a
-// made-up token of each kind, a token that expired, one that was revoked, one whose
-// grant, agent or account was revoked, and an API key are all the one answer of a
-// credential that is not valid, 401 invalid_token, byte for byte what no credential
-// at all is told, so UserInfo is no oracle.
+// TestUserInfoRefusesWhatIsNotLive: everything not live is byte for byte the 401 that no
+// credential gets, so UserInfo is no oracle.
 func TestUserInfoRefusesWhatIsNotLive(t *testing.T) {
 	t.Parallel()
 
@@ -346,12 +334,8 @@ func TestUserInfoRefusesWhatIsNotLive(t *testing.T) {
 	})
 }
 
-// TestUserInfoIsNotNarrowedByTheAgent: what an agent's token learns at UserInfo is
-// the token's own scope and nothing the agent's stored list says. An agent whose
-// list is empty, holds none of the scopes the token names, was narrowed after the
-// grant or is damaged still gets the claims of the token's scope, with act naming
-// it, because UserInfo reads OAuth words (openid, profile, email) and no authsu
-// scope, and the agent's list limits what it may do at authsu's API alone.
+// TestUserInfoIsNotNarrowedByTheAgent: UserInfo reads OAuth words, not authsu scopes, so an
+// agent's stored list never narrows the claims.
 func TestUserInfoIsNotNarrowedByTheAgent(t *testing.T) {
 	t.Parallel()
 
@@ -383,10 +367,8 @@ func TestUserInfoIsNotNarrowedByTheAgent(t *testing.T) {
 	}
 }
 
-// TestUserInfoNamesTheAgentOnlyForItsOwnGrant: act is the agent that holds the
-// grant of the presented token and no other: the agent an existing grant was made
-// for is named by its own token, a grant the user holds names none, and a session
-// names none, whatever agents the user has.
+// TestUserInfoNamesTheAgentOnlyForItsOwnGrant: act is the agent holding the presented token's
+// grant and no other.
 func TestUserInfoNamesTheAgentOnlyForItsOwnGrant(t *testing.T) {
 	t.Parallel()
 
@@ -428,10 +410,8 @@ func TestUserInfoNamesTheAgentOnlyForItsOwnGrant(t *testing.T) {
 	})
 }
 
-// TestUserInfoRefusesEveryOtherCredential: no credential, a malformed header, an
-// API key, a session or a refresh token in the header, a made-up token, a token
-// of another kind, both a cookie and a token, and a cookie that names nothing are
-// the one 401 invalid_token, and none asks the store for a profile.
+// TestUserInfoRefusesEveryOtherCredential: every other credential is the one 401 invalid_token, and
+// none asks the store for a profile.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestUserInfoRefusesEveryOtherCredential(t *testing.T) {
@@ -526,9 +506,8 @@ func TestUserInfoRefusesTwoAuthorizationHeaders(t *testing.T) {
 	wantRefused(t, rec, http.StatusUnauthorized, challengeInvalid, bodyInvalidToken)
 }
 
-// TestUserInfoMethodsAndMedia: only GET and POST answer, with Allow naming both and
-// the failure in the route's format; the POST needs a form, and a JSON body is
-// refused before the credential is read.
+// TestUserInfoMethodsAndMedia: only GET and POST answer; POST needs a form, refused before the
+// credential is read.
 func TestUserInfoMethodsAndMedia(t *testing.T) {
 	t.Parallel()
 
@@ -590,10 +569,8 @@ func TestUserInfoMethodsAndMedia(t *testing.T) {
 	})
 }
 
-// TestUserInfoOutages: a failure of the store while the credential is read is 503
-// and never a sign-out, and a failure of the profile read is the store's own
-// classified failure, with no cause in the response. An account revoked between the
-// two reads is a 401.
+// TestUserInfoOutages: a store failure reading the credential is 503, never a sign-out; an
+// account revoked between the two reads is a 401.
 func TestUserInfoOutages(t *testing.T) {
 	t.Parallel()
 

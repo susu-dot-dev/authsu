@@ -26,19 +26,13 @@ const (
 	CodeMissingNumInvites = "missing_num_invites"
 )
 
-// updateBody is the body of PATCH /api/invitation/{id}, as the client sent it.
-// It is a pointer so that a missing field is told from a zero.
+// updateBody uses a pointer to tell a missing field from a zero.
 type updateBody struct {
 	NumInvites *int64 `json:"numInvites"`
 }
 
-// update answers PATCH /api/invitation/{id}.
-//
-// The write is one statement that reports its own outcome: the row it was aimed
-// at, and whether the change applied (see the store). Whether it applied, the
-// row and its count of accounts are all the same instant, so a registration or
-// a revocation cannot land between the write and its explanation, and there is
-// no second read.
+// update answers PATCH /api/invitation/{id}. The write reports its own outcome,
+// so there is no second read to race with.
 func (h *handlers) update(call *auth.Call) result.Result[httpapi.Response] {
 	id := call.ID()
 
@@ -61,7 +55,6 @@ func (h *handlers) update(call *auth.Call) result.Result[httpapi.Response] {
 		Map(func(out Invitation) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })
 }
 
-// parseUpdate requires numInvites and parses it.
 func parseUpdate(body updateBody) (input.NumInvites, error) {
 	if body.NumInvites == nil {
 		return input.NumInvites{}, missingNumInvites()
@@ -70,17 +63,12 @@ func parseUpdate(body updateBody) (input.NumInvites, error) {
 	return input.ParseNumInvites(*body.NumInvites) //nolint:wrapcheck // the parser's error is the classified client error
 }
 
-// missingNumInvites is the refusal of an update that sets nothing.
 func missingNumInvites() *apierr.Error {
 	return apierr.New(apierr.BadRequest, CodeMissingNumInvites, "numInvites is required")
 }
 
-// refusal says why a conditional update did not apply, from the row the
-// statement returned. Its own test failed on that row, so exactly one of two
-// things is true of it: the invitation was revoked, or it had created more
-// accounts than the new cap allows. A revoked invitation is reported as revoked
-// whatever its uses. Revoked is judged at now, the time the write ran with, as
-// the write judged it: a revocation scheduled for later does not yet count.
+// refusal says why a conditional update did not apply: the invitation was
+// revoked at now, or it had created more accounts than the new cap allows.
 func refusal(row store.Invitation, now time.Time) *apierr.Error {
 	if row.RevokedAt != nil && *row.RevokedAt <= now.Unix() {
 		return apierr.New(apierr.Conflict, CodeRevoked, "the invitation is revoked and cannot be changed")
@@ -91,8 +79,6 @@ func refusal(row store.Invitation, now time.Time) *apierr.Error {
 		WithData(map[string]int64{"uses": row.Uses})
 }
 
-// missing maps the store's absence to 404. Any other failure is already
-// classified by the store and passes through.
 func missing(err error) error {
 	if errors.Is(err, store.ErrNotFound) {
 		return apierr.Wrap(err, apierr.NotFound, CodeNotFound, "no such invitation")
@@ -101,10 +87,8 @@ func missing(err error) error {
 	return err
 }
 
-// revoke answers DELETE /api/invitation/{id}. Revoking one that is already
-// revoked succeeds and reports the earlier revocation, which the store keeps:
-// the call is idempotent, and a retry cannot move the revocation later. The row
-// comes from the write itself, so there is no read after it to disagree with it.
+// revoke answers DELETE /api/invitation/{id}. It is idempotent: a retry reports
+// the earlier revocation.
 func (h *handlers) revoke(call *auth.Call) result.Result[httpapi.Response] {
 	now := h.now()
 

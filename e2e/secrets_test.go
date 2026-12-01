@@ -3,19 +3,9 @@
 //nolint:goconst,funlen,cyclop,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// secrets_test.go drives what every kind of secret has in common
-// (docs/secrets_design.md) through the Worker: the invitation code, the session
-// and the API key are tokens that are shown once and stored only as a hash, and
-// each is revoked by something other than itself (logout, an account's
-// revocation, an agent's revocation) with the revocation seen on the very next
-// request. Each kind's own behaviour is tested in its own file; the schema's
-// constraints are in schema_test.go.
-//
-// REVIEW.md categories covered: permission confusion (a revocation reaching
-// exactly what it should: an agent's revocation ends that agent's keys and
-// nothing else, an account's ends everything it holds and nobody else's) and
-// type/bound confusion (the stored hash is of the whole token, prefix included,
-// so a body alone, or the same body under another tag, finds nothing).
+// This file drives what every secret kind has in common through the Worker:
+// shown once, stored only as a hash, and revoked at once by something other than
+// itself. See docs/secrets_design.md.
 
 import (
 	"encoding/hex"
@@ -25,13 +15,8 @@ import (
 	"testing"
 )
 
-// TestTokensAreStoredNowhere issues one secret of each kind through the Worker:
-// an invitation code, a session, an agent key (and the first-run token is
-// already configured). The tokens are shown once, in the response that issued
-// them, and no column of any table holds any of them, as text or as bytes, nor
-// the 43-character body, nor the 32 bytes the body encodes. What is stored is
-// the SHA-256 of the whole token, prefix included, under a secret of the right
-// kind with its own row.
+// TestTokensAreStoredNowhere checks that no column holds any token, its body or
+// its bytes, only the SHA-256 of the whole token (prefix included).
 //
 //nolint:paralleltest // shares one database
 func TestTokensAreStoredNowhere(t *testing.T) {
@@ -79,9 +64,6 @@ func TestTokensAreStoredNowhere(t *testing.T) {
 				t.Errorf("secret = %+v, want an active %s with its own row (id %q)", stored, tok.kind, tok.id)
 			}
 
-			// The hash is of the whole string, prefix included: the body alone
-			// and the same body under another tag are different values that
-			// nothing stores.
 			body := tok.token[len(tokenPrefix(tok.tag)):]
 			for _, other := range []string{body, tokenPrefix(tagSession) + body, tokenPrefix(tagAPIKey) + body, tokenPrefix(tagInvitation) + body} {
 				if other == tok.token {
@@ -102,17 +84,13 @@ func TestTokensAreStoredNowhere(t *testing.T) {
 	expectStoredNowhere(t, all...)
 	expectNoOrphanSecrets(t)
 
-	// Four secrets of three kinds: the first-run invitation, the one created
-	// through the API, the session and the key.
 	expectCount(t, "secrets", "4")
 	expectCount(t, "secrets WHERE kind = 'invitation'", "2")
 	expectCount(t, "secrets WHERE kind = 'session'", "1")
 	expectCount(t, "secrets WHERE kind = 'api_key'", "1")
 }
 
-// TestLogoutOfAnAPIKey: an API key signs itself out. The presented secret is
-// revoked, its row and secret are kept, the same token is then refused like any
-// request without a credential, and nothing else the user holds is touched.
+// TestLogoutOfAnAPIKey: a key signs itself out and nothing else the user holds is touched.
 //
 //nolint:paralleltest // shares one database
 func TestLogoutOfAnAPIKey(t *testing.T) {
@@ -137,17 +115,14 @@ func TestLogoutOfAnAPIKey(t *testing.T) {
 	scBearer(t, http.MethodPost, pathLogout, nil, own).
 		expect(t, "a second logout by the key", http.StatusUnauthorized, codeUnauthenticated)
 
-	// Nothing else was ended: another key of the user, the agent's key and the session.
 	scBearer(t, http.MethodGet, pathAgent, nil, other).expect(t, "another key of the user", http.StatusOK, "")
 	scBearer(t, http.MethodGet, pathAgent, nil, agentKey).expect(t, "the agent's key", http.StatusOK, "")
 	get(t, pathUserInfo, world.tokenB).expect(t, "the user's session", http.StatusOK, "")
 	expectCount(t, "secrets WHERE revoked_at IS NOT NULL", "1")
 }
 
-// TestLogoutRevokesTheSessionAndKeepsItsRows: logout revokes exactly the
-// presented session, whose secret and session rows stay (a revoked secret is
-// removed only once it has expired), and the user's other sessions and keys
-// keep working.
+// TestLogoutRevokesTheSessionAndKeepsItsRows: a revoked secret is removed only
+// once it has expired, and the user's other credentials keep working.
 //
 //nolint:paralleltest // shares one database
 func TestLogoutRevokesTheSessionAndKeepsItsRows(t *testing.T) {
@@ -170,10 +145,8 @@ func TestLogoutRevokesTheSessionAndKeepsItsRows(t *testing.T) {
 	expectCount(t, "secrets WHERE revoked_at IS NOT NULL", "1")
 }
 
-// TestUserRevocationEndsEveryCredentialItHolds: an administrator revokes a
-// member who holds a session, a key of their own and an agent's key. Each of
-// the three is refused on the next request, and the administrator's own
-// credentials and another member's are untouched.
+// TestUserRevocationEndsEveryCredentialItHolds: a revoked member's session, own
+// key and agent key are all refused on the next request; nobody else's are.
 //
 //nolint:paralleltest // shares one database
 func TestUserRevocationEndsEveryCredentialItHolds(t *testing.T) {
@@ -220,17 +193,14 @@ func TestUserRevocationEndsEveryCredentialItHolds(t *testing.T) {
 		}
 	}
 
-	// Nobody else is touched.
 	get(t, pathUserInfo, world.tokenA).expect(t, "the administrator's session", http.StatusOK, "")
 	scBearer(t, http.MethodGet, pathAgent, nil, adminKey).expect(t, "the administrator's agent key", http.StatusOK, "")
 	get(t, pathUserInfo, bystander.session).expect(t, "another member's session", http.StatusOK, "")
 	scBearer(t, http.MethodGet, pathAgent, nil, bystander.key).expect(t, "another member's key", http.StatusOK, "")
 }
 
-// TestAgentRevocationEndsOnlyItsKeys: revoking an agent ends that agent's keys,
-// every one of them, on the next request, and nothing else: not the user's
-// session, not the user's own key, not another agent's key, and not a key of
-// another user's agent.
+// TestAgentRevocationEndsOnlyItsKeys: revoking an agent ends every key of that
+// agent on the next request and nothing else.
 //
 //nolint:paralleltest // shares one database
 func TestAgentRevocationEndsOnlyItsKeys(t *testing.T) {
@@ -240,7 +210,7 @@ func TestAgentRevocationEndsOnlyItsKeys(t *testing.T) {
 	spared := agMustCreate(t, world.tokenB, "spared")
 	foreign := agMustCreate(t, world.tokenA, "foreign")
 
-	// A second key on the doomed agent, which creation has no way to make.
+	// Creation issues one key per agent, so the second is seeded.
 	second := seedAPIKey(t, idN("0e40", 1), world.b.userID, doomed.Agent.ID)
 	own := seedAPIKey(t, idN("0e40", 2), world.b.userID, "")
 
@@ -266,7 +236,6 @@ func TestAgentRevocationEndsOnlyItsKeys(t *testing.T) {
 
 	get(t, pathUserInfo, world.tokenB).expect(t, "the user's session", http.StatusOK, "")
 
-	// The doomed agent's secrets are revoked and kept; the others are not.
 	expectCount(t, keyRows+" WHERE k.agent_id = ? AND revoked_at IS NOT NULL", "2", doomed.Agent.ID)
 	expectCount(t, keyRows+" WHERE k.agent_id <> ? AND revoked_at IS NOT NULL", "0", doomed.Agent.ID)
 	expectCount(t, "secrets WHERE kind = 'api_key' AND revoked_at IS NOT NULL", "2")

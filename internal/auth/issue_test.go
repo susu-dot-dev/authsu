@@ -76,8 +76,7 @@ const (
 func TestConstants(t *testing.T) {
 	t.Parallel()
 
-	// Kinds are the strings the database stores; the store's own constants are
-	// the same values, so a credential is read under the kind it was written with.
+	// Kinds are the strings the database stores.
 	for name, pair := range map[string][2]string{
 		"session": {auth.KindSession, store.KindSession},
 		"api_key": {auth.KindAPIKey, store.KindAPIKey},
@@ -106,8 +105,7 @@ func TestConstants(t *testing.T) {
 	}
 }
 
-// checkLifetimes pins every lifetime auth sets: they are policy, so a change is
-// a deliberate edit of this table.
+// checkLifetimes pins every lifetime auth sets: a change is a deliberate edit of this table.
 func checkLifetimes(t *testing.T) {
 	t.Helper()
 
@@ -140,8 +138,7 @@ type issueCase struct {
 	tag secret.Tag
 	// vector and vectorHash are the token and hash for firstBytes.
 	vector, vectorHash string
-	// idless is true for a secret that is stored under an id it already has,
-	// so no id is taken and Issued.ID is empty.
+	// idless is true for a secret stored under an id it already has, so Issued.ID is empty.
 	idless bool
 }
 
@@ -195,9 +192,8 @@ func issueCases() []issueCase {
 	}
 }
 
-// TestIssue: what is issued is the token the client is shown, its hash, the id
-// the caller chose and when it ends, and it is the exact shape the parser of its
-// kind accepts, and no other parser does.
+// TestIssue: what is issued is the token shown to the client, its hash, the id
+// and the expiry, in the exact shape only its own parser accepts.
 func TestIssue(t *testing.T) {
 	t.Parallel()
 
@@ -238,8 +234,7 @@ func TestIssue(t *testing.T) {
 	}
 }
 
-// checkIssuedID checks the id of an issued secret: the one id from newID, or
-// none at all for a secret that keeps the id it already has.
+// checkIssuedID checks the one id from newID, or none for a secret that keeps its id.
 func checkIssuedID(t *testing.T, issued auth.Issued, ids *counting, idless bool) {
 	t.Helper()
 
@@ -253,8 +248,7 @@ func checkIssuedID(t *testing.T, issued auth.Issued, ids *counting, idless bool)
 	}
 }
 
-// checkParsesAs checks that token is accepted by the parser of tag, unchanged,
-// with the hash the store would look it up by, and by no other parser.
+// checkParsesAs checks that token is accepted by the parser of tag and by no other parser.
 func checkParsesAs(t *testing.T, token string, tag secret.Tag) {
 	t.Helper()
 
@@ -282,8 +276,7 @@ func checkParsesAs(t *testing.T, token string, tag secret.Tag) {
 	case secret.TagAPIKey:
 		hash = keyToken.Hash()
 	case secret.TagInvitation, secret.TagOAuthCode, secret.TagOAuthRefresh, secret.TagOAuthAccess:
-		// No parser of these is in the table above: that every parser there
-		// refuses them is the check. Their own parsers are internal/input's.
+		// Their own parsers are internal/input's; that the table refuses them is the check.
 		return
 	}
 
@@ -292,9 +285,8 @@ func checkParsesAs(t *testing.T, token string, tag secret.Tag) {
 	}
 }
 
-// TestIssuedTokensAreDistinct: with the real shape of entropy, two issues give
-// two tokens and two hashes, and a session and a key from the same bytes are
-// two unrelated secrets.
+// TestIssuedTokensAreDistinct: two issues give two tokens and two hashes, and a
+// session and a key from the same bytes are unrelated secrets.
 func TestIssuedTokensAreDistinct(t *testing.T) {
 	t.Parallel()
 
@@ -335,8 +327,7 @@ func TestIssuedTokensAreDistinct(t *testing.T) {
 	}
 }
 
-// TestIssueFailsWithTheEntropy: a reader that fails or ends early is an error,
-// and nothing is issued: not a token, not a hash, and no id is taken.
+// TestIssueFailsWithTheEntropy: a failing or short reader is an error and nothing is issued or taken.
 func TestIssueFailsWithTheEntropy(t *testing.T) {
 	t.Parallel()
 
@@ -373,8 +364,7 @@ func TestIssueFailsWithTheEntropy(t *testing.T) {
 	}
 }
 
-// TestIssueTakesExactlyTheBodyOnce: a token is 32 bytes of entropy and no more,
-// so a shared source is not drained.
+// TestIssueTakesExactlyTheBodyOnce: a token is 32 bytes of entropy and no more, so a shared source is not drained.
 func TestIssueTakesExactlyTheBodyOnce(t *testing.T) {
 	t.Parallel()
 
@@ -390,8 +380,7 @@ func TestIssueTakesExactlyTheBodyOnce(t *testing.T) {
 	}
 }
 
-// keyIssuer is one of the two ways to issue an API key, with the longest
-// lifetime it accepts: an agent's key is capped at 90 days, a user's at a year.
+// keyIssuer is one of the two ways to issue an API key, with its longest lifetime.
 type keyIssuer struct {
 	name    string
 	issue   func(r io.Reader, newID func() string, now time.Time, lifetime time.Duration) (auth.Issued, error)
@@ -405,11 +394,8 @@ func keyIssuers() []keyIssuer {
 	}
 }
 
-// TestIssueAPIKeyLifetimeBounds: a key lives for a positive time that is at
-// most its issuer's longest, to the nanosecond, and anything else is refused
-// before any entropy is read or id taken. The same lifetimes are asked of both
-// issuers, so the one that is allowed a year and the one that is not differ in
-// exactly that.
+// TestIssueAPIKeyLifetimeBounds: a key lives a positive time at most its
+// issuer's longest, to the nanosecond; anything else is refused before any entropy is read.
 func TestIssueAPIKeyLifetimeBounds(t *testing.T) {
 	t.Parallel()
 
@@ -432,8 +418,7 @@ type lifetimeCase struct {
 	lifetime time.Duration
 }
 
-// lifetimeCases are the lifetimes asked of an issuer whose longest is longest:
-// the edges of its range and of the other issuer's.
+// lifetimeCases are the edges of an issuer's range and of the other issuer's.
 func lifetimeCases(longest time.Duration) []lifetimeCase {
 	return []lifetimeCase{
 		{"zero", 0},
@@ -456,10 +441,8 @@ func lifetimeCases(longest time.Duration) []lifetimeCase {
 	}
 }
 
-// checkLifetime asks issuer for a key of lifetime: it is issued, ending at now
-// plus the lifetime, when the lifetime is positive and at most the issuer's
-// longest, and otherwise refused with ErrKeyLifetime before any entropy is read
-// or id taken.
+// checkLifetime asks issuer for a key of lifetime and checks it is issued or
+// refused with ErrKeyLifetime before any entropy is read.
 func checkLifetime(t *testing.T, issuer keyIssuer, lifetime time.Duration, now time.Time) {
 	t.Helper()
 
@@ -485,8 +468,7 @@ func checkLifetime(t *testing.T, issuer keyIssuer, lifetime time.Duration, now t
 	}
 }
 
-// TestSessionScope: a session is every scope by bundle, and callers cannot
-// change what the next one gets.
+// TestSessionScope: a session is every scope by bundle, and callers cannot change what the next one gets.
 func TestSessionScope(t *testing.T) {
 	t.Parallel()
 
@@ -534,8 +516,7 @@ func setCookieCases() map[string]cookieCase {
 	}
 }
 
-// TestSessionCookie: the attributes are the whole point, so each is asserted,
-// on the cookie and as the browser receives it.
+// TestSessionCookie: the attributes are the whole point, so each is asserted.
 func TestSessionCookie(t *testing.T) {
 	t.Parallel()
 
@@ -565,8 +546,7 @@ func (tt cookieCase) checkIdentity(t *testing.T) {
 	}
 }
 
-// checkAttributes checks what __Host- requires, what keeps the cookie to this
-// host, and what keeps it from script and from other sites.
+// checkAttributes checks what __Host- requires and what keeps the cookie from script and other sites.
 func (tt cookieCase) checkAttributes(t *testing.T) {
 	t.Helper()
 
@@ -619,10 +599,8 @@ func TestSessionCookieAsABrowserParsesIt(t *testing.T) {
 	}
 }
 
-// TestIssuedSessionIsWhatTheBoundaryAccepts is the seam between what login sets
-// as a cookie and what the boundary reads back: a session issued, set as the
-// cookie and returned by the browser is accepted by the boundary as the same
-// token, and resolved under the session kind with its own hash's token.
+// TestIssuedSessionIsWhatTheBoundaryAccepts is the seam between the cookie login
+// sets and what the boundary reads back.
 func TestIssuedSessionIsWhatTheBoundaryAccepts(t *testing.T) {
 	t.Parallel()
 
@@ -645,9 +623,7 @@ func TestIssuedSessionIsWhatTheBoundaryAccepts(t *testing.T) {
 }
 
 // TestIssuedSecretsFitTheSchema is the seam between what auth issues and the
-// secrets table that stores it: the hash is the width of the column's CHECK,
-// read from the migration's text so that a changed limit is noticed here and not
-// by a failing insert in production.
+// secrets table: the limit is read from the migration, so a change is noticed here.
 func TestIssuedSecretsFitTheSchema(t *testing.T) {
 	t.Parallel()
 
@@ -670,8 +646,8 @@ func TestIssuedSecretsFitTheSchema(t *testing.T) {
 	}
 }
 
-// TestLoginGrant: the grant is the SHA-256 of the challenge, so a replay of the
-// same challenge collides in the unique column.
+// TestLoginGrant: the grant is the SHA-256 of the challenge, so a replayed
+// challenge collides in the unique column.
 func TestLoginGrant(t *testing.T) {
 	t.Parallel()
 

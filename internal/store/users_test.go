@@ -21,16 +21,12 @@ import (
 const (
 	usersDescription = "users are temporarily unavailable"
 
-	// userAdminRole is the role the caller passes to RevokeUser. The store only
-	// compares it; which role administers is defined in a higher layer.
 	userAdminRole = "admin"
 
-	// The admin and member accounts of the fixtures.
 	userID1 = "01890000-0000-7000-8000-000000000001"
 	userID2 = "01890000-0000-7000-8000-000000000002"
 )
 
-// mustUserID parses an account id.
 func mustUserID(tb testing.TB, raw string) input.ID {
 	tb.Helper()
 
@@ -42,20 +38,14 @@ func mustUserID(tb testing.TB, raw string) input.ID {
 	return id
 }
 
-// userRowOf is the row of an account: id, role, invitation_id, profile,
-// revoked_at (nil when not revoked), created_at.
 func userRowOf(id, role string, revokedAt any, createdAt int64) []any {
 	return row(id, role, "inv-1", `{"name":"Ada"}`, revokedAt, createdAt)
 }
 
-// activeUserRow is an active admin account.
 func activeUserRow() []any { return userRowOf(userID1, userAdminRole, nil, 1_700_000_000) }
 
-// revokedUserRow is a member account revoked at 1_700_000_050.
 func revokedUserRow() []any { return userRowOf(userID2, "member", int64(1_700_000_050), 1_699_999_000) }
 
-// userDefects are rows that are not the account row every statement returns.
-// Each row is a defect, however it is read.
 func userDefects() []struct {
 	name string
 	row  []any
@@ -82,11 +72,8 @@ func userDefects() []struct {
 	}
 }
 
-// checkNumberedStatements is checkStatements for statements of numbered
-// parameters (?1, ?2, ...): the helper in fixtures_test.go counts "?" marks,
-// which is one per use, and a numbered parameter may be used several times.
-// Here the parameters used must be exactly 1..len(args), with no unnumbered
-// mark mixed in, so a numbering slip is caught even where a fragment is not.
+// Numbered parameters may be used several times, so the parameters used must be exactly
+// 1..len(args) with no unnumbered mark mixed in.
 func checkNumberedStatements(t *testing.T, fake *fakeExec, want ...wantStatement) {
 	t.Helper()
 
@@ -116,7 +103,6 @@ func checkNumberedStatements(t *testing.T, fake *fakeExec, want ...wantStatement
 	}
 }
 
-// checkNumbering asserts that a query uses exactly the parameters ?1 to ?args.
 func checkNumbering(t *testing.T, at int, query string, args int) {
 	t.Helper()
 
@@ -147,11 +133,8 @@ func checkNumbering(t *testing.T, at int, query string, args int) {
 	}
 }
 
-// userColumns is the column list every statement that reads an account names.
-// The WebAuthn user handle is not in it: nothing returns it.
 const userColumns = "id, role, invitation_id, profile, revoked_at, created_at"
 
-// listUsers runs ListUsers for the first page of the given size.
 func listUsers(t *testing.T, s *store.Store, limit string) (store.UserPage, error) {
 	t.Helper()
 
@@ -163,9 +146,6 @@ func listUsers(t *testing.T, s *store.Store, limit string) (store.UserPage, erro
 	return page, nil
 }
 
-// TestListUsersDecoding holds how the rows of a page become accounts, in the
-// order the database returned them, and how the extra row that a page asks for
-// becomes the cursor of the next one and is not itself returned.
 func TestListUsersDecoding(t *testing.T) {
 	t.Parallel()
 
@@ -215,9 +195,7 @@ func TestListUsersDecoding(t *testing.T) {
 	}
 }
 
-// TestListUsersDefects holds that a page with a row that is not an account is a
-// defect as a whole: a broken row is not skipped, and nothing partial is
-// returned. So is a page with more rows than the query asked for.
+// A broken row fails the whole page; nothing partial is returned.
 func TestListUsersDefects(t *testing.T) {
 	t.Parallel()
 
@@ -252,9 +230,6 @@ func TestListUsersDefects(t *testing.T) {
 	})
 }
 
-// TestListUsersStatement pins the page: every account, revoked ones included,
-// newest first, below the cursor and one row more than the limit, and without
-// the user handle.
 func TestListUsersStatement(t *testing.T) {
 	t.Parallel()
 
@@ -292,7 +267,6 @@ func TestListUsersStatement(t *testing.T) {
 				args: []any{test.before, test.wanted},
 			})
 
-			// No filter beyond the cursor: a revoked account is listed too.
 			query := squash(fake.calls[0][0].Query)
 			if strings.Contains(query, "revoked_at IS") || strings.Contains(query, "user_handle") {
 				t.Errorf("list is filtered or selects the user handle:\n%s", query)
@@ -301,7 +275,6 @@ func TestListUsersStatement(t *testing.T) {
 	}
 }
 
-// TestListUsersFailures holds how a failed or malformed batch is reported.
 func TestListUsersFailures(t *testing.T) {
 	t.Parallel()
 
@@ -309,8 +282,6 @@ func TestListUsersFailures(t *testing.T) {
 		func(s *store.Store) error { return lastErr(listUsers(t, s, "5")) })
 }
 
-// TestGetUserOutcomes holds the outcomes of a lookup: the account, or
-// ErrNotFound, and a defect for a result that is not one account row.
 func TestGetUserOutcomes(t *testing.T) {
 	t.Parallel()
 
@@ -365,8 +336,6 @@ func TestGetUserOutcomes(t *testing.T) {
 	}
 }
 
-// TestGetUserDefects holds that a row that is not an account is a defect and
-// never "no such account".
 func TestGetUserDefects(t *testing.T) {
 	t.Parallel()
 
@@ -387,8 +356,6 @@ func TestGetUserDefects(t *testing.T) {
 	}
 }
 
-// TestGetUserStatement pins that the account is looked up by its id alone, and
-// that the id is bound as its text.
 func TestGetUserStatement(t *testing.T) {
 	t.Parallel()
 
@@ -411,7 +378,6 @@ func TestGetUserStatement(t *testing.T) {
 	}
 }
 
-// TestGetUserFailures holds how a failed or malformed batch is reported.
 func TestGetUserFailures(t *testing.T) {
 	t.Parallel()
 
@@ -419,9 +385,7 @@ func TestGetUserFailures(t *testing.T) {
 		func(s *store.Store) error { return lastErr(s.GetUser(context.Background(), mustUserID(t, userID1))) })
 }
 
-// TestUserProfile holds the profile read: the stored text, from one statement that
-// also requires the account not to be revoked, so a revoked account has no row; and
-// a column that is not text is a defect.
+// The statement requires the account not to be revoked, so a revoked account has no row.
 func TestUserProfile(t *testing.T) {
 	t.Parallel()
 
@@ -467,7 +431,6 @@ func TestUserProfile(t *testing.T) {
 	}
 }
 
-// TestUserProfileFailures holds how a failed or malformed batch is reported.
 func TestUserProfileFailures(t *testing.T) {
 	t.Parallel()
 
@@ -475,24 +438,15 @@ func TestUserProfileFailures(t *testing.T) {
 		func(s *store.Store) error { return lastErr2(s.UserProfile(context.Background(), userID1)) })
 }
 
-// memberUser is the member account of revokedUserRow, revoked at the given time.
 func memberUser(revokedAt *int64) store.User {
 	return store.User{ID: userID2, Role: "member", InvitationID: "inv-1", Profile: `{"name":"Ada"}`,
 		RevokedAt: revokedAt, CreatedAt: 1_699_999_000}
 }
 
-// standingOf is the first statement's row of a revocation: the member's columns
-// (the organization of the tests, administrator or not, revoked or not), then
-// whether the account is a platform administrator, whether the caller
-// administers its organization, and whether the caller may revoke it.
 func standingOf(id string, revoked any, platform, administers, may int64) []any {
 	return append(memberRowOf(id, 0, revoked), platform, administers, may)
 }
 
-// revokeBatch is the outcome of the five statements of a revocation: the standing
-// of the account first, the secrets and agents statements, the account statement,
-// which returned the given rows, and the caller's standing last, which is not read
-// unless the standing found no account.
 func revokeBatch(standing []any, rows ...[]any) outcome {
 	results := map[int][][]any{3: rows}
 	if standing != nil {
@@ -502,17 +456,10 @@ func revokeBatch(standing []any, rows ...[]any) outcome {
 	return batchOf(5, results)
 }
 
-// revokeStandingKinds are the column kinds of a revocation's standing row.
 func revokeStandingKinds() []string {
 	return append(memberKinds(), "integer", "integer", "integer")
 }
 
-// TestRevokeUserOutcomes holds how the standing row and the row the account
-// statement returned become the operation's result: a row returned is a
-// revocation (the earlier time of one that was already revoked), and no row is
-// why the standing says: no standing is no such account (or one the caller may
-// not see), and otherwise the caller's refusal.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestRevokeUserOutcomes(t *testing.T) {
 	t.Parallel()
@@ -526,7 +473,6 @@ func TestRevokeUserOutcomes(t *testing.T) {
 		}
 	}
 
-	// The caller is another account.
 	runOpCases(t, []opCase[store.User]{
 		{name: "this call revoked an account",
 			out:  revokeBatch(standingOf(userID2, nil, 0, 1, 1), userRowOf(userID2, "member", justNow, 1_699_999_000)),
@@ -564,7 +510,6 @@ func TestRevokeUserOutcomes(t *testing.T) {
 		{name: "a row returned without a standing", out: revokeBatch(nil, revokedUserRow()), err: store.ErrNotFound},
 	}, store.CodeUserRevokeRejected, revoking(userID2, userID1))
 
-	// The caller is the account: refused as themself, when they may not.
 	runOpCases(t, []opCase[store.User]{
 		{name: "an organization administrator revoking themself",
 			out: revokeBatch(standingOf(userID1, nil, 0, 1, 0)), err: store.ErrSelfRevoke},
@@ -594,13 +539,6 @@ func TestRevokeUserOutcomes(t *testing.T) {
 	runOpCases(t, cases, store.CodeUserRevokeRejected, revoking(userID2, userID1))
 }
 
-// The statements of a revocation, as fragments of their squashed text. The caller
-// may revoke the account when they administer its organization (or are a platform
-// administrator) and the account is neither a platform administrator nor the
-// caller, unless the caller is a platform administrator themself; the last active
-// platform administrator is never revoked. Every statement of the batch carries
-// the same conditions, so a refusal changes nothing.
-//
 //nolint:gochecknoglobals // fixed lists shared by the table tests
 var (
 	revokeMayFragment = "AND ((tu.role <> ?3 AND tu.id <> ?2) OR EXISTS (SELECT 1 FROM users pa " +
@@ -609,14 +547,11 @@ var (
 		"WHERE other.id <> tu.id AND other.role = ?3 AND other.revoked_at IS NULL))"
 )
 
-// revokeAllowedFragments is every fragment a statement carrying revokeAllowed has.
 func revokeAllowedFragments() []string {
 	return append(slices.Clone(targetAdministersFragments), revokeMayFragment, revokeRemainsFragment)
 }
 
-// TestRevokeUserStatements pins the batch: the five statements in order, the
-// conditions that decide what each does, and the exact arguments in placeholder
-// order. The role is bound, and not written in the SQL.
+// The role is bound, not written in the SQL.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestRevokeUserStatements(t *testing.T) {
@@ -648,8 +583,7 @@ func TestRevokeUserStatements(t *testing.T) {
 			checkNumberedStatements(t, fake,
 				wantStatement{
 					fragments: append([]string{
-						// The standing: the account as the caller may see it, and
-						// what the caller may do to it, as the write sees it.
+
 						"FROM users tu WHERE tu.id = ?1 AND",
 						"tu.org_id AS org_id",
 						"tu.role = ?3 AS platform_admin",
@@ -659,8 +593,7 @@ func TestRevokeUserStatements(t *testing.T) {
 				},
 				wantStatement{
 					fragments: append([]string{
-						// The user's sessions, keys and OAuth grants with their access
-						// tokens, those of its agents included: a due time is kept.
+
 						"UPDATE secrets SET revoked_at = ?4",
 						"WHERE id IN (SELECT id FROM sessions WHERE user_id = ?1 UNION ALL SELECT id FROM api_keys " +
 							"WHERE user_id = ?1 UNION ALL SELECT id FROM oauth_grants_v3 WHERE user_id = ?1 " +
@@ -673,7 +606,7 @@ func TestRevokeUserStatements(t *testing.T) {
 				},
 				wantStatement{
 					fragments: append([]string{
-						// The agents: one already revoked keeps its time.
+
 						"UPDATE agents SET revoked_at = ?4",
 						"WHERE user_id = ?1 AND revoked_at IS NULL",
 						exists,
@@ -682,8 +615,7 @@ func TestRevokeUserStatements(t *testing.T) {
 				},
 				wantStatement{
 					fragments: append([]string{
-						// The account: keeps an earlier time, matches by id, and
-						// returns the row as it was left.
+
 						"UPDATE users AS tu SET revoked_at = COALESCE(tu.revoked_at, ?4) WHERE tu.id = ?1 AND",
 						"RETURNING " + userColumns,
 					}, revokeAllowedFragments()...),
@@ -698,8 +630,6 @@ func TestRevokeUserStatements(t *testing.T) {
 	}
 }
 
-// TestRevokeUserGuardIsNotABareLiteral holds that no role is written into the
-// SQL: it is the caller's, bound as an argument.
 func TestRevokeUserGuardIsNotABareLiteral(t *testing.T) {
 	t.Parallel()
 
@@ -715,19 +645,14 @@ func TestRevokeUserGuardIsNotABareLiteral(t *testing.T) {
 			t.Errorf("statement %d writes a role into the SQL:\n%s", i, query)
 		}
 
-		// Every statement that judges the caller's authority binds the role; the
-		// caller's standing, which does not, has the caller's id alone.
 		if strings.Contains(query, "?3") != slices.Contains(statement.Args, any("customrole")) {
 			t.Errorf("statement %d binds the role only if it uses it: args = %#v", i, statement.Args)
 		}
 	}
 }
 
-// TestRevokeUserFailures holds how a failed or malformed batch is reported.
-// Every constraint failure is a defect here, a conflict included: this write
-// can violate no constraint a client could cause, so a conflict is the schema
-// disagreeing with the code and comes back as the 500 "_rejected", and never as
-// the bare ErrConflict the other operations hand to their feature.
+// A conflict is a defect here, never the bare ErrConflict the other operations hand to their
+// feature: this write can violate no constraint a client could cause.
 func TestRevokeUserFailures(t *testing.T) {
 	t.Parallel()
 
@@ -737,8 +662,6 @@ func TestRevokeUserFailures(t *testing.T) {
 		})
 }
 
-// TestUserCodes pins the wire codes the operations report. Clients and
-// dashboards match on them, so they change only deliberately.
 func TestUserCodes(t *testing.T) {
 	t.Parallel()
 

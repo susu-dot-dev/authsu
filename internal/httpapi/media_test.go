@@ -24,8 +24,7 @@ const (
 		`"error_description":"request Content-Type must be application/x-www-form-urlencoded"}` + "\n"
 )
 
-// mediaHeader is one Content-Type header the matrix sends, and whether a JSON
-// route and a form route accept it.
+// mediaHeader is one Content-Type header the matrix sends, and whether a JSON route and a form route accept it.
 type mediaHeader struct {
 	lines      []string
 	json, form bool
@@ -70,8 +69,7 @@ func mediaHeaders() map[string]mediaHeader {
 	}
 }
 
-// mediaRoute is a route declaration the matrix drives and the 415 it answers a
-// refused request with.
+// mediaRoute is a route declaration the matrix drives and the 415 it answers a refused request with.
 type mediaRoute struct {
 	media       httpapi.Media
 	errors      httpapi.ErrorFormat
@@ -79,10 +77,8 @@ type mediaRoute struct {
 }
 
 // TestMediaMatrix drives every route media type against every Content-Type
-// header the boundary has a rule for, in both error formats. A request that
-// passes reaches the handler; any other is 415 and never does, whatever the
-// body, and the refusal is written in the route's format and names the type
-// the route wants.
+// header the boundary has a rule for, in both error formats. Only a request that
+// passes reaches the handler; the refusal names the type the route wants.
 func TestMediaMatrix(t *testing.T) {
 	t.Parallel()
 
@@ -146,8 +142,7 @@ func checkMedia(t *testing.T, route mediaRoute, header mediaHeader) {
 	}
 }
 
-// TestMediaIsPerMethod: one path may take JSON on one method and a form on
-// another, and each is held to its own rule.
+// TestMediaIsPerMethod: one path may take JSON on one method and a form on another.
 func TestMediaIsPerMethod(t *testing.T) {
 	t.Parallel()
 
@@ -184,8 +179,7 @@ func TestMediaIsPerMethod(t *testing.T) {
 	}
 }
 
-// TestSafeMethodsIgnoreMedia: a GET reads no body, so a form route's media type
-// does not make a GET need one.
+// TestSafeMethodsIgnoreMedia: a GET reads no body, so a form route's media type does not apply.
 func TestSafeMethodsIgnoreMedia(t *testing.T) {
 	t.Parallel()
 
@@ -209,8 +203,7 @@ func TestSafeMethodsIgnoreMedia(t *testing.T) {
 	}
 }
 
-// TestServeRoutesRefusesAnUnknownDeclaration: a route table is fixed in code,
-// so a Media or ErrorFormat that does not exist is found at construction.
+// TestServeRoutesRefusesAnUnknownDeclaration: a nonexistent Media or ErrorFormat is found at construction.
 func TestServeRoutesRefusesAnUnknownDeclaration(t *testing.T) {
 	t.Parallel()
 

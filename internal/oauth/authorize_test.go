@@ -29,10 +29,8 @@ const (
 	descServerError    = "the server could not complete the request"
 )
 
-// wantUIError asserts that rec sent the browser to the UI's error page with
-// exactly code, and never to the client: nothing of the client's, its host, its
-// redirect URI or anything it sent, is in the location. The failure is logged
-// once under the same code.
+// wantUIError asserts rec sent the browser to the UI error page with exactly code, and
+// nothing of the client in the location. The failure is logged once.
 func wantUIError(t *testing.T, r *rig, rec *httptest.ResponseRecorder, code string) {
 	t.Helper()
 
@@ -59,10 +57,8 @@ func wantUIError(t *testing.T, r *rig, rec *httptest.ResponseRecorder, code stri
 	}
 }
 
-// wantClientError asserts that rec sent the browser back to redirect with the
-// error code, its fixed description, the issuer, and the state if one is given
-// (and no state if not), and nothing else, with the existing query of redirect
-// kept in front.
+// wantClientError asserts rec redirected to the client with the code, fixed description,
+// issuer and state, keeping the registered query.
 func wantClientError(
 	t *testing.T, r *rig, rec *httptest.ResponseRecorder, redirect, code, description, state string,
 ) {
@@ -128,9 +124,7 @@ const (
 	unavailable     = "temporarily_unavailable"
 )
 
-// runPreTrust runs every case: each must be answered by a redirect to the UI's
-// error page with its code and by nothing to the client, and must cost the
-// number of fetches it says.
+// runPreTrust: every case redirects to the UI error page and costs the fetches it says.
 func runPreTrust(t *testing.T, tests map[string]preTrust) {
 	t.Helper()
 
@@ -180,9 +174,8 @@ func setParam(name, value string) func(url.Values) {
 	return func(v url.Values) { v.Set(name, value) }
 }
 
-// TestAuthorizeRefusesTheParametersOfTheClient: a missing or repeated client_id
-// or redirect_uri, or a query that cannot be read, is an invalid_request, and
-// costs no fetch: which of two values was meant cannot be known.
+// TestAuthorizeRefusesTheParametersOfTheClient: a missing or repeated client_id or redirect_uri
+// costs no fetch, because which of two was meant cannot be known.
 func TestAuthorizeRefusesTheParametersOfTheClient(t *testing.T) {
 	t.Parallel()
 
@@ -222,9 +215,8 @@ func TestAuthorizeRefusesTheParametersOfTheClient(t *testing.T) {
 	})
 }
 
-// TestAuthorizeRefusesAClientIDThatCannotBeFetched: whatever is wrong with the
-// client_id's spelling, it is an invalid_client before any fetch is made, so a
-// request cannot make this server reach a name or an address it must not.
+// TestAuthorizeRefusesAClientIDThatCannotBeFetched: a bad client_id is refused before any fetch,
+// so a request cannot make this server reach a forbidden name or address.
 func TestAuthorizeRefusesAClientIDThatCannotBeFetched(t *testing.T) {
 	t.Parallel()
 
@@ -260,9 +252,8 @@ func TestAuthorizeRefusesAClientIDThatCannotBeFetched(t *testing.T) {
 	runPreTrust(t, tests)
 }
 
-// TestAuthorizeRefusesARedirectURIThatCannotBeOne: a redirect_uri that is not a
-// valid redirect URI at all is an invalid_redirect_uri before the fetch, and the
-// lookalikes of a registered one are among them.
+// TestAuthorizeRefusesARedirectURIThatCannotBeOne: an invalid redirect_uri is refused before the
+// fetch, lookalikes of a registered one included.
 func TestAuthorizeRefusesARedirectURIThatCannotBeOne(t *testing.T) {
 	t.Parallel()
 
@@ -294,10 +285,8 @@ func TestAuthorizeRefusesARedirectURIThatCannotBeOne(t *testing.T) {
 	runPreTrust(t, tests)
 }
 
-// TestAuthorizeRefusesARedirectURIThatIsNotRegistered: a redirect_uri that is
-// valid and that the client's document does not list is refused after the
-// document is fetched: the match is exact, except for the port of a loopback
-// address, so no part of a registered URI may differ.
+// TestAuthorizeRefusesARedirectURIThatIsNotRegistered: the match is exact, except for a loopback
+// port, so no part of a registered URI may differ.
 func TestAuthorizeRefusesARedirectURIThatIsNotRegistered(t *testing.T) {
 	t.Parallel()
 
@@ -324,10 +313,8 @@ func TestAuthorizeRefusesARedirectURIThatIsNotRegistered(t *testing.T) {
 	runPreTrust(t, tests)
 }
 
-// TestAuthorizeLoopbackHostsAreDistinct: localhost, 127.0.0.1 and [::1] are three
-// hosts. A document that registers one admits that one on any port, and neither
-// of the others, whichever way round: a client that registered only localhost
-// (as MCP clients do) is served, and is not served at an address, and the reverse.
+// TestAuthorizeLoopbackHostsAreDistinct: localhost, 127.0.0.1 and [::1] are three hosts; a
+// registration admits only its own, on any port.
 func TestAuthorizeLoopbackHostsAreDistinct(t *testing.T) {
 	t.Parallel()
 
@@ -363,11 +350,8 @@ func TestAuthorizeLoopbackHostsAreDistinct(t *testing.T) {
 	runPreTrust(t, refused)
 }
 
-// TestAuthorizeRefusesADocumentThatIsNotTheClients: a document that could not be
-// fetched, or is not the client's, is an invalid_client, and one that could not
-// be fetched in time, so that trying again may work, is
-// temporarily_unavailable. Nothing it says is believed unless it is exactly the
-// document of the client_id.
+// TestAuthorizeRefusesADocumentThatIsNotTheClients: nothing a document says is believed unless it
+// is exactly the client_id's; only a timeout is worth retrying.
 func TestAuthorizeRefusesADocumentThatIsNotTheClients(t *testing.T) {
 	t.Parallel()
 
@@ -421,9 +405,7 @@ func invalid(edit func(url.Values)) postTrust {
 	return postTrust{edit: edit, wantCode: invalidRequest, description: descInvalidRequest, wantState: sent}
 }
 
-// runPostTrust runs every case: each must be answered by a redirect to the
-// client with its code, the fixed description, the issuer and the state it
-// says, after exactly one fetch.
+// runPostTrust: every case redirects to the client after exactly one fetch.
 func runPostTrust(t *testing.T, tests map[string]postTrust) {
 	t.Helper()
 
@@ -454,10 +436,8 @@ func runPostTrust(t *testing.T, tests map[string]postTrust) {
 	}
 }
 
-// TestAuthorizeRefusesTheResponseTypeAndPKCE: the response type is code, and the
-// challenge is S256 of a verifier, with the method named: RFC 7636 reads an
-// absent method as plain, which protects nothing, so absent and plain are both
-// refused.
+// TestAuthorizeRefusesTheResponseTypeAndPKCE: an absent method is not read as plain (RFC 7636),
+// which protects nothing, so absent and plain are both refused.
 func TestAuthorizeRefusesTheResponseTypeAndPKCE(t *testing.T) {
 	t.Parallel()
 
@@ -494,9 +474,8 @@ func TestAuthorizeRefusesTheResponseTypeAndPKCE(t *testing.T) {
 	})
 }
 
-// TestAuthorizeRefusesTheNonceResourceAndScope: the nonce, the resource and the
-// scope are each held to their parsers. The resource is required, and exactly
-// one of the table's, and a scope must name something of it.
+// TestAuthorizeRefusesTheNonceResourceAndScope: each is held to its parser; the resource is
+// required and a scope must name something of it.
 func TestAuthorizeRefusesTheNonceResourceAndScope(t *testing.T) {
 	t.Parallel()
 
@@ -540,11 +519,8 @@ func TestAuthorizeRefusesTheNonceResourceAndScope(t *testing.T) {
 	})
 }
 
-// TestAuthorizeEchoesOnlyAUsableState: the state goes back only if it parsed and
-// was sent once, because what a parser refused must not go into a URL. Every
-// other error reports it, and a repeated scope does not cost the client its
-// state. The checks are made in a fixed order, so the first failure is the one
-// reported.
+// TestAuthorizeEchoesOnlyAUsableState: what a parser refused must never go into a URL, and a
+// repeated scope must not cost the client its state.
 func TestAuthorizeEchoesOnlyAUsableState(t *testing.T) {
 	t.Parallel()
 
@@ -600,11 +576,8 @@ func authorizeRaw(extra string) string {
 	return params.Encode() + "&" + extra
 }
 
-// TestAuthorizeErrorRedirectsKeepTheRegisteredQuery: the error goes to the
-// redirect URI the client asked for, which the document registered, and the
-// parameters are added to its query and never in place of it, for a redirect URI
-// with no query, one with a query, and one that ends where a parameter would
-// start. A loopback redirect keeps the port the client asked for.
+// TestAuthorizeErrorRedirectsKeepTheRegisteredQuery: parameters are added to the registered query,
+// never in place of it, including a redirect URI ending where one would start.
 func TestAuthorizeErrorRedirectsKeepTheRegisteredQuery(t *testing.T) {
 	t.Parallel()
 
@@ -650,10 +623,8 @@ func TestAuthorizeErrorRedirectsKeepTheRegisteredQuery(t *testing.T) {
 	}
 }
 
-// TestAuthorizeServerFault: a failure of the server's own after the redirect
-// URI is trusted (its entropy failing) is reported to the client as
-// server_error, with the fixed description and never the cause, and the
-// cause is in the log.
+// TestAuthorizeServerFault: a server failure after the redirect is trusted is server_error with
+// the fixed description; the cause is only in the log.
 func TestAuthorizeServerFault(t *testing.T) {
 	t.Parallel()
 
@@ -673,9 +644,8 @@ func TestAuthorizeServerFault(t *testing.T) {
 	}
 }
 
-// pendingFields decodes the payload of a sealed request that the authorization
-// endpoint sent the UI, after checking that it opens at now and not at its
-// expiry.
+// pendingFields decodes the payload of a sealed request, after checking it opens now and not
+// at its expiry.
 func pendingFields(t *testing.T, r *rig, text string) map[string]any {
 	t.Helper()
 
@@ -775,12 +745,8 @@ func sealedCases() map[string]sealedCase {
 	}
 }
 
-// TestAuthorizeSealsTheRequest: an acceptable request answers 302 to the UI's
-// consent page with the parsed request sealed in the one query parameter, and
-// the client's document was fetched once, by a GET that carried nothing but what
-// is needed to ask for JSON. The payload holds exactly the values that parsed,
-// the client's name, a random value and when it lapses, and nothing the client
-// sent that this server does not use.
+// TestAuthorizeSealsTheRequest: the payload holds exactly the values that parsed and nothing else
+// the client sent, and the document is fetched once with only what asks for JSON.
 func TestAuthorizeSealsTheRequest(t *testing.T) {
 	t.Parallel()
 
@@ -811,9 +777,8 @@ func TestAuthorizeSealsTheRequest(t *testing.T) {
 	}
 }
 
-// wantConsentRedirect asserts that rec sent the browser to the UI's consent page
-// with exactly one query parameter, request, and that nothing was logged or
-// written, and returns the request.
+// wantConsentRedirect asserts the consent redirect has exactly one query parameter and nothing
+// was logged or written.
 func wantConsentRedirect(t *testing.T, r *rig, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 
@@ -852,9 +817,7 @@ func wantOneFetch(t *testing.T, r *rig, wantURL string) {
 	}
 }
 
-// wantPayload asserts the sealed payload: the defaults every request shares,
-// overridden by what a case says, the client's name, the lapse time, and a
-// random value of 16 bytes.
+// wantPayload asserts the sealed payload: shared defaults overridden by the case.
 func wantPayload(t *testing.T, r *rig, got, overrides map[string]any) {
 	t.Helper()
 
@@ -883,9 +846,8 @@ func wantPayload(t *testing.T, r *rig, got, overrides map[string]any) {
 	}
 }
 
-// TestAuthorizeIsRandomised: two identical requests give two sealed values,
-// because the value carries randomness; sealing is deterministic and a single
-// use guard keyed on it would otherwise treat two requests as one.
+// TestAuthorizeIsRandomised: identical requests seal differently, or a single-use guard keyed on
+// the sealed value would treat them as one.
 func TestAuthorizeIsRandomised(t *testing.T) {
 	t.Parallel()
 
@@ -902,10 +864,8 @@ func TestAuthorizeIsRandomised(t *testing.T) {
 	}
 }
 
-// TestAuthorizeTheWidestRequest: a request with every value at the largest its
-// parser accepts, and the widest the worst case of JSON escaping can make them,
-// is sealed, and its target can be opened: the bounds of the parsers fit the
-// sealed payload and the consent page's URL.
+// TestAuthorizeTheWidestRequest: the parsers' bounds fit the sealed payload and the consent URL
+// under worst-case JSON escaping.
 func TestAuthorizeTheWidestRequest(t *testing.T) {
 	t.Parallel()
 
@@ -942,9 +902,8 @@ func TestAuthorizeTheWidestRequest(t *testing.T) {
 	}
 }
 
-// TestAuthorizeOverTheQueryBound: a query string over the route's bound is
-// refused by the boundary, in the OAuth error format and before anything is
-// fetched, as is one at the bound that is not what the route reads.
+// TestAuthorizeOverTheQueryBound: a query over the bound is refused by the boundary before any
+// fetch.
 func TestAuthorizeOverTheQueryBound(t *testing.T) {
 	t.Parallel()
 
@@ -961,9 +920,8 @@ func TestAuthorizeOverTheQueryBound(t *testing.T) {
 	}
 }
 
-// TestAuthorizeNeedsNoCredentialAndSendsNone: the fetch carries no cookie and
-// no Authorization header even when the request that caused it had both, and a
-// credential on the authorization request changes nothing about the answer.
+// TestAuthorizeNeedsNoCredentialAndSendsNone: the fetch carries no cookie or Authorization header,
+// and a credential on the request changes nothing.
 func TestAuthorizeNeedsNoCredentialAndSendsNone(t *testing.T) {
 	t.Parallel()
 

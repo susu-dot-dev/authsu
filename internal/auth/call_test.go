@@ -15,9 +15,8 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/result"
 )
 
-// TestCallIDOfARouteWithoutAnIDIsAProgrammingError: asking for the id of a route
-// whose path has none panics, which the boundary reports as an internal error
-// instead of handing back an empty id for a query to treat as "no such row".
+// TestCallIDOfARouteWithoutAnIDIsAProgrammingError: the boundary reports it as
+// an internal error rather than an empty id that a query would treat as "no such row".
 func TestCallIDOfARouteWithoutAnIDIsAProgrammingError(t *testing.T) {
 	t.Parallel()
 
@@ -78,9 +77,8 @@ func (r *rig) loadCost() int {
 	return reads
 }
 
-// TestCallConfigIsLoadedOncePerRequest: the handler's asks share one load, so
-// asking more than once costs nothing, and a route that never asks never loads,
-// whatever its credential: verifying a credential reads no configuration.
+// TestCallConfigIsLoadedOncePerRequest: the asks share one load, and a route that
+// never asks never loads: verifying a credential reads no configuration.
 func TestCallConfigIsLoadedOncePerRequest(t *testing.T) {
 	t.Parallel()
 
@@ -133,8 +131,7 @@ func TestCallConfigIsLoadedOncePerRequest(t *testing.T) {
 	}
 }
 
-// TestCallConfigValues: the configuration is the deployment's, derived keys
-// included.
+// TestCallConfigValues: the configuration is the deployment's, derived keys included.
 func TestCallConfigValues(t *testing.T) {
 	t.Parallel()
 
@@ -166,7 +163,7 @@ func TestCallConfigValues(t *testing.T) {
 }
 
 // TestCallConfigFailureIsRemembered: missing configuration is the same 503 each
-// time it is asked for, loaded once, with the reason kept for the log.
+// time, loaded once, with the reason kept for the log.
 func TestCallConfigFailureIsRemembered(t *testing.T) {
 	t.Parallel()
 
@@ -230,8 +227,7 @@ func problemsWith(call *auth.Call, key auth.Issued) []string {
 	return problems
 }
 
-// TestCallCarriesTheRequest: the handler sees the request as httpapi read it,
-// the raw wildcard text beside the parsed ids, and the deployment's Getenv.
+// TestCallCarriesTheRequest: the handler sees the request as httpapi read it and the deployment's Getenv.
 func TestCallCarriesTheRequest(t *testing.T) {
 	t.Parallel()
 
@@ -256,12 +252,9 @@ func TestCallCarriesTheRequest(t *testing.T) {
 	}
 }
 
-// TestAuthenticatedRoutesAnswerNotConfiguredThemselves: a credential is
-// verified without the deployment's configuration, so a deployment that lacks
-// it still resolves the session and runs the handler. A handler that needs the
-// configuration asks for it and returns its failure, which is the same 503
-// not_configured a None route gives. A caller with no valid credential is 401
-// whatever the deployment lacks, and never learns it is misconfigured.
+// TestAuthenticatedRoutesAnswerNotConfiguredThemselves: a credential is verified
+// without configuration, so a handler that needs it returns the 503 itself. A
+// caller with no valid credential is 401 and never learns the deployment is misconfigured.
 func TestAuthenticatedRoutesAnswerNotConfiguredThemselves(t *testing.T) {
 	t.Parallel()
 
@@ -317,8 +310,7 @@ func TestAuthenticatedRoutesAnswerNotConfiguredThemselves(t *testing.T) {
 	}
 }
 
-// testSigningKey is a throwaway RSA 2048 private key in the form
-// OAUTH_SIGNING_KEY holds: PKCS#8 DER, base64url without padding, one line.
+// testSigningKey is a throwaway RSA 2048 private key in the OAUTH_SIGNING_KEY form.
 const testSigningKey = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC6ahvNJu31g6Bs" +
 	"JC2aVJBrcyCubvwgl8wYMHW0yV__jUIzhjaDK4h5HDuUPkJV3pF842ynmC0XIawe" +
 	"FiivW6uI-kpesoc2DUWHCoUte81nKEKOjFeu2TvbR7dLZlVt3F4fTsyn2sXfUsHm" +
@@ -363,9 +355,7 @@ type keyAnswer struct {
 }
 
 // TestCallSigningKey: the key is loaded on first use, once per request, and a
-// route that never asks never parses it. A missing or invalid key is the one
-// 503 not_configured, remembered for the rest of the request, with the reason
-// kept for the log; it does not depend on the rest of the configuration.
+// route that never asks never parses it.
 func TestCallSigningKey(t *testing.T) {
 	t.Parallel()
 
@@ -420,8 +410,7 @@ func TestCallSigningKey(t *testing.T) {
 	}
 }
 
-// wantKeyAnswers asserts that both asks got the one outcome: a loaded key, or
-// the classified 503.
+// wantKeyAnswers asserts that both asks got the one outcome.
 func wantKeyAnswers(t *testing.T, first, second keyAnswer, wantErr bool) {
 	t.Helper()
 

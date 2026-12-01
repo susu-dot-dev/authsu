@@ -3,18 +3,9 @@
 //nolint:goconst,cyclop,funlen,lll // the tests spell JSON-RPC bodies and codes inline on purpose, and the flow is the test
 package e2e_test
 
-// mcp_test.go drives POST /mcp, the admin MCP endpoint, against the real TinyGo
-// Worker and the real D1/SQLite. What it proves that the host tests cannot:
-// that the in-process call to the REST routes works under TinyGo's net/http
-// (a request built with http.NewRequestWithContext, answered by the real route
-// table), that encoding/json handles the JSON-RPC messages and results under
-// TinyGo, that the sealed invitation code opens with the client's key, and that
-// the route's own role and scope rules are what a tool is held to.
-//
-// REVIEW.md categories covered: permission confusion (a member's key, a key
-// without the scope, a session and no credential), input edge cases (an id that
-// is not an id, arguments the tool does not take) and type/bound confusion (the
-// JSON-RPC id and the tool result through the real encoder).
+// These tests drive POST /mcp against the real TinyGo Worker: the in-process call to the
+// REST routes under TinyGo's net/http and JSON-RPC through its encoding/json.
+// See docs/mcp_design.md.
 
 import (
 	"encoding/json"
@@ -93,9 +84,7 @@ func mcpTool(t *testing.T, key, tool, arguments string) toolOutcome {
 	return result
 }
 
-// TestMCPHandshakeAndTheToolList: a client opens with initialize, says it is
-// initialized, and lists the tools, in the legacy handshake every current
-// harness opens with.
+// TestMCPHandshakeAndTheToolList: the legacy handshake every current harness opens with.
 //
 //nolint:paralleltest // shares one database
 func TestMCPHandshakeAndTheToolList(t *testing.T) {
@@ -142,10 +131,8 @@ func TestMCPHandshakeAndTheToolList(t *testing.T) {
 	}
 }
 
-// TestMCPInvitationLifecycle: an admin's key creates an invitation through the
-// tool and gets the code sealed to its key, reads it, sees it in the list and
-// revokes it, each through the real route and the real database. The code is
-// never in a tool result in the clear, and what was sealed is what was stored.
+// TestMCPInvitationLifecycle: the code is never in a tool result in the clear, and
+// what was sealed is what was stored.
 //
 //nolint:paralleltest // shares one database
 func TestMCPInvitationLifecycle(t *testing.T) {
@@ -196,7 +183,6 @@ func TestMCPInvitationLifecycle(t *testing.T) {
 		t.Errorf("get_invitation after the revoke = %+v", again)
 	}
 
-	// The same answers over REST: the tool added nothing to what a route says.
 	rest := send(t, request{path: pathInvitation + "/" + id, bearer: key})
 	rest.expect(t, "GET the invitation", http.StatusOK, "")
 
@@ -246,15 +232,11 @@ func TestMCPToolErrorsAreResultsTheModelCanRead(t *testing.T) {
 		}
 	}
 
-	// Nothing was created by the refused creates.
 	expectCount(t, "invitations WHERE type = 'member' AND label = ''", "0")
 }
 
-// TestMCPHoldsAToolToTheRoutesRules: the endpoint lets any API key in, so the
-// route a tool reaches is what refuses. A key that names an admin scope but
-// belongs to a member is refused for the role, a key without the scope is
-// refused for the scope, a session is refused at the endpoint, and a request
-// with no credential is the one 401.
+// TestMCPHoldsAToolToTheRoutesRules: the endpoint lets any API key in, so the route a
+// tool reaches is what refuses (role, scope), a session is refused at the endpoint.
 //
 //nolint:paralleltest // shares one database
 func TestMCPHoldsAToolToTheRoutesRules(t *testing.T) {
@@ -276,7 +258,7 @@ func TestMCPHoldsAToolToTheRoutesRules(t *testing.T) {
 		}
 	}
 
-	// The role is read live: demoted, the same key that listed before is refused.
+	// The role is read live: once demoted, the same key is refused.
 	before := mcpTool(t, named, "list_invitations", `{}`)
 	if before.IsError {
 		t.Fatalf("list as an admin = %+v", before)
@@ -321,11 +303,7 @@ func mcpErrorCode(t *testing.T, got toolOutcome) string {
 	return body.Error.Code
 }
 
-// TestMCPManagesUsers: an admin's key reads its own profile with "me", lists
-// accounts a page at a time, reads one, and revokes it, each through the real
-// route and database, and the tool's text is the REST body byte for byte. A
-// revoked account is final and is shown as such, and the last active
-// administrator cannot be revoked.
+// TestMCPManagesUsers: the tool's text is the REST body byte for byte.
 //
 //nolint:paralleltest // shares one database
 func TestMCPManagesUsers(t *testing.T) {
@@ -407,11 +385,8 @@ func TestMCPManagesUsers(t *testing.T) {
 	}
 }
 
-// TestMCPManagesOrganizations: an admin's key lists every organization, reads
-// one, renames it, lists its members, promotes and demotes a member and revokes
-// one, and deletes a sandbox, each through the real route and database. The
-// organization's own rules (the last administrator, a standard organization is
-// never deleted) are the route's answers, as the tool's results.
+// TestMCPManagesOrganizations: the organization's own rules are the route's answers,
+// returned as the tool's results.
 //
 //nolint:paralleltest // shares one database
 func TestMCPManagesOrganizations(t *testing.T) {
@@ -421,8 +396,6 @@ func TestMCPManagesOrganizations(t *testing.T) {
 
 	org := scalar(t, "SELECT org_id FROM users WHERE id = ?", admin.userID)
 
-	// A second member of the admin's organization, who is not an administrator of
-	// it, and the second administrator that demoting the first needs.
 	seedUserIn(t, idUserB, roleMember, org)
 	seedUserIn(t, idUserC, roleMember, org)
 	seed(t, "INSERT INTO org_admins (org_id, user_id, created_at) VALUES (?, ?, strftime('%s','now'))", org, idUserC)
@@ -489,7 +462,6 @@ func TestMCPManagesOrganizations(t *testing.T) {
 		t.Errorf("promoting a revoked member = %+v, want member_revoked", promotedAgain)
 	}
 
-	// The same answers over REST: the tool added nothing to what a route says.
 	rest := send(t, request{path: "/api/org/" + org, bearer: key})
 	rest.expect(t, "GET the organization", http.StatusOK, "")
 
@@ -498,11 +470,8 @@ func TestMCPManagesOrganizations(t *testing.T) {
 	}
 }
 
-// TestMCPHoldsUserAndOrgToolsToTheRoutesRules: a key without a tool's scope is
-// refused for the scope, and a member's key that names an admin tool's scope is
-// refused for the role, through the real boundary, for every new tool. The
-// organization tools are not admin tools: a member's key reaches the route and
-// sees only what the member may, so it is told an organization it does not
+// TestMCPHoldsUserAndOrgToolsToTheRoutesRules: the organization tools are not admin
+// tools: a member's key reaches the route and is told an organization it does not
 // administer is not found.
 //
 //nolint:paralleltest // shares one database
@@ -527,9 +496,6 @@ func TestMCPHoldsUserAndOrgToolsToTheRoutesRules(t *testing.T) {
 		}
 	}
 
-	// A member of the admin's organization who does not administer it, holding the
-	// scopes that name every tool. The role is read live, so the same key as an
-	// admin is refused the admin tools once the account is a member.
 	seedUserIn(t, idUserB, roleMember, org)
 
 	memberKey := sbSeedKey(t, idN(mcpKeyFam, 9), idUserB, "",

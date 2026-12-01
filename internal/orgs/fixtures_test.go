@@ -23,12 +23,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file is the package's one fixtures file: the fake of the store, the fake
-// of the credential store, and the rig that builds the real boundary around the
-// routes under test.
-
-// The real *store.Store is what runs in production, so it must satisfy the
-// interfaces the routes and the boundary use.
+// *store.Store must satisfy the interfaces the routes and the boundary use.
 var (
 	_ orgs.Store            = (*store.Store)(nil)
 	_ auth.CredentialReader = (*store.Store)(nil)

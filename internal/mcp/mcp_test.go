@@ -46,13 +46,9 @@ func TestRoutesRefuseAMissingDependency(t *testing.T) {
 	mcp.Routes(mcp.Deps{Do: nil})
 }
 
-// TestOnlyAnAPIKeyMayCall: no credential is the boundary's 401; a session is
-// refused here, because the REST routes are reached with the Authorization
-// header alone and a cookie would pass this route and fail inside; an OAuth
-// access token is refused whoever holds its grant, by the boundary and before the
-// handler (the route does not say FromOAuth: OAuth at /mcp needs protected
-// resource metadata that is not built); and a key is let through
-// whatever scopes it holds, since the route a tool reaches decides.
+// TestOnlyAnAPIKeyMayCall: a session is refused because the REST routes see only
+// the Authorization header; an OAuth token is refused by the boundary; a key is
+// let through whatever its scopes, since the route a tool reaches decides.
 func TestOnlyAnAPIKeyMayCall(t *testing.T) {
 	t.Parallel()
 

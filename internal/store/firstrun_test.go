@@ -10,8 +10,6 @@ import (
 
 const firstRunDescription = "first-run status is temporarily unavailable"
 
-// TestFirstRunState holds how the one-statement snapshot is read: each of the
-// three answers, in the order the query names them.
 func TestFirstRunState(t *testing.T) {
 	t.Parallel()
 
@@ -47,8 +45,6 @@ func TestFirstRunState(t *testing.T) {
 				t.Errorf("state = %+v, want %+v", got, test.want)
 			}
 
-			// One statement carries every answer, so they are one snapshot, and
-			// it is a read: nothing in it writes.
 			checkStatements(t, fake, wantStatement{
 				fragments: []string{
 					"SELECT EXISTS (SELECT 1 FROM users) AS has_users",
@@ -61,8 +57,6 @@ func TestFirstRunState(t *testing.T) {
 	}
 }
 
-// TestFirstRunStateDefects holds that anything but a single row of three
-// booleans is a defect: the SELECT of three EXISTS always returns one.
 func TestFirstRunStateDefects(t *testing.T) {
 	t.Parallel()
 
@@ -98,7 +92,6 @@ func TestFirstRunStateDefects(t *testing.T) {
 	}
 }
 
-// TestFirstRunStateFailures holds how a failed batch is reported.
 func TestFirstRunStateFailures(t *testing.T) {
 	t.Parallel()
 
@@ -106,7 +99,6 @@ func TestFirstRunStateFailures(t *testing.T) {
 		func(s *store.Store) error { return lastErr(s.FirstRunState(context.Background())) })
 }
 
-// TestFirstRunCodes pins the wire codes the operation reports.
 func TestFirstRunCodes(t *testing.T) {
 	t.Parallel()
 

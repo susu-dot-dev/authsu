@@ -20,43 +20,24 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/webauthn"
 )
 
-// This file is the seam between the Go bounds and the schema. The input package
-// refuses what does not fit, and the migrations' CHECKs are the backstop that
-// fires only on a Go bug; the two must stay compatible, and nothing else
-// compares them. Each row reads one CHECK out of the migrations' text and
-// asserts that the largest (and smallest) value Go can send fits inside it.
-//
-// To cover a new column: add a row to schemaBounds. pattern is a regular
-// expression over the migrations with whitespace collapsed, with one capture
-// group (the limit; with exact, Go's value must equal it, otherwise be at most
-// it) or two (the lower and upper limit; Go's range must lie within). A row
-// with no group only asserts that the CHECK is present. Every match of the
-// pattern must hold, so a rule repeated across tables is checked in each.
+// This file reads each migration CHECK and asserts the largest and smallest value Go can send
+// fits inside it. To cover a new column, add a row to schemaBounds: pattern has one capture
+// group (the limit, equal when exact) or two (a range), or none for a presence check.
 
-// bound is one Go value checked against one schema CHECK.
 type bound struct {
 	name    string
 	pattern string
 
-	// lowest and highest are the smallest and largest value Go can send, in the
-	// unit the CHECK measures.
 	lowest, highest int
 
-	// exact means the CHECK is an equality and highest must equal it.
 	exact bool
 }
 
-// comment matches an SQL line comment. The migration has no string literal
-// holding "--", so cutting at it is exact.
 var comment = regexp.MustCompile(`--[^\n]*`)
 
-// migrations returns the schema the migrations leave, as text, with comments
-// removed and whitespace collapsed, so a pattern reads the declarations and never
-// prose. What a later migration drops is no part of it, because a test of the
-// schema must not be satisfied by a declaration that no longer holds: a table
-// (DROP TABLE) loses its CREATE TABLE and the indexes and triggers made on it, an
-// index (DROP INDEX) its CREATE INDEX, and a column (ALTER TABLE ... DROP COLUMN)
-// its declaration in the CREATE TABLE of its table.
+// migrations returns the schema the migrations leave, comments removed and whitespace
+// collapsed. What a later migration drops (a table, index or column) is removed, so a test
+// is never satisfied by a declaration that no longer holds.
 func migrations(t *testing.T) string {
 	t.Helper()
 
@@ -82,13 +63,8 @@ func migrations(t *testing.T) string {
 	return withoutDroppedColumns(withoutDroppedIndexes(withoutDropped(squash(text.String()))))
 }
 
-// dropTable matches a DROP TABLE statement and captures the table.
 var dropTable = regexp.MustCompile(`DROP TABLE (\w+);`)
 
-// withoutDropped removes the declarations of every table the text drops: its
-// CREATE TABLE, and each CREATE INDEX and CREATE TRIGGER on it. A drop removes
-// the declaration made before it, so only the first CREATE TABLE of the name goes
-// (a name a migration creates again keeps its later declaration).
 func withoutDropped(text string) string {
 	for _, drop := range dropTable.FindAllStringSubmatch(text, -1) {
 		table := regexp.QuoteMeta(drop[1])
@@ -105,14 +81,10 @@ func withoutDropped(text string) string {
 	return text
 }
 
-// dropIndex matches a DROP INDEX statement and captures the index.
 var dropIndex = regexp.MustCompile(`DROP INDEX (\w+);`)
 
-// withoutDroppedIndexes removes the CREATE INDEX of every index the text drops.
 func withoutDroppedIndexes(text string) string {
 	for _, drop := range dropIndex.FindAllStringSubmatch(text, -1) {
-		// An index is one statement, so its declaration ends at the first ";" (a
-		// partial index ends in a WHERE clause, not a parenthesis).
 		text = regexp.MustCompile(`CREATE (?:UNIQUE )?INDEX `+regexp.QuoteMeta(drop[1])+` ON [^;]*;`).
 			ReplaceAllString(text, "")
 	}
@@ -120,21 +92,15 @@ func withoutDroppedIndexes(text string) string {
 	return text
 }
 
-// dropColumn matches an ALTER TABLE ... DROP COLUMN statement and captures the
-// table and the column.
 var dropColumn = regexp.MustCompile(`ALTER TABLE (\w+) DROP COLUMN (\w+);`)
 
-// withoutDroppedColumns removes, from the CREATE TABLE of each table the text
-// drops a column of, that column's declaration: its name through the comma that
-// ends it (or the closing parenthesis, for the last), a CHECK's own parentheses
-// included. A column added later by ALTER TABLE ... ADD COLUMN is not touched
-// unless it has the dropped column's name.
+// withoutDroppedColumns removes a dropped column's declaration from its CREATE TABLE, a CHECK's
+// own parentheses included.
 func withoutDroppedColumns(text string) string {
 	for _, drop := range dropColumn.FindAllStringSubmatch(text, -1) {
 		table, column := regexp.QuoteMeta(drop[1]), regexp.QuoteMeta(drop[2])
 
-		// A column's declaration runs from its name to the next comma at the
-		// table's own nesting depth, which no regular expression can find, so the
+		// A column's declaration ends at the next comma at the table's own nesting depth, so the
 		// nesting is counted by hand.
 		start := regexp.MustCompile(`CREATE TABLE ` + table + ` \(`).FindStringIndex(text)
 		if start == nil {
@@ -147,9 +113,6 @@ func withoutDroppedColumns(text string) string {
 	return text
 }
 
-// withoutColumn cuts the declaration of column out of the body of a CREATE TABLE
-// that begins after its opening parenthesis, and leaves everything after the
-// table alone.
 func withoutColumn(body, column string) string {
 	declaration := regexp.MustCompile(` ?` + column + ` [A-Z]`).FindStringIndex(body)
 	if declaration == nil {
@@ -178,16 +141,12 @@ func withoutColumn(body, column string) string {
 	return body
 }
 
-// worstAccountName is the longest AccountName whose JSON encoding is longest:
-// "<" is one byte and six once escaped.
 func worstAccountName(t *testing.T) input.AccountName {
 	t.Helper()
 
 	return mustName(t, strings.Repeat("<", input.MaxAccountNameBytes))
 }
 
-// worstEmail is the longest Email: the longest domain made of the longest
-// labels, which JSON leaves unescaped.
 func worstEmail(t *testing.T) input.Email {
 	t.Helper()
 
@@ -211,14 +170,11 @@ func worstEmail(t *testing.T) input.Email {
 	return mustEmail(t, local+domain.String())
 }
 
-// worstNewAccount returns the largest account registration can write, as the
-// strings the store sends for the JSON columns.
 func worstNewAccount(t *testing.T) (string, string) {
 	t.Helper()
 
-	// The longest transport list the authenticator layer allows, of the longest
-	// entries (32 bytes), each made of the characters JSON escapes. The 32 is
-	// that package's maxTransportLen; the count is its MaxTransports.
+	// The longest transport list webauthn allows, of the longest entries, made of characters
+	// JSON escapes.
 	transports := make([]string, webauthn.MaxTransports)
 	for i := range transports {
 		transports[i] = strings.Repeat(`"`, 32)
@@ -240,33 +196,27 @@ func worstNewAccount(t *testing.T) (string, string) {
 
 	statements := fake.calls[0]
 
-	// The batch is the first-run secret and invitation, the user, the user's
-	// own organization, its administrator, the passkey.
 	profile, _ := statements[2].Args[3].(string)
 	metadata, _ := statements[5].Args[5].(string)
 
 	return profile, metadata
 }
 
-// secretHashCheck is the CHECK of secrets.hash: a BLOB (length() counts a TEXT
-// value in characters) of exactly the length of a SHA-256.
+// secretHashCheck: a BLOB, since length() counts a TEXT value in characters.
 //
 //nolint:gosec // a pattern naming the hash column, not a credential
 const secretHashCheck = `CHECK \(typeof\(hash\) = 'blob' AND length\(hash\) = (\d+)\)`
 
-// schemaBounds lists every Go bound with the CHECK it must fit inside.
 func schemaBounds(t *testing.T) []bound {
 	t.Helper()
 
 	profile, metadata := worstNewAccount(t)
 
 	return []bound{
-		// Identifiers: every id column is length 36 of lowercase hex and dashes,
-		// which is exactly the canonical UUID form input.ID accepts.
+
 		{name: "id length", pattern: `length\(id\) = (\d+)`, lowest: input.IDLen, highest: input.IDLen, exact: true},
 		{name: "id alphabet", pattern: `NOT GLOB '\*\[\^0-9a-f-\]\*'`, lowest: 0, highest: 0, exact: false},
 
-		// Inbound text.
 		{name: "agent name bytes", pattern: `length\(cast\(name AS BLOB\)\) BETWEEN (\d+) AND (\d+)`,
 			lowest: 1, highest: input.MaxAgentNameRunes * utf8.UTFMax, exact: false},
 		{name: "invitation label bytes",
@@ -276,7 +226,6 @@ func schemaBounds(t *testing.T) []bound {
 		{name: "profile JSON of the longest escaped name and the longest email",
 			pattern: `length\(profile\) <= (\d+)`, lowest: 0, highest: len(profile), exact: false},
 
-		// Every secret is stored as the hash of its token, whatever its kind.
 		{name: "invitation token hash", pattern: secretHashCheck,
 			lowest: len(mustInvitationToken(t, 1).Hash()), highest: len(mustInvitationToken(t, 1).Hash()), exact: true},
 		{name: "session token hash", pattern: secretHashCheck,
@@ -290,9 +239,7 @@ func schemaBounds(t *testing.T) []bound {
 		{name: "access token hash", pattern: secretHashCheck,
 			lowest: len(mustAccessToken(t, 1).Hash()), highest: len(mustAccessToken(t, 1).Hash()), exact: true},
 
-		// What the authenticator reports. 1023 is webauthn's maxCredentialIDLen
-		// (WebAuthn section 4); the user handle is the registration challenge's
-		// nonce.
+		// 1023 is webauthn's maxCredentialIDLen; the user handle is the registration challenge's nonce.
 		{name: "credential id", pattern: `length\(credential_id\) BETWEEN (\d+) AND (\d+)`,
 			lowest: 1, highest: 1023, exact: false},
 		{name: "user handle", pattern: `length\(user_handle\) BETWEEN (\d+) AND (\d+)`,
@@ -304,17 +251,13 @@ func schemaBounds(t *testing.T) []bound {
 				`AND json_valid\(metadata\) AND length\(metadata\) <= (\d+)\)`,
 			lowest: 0, highest: len(metadata), exact: false},
 
-		// The kind of a secret is one of the constants the store writes.
 		{name: "secret kind", pattern: `typeof\(kind\) = 'text' AND length\(kind\) BETWEEN (\d+) AND (\d+)`,
 			lowest: min(len(store.KindInvitation), len(store.KindSession), len(store.KindAPIKey),
 				len(store.KindOAuthGrant), len(store.KindOAuthAccess)),
 			highest: max(len(store.KindInvitation), len(store.KindSession), len(store.KindAPIKey),
 				len(store.KindOAuthGrant), len(store.KindOAuthAccess)), exact: false},
 
-		// The session's grant is the hash of the login challenge: SHA-256, as
-		// auth.LoginGrant computes it. The pattern also matches the column of an
-		// OAuth grant, which is the hash of the sealed pending request, also
-		// SHA-256 (oauthSchemaBounds names it).
+		// Also matches an OAuth grant's column, the hash of the sealed pending request.
 		{name: "login grant hash", pattern: `typeof\(granted_from\) = 'blob' AND length\(granted_from\) = (\d+)`,
 			lowest: sha256.Size, highest: sha256.Size, exact: true},
 		{name: "completed passkey enrollment hash",
@@ -323,7 +266,6 @@ func schemaBounds(t *testing.T) []bound {
 	}
 }
 
-// TestGoBoundsFitTheSchema holds that every value Go can send fits its CHECK.
 func TestGoBoundsFitTheSchema(t *testing.T) {
 	t.Parallel()
 
@@ -345,7 +287,6 @@ func TestGoBoundsFitTheSchema(t *testing.T) {
 	}
 }
 
-// checkBound compares one match of a bound's pattern with Go's range.
 func checkBound(t *testing.T, b bound, limits []string) {
 	t.Helper()
 
@@ -365,9 +306,6 @@ func checkBound(t *testing.T, b bound, limits []string) {
 	}
 }
 
-// violation says how Go's range breaks the limits a CHECK states, or "" if it
-// fits. No limits is a presence check, one is an upper (or exact) limit and two
-// are a range.
 func (b bound) violation(limits []int) string {
 	switch len(limits) {
 	case 2:
@@ -387,15 +325,11 @@ func (b bound) violation(limits []int) string {
 	return ""
 }
 
-// TestSchemaBoundsAreMeaningful guards the table above against a pattern that
-// matches but proves nothing: the worst cases must be large enough to matter.
 func TestSchemaBoundsAreMeaningful(t *testing.T) {
 	t.Parallel()
 
 	profile, metadata := worstNewAccount(t)
 
-	// 128 escaped bytes: the six-fold expansion plus {"name":"","email":""} and
-	// the longest email, which JSON leaves as it is.
 	if want := len(`{"name":"","email":""}`) + input.MaxAccountNameBytes*len(`\u003c`) +
 		input.MaxEmailBytes; len(profile) != want {
 		t.Errorf("worst-case profile is %d bytes, want %d", len(profile), want)

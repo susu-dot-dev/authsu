@@ -10,10 +10,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// TestGetStatesWhereTheInvitationStands ranges the list's status table over the
-// one-invitation route: it must derive the status, at the request's one clock
-// reading, exactly as the list does, so an admin is told the same thing
-// whichever route they asked.
+// TestGetStatesWhereTheInvitationStands: status is derived exactly as the list derives it.
 func TestGetStatesWhereTheInvitationStands(t *testing.T) {
 	t.Parallel()
 
@@ -45,8 +42,6 @@ func TestGetStatesWhereTheInvitationStands(t *testing.T) {
 	}
 }
 
-// TestGetResponseIsTheWireShape pins the whole body: the list's entry for the
-// invitation, with its use count and no token.
 func TestGetResponseIsTheWireShape(t *testing.T) {
 	t.Parallel()
 
@@ -65,8 +60,6 @@ func TestGetResponseIsTheWireShape(t *testing.T) {
 	}
 }
 
-// TestGetOfAnUnknownInvitationIsNotFound: the store's absence is a 404 under
-// the invitation's own code, however the error is wrapped.
 func TestGetOfAnUnknownInvitationIsNotFound(t *testing.T) {
 	t.Parallel()
 
@@ -87,8 +80,6 @@ func TestGetOfAnUnknownInvitationIsNotFound(t *testing.T) {
 	}
 }
 
-// TestGetFailsWhenTheStoreDoes: the store's classified failure is the response,
-// unchanged.
 func TestGetFailsWhenTheStoreDoes(t *testing.T) {
 	t.Parallel()
 

@@ -8,16 +8,8 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-// FuzzVerify feeds arbitrary bytes through every parser as the three
-// client-controlled members of a registration. The properties are that it never
-// panics, and that whatever it accepts satisfies the invariants the rest of the
-// system relies on (a bounded credential id, a re-parsable canonical key).
-//
-// Run it with `go test -fuzz=FuzzVerify ./internal/webauthn`. Under plain
-// `go test` it replays the seed corpus below, which includes a valid response.
 func FuzzVerify(f *testing.F) {
-	// A valid response seeds the corpus, so mutation starts from the deep
-	// parse paths instead of having to discover the format.
+	// A valid response seeds the corpus.
 	valid := validResponse(f)
 	reg := valid.build(f)
 	client, _ := base64.RawURLEncoding.DecodeString(reg.ClientDataJSON)
@@ -53,7 +45,7 @@ func FuzzVerify(f *testing.F) {
 			t.Fatal("accepted an empty challenge")
 		}
 
-		// The stored key must be one we would accept again, byte for byte.
+		// The stored key must be accepted again, byte for byte.
 		dec, decErr := newDecoder(strictOptions(), cbor.CTAP2EncOptions())
 		if decErr != nil {
 			t.Fatalf("decoder: %v", decErr)
@@ -66,8 +58,6 @@ func FuzzVerify(f *testing.F) {
 	})
 }
 
-// FuzzParseClientData fuzzes the JSON side alone, which has the most surface:
-// whatever is accepted must carry a non-empty challenge and the exact origin.
 func FuzzParseClientData(f *testing.F) {
 	f.Add([]byte(`{"type":"webauthn.create","challenge":"AAAA","origin":"` + testOrigin + `"}`))
 	f.Add([]byte(`{"type":"webauthn.create","challenge":"AAAA","origin":"` + testOrigin + `","crossOrigin":false}`))
@@ -84,8 +74,7 @@ func FuzzParseClientData(f *testing.F) {
 			t.Fatal("accepted an empty challenge")
 		}
 
-		// Compare the decoded member, not the raw bytes: JSON escapes such as
-		// "https:\/\/..." are the same origin but not the same bytes.
+		// Compare the decoded member: "https:\/\/..." is the same origin.
 		members, parseErr := strictObject(raw)
 		if parseErr != nil {
 			t.Fatalf("accepted client data that does not parse: %v", parseErr)

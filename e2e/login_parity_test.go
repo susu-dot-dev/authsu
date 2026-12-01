@@ -3,20 +3,8 @@
 //nolint:goconst,funlen,cyclop,gocognit,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it, and a test that walks one scenario step by step reads best as one function
 package e2e_test
 
-// login_parity_test.go sends the Worker the login inputs a security review
-// compared against github.com/go-webauthn/webauthn and the Go standard library.
-// The host tests cover the same cases under Go; these prove the TinyGo build
-// agrees, because the ES256 check (crypto/ecdsa and its ASN.1 parsing), the JSON
-// readers and base64 all run as TinyGo compiled them, and TinyGo's reflect and
-// encoding/json are where a parser difference would hide.
-//
-// REVIEW.md categories covered: input edge cases (one DER spelling of a
-// signature; each clientDataJSON member and authenticator-data byte), type and
-// bound confusion (scalars at 0, n, n+s; padded base64; case variants of
-// members) and permission confusion (login CSRF from another site).
-//
-// Every refusal must be the one 401 invalid_login answer (or the documented 400
-// for a malformed body) and must write nothing.
+// The host tests cover these login inputs under Go; these prove the TinyGo build agrees, since
+// its ES256 check, JSON readers and base64 run as TinyGo compiled them.
 
 import (
 	"bytes"
@@ -39,9 +27,7 @@ type lgDER struct {
 	R, S *big.Int
 }
 
-// lgSplit parses a signature the test itself just signed. A failure is a bug in
-// the test, so it panics rather than threading a *testing.T through every
-// table row.
+// lgSplit parses a signature the test itself just signed, so it panics rather than take a *testing.T.
 func lgSplit(der []byte) lgDER {
 	var sig lgDER
 
@@ -63,17 +49,14 @@ func lgJoin(r, s *big.Int) []byte {
 	return out
 }
 
-// lgMalleate returns the high-S spelling (r, n-s) of a signature: a different
-// valid signature of the same message.
+// lgMalleate returns the high-S spelling (r, n-s) of a signature.
 func lgMalleate(der []byte) []byte {
 	sig := lgSplit(der)
 
 	return lgJoin(sig.R, new(big.Int).Sub(elliptic.P256().Params().N, sig.S))
 }
 
-// lgFixedLength returns a sequence of two minimal INTEGERs whose encodings are
-// short-form, so the edits below can index the bytes. A P-256 signature is at
-// most 72 bytes, so DER lengths are always short-form.
+// lgFixedLength returns a sequence of two minimal INTEGERs with short-form lengths, so edits can index the bytes.
 func lgSeq(body []byte) []byte {
 	return append([]byte{0x30, lgLen(len(body))}, body...)
 }
@@ -82,7 +65,7 @@ func lgInt(raw []byte) []byte {
 	return append([]byte{0x02, lgLen(len(raw))}, raw...)
 }
 
-// lgLen is a DER short-form length. Every test signature is under 128 bytes.
+// lgLen is a DER short-form length.
 func lgLen(n int) byte {
 	if n < 0 || n > 127 {
 		panic(fmt.Sprintf("DER length %d is not short-form", n))
@@ -99,8 +82,7 @@ func lgRawInts(der []byte) ([]byte, []byte) {
 	return bytes.Clone(der[4 : 4+rLen]), bytes.Clone(der[6+rLen : 6+rLen+sLen])
 }
 
-// lgSignParts signs authData and client with pk's key: the signature a
-// genuine authenticator would produce for exactly those bytes.
+// lgSignParts signs authData and client with pk's key.
 func lgSignParts(t *testing.T, pk passkey, authData, client []byte) signedLogin {
 	t.Helper()
 
@@ -115,9 +97,8 @@ func lgSignParts(t *testing.T, pk passkey, authData, client []byte) signedLogin 
 	return signedLogin{pk: pk, client: client, authData: authData, sig: sig}
 }
 
-// TestLoginSignatureSpellings holds that the ES256 verifier, as TinyGo built
-// it, accepts exactly one DER spelling of a signature, refuses scalars outside
-// [1, n-1], and that the one valid spelling it does accept is not replayable.
+// TestLoginSignatureSpellings holds that the TinyGo ES256 verifier accepts exactly one DER spelling
+// of a signature, refuses scalars outside [1, n-1], and does not replay.
 //
 //nolint:paralleltest // shares one database
 func TestLoginSignatureSpellings(t *testing.T) {
@@ -300,9 +281,7 @@ func TestLoginSignatureSpellings(t *testing.T) {
 	})
 }
 
-// TestLoginSignatureCoversTheBytes holds that the signature covers the
-// authenticator data and clientDataJSON exactly as sent: any byte changed after
-// signing is refused.
+// TestLoginSignatureCoversTheBytes holds that any byte changed after signing is refused.
 //
 //nolint:paralleltest // shares one database
 func TestLoginSignatureCoversTheBytes(t *testing.T) {
@@ -363,10 +342,7 @@ func TestLoginSignatureCoversTheBytes(t *testing.T) {
 	expectCount(t, "sessions", "0")
 }
 
-// TestLoginClientDataMembers sends clientDataJSON documents that no browser
-// writes but that a looser parser would read differently. The Worker reads the
-// document strictly: members matched exactly once, no case folding, and
-// crossOrigin and topOrigin refused when set.
+// TestLoginClientDataMembers sends clientDataJSON documents no browser writes but a looser parser would read differently.
 //
 //nolint:paralleltest // shares one database
 func TestLoginClientDataMembers(t *testing.T) {
@@ -562,8 +538,7 @@ func TestLoginClientDataMembers(t *testing.T) {
 	})
 }
 
-// TestLoginAuthenticatorData sends authenticator data of every wrong shape,
-// correctly signed, so only the shape is what is wrong.
+// TestLoginAuthenticatorData sends correctly signed authenticator data of every wrong shape.
 //
 //nolint:paralleltest // shares one database
 func TestLoginAuthenticatorData(t *testing.T) {
@@ -638,8 +613,6 @@ func TestLoginAuthenticatorData(t *testing.T) {
 			options := beginLogin(t)
 			s := pk.assertion().sign(t, options, nil)
 
-			// Re-sign over the edited authenticator data with the right key, so
-			// the signature is valid for what is sent: the shape alone is wrong.
 			s.authData = tt.edit(s.authData)
 			s = lgResign(t, pk, s)
 
@@ -667,16 +640,14 @@ func TestLoginAuthenticatorData(t *testing.T) {
 	})
 }
 
-// lgResign signs s's current authenticator data and client data with the
-// passkey's key, so an edit of either is covered by a valid signature.
+// lgResign signs s's current authenticator data and client data with the passkey's key.
 func lgResign(t *testing.T, pk passkey, s signedLogin) signedLogin {
 	t.Helper()
 
 	return lgSignParts(t, pk, s.authData, s.client)
 }
 
-// TestLoginBodySpellings sends the finish body's base64 members and names in
-// the spellings a looser decoder accepts.
+// TestLoginBodySpellings sends base64 members and names in spellings a looser decoder accepts.
 //
 //nolint:paralleltest // shares one database
 func TestLoginBodySpellings(t *testing.T) {
@@ -685,7 +656,6 @@ func TestLoginBodySpellings(t *testing.T) {
 	id := b64(pk.credID)
 	handle := b64(pk.handle)
 
-	// Text edits of an honest body that keep it valid JSON and the same shape.
 	cases := []struct {
 		name     string
 		old, new func(s signedLogin) string
@@ -802,25 +772,15 @@ func TestLoginBodySpellings(t *testing.T) {
 
 // ---- login CSRF -----------------------------------------------------------
 
-// TestLoginRefusesACrossSiteFormPost covers login CSRF. The login challenge is
-// not bound to the browser that asked for it, so an attacker can fetch one from
-// the open begin, sign it with their own passkey, and have a page on any site
-// post the finish body. An HTML form with enctype="text/plain" needs no CORS
-// preflight: it writes name=value, and the "=" can land inside
-// authenticatorAttachment, the one member that holds free text, so the body is
-// valid JSON. It is a top-level navigation, so the browser stores the session
-// cookie the response sets (SameSite=Lax limits sending a cookie, not storing
-// one), and the victim is signed in as the attacker.
-//
-// finish must refuse it: the request is not application/json, which a
-// same-origin frontend always sends and a cross-site form cannot.
+// TestLoginRefusesACrossSiteFormPost covers login CSRF: the challenge is not bound to the browser, so
+// a text/plain form (no CORS preflight) can post an attacker's assertion and sign the victim in as
+// the attacker. finish must refuse any request that is not application/json.
 //
 //nolint:paralleltest // shares one database
 func TestLoginRefusesACrossSiteFormPost(t *testing.T) {
 	attacker := newAdmin(t)
 
-	// What the attacker's page writes into its form, after fetching a challenge
-	// itself and signing it with its own key.
+	// What the attacker's page writes into its form.
 	json := attacker.assertion().sign(t, beginLogin(t), nil).body(t, map[string]any{"authenticatorAttachment": "x=y"})
 
 	name, value, found := strings.Cut(string(json), "=")
@@ -828,7 +788,6 @@ func TestLoginRefusesACrossSiteFormPost(t *testing.T) {
 		t.Fatalf("the body is not one text/plain name=value pair: %s", json)
 	}
 
-	// text/plain form encoding: name=value CRLF, nothing escaped.
 	posted := []byte(name + "=" + value + "\r\n")
 
 	crossSite := map[string]string{
@@ -875,8 +834,7 @@ func TestLoginRefusesACrossSiteFormPost(t *testing.T) {
 				t.Errorf("cross-site form was given cookies %q", got.setCookies)
 			}
 
-			// The Worker allows no other origin: no CORS header, so a browser
-			// refuses to expose the response to the attacker's script either.
+			// No CORS header, so a browser will not expose the response to the attacker's script.
 			if got.header.Get("Access-Control-Allow-Origin") != "" || got.header.Get("Access-Control-Allow-Credentials") != "" {
 				t.Errorf("CORS headers for an evil origin: %v", got.header)
 			}
@@ -903,11 +861,7 @@ func TestLoginRefusesACrossSiteFormPost(t *testing.T) {
 		}
 	})
 
-	// A JSON post that names an evil Origin cannot be sent by a browser without
-	// a preflight that fails, so the Worker has nothing to refuse here: a
-	// non-browser client may send it, and it is a login of the attacker's own
-	// passkey. What the Worker must never do is grant CORS to the evil origin,
-	// which would let the attacker's script read the response.
+	// A browser cannot send this without a failing preflight; the Worker must never grant CORS to the evil origin.
 	t.Run("a JSON post that names an evil origin is not granted CORS", func(t *testing.T) {
 		got := send(t, request{
 			method: http.MethodPost, path: pathLoginEnd,
@@ -924,9 +878,7 @@ func TestLoginRefusesACrossSiteFormPost(t *testing.T) {
 		}
 	})
 
-	// The one origin that is allowed (the UI) is granted, with credentials: the
-	// legitimate flow's CORS still works, so the refusals above are not an
-	// artefact of CORS being off.
+	// Control: the UI origin is granted CORS with credentials.
 	t.Run("the UI origin is allowed and its preflight answered", func(t *testing.T) {
 		got := send(t, request{
 			method: http.MethodOptions, path: pathLoginEnd,
@@ -951,9 +903,7 @@ func TestLoginRefusesACrossSiteFormPost(t *testing.T) {
 		}
 	})
 
-	// Nothing a form posted created a session: the only ones are the two
-	// logins above that were genuine JSON requests (one naming an evil Origin
-	// and no CORS grant, one from the UI).
+	// Only the two genuine JSON logins above created sessions.
 	t.Run("nothing was signed in by a form", func(t *testing.T) {
 		expectCount(t, "sessions", "2")
 	})

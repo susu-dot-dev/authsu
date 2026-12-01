@@ -1,11 +1,8 @@
 package input
 
-// Bounds of the identifier types.
 const (
-	// IDLen is the length of an ID: the 8-4-4-4-12 text form. Every id column
-	// is checked with `length(id) = 36 AND id NOT GLOB '*[^0-9a-f-]*'`
-	// (secrets, users, credentials, agents and the kind tables in migration
-	// 0001), which this form satisfies exactly.
+	// IDLen is the length of an ID. Must fit within every id column's
+	// `length(id) = 36 AND id NOT GLOB '*[^0-9a-f-]*'` (migration 0001).
 	IDLen = uuidLen
 )
 

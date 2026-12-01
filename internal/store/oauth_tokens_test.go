@@ -15,13 +15,10 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// Everything this file defines at package level is prefixed "token" or "exchange"
-// so that it cannot collide with the helpers of another area's test file.
+// Package-level names here are prefixed "token" or "exchange" to avoid collisions.
 
 const tokensUnavailable = "tokens are temporarily unavailable"
 
-// exchangedRow is the row a rotation returns: user_id, agent_id, client_id,
-// resource, scope, nonce, auth_time, profile, org_id.
 func exchangedRow() []any {
 	return row(grantOwner, grantAgent, oauthClient, oauthAppResource, "mcp:read openid", "n-1",
 		int64(1_699_999_000), exchangedProfile, grantOrg)
@@ -39,9 +36,8 @@ func exchangedKinds() []string {
 	return []string{"text", "optText", "text", "text", "text", "optText", "integer", "text", "text"}
 }
 
-// tokensRotated is the batch of a rotation of n statements: the rotation returned
-// rows, the diagnosis (which finds nothing when the rotation matched) and the rest
-// changed rows. n is exchangeStatementCount or refreshStatementCount.
+// tokensRotated is a rotation batch of n statements: the rotation's rows, an
+// empty diagnosis, and changed rows for the rest.
 func tokensRotated(n int, rows ...[]any) outcome {
 	results := make([]store.Result, n)
 	results[0] = store.Result{Changes: 0, Rows: rows}
@@ -53,8 +49,6 @@ func tokensRotated(n int, rows ...[]any) outcome {
 	return outcome{results: results, err: nil}
 }
 
-// tokensRefused is the batch of a rotation of n statements that matched nothing,
-// whose diagnosis returned rows.
 func tokensRefused(n int, diagnosis ...[]any) outcome {
 	results := make([]store.Result, n)
 	results[1] = store.Result{Changes: 0, Rows: diagnosis}
@@ -69,8 +63,6 @@ const (
 	exchangeStatementCount = refreshStatementCount + 2
 )
 
-// exchangeTokens are the tokens a grant is rotated to, each value told apart by
-// its seed so that a swapped argument is visible.
 func exchangeTokens(seed byte) store.NewTokens {
 	return store.NewTokens{
 		RefreshHash: hashOf(seed), RefreshExpiresAt: now.Add(30*24*time.Hour + time.Duration(seed)*time.Second),
@@ -79,16 +71,14 @@ func exchangeTokens(seed byte) store.NewTokens {
 	}
 }
 
-// accessStatements are the four statements that follow a rotation's diagnosis,
-// in order, and what each carries: they find the grant by the new refresh hash
-// alone. scope is the scope text the access token carries, nil for the grant's.
+// accessStatements are the four statements that follow a rotation's diagnosis.
+// scope is nil for the grant's own.
 func accessStatements(tokens store.NewTokens, scope any) []wantStatement {
 	return []wantStatement{
 		{
 			fragments: []string{
-				// The primary access token (not an exchanged one) the grant has is
-				// replaced in place, and a revocation of the old one does not
-				// carry over.
+				// The primary access token is replaced in place; a revocation of the old one
+				// must not carry over.
 				"UPDATE secrets SET hash = ?1, expires_at = ?2, revoked_at = NULL, created_at = ?3",
 				"WHERE kind = ?4",
 				"AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t " +
@@ -138,7 +128,6 @@ func accessStatements(tokens store.NewTokens, scope any) []wantStatement {
 	}
 }
 
-// exchangeCase is a code presented at the token endpoint.
 type exchangeCase struct {
 	name     string
 	exchange store.CodeExchange
@@ -166,7 +155,6 @@ func exchangeCases(t *testing.T) []exchangeCase {
 	}
 }
 
-// exchangeStatements is the batch an exchange must run, for the exchange.
 func exchangeStatements(ex store.CodeExchange) []wantStatement {
 	tokens := ex.Tokens
 
@@ -196,9 +184,7 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 				"UPDATE secrets SET hash = ?9, expires_at = ?10",
 				// The code's hash, of a grant's secret, active, and young.
 				"WHERE " + secretConditions,
-				// The grant is the presented client's, for the presented redirect URI
-				// and the verifier's challenge, with its account and agent live, and
-				// the resource it was asked for, if one was.
+				// The grant is the presented client's, redirect URI and challenge, and live.
 				"AND id IN (SELECT g.id " + grantConditions + " AND (?8 IS NULL OR g.resource = ?8))",
 				// One statement reports its own outcome, with the grant's whole scope.
 				"RETURNING",
@@ -223,19 +209,13 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 	}, accessStatements(tokens, nil)...), supersedeStatements(tokens)...)
 }
 
-// supersededGrants is the text of the grants an exchange supersedes, as the two
-// statements that end them share it: the exchanged grant is found by the new
-// refresh hash (?1, ?2) and its own row gives the user, client and resource; the
-// others are the same user's, client's and resource's and were created before it
-// (a smaller id, a UUIDv7).
+// supersededGrants is the text the two superseding statements share.
 const supersededGrants = "SELECT g.id FROM oauth_grants_v3 g " +
 	"JOIN oauth_grants_v3 ng ON ng.user_id = g.user_id AND ng.client_id = g.client_id " +
 	"AND ng.resource = g.resource AND g.id < ng.id " +
 	"JOIN secrets ns ON ns.id = ng.id AND ns.kind = ?2 AND ns.hash = ?1"
 
-// supersedeStatements are the two statements that end the older grants and their
-// access tokens, after the access token's four. Their arguments are the new refresh
-// hash, the grant kind and now, which carries no value from the request.
+// supersedeStatements end the older grants and their access tokens.
 func supersedeStatements(tokens store.NewTokens) []wantStatement {
 	args := []any{tokens.RefreshHash, store.KindOAuthGrant, now.Unix()}
 
@@ -262,11 +242,8 @@ func supersedeStatements(tokens store.NewTokens) []wantStatement {
 	}
 }
 
-// TestExchangeCodeStatements pins the batch of an exchange: one rotation that
-// carries every guard and reports the grant, its diagnosis over the same
-// conditions, then the access token's four statements. The hash compared is the
-// code's, the PKCE value is the verifier's challenge (never the verifier), the
-// code's life is whole seconds, and each value is where its placeholder reads it.
+// TestExchangeCodeStatements pins the exchange batch. The PKCE value bound is the
+// verifier's challenge, never the verifier.
 func TestExchangeCodeStatements(t *testing.T) {
 	t.Parallel()
 
@@ -292,8 +269,6 @@ func TestExchangeCodeStatements(t *testing.T) {
 	}
 }
 
-// TestExchangeCodeDecoding holds how the rotation's row becomes the Exchanged the
-// ID token is made from, for a grant with a nonce and without one.
 func TestExchangeCodeDecoding(t *testing.T) {
 	t.Parallel()
 
@@ -344,7 +319,6 @@ func TestExchangeCodeDecoding(t *testing.T) {
 	}
 }
 
-// rotationCalls are the two rotations, each with the code of its defects.
 func rotationCalls(t *testing.T) map[string]struct {
 	rejected   string
 	statements int
@@ -366,14 +340,9 @@ func rotationCalls(t *testing.T) map[string]struct {
 	}
 }
 
-// TestRotationOutcomes holds how a rotation that matched nothing is reported,
-// for both rotations. The diagnosis row says whether the live token's grant
-// refuses the resource or the scope that was asked for, and each is its own
-// refusal; with no row nothing about the token is right and the answer is
-// ErrInvalidGrant whatever the reason. None is classified: the feature decides
-// what a client is told. A diagnosis in which everything holds cannot explain a
-// refusal, so it is ErrInvalidGrant too, and the resource is reported before the
-// scope when both are wrong.
+// TestRotationOutcomes holds how a rotation that matched nothing is reported. The
+// resource is reported before the scope, and a diagnosis in which everything
+// holds is still ErrInvalidGrant.
 func TestRotationOutcomes(t *testing.T) {
 	t.Parallel()
 
@@ -432,8 +401,6 @@ func wantOnlyRefusal(t *testing.T, err, want error) {
 	}
 }
 
-// TestRotationDefects holds that a row of the rotation, or of its diagnosis, that
-// is not the shape the statement promises is a defect, for both rotations.
 func TestRotationDefects(t *testing.T) {
 	t.Parallel()
 
@@ -468,9 +435,8 @@ func TestRotationDefects(t *testing.T) {
 	}
 }
 
-// TestExchangeCodeFailures holds how a failed or malformed batch is reported. A
-// rotation writes nothing the data could collide with (the hashes are random and
-// the id fresh), so a conflict is a defect.
+// TestExchangeCodeFailures: a rotation writes nothing the data could collide
+// with, so a conflict is a defect.
 func TestExchangeCodeFailures(t *testing.T) {
 	t.Parallel()
 
@@ -480,18 +446,13 @@ func TestExchangeCodeFailures(t *testing.T) {
 		})
 }
 
-// refreshCase is a refresh token presented at the token endpoint.
 type refreshCase struct {
 	name     string
 	exchange store.RefreshExchange
 
-	// names and scope are the arguments the request's scope becomes: the JSON
-	// array the rotation checks against the grant's, and the text the access
-	// token carries (nil for none).
 	names string
 	scope any
 
-	// resource is the argument of the resource asked for (nil for none).
 	resource any
 }
 
@@ -522,10 +483,7 @@ func refreshCases(t *testing.T) []refreshCase {
 	}
 }
 
-// TestRefreshStatements pins the batch of a refresh: the same rotation keyed on
-// the refresh token's hash and the client, with the scope and the resource asked
-// for checked in the write, then its diagnosis, then the access token's four
-// statements carrying the scope.
+// TestRefreshStatements pins the refresh batch.
 func TestRefreshStatements(t *testing.T) {
 	t.Parallel()
 
@@ -587,7 +545,6 @@ func TestRefreshStatements(t *testing.T) {
 	}
 }
 
-// TestRefreshFailures holds how a failed or malformed batch is reported.
 func TestRefreshFailures(t *testing.T) {
 	t.Parallel()
 
@@ -597,13 +554,9 @@ func TestRefreshFailures(t *testing.T) {
 		})
 }
 
-// TestRotationQueryGuards holds that a rotation replaces the hash and writes no
-// other secret for the old one: the previous token is not kept
-// (docs/secrets_design.md), so no statement of an exchange inserts a second row
-// for the grant's own secret, and none deletes.
-//
-// The statements that explain a refused rotation only read: they run in the
-// rotation's batch, after it, and must not be able to change what it decided.
+// TestRotationQueryGuards holds that a rotation replaces the hash and keeps no
+// second row for the old token (docs/secrets_design.md), and that the diagnosis
+// statements only read.
 func TestRotationQueryGuards(t *testing.T) {
 	t.Parallel()
 
@@ -615,9 +568,8 @@ func TestRotationQueryGuards(t *testing.T) {
 			mustNotContain: []string{"INSERT", "revoked_at = ?"},
 		},
 		{
-			// A supersession only ever sets a revocation, on secrets, for grants
-			// found from the exchanged grant's own row: it deletes nothing, inserts
-			// nothing and never writes the agent.
+			// A supersession only revokes: it deletes nothing, inserts nothing and never
+			// writes the agent.
 			name:    "the supersession only revokes grants and their access tokens",
 			queries: []string{"supersedeGrantQuery", "supersedeAccessQuery"},
 			prefix:  "UPDATE secrets SET revoked_at = ?3 WHERE (revoked_at IS NULL OR revoked_at > ?3) AND id IN (",
@@ -650,15 +602,11 @@ func TestRotationQueryGuards(t *testing.T) {
 	})
 }
 
-// introspectRow is the row of a live access token: user_id, agent_id,
-// client_id, resource, scope, issued_at, expires_at, org_id.
 func introspectRow() []any {
 	return row(grantOwner, grantAgent, oauthClient, oauthAppResource, "mcp:read openid", `["mcp:read"]`,
 		`["pages:read","mcp:read"]`, int64(1_700_000_000), int64(1_700_000_900), grantOrg)
 }
 
-// TestIntrospectAccessToken holds the statement of an introspection, and how its
-// row becomes the answer.
 func TestIntrospectAccessToken(t *testing.T) {
 	t.Parallel()
 
@@ -694,9 +642,8 @@ func TestIntrospectAccessToken(t *testing.T) {
 			"AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3",
 			// The grant's secret is active too, so revoking a grant ends its token.
 			"AND gs.kind = ?5 AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3",
-			// The account is not revoked, the agent, if the grant has one, is not and is
-			// in no sandbox (consent never attaches one), and the TOKEN is for exactly
-			// this resource: its own, never its grant's, which an exchanged token's is not.
+			// The TOKEN's own resource is compared, never its grant's, which an exchanged
+			// token's is not.
 			"AND u.revoked_at IS NULL AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL)) " +
 				"AND t.resource = ?4",
 			// The resource reported is the token's, and the scope list of the agent that
@@ -717,8 +664,6 @@ func TestIntrospectAccessToken(t *testing.T) {
 	}
 }
 
-// TestIntrospectAccessTokenOutcomes holds that no row is an inactive token, not an
-// error, and that a malformed row is a defect.
 func TestIntrospectAccessTokenOutcomes(t *testing.T) {
 	t.Parallel()
 
@@ -752,9 +697,8 @@ func TestIntrospectAccessTokenOutcomes(t *testing.T) {
 	}
 }
 
-// TestIntrospectAccessTokenOfAGrantTheUserHolds holds that a grant with no agent
-// reads as an active token with no agent id and no agent scope lists: NULL is the
-// user acting alone, not a defect.
+// TestIntrospectAccessTokenOfAGrantTheUserHolds: NULL agent columns are the user
+// acting alone, not a defect.
 func TestIntrospectAccessTokenOfAGrantTheUserHolds(t *testing.T) {
 	t.Parallel()
 
@@ -770,8 +714,6 @@ func TestIntrospectAccessTokenOfAGrantTheUserHolds(t *testing.T) {
 	}
 }
 
-// TestIntrospectAccessTokenFailures holds how a failed or malformed batch is
-// reported.
 func TestIntrospectAccessTokenFailures(t *testing.T) {
 	t.Parallel()
 
@@ -781,18 +723,13 @@ func TestIntrospectAccessTokenFailures(t *testing.T) {
 		})
 }
 
-// resolveGrantRow is the row of a live access token read as a credential of authsu's
-// own API: id, user_id, role, expires_at, org_id, agent_id, agent_scopes, scope,
-// sandbox_id (NULL: the statement admits no sandboxed agent).
 func resolveGrantRow() []any {
 	return row("access-1", grantOwner, "member", int64(1_700_000_900), "org-1", grantAgent, `["agent:read"]`,
 		"openid profile agent:read", nil)
 }
 
-// TestResolveGrant holds the statement that resolves an access token as a
-// credential of authsu's own API: every condition that makes the token live, each
-// of which fails the read alone, and the token's own resource, which is exactly the
-// one the caller names (the boundary names the Auth resource, and no other).
+// TestResolveGrant holds that each liveness condition fails the read alone and
+// that only the Auth resource resolves.
 func TestResolveGrant(t *testing.T) {
 	t.Parallel()
 
@@ -833,10 +770,8 @@ func TestResolveGrant(t *testing.T) {
 			"WHERE s.hash = ?1 AND s.kind = ?2",
 			"AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3",
 			"AND gs.kind = ?5 AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3",
-			// The account is not revoked, the agent if there is one is not revoked and is
-			// in no sandbox (a grant the user holds has none), and the TOKEN is for the
-			// Auth resource and no other (its own resource, not its grant's): a token of
-			// another resource, the App resource's included, has no row.
+			// The TOKEN's own resource must be the Auth resource: a token of another
+			// resource, the App resource's included, has no row.
 			"AND u.revoked_at IS NULL AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL)) " +
 				"AND t.resource = ?4",
 		},
@@ -858,23 +793,16 @@ func TestResolveGrant(t *testing.T) {
 	}
 }
 
-// TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness holds that the
-// introspection and the resolution of an access token (and the write of a token
-// exchange, which reads the same conditions in its own statement as the subject
-// check, see TestCreateExchangedToken) cannot drift: each statement is its own
-// select list followed by liveAccessTokenConditions, the one constant (the tables
-// and every condition but the audience), and then its own condition on the token's
-// resource, so a token one finds live the other does too except for what is asked.
-// The select lists are pinned in full, so a column dropped from either (the sandbox
-// of the agent, the role) is a visible test change.
+// TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness holds that the reads and
+// the exchange write cannot drift: each statement is its own select list plus
+// liveAccessTokenConditions plus its own audience condition.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 	t.Parallel()
 
 	queries := packageQueries(t)
-	// The shared text is what follows the select list: from the first FROM, up to the
-	// audience condition the statement adds.
+	// The shared text follows the select list, up to the audience condition.
 	_, whole, found := strings.Cut(squash(queries["introspectQuery"]), " FROM ")
 	if !found {
 		t.Fatal("introspectQuery has no FROM")
@@ -899,24 +827,20 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
 				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id",
 			" AND t.resource = ?4"},
-		// UserInfo's read is the resolution's columns and no condition on the resource: it
-		// is asked of the authorization server about every token it issued.
+		// UserInfo's read has no condition on the resource.
 		{"the read of any resource", "resolveAccessTokenQuery",
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
 				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id",
 			" AND (?4 IS NULL OR t.resource = ?4)"},
 	}
 
-	// Both are exactly their select list, that text and their audience, and the text
-	// is the one constant of the source: the source names it in each statement.
 	source, err := os.ReadFile("oauth_tokens.go")
 	if err != nil {
 		t.Fatalf("read the source: %v", err)
 	}
 
-	// The token exchange's write (insertExchangedTokenQuery) reads it once, for the
-	// grant of the subject, so that a token that is not acceptable issues nothing:
-	// the source names the constant in all four statements, four times.
+	// The token exchange's write reads the shared conditions once; the source names
+	// the constant in all four statements.
 	if strings.Count(string(source), "` + liveAccessTokenConditions") != 4 {
 		t.Error("introspectQuery, resolveAPIAccessTokenQuery, resolveAccessTokenQuery and insertExchangedTokenQuery " +
 			"do not share liveAccessTokenConditions")

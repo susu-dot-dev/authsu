@@ -3,26 +3,11 @@
 //nolint:goconst,funlen,lll,maintidx // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// registration_parity_test.go sends the Worker registration inputs that the
-// host unit tests refuse and requires the Worker to refuse them the same way.
-//
-// The verifier's CBOR, JSON and COSE parsers and its curve check are
-// reflection-driven and run under TinyGo in production, but their unit tests run
-// under Go. TinyGo compiles the same sources with its own reflect, runtime and
-// crypto, so "refused on the host" is not "refused in the Worker" until this
-// suite shows it.
-//
-// Technique: an invitation whose type has no role. A response that passes every
-// verifier check, the challenge and the invitation read then fails at the role
-// mapping with 500 "internal" and writes nothing. That makes "the verifier
-// refused it" (400 invalid_credential) distinguishable from "the verifier
-// accepted it" (500) without creating an account, and a control row proves the
-// honest response really reaches that step, so a 400 is the parser's and not an
-// artefact of the harness.
-//
-// REVIEW.md categories covered: input edge cases and type/bound confusion at
-// the CBOR, JSON and elliptic-curve layers (TinyGo reflection, big integers,
-// byte strings versus text strings).
+// Registration inputs the host unit tests refuse must be refused by the Worker
+// too: TinyGo compiles the verifier's reflection-driven parsers with its own
+// reflect, runtime and crypto. An invitation whose type has no role makes a
+// verifier-accepted response fail with 500 at the role mapping and write
+// nothing, so 400 invalid_credential means the verifier refused it.
 
 import (
 	"crypto/elliptic"
@@ -60,8 +45,7 @@ func regCoseKey(t *testing.T, x, y []byte, extra map[int64]any) []byte {
 }
 
 // regSmallXPoint is the P-256 point with the smallest positive x, so that x+p
-// still fits in 32 bytes (a coordinate that is congruent to a valid one but not
-// reduced).
+// still fits in 32 bytes.
 func regSmallXPoint(t *testing.T) (*big.Int, *big.Int) {
 	t.Helper()
 
@@ -84,9 +68,7 @@ func regSmallXPoint(t *testing.T) (*big.Int, *big.Int) {
 	return nil, nil
 }
 
-// regCBORMap writes a definite-length CBOR map of the given raw encoded items
-// (key, value, key, value...) in the order given: the caller controls order,
-// repeats and canonical form.
+// regCBORMap writes a definite-length CBOR map of raw encoded items (key, value, ...) in the order given.
 func regCBORMap(items ...[]byte) []byte {
 	out := []byte{0xa0 + byte(len(items)/2)}
 
@@ -102,8 +84,7 @@ func regText(s string) []byte { return regCBOR(s) }
 
 func regBytes(b []byte) []byte { return regCBOR(b) }
 
-// regParityCases are registration responses the verifier must refuse, keyed by
-// what is wrong. Each edits an authenticator.
+// regParityCases are registration responses the verifier must refuse, keyed by what is wrong.
 func regParityCases(t *testing.T) []struct {
 	name string
 	edit func(a *authenticator)
@@ -186,8 +167,7 @@ func regParityCases(t *testing.T) []struct {
 			regCBOR(1), []byte{0x18, 0x02}, regCBOR(3), regCBOR(-7), regCBOR(-1), regCBOR(1), regCBOR(-2), regBytes(validX), regCBOR(-3), regBytes(validY)))},
 		{"COSE key whose x byte string has a non-shortest length (the item ends early)", cose(func() []byte {
 			out := regCBORMap(regCBOR(1), regCBOR(2), regCBOR(3), regCBOR(-7), regCBOR(-1), regCBOR(1), regCBOR(-2))
-			// byte string of 32 with a one-byte length argument the long way: 0x58 0x20 is the
-			// shortest; the longer 0x59 0x00 0x20 is not.
+			// 0x58 0x20 is the shortest length form; 0x59 0x00 0x20 is not.
 			out = append(out, 0x59, 0x00, 0x20)
 			out = append(out, validX...)
 			out = append(out, regCBOR(-3)...)
@@ -454,18 +434,14 @@ func repeatByte(b byte, n int) []byte {
 	return out
 }
 
-// TestRegistrationParity runs every case against the Worker. Each one begins a
-// fresh ceremony for the role-less invitation and must be refused with 400
-// invalid_credential by the verifier, writing nothing.
+// TestRegistrationParity requires each case to be refused with 400 invalid_credential, writing nothing.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationParity(t *testing.T) {
 	reset(t)
 	regSeedInvitation(t, parityID, parityCode, regNoRoleType, 1, "")
 
-	// The control: an honest response passes the verifier, the challenge and the
-	// invitation read, and is refused only for the invitation's missing role.
-	// Without it a refusal below could be the harness failing, not the parser.
+	// Control: an honest response is refused only for the missing role, so the 400s below are the parser's.
 	t.Run("control: an honest response reaches the role check", func(t *testing.T) {
 		got := post(t, pathRegisterEnd, newAuthenticator().finishBody(t, regParityBegin(t), parityCode, "Parity"), "")
 		if got.status != http.StatusInternalServerError || got.errorCode() != "internal" {
@@ -489,10 +465,8 @@ func TestRegistrationParity(t *testing.T) {
 	regExpectNothingWritten(t, "parity")
 }
 
-// TestRegistrationParityAccepted is the other half of parity: spellings that
-// are legal and must reach the role check (500), proving the parser is not
-// refusing too much under TinyGo. Each is something a real browser or
-// authenticator can send.
+// TestRegistrationParityAccepted requires legal spellings a real browser or authenticator can send
+// to reach the role check (500), so the parser does not refuse too much under TinyGo.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationParityAccepted(t *testing.T) {
@@ -596,10 +570,8 @@ func TestRegistrationParityAccepted(t *testing.T) {
 	regExpectNothingWritten(t, "parity accepted")
 }
 
-// TestRegistrationParityHonestKeys registers keys of the awkward shapes an
-// honest authenticator can produce (a coordinate with leading zero bytes, the
-// smallest x) and checks they are accepted by the TinyGo curve check and stored
-// byte for byte.
+// TestRegistrationParityHonestKeys requires awkward but honest key shapes (leading zero bytes,
+// the smallest x) to pass the TinyGo curve check and be stored byte for byte.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationParityHonestKeys(t *testing.T) {

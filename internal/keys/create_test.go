@@ -60,11 +60,8 @@ func created(t *testing.T, body []byte) keys.CreateResponse {
 	return response
 }
 
-// TestCreateWritesTheKey is the whole of a create: one key is issued for the
-// default lifetime, one write is made, and the token that is returned to the
-// client is the one whose hash was written. The token has the shape of an API
-// key, only its hash is stored, the key's id and expiry are the ones that
-// reached the store, and the returned token is accepted as that user's own key.
+// TestCreateWritesTheKey: one key is issued, one write is made, and the token
+// returned is the one whose hash was written (only the hash is stored).
 func TestCreateWritesTheKey(t *testing.T) {
 	t.Parallel()
 

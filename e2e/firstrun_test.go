@@ -3,40 +3,11 @@
 //nolint:goconst,funlen,cyclop,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// firstrun_test.go drives GET /api/first-run, and the registration that creates
-// the first-run invitation, against the real Worker (TinyGo wasm, workerd, the
-// real D1 driver and SQLite). The unit tests fake the database, so they
-// re-implement the guards that live in the SQL; only the real database can
-// prove them:
+// First run against the real Worker and database: the status route only reads, and the guards that
+// create the first-run invitation live in the write. See docs/first_run_design.md.
 //
-//   - that the status route only reads: whatever it is asked, in whatever state,
-//     it writes nothing (no invitation, no secret);
-//   - that the first admin registers with the configured secret on an empty
-//     database, with nothing stored beforehand: the invitation is created by the
-//     registration's own write, in the same batch as the account, and exactly
-//     once however many registrations race (interleaving);
-//   - that the conditions of that creation are the database's: no other token,
-//     no database with an invitation or an account, and no failed registration
-//     leaves an invitation or a secret behind;
-//   - the one-statement snapshot of "any user / any invitation / any first-run
-//     invitation";
-//   - that nothing secret (the FIRST_RUN_SECRET or its hash) ever reaches a
-//     response (permission confusion / information disclosure);
-//   - that a wrong method or a stray body can neither create nor change state.
-//
-// REVIEW.md categories covered: input edge cases (method, query, body on GET,
-// tokens that are not the secret), interleaving (concurrent first registrations,
-// a status check racing a registration), permission confusion (the route is open
-// and must stay inert; only the exact secret creates the invitation).
-//
-// missing_secret is not reachable here: the Worker under test always has a
-// valid FIRST_RUN_SECRET, a complete "susu_inv_" invitation token
-// (harness_test.go), and it is read per request from the environment, which a
-// test cannot change. That a value that is not a token of that exact shape
-// (too short, another tag, not canonical, a bare random string) is reported as
-// "missing secret" and never creates an invitation is therefore covered by the
-// unit tests of internal/firstrun and of the invitation token parser, and not
-// here.
+// missing_secret is not reachable here: the Worker always has a valid FIRST_RUN_SECRET, read per
+// request from an environment a test cannot change. Unit tests cover it.
 
 import (
 	"crypto/sha256"
@@ -57,8 +28,7 @@ const (
 	frLabel = "First run: initial administrator"
 )
 
-// frSecretHashHex is the hex of sha256(FIRST_RUN_SECRET), the whole token
-// string with its prefix: the hash the Worker must store in secrets.hash.
+// frSecretHashHex is the hex of sha256 of the whole FIRST_RUN_SECRET token, with its prefix.
 func frSecretHashHex() string {
 	sum := sha256.Sum256([]byte(firstRunSecret))
 
@@ -75,9 +45,8 @@ func frExpectStatus(t *testing.T, what, want string) {
 	}
 }
 
-// frSeedFirstRunInvitation inserts a first_run invitation whose token is the
-// configured secret, as the Worker would have, with an extra column of its
-// secret set (revoked_at or expires_at) to value, or none when extraColumn is "".
+// frSeedFirstRunInvitation inserts a first_run invitation for the configured secret, optionally
+// setting one extra secret column (revoked_at or expires_at) to value.
 func frSeedFirstRunInvitation(t *testing.T, id, extraColumn string, extraValue any) {
 	t.Helper()
 
@@ -101,9 +70,7 @@ func mustDecodeHex(t *testing.T, s string) []byte {
 	return out
 }
 
-// TestFirstRunStatusWritesNothing proves the route only reads: from an empty
-// database, any number of checks leave no invitation and no secret behind, and
-// say pending because the secret is configured and registering with it will work.
+// TestFirstRunStatusWritesNothing proves the route only reads: checks leave no invitation or secret behind.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunStatusWritesNothing(t *testing.T) {
@@ -118,11 +85,7 @@ func TestFirstRunStatusWritesNothing(t *testing.T) {
 	expectCount(t, "users", "0")
 }
 
-// TestFirstRunRegistrationCreatesTheInvitation proves the empty -> accepted
-// transition and the exact rows the Worker stores: the first admin registers with
-// the configured secret, nothing having been stored beforehand, and the one
-// write creates the invitation (its secret and its row) beside the account that
-// redeems it.
+// TestFirstRunRegistrationCreatesTheInvitation proves the one write creates the invitation beside the account.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunRegistrationCreatesTheInvitation(t *testing.T) {
@@ -130,8 +93,7 @@ func TestFirstRunRegistrationCreatesTheInvitation(t *testing.T) {
 	expectCount(t, "invitations", "0")
 	expectCount(t, "secrets", "0")
 
-	// Begin is a read: it accepts the secret with no invitation stored, and
-	// writes nothing.
+	// Begin is a read: it writes nothing.
 	options := mustBeginRegistration(t, firstRunSecret, "Admin")
 
 	expectCount(t, "invitations", "0")
@@ -140,8 +102,6 @@ func TestFirstRunRegistrationCreatesTheInvitation(t *testing.T) {
 	post(t, pathRegisterEnd, newAuthenticator().finishBody(t, options, firstRunSecret, "Admin"), "").
 		expect(t, "the first registration", http.StatusCreated, "")
 
-	// The stored rows, column by column: the invitation, and its secret, which
-	// holds the hash of the token, the expiry, the revocation and the creation time.
 	row := func(column string) string { return scalar(t, "SELECT "+column+" FROM invitations") }
 	secret := func(column string) string { return scalar(t, "SELECT "+column+" FROM secrets") }
 
@@ -161,10 +121,8 @@ func TestFirstRunRegistrationCreatesTheInvitation(t *testing.T) {
 		"revoked_at IS NULL":                "1",
 		"typeof(expires_at)":                "integer",
 		"typeof(created_at)":                "integer",
-		// Every secret expires: ten years of 365 days after it was created.
 		"expires_at - created_at = 10 * 365 * 24 * 3600": "1",
-		// created_at is "now": within a minute of the database clock.
-		"abs(created_at - strftime('%s','now')) < 60": "1",
+		"abs(created_at - strftime('%s','now')) < 60":    "1",
 	} {
 		if got := secret(column); got != want {
 			t.Errorf("secrets.%s = %q, want %q", column, got, want)
@@ -185,7 +143,6 @@ func TestFirstRunRegistrationCreatesTheInvitation(t *testing.T) {
 		}
 	}
 
-	// The account is the invitation's redemption, and is the administrator.
 	if got := scalar(t, "SELECT invitation_id = (SELECT id FROM invitations) FROM users"); got != "1" {
 		t.Error("the account does not refer to the first-run invitation")
 	}
@@ -197,8 +154,7 @@ func TestFirstRunRegistrationCreatesTheInvitation(t *testing.T) {
 	expectStoredNowhere(t, firstRunSecret)
 	expectNoOrphanSecrets(t)
 
-	// The id is a UUIDv7: version nibble 7. It is the invitation's own, not the
-	// account's or the passkey's.
+	// A UUIDv7 (version nibble 7), the invitation's own id.
 	if got := scalar(t, "SELECT substr(id, 15, 1) FROM invitations"); got != "7" {
 		t.Errorf("invitation id %s is not a UUIDv7", scalar(t, "SELECT id FROM invitations"))
 	}
@@ -211,17 +167,8 @@ func TestFirstRunRegistrationCreatesTheInvitation(t *testing.T) {
 	expectCount(t, "invitations", "1")
 }
 
-// TestFirstRunStateMachine walks the database states first-run reads, against
-// the real SQL. Each row seeds one state and states what GET /api/first-run
-// must answer and what it must leave in the invitations table.
-//
-// The revoked / exhausted / expired first_run rows document a real property:
-// FirstRunState asks only whether a first_run row EXISTS, so a dead first-run
-// invitation still reads as pending even though registration refuses its code.
-// The design's answer is "recovery is a wipe" (docs/first_run_design.md).
-//
-// No row creates anything: the route only reads, so "invitations afterwards" is
-// always "invitations before".
+// TestFirstRunStateMachine seeds each database state first-run reads and checks the answer. Dead
+// first_run rows still read as pending: see docs/first_run_design.md.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunStateMachine(t *testing.T) {
@@ -231,13 +178,10 @@ func TestFirstRunStateMachine(t *testing.T) {
 	)
 
 	tests := []struct {
-		name  string
-		setup func(t *testing.T)
-		// wantStatus and wantBody are the response.
-		wantStatus int
-		wantBody   string
-		// wantInvitations is the invitation count afterwards, wantFirstRun
-		// how many of them are first_run.
+		name            string
+		setup           func(t *testing.T)
+		wantStatus      int
+		wantBody        string
 		wantInvitations string
 		wantFirstRun    string
 	}{
@@ -342,7 +286,6 @@ func TestFirstRunStateMachine(t *testing.T) {
 			expectCount(t, "users", usersBefore)
 			expectCount(t, "secrets", secretsBefore)
 
-			// Idempotent: the same question gets the same answer.
 			again := get(t, pathFirstRun, "")
 			if again.status != tt.wantStatus || again.body != tt.wantBody {
 				t.Errorf("second GET = %d %q, want %d %q", again.status, again.body, tt.wantStatus, tt.wantBody)
@@ -353,19 +296,14 @@ func TestFirstRunStateMachine(t *testing.T) {
 	}
 }
 
-// TestFirstRunDeadInvitationCannotRegister is the other half of the dead-end
-// rows above: a first_run invitation that reads "pending" but is revoked or
-// expired is refused by registration, so the owner is told to continue to a
-// page that cannot succeed. The design accepts this ("recovery is a wipe"); the
-// test pins it so a change is a conscious one.
+// TestFirstRunDeadInvitationCannotRegister pins that a revoked or expired first_run invitation reads
+// "pending" but is refused by registration. The design accepts this: see docs/first_run_design.md.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunDeadInvitationCannotRegister(t *testing.T) {
 	const idStored = "00000000-0000-7000-8000-00000000f001"
 
-	// frSeedDifferentHash stores a live first_run invitation under a token that
-	// is not the configured secret, as an older deployment with another secret
-	// would have left it.
+	// frSeedDifferentHash stores a live first_run invitation under a token other than the configured secret.
 	frSeedDifferentHash := func(t *testing.T) {
 		t.Helper()
 
@@ -374,9 +312,8 @@ func TestFirstRunDeadInvitationCannotRegister(t *testing.T) {
 	}
 
 	tests := []struct {
-		name  string
-		setup func(t *testing.T)
-		// status is what GET /api/first-run reads once the invitation is stored.
+		name   string
+		setup  func(t *testing.T)
 		status string
 	}{
 		{"revoked", func(t *testing.T) { t.Helper(); frSeedFirstRunInvitation(t, idStored, "revoked_at", 1) }, frPending},
@@ -388,9 +325,7 @@ func TestFirstRunDeadInvitationCannotRegister(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			reset(t)
 
-			// A ceremony begun while the database is empty, to be finished after
-			// the invitation is stored: begin's advisory check is then not what
-			// refuses it, the write is.
+			// Begun while empty and finished after seeding, so the write, not begin's advisory check, refuses it.
 			options := mustBeginRegistration(t, firstRunSecret, "Admin")
 
 			tt.setup(t)
@@ -402,7 +337,6 @@ func TestFirstRunDeadInvitationCannotRegister(t *testing.T) {
 			post(t, pathRegisterEnd, newAuthenticator().finishBody(t, options, firstRunSecret, "Admin"), "").
 				expect(t, "finish with a dead first-run code", http.StatusForbidden, "invalid_invitation")
 
-			// The configured secret created nothing: only the seeded rows exist.
 			expectCount(t, "users", "0")
 			expectCount(t, "credentials", "0")
 			expectCount(t, "invitations", "1")
@@ -423,17 +357,13 @@ func TestFirstRunDeadInvitationCannotRegister(t *testing.T) {
 	})
 }
 
-// TestFirstRunRequestShapes sends the route things it must ignore or refuse and
-// proves that none of them creates or changes anything: not even a plain GET
-// writes.
+// TestFirstRunRequestShapes proves that nothing the route must ignore or refuse creates or changes state.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunRequestShapes(t *testing.T) {
 	tests := []struct {
-		name string
-		req  request
-		// wantStatus is the response status; wantBody (when set) the exact
-		// body; wantCode the error code of a refusal.
+		name       string
+		req        request
 		wantStatus int
 		wantCode   string
 		wantBody   string
@@ -543,9 +473,8 @@ func TestFirstRunRequestShapes(t *testing.T) {
 	}
 }
 
-// TestFirstRunNeverDisclosesTheSecret checks every response of the route, in
-// every state it can be in, for the secret, its hash and the invitation's id.
-// The route is open to the world, so anything it said would be public.
+// TestFirstRunNeverDisclosesTheSecret checks every response, in every state, for the secret, its hash
+// and the invitation's id: the route is open to the world.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunNeverDisclosesTheSecret(t *testing.T) {
@@ -578,11 +507,10 @@ func TestFirstRunNeverDisclosesTheSecret(t *testing.T) {
 		}
 	}
 
-	// Pending: the secret is configured and the database is empty.
+	// Pending.
 	check("pending", get(t, pathFirstRun, ""))
 
-	// Accepted: the registration created the invitation and the account. The
-	// invitation's id is as private as the secret, so no response may carry it.
+	// Accepted: the invitation's id is as private as the secret.
 	registerWith(t, "Admin")
 
 	id := scalar(t, "SELECT id FROM invitations")
@@ -594,9 +522,7 @@ func TestFirstRunNeverDisclosesTheSecret(t *testing.T) {
 	check("blocked", get(t, pathFirstRun, ""), idInvitationA)
 }
 
-// TestFirstRunConcurrentChecksWriteNothing releases many status checks at once
-// against an empty database. Every one answers 200 pending, and none writes: the
-// route has no write to race.
+// TestFirstRunConcurrentChecksWriteNothing releases many status checks at once; all answer 200 pending and none writes.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunConcurrentChecksWriteNothing(t *testing.T) {
@@ -635,11 +561,8 @@ func TestFirstRunConcurrentChecksWriteNothing(t *testing.T) {
 	}
 }
 
-// TestFirstRunConcurrentRegistrationsCreateOneInvitation releases many finishes
-// with the first-run secret at once against an empty database, none of which
-// finds an invitation stored. Each one's write offers to create it; the database
-// admits exactly one registration and so exactly one invitation, the losers are
-// refused cleanly (never a 5xx), and no secret is left without its invitation.
+// TestFirstRunConcurrentRegistrationsCreateOneInvitation releases many finishes at once: exactly one
+// registration and one invitation, losers refused cleanly (never a 5xx), no orphan secret.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunConcurrentRegistrationsCreateOneInvitation(t *testing.T) {
@@ -707,11 +630,8 @@ func TestFirstRunConcurrentRegistrationsCreateOneInvitation(t *testing.T) {
 	}
 }
 
-// TestFirstRunOnlyTheSecretCreatesTheInvitation proves the creation's
-// conditions are the database's. A registration whose token is not the
-// configured secret, whether or not it is well formed, creates no invitation and
-// no account on an empty database; and neither does the secret once the database
-// is no longer empty. Nothing is left behind in any case.
+// TestFirstRunOnlyTheSecretCreatesTheInvitation proves a token other than the configured secret, or
+// the secret on a non-empty database, creates nothing.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunOnlyTheSecretCreatesTheInvitation(t *testing.T) {
@@ -721,9 +641,7 @@ func TestFirstRunOnlyTheSecretCreatesTheInvitation(t *testing.T) {
 		name  string
 		setup func(t *testing.T)
 		code  string
-		// empty is whether the database is still empty, in which case a
-		// ceremony can begin with the real secret, and finishing it with the
-		// token under test is refused as a challenge of another token.
+		// When empty, the ceremony begins with the real secret and finishing with the token under test is refused.
 		empty bool
 	}{
 		{name: "a well-formed token that is not the secret", setup: func(*testing.T) {}, code: regUnknownCode, empty: true},
@@ -778,11 +696,8 @@ func TestFirstRunOnlyTheSecretCreatesTheInvitation(t *testing.T) {
 	}
 }
 
-// TestFirstRunRacesARegistration interleaves GET /api/first-run with the
-// registration that closes first run, which also creates the invitation. Whatever
-// the order, the registration succeeds exactly once, every check answers 200 with
-// pending or accepted (never an error, never a second invitation), and afterwards
-// the state is accepted.
+// TestFirstRunRacesARegistration interleaves status checks with the closing registration: it succeeds
+// once, every check answers 200 pending or accepted, and there is never a second invitation.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunRacesARegistration(t *testing.T) {
@@ -846,17 +761,13 @@ func TestFirstRunRacesARegistration(t *testing.T) {
 	}
 }
 
-// TestFirstRunSingleUseThroughRegistration proves the first-run invitation
-// closes the hole: after the first account exists the same code cannot create a
-// second one, neither by redeeming the invitation again nor by creating another,
-// and the status stays accepted whatever is then done.
+// TestFirstRunSingleUseThroughRegistration proves the same code cannot create a second account.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunSingleUseThroughRegistration(t *testing.T) {
 	reset(t)
 	frExpectStatus(t, "setup", frPending)
 
-	// Two ceremonies begin while the system is empty, with no invitation stored.
 	first := mustBeginRegistration(t, firstRunSecret, "First")
 	second := mustBeginRegistration(t, firstRunSecret, "Second")
 
@@ -864,8 +775,7 @@ func TestFirstRunSingleUseThroughRegistration(t *testing.T) {
 		expect(t, "first finish", http.StatusCreated, "")
 	frExpectStatus(t, "after the first account", frAccepted)
 
-	// The second ceremony's challenge is validly signed, but the invitation is
-	// spent and first run needs an empty system: refused, nothing written.
+	// Validly signed, but first run needs an empty system.
 	post(t, pathRegisterEnd, newAuthenticator().finishBody(t, second, firstRunSecret, "Second"), "").
 		expect(t, "second finish", http.StatusForbidden, "invalid_invitation")
 	beginRegistration(t, firstRunSecret, "Third").
@@ -878,23 +788,17 @@ func TestFirstRunSingleUseThroughRegistration(t *testing.T) {
 	expectCount(t, "invitations", "1")
 }
 
-// TestFirstRunWriteGuardsAreTheDatabases proves, at finish and against the real
-// database, that the conditions of the first-run creation are part of the write
-// and not only of begin's advisory check. Each ceremony is begun while the
-// system is empty and the configured secret is valid, so begin accepts it; the
-// state then changes, and finishing with the configured secret must be refused
-// with nothing created: no account, no credential, no second invitation, no
-// stray secret. This is what stops a FIRST_RUN_SECRET left in the deployment from
-// creating an administrator once the database is no longer empty.
+// TestFirstRunWriteGuardsAreTheDatabases proves the creation conditions are part of the write, not
+// only begin's advisory check: a FIRST_RUN_SECRET left in the deployment cannot create an
+// administrator once the database is no longer empty.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunWriteGuardsAreTheDatabases(t *testing.T) {
 	const idOther = "00000000-0000-7000-8000-00000000f002"
 
 	tests := []struct {
-		name  string
-		setup func(t *testing.T)
-		// users, invitations and secrets are what is left after the attempt.
+		name                        string
+		setup                       func(t *testing.T)
 		users, invitations, secrets string
 	}{
 		{
@@ -936,16 +840,9 @@ func TestFirstRunWriteGuardsAreTheDatabases(t *testing.T) {
 	}
 }
 
-// TestFirstRunFailedRegistrationLeavesNothingBehind proves the batch rolls the
-// first-run invitation back with the account. The failure is provoked after the
-// invitation's two inserts and the user insert have run, by a trigger on the
-// credential insert, so what is checked is the database's rollback and not a
-// refusal made earlier. A concurrent loser cannot show this: it sees the
-// winner's rows and inserts nothing, so it would pass without any rollback.
-//
-// Afterwards the empty database is still empty, and with the trigger gone the
-// very same request registers the first administrator, so nothing the failed
-// attempt wrote made first run unavailable.
+// TestFirstRunFailedRegistrationLeavesNothingBehind proves the batch rolls the invitation back with
+// the account. A trigger on the credential insert fails the batch after the earlier inserts ran; a
+// concurrent loser inserts nothing, so it could not show the rollback.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunFailedRegistrationLeavesNothingBehind(t *testing.T) {
@@ -954,9 +851,7 @@ func TestFirstRunFailedRegistrationLeavesNothingBehind(t *testing.T) {
 	options := mustBeginRegistration(t, firstRunSecret, "Admin")
 	body := newAuthenticator().finishBody(t, options, firstRunSecret, "Admin")
 
-	// The trigger is dropped right after the one request, not in a t.Cleanup
-	// (whose context is already cancelled), so a failing assertion below cannot
-	// leave it behind for the next test.
+	// Dropped here, not in t.Cleanup (its context is already cancelled), so a failure cannot leave it behind.
 	seed(t, "CREATE TRIGGER e2e_first_run_fail BEFORE INSERT ON credentials "+
 		"BEGIN SELECT RAISE(ABORT, 'e2e: forced failure after the first-run inserts'); END")
 
@@ -982,14 +877,9 @@ func TestFirstRunFailedRegistrationLeavesNothingBehind(t *testing.T) {
 	expectCount(t, "secrets", "1")
 }
 
-// TestFirstRunCreationConditionsInTheDatabase runs the two first-run inserts
-// directly, against the real database, as CreateAccount's batch does, to prove
-// what the end-to-end tests cannot reach: that the creation requires the
-// presented hash to equal the configured one, that an unconfigured secret (NULL)
-// equals nothing, and that it needs an empty database. The Worker under test
-// always has a valid secret and a token that differs from it is stopped earlier
-// as a challenge of another token, so a regression that dropped the comparison
-// would pass every other test.
+// TestFirstRunCreationConditionsInTheDatabase runs the two first-run inserts directly: the hash must
+// equal the configured one, an unconfigured secret (NULL) equals nothing, and the database must be
+// empty. The Worker cannot reach these, so a dropped comparison would pass every other test.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunCreationConditionsInTheDatabase(t *testing.T) {
@@ -1035,10 +925,8 @@ func TestFirstRunCreationConditionsInTheDatabase(t *testing.T) {
 	}
 }
 
-// TestFirstRunSecretHashCollisionIsAConflict proves that a secret of another
-// kind already holding the configured secret's hash makes the registration a
-// clean conflict, with nothing left behind: the first-run secret insert then
-// violates the unique hash in the middle of the batch, and the batch rolls back.
+// TestFirstRunSecretHashCollisionIsAConflict proves a secret of another kind already holding the
+// configured hash makes registration a clean conflict that rolls the batch back.
 //
 //nolint:paralleltest // shares one database
 func TestFirstRunSecretHashCollisionIsAConflict(t *testing.T) {

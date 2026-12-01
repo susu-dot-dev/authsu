@@ -19,8 +19,7 @@ func recognisedNames() []string { return []string{"a", "b", scopeName, "state"} 
 // values is what the parsing tests expect of the recognised parameters.
 type values = map[string]string
 
-// accepted is a body or query string that parses, and the recognised values it
-// gives (an empty one is absent).
+// accepted is a body or query string that parses, and the recognised values it gives.
 type accepted struct {
 	raw  string
 	want values
@@ -60,8 +59,8 @@ func acceptedParams() map[string]accepted {
 	}
 }
 
-// absentParams are the strings that parse and read as absent (RFC 6749
-// section 3.1), or are ignored because the parameter is not recognised.
+// absentParams are the strings that parse and read as absent (RFC 6749 section
+// 3.1), or are ignored because the parameter is not recognised.
 func absentParams() map[string]accepted {
 	return map[string]accepted{
 		emptyValue:                      {"a=", values{}},
@@ -116,10 +115,8 @@ func refusedParams() map[string]struct{ raw, code string } {
 	}
 }
 
-// TestParseParams pins every decision in the rules of ParseParams: the
-// recognised values that come out (an empty one is absent), or the error code
-// that comes out. Each case is a body or a query string, which are parsed
-// alike.
+// TestParseParams pins every decision in the rules of ParseParams; a body and a
+// query string are parsed alike.
 func TestParseParams(t *testing.T) {
 	t.Parallel()
 
@@ -163,8 +160,7 @@ func TestParseParams(t *testing.T) {
 	}
 }
 
-// TestParamsErrorsDoNotEchoInput: a description is fixed text plus, at most, the
-// name of a parameter the handler declared. What a client sent never comes back.
+// TestParamsErrorsDoNotEchoInput: what a client sent never comes back in a description.
 func TestParamsErrorsDoNotEchoInput(t *testing.T) {
 	t.Parallel()
 
@@ -180,8 +176,7 @@ func TestParamsErrorsDoNotEchoInput(t *testing.T) {
 	}
 }
 
-// TestParamsGetRefusesAnUndeclaredName: asking for a name that was not declared
-// is a bug in the handler, not an absent parameter.
+// TestParamsGetRefusesAnUndeclaredName: asking for an undeclared name is a bug in the handler, not an absent parameter.
 func TestParamsGetRefusesAnUndeclaredName(t *testing.T) {
 	t.Parallel()
 
@@ -235,8 +230,7 @@ func paramsCases() map[string]paramsCase {
 	}
 }
 
-// TestRequestParams reads the body and the query string through the boundary:
-// a form route's body, and a GET's query string, each with the same rules.
+// TestRequestParams reads the body and the query string through the boundary, with the same rules.
 func TestRequestParams(t *testing.T) {
 	t.Parallel()
 
@@ -330,9 +324,8 @@ func limitCases() map[string]limitCase {
 	}
 }
 
-// TestFormAndQueryAreBoundedByTheRouteLimit: a body or a query string over the
-// route's MaxBody is 413 before the handler runs, in the route's format, and one
-// at the limit is read. Writes happen only in handlers, so nothing was written.
+// TestFormAndQueryAreBoundedByTheRouteLimit: over the route's MaxBody is 413
+// before the handler runs, in the route's format; one at the limit is read.
 func TestFormAndQueryAreBoundedByTheRouteLimit(t *testing.T) {
 	t.Parallel()
 

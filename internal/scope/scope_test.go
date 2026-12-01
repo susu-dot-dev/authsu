@@ -11,8 +11,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
-// namePattern is the grammar of a scope or bundle name: "a:b", both halves
-// lower-case words joined by underscores.
+// namePattern is the grammar of a scope or bundle name: "a:b".
 var namePattern = regexp.MustCompile(`^[a-z]+(_[a-z]+)*:[a-z]+(_[a-z]+)*$`)
 
 // actions are the verbs a scope may end in. A new one needs a reason.
@@ -88,16 +87,13 @@ func TestScopesAreUniqueAndBundlesDoNotShareTheirNames(t *testing.T) {
 	}
 }
 
-// TestBundlesAreComplete is the guard that a newly added scope cannot be left
-// out of the bundles that must hold it.
+// TestBundlesAreComplete: a new scope cannot be left out of the bundles that must hold it.
 func TestBundlesAreComplete(t *testing.T) {
 	t.Parallel()
 
 	all := scope.Scopes()
 
-	// nonAdmin is what default:user holds: every scope that is not an admin scope,
-	// except the one that revokes other people's accounts, which a key must be
-	// given by naming it (default:session and default:admin hold it).
+	// nonAdmin is what default:user holds: every non-admin scope except member:revoke.
 	var nonAdmin []scope.Scope
 
 	for _, s := range all {
@@ -148,9 +144,7 @@ func TestDefaultAgentGrantsNoAdminScope(t *testing.T) {
 	}
 }
 
-// TestGrantScopesAreForPeopleNotAgents: an agent never holds the scopes that
-// read or end OAuth grants, whatever default:agent grows to hold, and a login
-// session and a user's own keys do.
+// TestGrantScopesAreForPeopleNotAgents: an agent never holds the grant scopes.
 func TestGrantScopesAreForPeopleNotAgents(t *testing.T) {
 	t.Parallel()
 
@@ -170,11 +164,8 @@ func TestGrantScopesAreForPeopleNotAgents(t *testing.T) {
 	}
 }
 
-// TestOrganizationScopes: each organization scope exists, is not an admin scope
-// (who may look after an organization is decided in the store's write, with the
-// platform administrator's override), and is held by a login session, never by
-// default:agent, whatever it grows to hold, and by a user's own keys except for
-// member:revoke, which revokes other people's accounts and so must be named.
+// TestOrganizationScopes: the organization scopes are not admin scopes (the
+// store's write decides who may act), and default:agent never holds them.
 func TestOrganizationScopes(t *testing.T) {
 	t.Parallel()
 
@@ -217,10 +208,8 @@ func TestOrganizationScopes(t *testing.T) {
 	}
 }
 
-// TestRevokingOtherAccountsNeedsNaming: the scopes that end other people's
-// accounts or hand out places for new ones (user:revoke, member:revoke,
-// invitation:create) are held by a login session alone: a user's default key does
-// not hold member:revoke (and no admin scope at all), and an agent holds none.
+// TestRevokingOtherAccountsNeedsNaming: scopes that end other people's accounts
+// or create places for new ones are held by a login session alone.
 func TestRevokingOtherAccountsNeedsNaming(t *testing.T) {
 	t.Parallel()
 
@@ -251,8 +240,6 @@ func TestRevokingOtherAccountsNeedsNaming(t *testing.T) {
 				}
 			}
 
-			// Naming the scope grants it: a key that lists it holds it, and
-			// the default bundle alone does not.
 			if !(scope.List{string(tt.scope)}).Expand().Has(tt.scope) {
 				t.Errorf("a key naming %s does not hold it", tt.scope)
 			}
@@ -441,8 +428,7 @@ func checkNamesAccepted(t *testing.T, in []string, list scope.List, err error) {
 	}
 }
 
-// checkNamesRefused holds that a refusal says which entry was refused, and never
-// repeats what the client wrote.
+// checkNamesRefused holds that a refusal names the entry's index, never its text.
 func checkNamesRefused(t *testing.T, in []string, err error, wantIndex int) {
 	t.Helper()
 
@@ -610,8 +596,7 @@ func TestSessionBundleExpandsToEveryScope(t *testing.T) {
 	}
 }
 
-// TestAdminBundleExpandsToEveryScope: default:admin covers everything a platform
-// administrator may do. Today that is every scope, admin scopes included.
+// TestAdminBundleExpandsToEveryScope: default:admin covers every scope, admin scopes included.
 func TestAdminBundleExpandsToEveryScope(t *testing.T) {
 	t.Parallel()
 
@@ -628,10 +613,8 @@ func TestAdminBundleExpandsToEveryScope(t *testing.T) {
 	}
 }
 
-// TestAdminBundleIsItsOwnName: default:admin is an alias of default:session's
-// scopes today and not the same bundle. Each is a distinct, separately stored
-// list, so changing one later never changes the other, and a list written with
-// one is not read as the other.
+// TestAdminBundleIsItsOwnName: default:admin and default:session are distinct
+// names with separate storage, so either can change without the other.
 func TestAdminBundleIsItsOwnName(t *testing.T) {
 	t.Parallel()
 
@@ -653,7 +636,6 @@ func TestAdminBundleIsItsOwnName(t *testing.T) {
 		t.Error("default:admin and default:session are the same name")
 	}
 
-	// Mutating one returned bundle reaches neither the other nor a later call.
 	admin[0] = "tampered:read"
 	again, _ := scope.Bundle(scope.DefaultAdmin)
 	other, _ := scope.Bundle(scope.DefaultSession)
@@ -662,17 +644,13 @@ func TestAdminBundleIsItsOwnName(t *testing.T) {
 		t.Error("default:admin shares storage with another bundle")
 	}
 
-	// A list is compared as written, so the two names are not interchangeable
-	// when one credential creates another.
 	if (scope.List{scope.DefaultAdmin}).SubsetOf(scope.List{scope.DefaultSession}) ||
 		(scope.List{scope.DefaultSession}).SubsetOf(scope.List{scope.DefaultAdmin}) {
 		t.Error("default:admin and default:session are subsets of one another as written")
 	}
 }
 
-// TestAdminBundleHoldsTheAdminScopes: default:admin holds every admin scope, so
-// it is what an administrator's key names to use them. It is still not an admin
-// scope itself: the role gate refuses the scopes it holds to anyone else.
+// TestAdminBundleHoldsTheAdminScopes: default:admin holds every admin scope but is not one itself.
 func TestAdminBundleHoldsTheAdminScopes(t *testing.T) {
 	t.Parallel()
 
@@ -781,9 +759,8 @@ func TestSubsetOf(t *testing.T) {
 	}
 }
 
-// TestSubsetImpliesExpansionSubset is the property the agent-creates-agent rule
-// rests on: a list contained in another, as written, expands to a subset of the
-// other's expansion.
+// TestSubsetImpliesExpansionSubset: a list contained in another, as written,
+// expands to a subset of the other's expansion.
 func TestSubsetImpliesExpansionSubset(t *testing.T) {
 	t.Parallel()
 
@@ -823,11 +800,8 @@ func TestSubsetImpliesExpansionSubset(t *testing.T) {
 
 func sortScopes(s []scope.Scope) { slices.Sort(s) }
 
-// TestAListIsASetInEveryWayItIsUsed holds that the order of a list is never
-// significant to what it grants or what may be issued from it: Expand, SubsetOf
-// and the intersection of two lists are the same for every ordering of the same
-// names. It is why the order a stored list happens to be written in carries no
-// authority.
+// TestAListIsASetInEveryWayItIsUsed: the order of a list never changes what it
+// grants or what may be issued from it.
 func TestAListIsASetInEveryWayItIsUsed(t *testing.T) {
 	t.Parallel()
 
@@ -869,10 +843,8 @@ func sortedCopy(l scope.List) []string {
 // equalSets reports whether two sets hold the same scopes.
 func equalSets(a, b scope.Set) bool { return slices.Equal(a.Sorted(), b.Sorted()) }
 
-// TestTheVocabulary pins every scope constant to its spelling, so a rename of a
-// name a client or a stored list uses is a change to this test too. The groups
-// are the package's: authsu's internal scopes (which Scopes lists, in order),
-// the OpenID Connect scopes, the Pages application's, and the protocol words.
+// TestTheVocabulary pins every scope constant to its spelling, so a rename
+// breaks this test: clients and stored lists use these names.
 func TestTheVocabulary(t *testing.T) {
 	t.Parallel()
 
@@ -922,14 +894,9 @@ func TestTheVocabulary(t *testing.T) {
 	}
 }
 
-// namePatternOther is the shape of a scope name that is not authsu's own: a
-// single OpenID Connect word, or "resource:action" of lower-case words joined by
-// underscores.
 var namePatternOther = regexp.MustCompile(`^[a-z]+(_[a-z]+)*(:[a-z]+(_[a-z]+)*)?$`)
 
-// outsideNames are the names of the vocabulary that are not authsu's internal
-// scopes: the OpenID Connect scopes, the Pages application's, and the protocol
-// words.
+// outsideNames are the vocabulary names that are not authsu's internal scopes.
 func outsideNames() []string {
 	return []string{
 		string(scope.Profile), string(scope.Email),
@@ -939,8 +906,7 @@ func outsideNames() []string {
 	}
 }
 
-// TestVocabularyNamesAreWellFormedAndUnique: every name of the vocabulary has
-// the shape of a scope name, none is listed twice, and none looks like a bundle.
+// TestVocabularyNamesAreWellFormedAndUnique: names are well formed, unique, and never look like a bundle.
 func TestVocabularyNamesAreWellFormedAndUnique(t *testing.T) {
 	t.Parallel()
 
@@ -963,9 +929,8 @@ func TestVocabularyNamesAreWellFormedAndUnique(t *testing.T) {
 	}
 }
 
-// TestOutsideNamesGrantNothing: the OpenID Connect, Pages and protocol names are
-// neither known as an authsu scope or bundle, nor admin scopes, nor held by a
-// bundle, so a list cannot name them (Names refuses them, Expand ignores them).
+// TestOutsideNamesGrantNothing: a list cannot name an outside scope (Names
+// refuses it, Expand ignores it).
 func TestOutsideNamesGrantNothing(t *testing.T) {
 	t.Parallel()
 
@@ -994,9 +959,7 @@ func TestOutsideNamesGrantNothing(t *testing.T) {
 	}
 }
 
-// TestDefaultAgentList pins the default an agent is given when its creator names
-// no list: the default agent bundle, written out in full, and a list of its own
-// on every call.
+// TestDefaultAgentList: the default is the agent bundle, and a fresh list on every call.
 func TestDefaultAgentList(t *testing.T) {
 	t.Parallel()
 

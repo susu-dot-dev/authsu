@@ -24,8 +24,7 @@ const (
 	pathMixed    = "/mixed"
 )
 
-// echoParams is a route body that answers the parameters a and b it read with
-// the strict parser, from the body or from the query.
+// echoParams is a route body that answers the parameters a and b it read with the strict parser.
 func (r *rig) echoParams(fromBody bool) func(*auth.Call) result.Result[httpapi.Response] {
 	return func(call *auth.Call) result.Result[httpapi.Response] {
 		r.handled = append(r.handled, call)
@@ -88,9 +87,7 @@ type mediaCase struct {
 	req        request
 	wantStatus int
 	wantBody   string
-	// wantHandled is whether the route's handler ran: it does for a request
-	// that passed the boundary, even if the handler then refused its
-	// parameters.
+	// wantHandled is whether the route's handler ran, which it does for any request that passed the boundary.
 	wantHandled bool
 }
 
@@ -134,8 +131,7 @@ func wantForm() string {
 	return errorBody("unsupported_media_type", "request Content-Type must be "+formType)
 }
 
-// formCases are requests to the form route: a form body, no credential, RFC
-// errors.
+// formCases are requests to the form route: a form body, no credential, RFC errors.
 func formCases() map[string]mediaCase {
 	post := http.MethodPost
 	filler := strings.Repeat("x", 62)
@@ -196,8 +192,7 @@ func jsonCases() map[string]mediaCase {
 	}
 }
 
-// queryCases are requests to the routes that read a query string, redirect, or
-// answer a credentialed request in the RFC format.
+// queryCases are requests to the routes that read a query string, redirect, or answer in the RFC format.
 func queryCases() map[string]mediaCase {
 	get := http.MethodGet
 
@@ -220,8 +215,7 @@ func queryCases() map[string]mediaCase {
 	}
 }
 
-// mixedCases are requests to one path that takes a form on one method and JSON
-// on another.
+// mixedCases are requests to one path that takes a form on one method and JSON on another.
 func mixedCases() map[string]mediaCase {
 	post, patch := http.MethodPost, http.MethodPatch
 
@@ -243,10 +237,8 @@ func mixedCases() map[string]mediaCase {
 	}
 }
 
-// TestMediaAndErrorFormatThroughTheBoundary drives the routes of mediaRoutes
-// through auth.Handler: each route is held to its own media type, answers a
-// refusal in its own error format, and reaches its handler only for a request
-// that passed every check.
+// TestMediaAndErrorFormatThroughTheBoundary: each route is held to its own media
+// type, answers a refusal in its own error format, and runs only after every check.
 func TestMediaAndErrorFormatThroughTheBoundary(t *testing.T) {
 	t.Parallel()
 
@@ -272,8 +264,7 @@ func TestMediaAndErrorFormatThroughTheBoundary(t *testing.T) {
 	}
 }
 
-// checkRedirect checks the one redirect route: a 302 with its Location, no body
-// and no cache.
+// checkRedirect checks the one redirect route: a 302 with its Location, no body and no cache.
 func checkRedirect(t *testing.T, rec interface {
 	Header() http.Header
 }) {
@@ -288,10 +279,7 @@ func checkRedirect(t *testing.T, rec interface {
 	}
 }
 
-// TestEveryCombinationOfMediaAndFormat declares every route shape the boundary
-// takes and checks that the declaration reaches the wire: a route is built with
-// its Media and Errors, and answers the wrong Content-Type in the format it
-// declared and with the type it wants.
+// TestEveryCombinationOfMediaAndFormat checks that every route declaration reaches the wire.
 func TestEveryCombinationOfMediaAndFormat(t *testing.T) {
 	t.Parallel()
 

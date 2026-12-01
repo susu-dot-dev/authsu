@@ -11,12 +11,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/result"
 )
 
-// metadataDocument is the authorization server metadata of RFC 8414, with
-// the members RFC 9207 (authorization_response_iss_parameter_supported) and the
-// Client ID Metadata Document draft (client_id_metadata_document_supported) add.
-// Every member is derived from the request's configuration, so the document says
-// what the deployment does and cannot drift from it: the endpoints are under
-// API_ORIGIN, the scopes are the selected resource table's.
+// metadataDocument is the RFC 8414 authorization server metadata.
 //
 //nolint:tagliatelle // RFC 8414 names the members, in snake case
 type metadataDocument struct {
@@ -40,11 +35,7 @@ type metadataDocument struct {
 	AuthorizationResponseIssParameterSupported bool `json:"authorization_response_iss_parameter_supported"`
 }
 
-// openIDDocument is the same document with what OpenID Connect Discovery 1.0
-// requires on top: the UserInfo endpoint, the subject types, the ID token's
-// signing algorithm, and the claims the ID token and UserInfo carry. The UserInfo
-// endpoint is a member of this document only: RFC 8414 has no such member, and the
-// endpoint is OpenID Connect's.
+// openIDDocument is the metadata plus what OpenID Connect Discovery requires.
 //
 //nolint:tagliatelle // OpenID Connect Discovery names the members, in snake case
 type openIDDocument struct {
@@ -56,37 +47,19 @@ type openIDDocument struct {
 	ClaimsSupported                  []string `json:"claims_supported"`
 }
 
-// idTokenClaims are the claims of the ID token and of UserInfo (docs/oauth_design.md): who
-// signed in and when, for whom the token is, the request's nonce, the agent
-// acting for the user (act, when an agent holds the grant) and the user's
-// organization (oid), and the user's name (profile scope) and email (email scope),
-// with email_verified false because authsu does not verify addresses. The token
-// grants nothing.
+// idTokenClaims are the claims the ID token and UserInfo may carry.
 func idTokenClaims() []string {
 	return []string{
 		"iss", "sub", "aud", "iat", "exp", "auth_time", "nonce", "act", "oid", "name", "email", "email_verified",
 	}
 }
 
-// document builds the metadata for cfg's deployment. The "none" client
-// authentication is what a public client uses at the token and revocation
-// endpoints: neither authenticates it, which is why they are a request's own
-// proof (a code with its verifier, a token) and never a credential. The token
-// endpoint also lists the two secret methods of the one confidential client, the
-// app's token exchange (exchange.go). Introspection is a separate endpoint of the
-// resource server, not part of that exchange, and lists the same two methods
-// because it authenticates the same client with the same secret (RFC 7662
-// section 2.1 requires the caller to authenticate); "none" is absent from it.
-// response_modes_supported is query only: a response is never
-// sent in a fragment or a form post, and the default (query and fragment) would
-// say it is.
+// document builds the metadata for cfg's deployment. response_modes_supported is
+// stated as query only because the default would also claim fragment.
 func (d Deps) document(cfg config.Config) metadataDocument {
 	none := []string{"none"}
 	scopes := []string{input.OpenIDScope}
 
-	// Both resources define the OpenID Connect scopes and no other scope: the
-	// document lists each name once, the claims first, then the own scopes of
-	// each resource in the table's order.
 	for _, name := range audience.Claims() {
 		scopes = append(scopes, string(name))
 	}
@@ -97,8 +70,6 @@ func (d Deps) document(cfg config.Config) metadataDocument {
 		}
 	}
 
-	// Every resource accepts offline_access (input.ParseOAuthScopes), so it is
-	// listed once, for every client.
 	scopes = append(scopes, input.OfflineAccessScope)
 
 	return metadataDocument{
@@ -125,14 +96,12 @@ func (d Deps) document(cfg config.Config) metadataDocument {
 	}
 }
 
-// metadata answers GET /.well-known/oauth-authorization-server.
 func (d Deps) metadata(call *auth.Call) result.Result[httpapi.Response] {
 	return result.Of(call.Config()).
 		Map(d.document).
 		Map(func(doc metadataDocument) httpapi.Response { return httpapi.JSON(http.StatusOK, doc) })
 }
 
-// openIDConfiguration answers GET /.well-known/openid-configuration.
 func (d Deps) openIDConfiguration(call *auth.Call) result.Result[httpapi.Response] {
 	return result.Of(call.Config()).
 		Map(func(cfg config.Config) openIDDocument {

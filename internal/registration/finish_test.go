@@ -28,29 +28,20 @@ import (
 const (
 	ttl = registration.ChallengeTTL
 
-	// maxInvitationTokenBytes is the length of the only invitation token
-	// shape there is: the prefix and the body.
 	maxInvitationTokenBytes = len("susu_inv_") + secret.BodyLen
 
-	// maxOrgNameBytes is the longest organization name a request may carry.
 	maxOrgNameBytes = input.MaxOrgNameRunes * 4
 
-	// beginMembers is the most bytes the strings of a begin request may hold
-	// before JSON escaping: the name, the email address, the token and the
-	// organization name, each at its own limit.
 	beginMembers = input.MaxAccountNameBytes + input.MaxEmailBytes + maxInvitationTokenBytes + maxOrgNameBytes
 
 	userID1 = "00000000-0000-7000-8000-000000000001"
 	rowID2  = "00000000-0000-7000-8000-000000000002"
-	// firstRunID3 is the id offered for the first-run invitation: the third id
-	// finish asks for, after the user's and the passkey's.
+	// firstRunID3 is the first-run invitation id; orgID4 the organization id.
 	firstRunID3 = "00000000-0000-7000-8000-000000000003"
-	// orgID4 is the id offered for the organization of the account, the fourth
-	// id finish asks for, for the case that its invitation names none.
+	// The organization id is asked for last.
 	orgID4 = "00000000-0000-7000-8000-000000000004"
 )
 
-// Where the parts of a challenge are (see package challenge).
 const (
 	offVersion = 0
 	offExpiry  = 1
@@ -58,7 +49,6 @@ const (
 	offTag     = 41
 )
 
-// flipByte alters the byte at i of the genuine challenge.
 func flipByte(i int) func(*testing.T, *rig, []byte) []byte {
 	return func(_ *testing.T, _ *rig, genuine []byte) []byte {
 		out := slices.Clone(genuine)
@@ -68,9 +58,6 @@ func flipByte(i int) func(*testing.T, *rig, []byte) []byte {
 	}
 }
 
-// madeFor is a challenge the registration key made for the test's own choice of
-// expiry (relative to the clock), token and name, as a leaked key would let an
-// attacker make.
 func madeFor(expires time.Duration, code, name, email string) func(*testing.T, *rig, []byte) []byte {
 	return func(t *testing.T, r *rig, _ []byte) []byte {
 		t.Helper()
@@ -79,7 +66,6 @@ func madeFor(expires time.Duration, code, name, email string) func(*testing.T, *
 	}
 }
 
-// madeForOrg is madeFor for a challenge that also binds an organization name.
 func madeForOrg(expires time.Duration, code, name, email, orgName string) func(*testing.T, *rig, []byte) []byte {
 	return func(t *testing.T, r *rig, _ []byte) []byte {
 		t.Helper()
@@ -89,8 +75,6 @@ func madeForOrg(expires time.Duration, code, name, email, orgName string) func(*
 	}
 }
 
-// finishCase is one way a finish is refused. Cases are built with refusal and
-// refined by the methods below, so each states only what makes it different.
 type finishCase struct {
 	name string
 	// raw replaces the whole request body.
@@ -99,24 +83,22 @@ type finishCase struct {
 	authn func(*authenticator)
 	// challenge replaces the challenge the browser echoes, given the genuine one.
 	challenge func(*testing.T, *rig, []byte) []byte
-	// edit changes the request body after the authenticator has built it.
+	// edit changes the body after the authenticator built it.
 	edit func(jsonBody)
-	// rewrite changes the request body's text, to make what a map cannot.
+	// rewrite changes the body text.
 	rewrite func(string) string
-	// between changes the world after begin and before finish.
+	// between changes the world after begin.
 	between func(*rig)
 
 	status int
 	body   string
 	logged string
-	// cause is an error the logged failure must wrap: the reason, which is in
-	// the log and never in the response.
+	// cause is the error the log must wrap, never sent to the client.
 	cause error
-	// redeems and creates are the store calls the finish itself made.
+	// redeems and creates count the finish's own store calls.
 	redeems, creates int
 }
 
-// refusal is a case answered with a client-visible code and message.
 func refusal(name string, status int, code, message string) finishCase {
 	return finishCase{
 		name: name, raw: "", authn: nil, challenge: nil, edit: nil, rewrite: nil, between: nil, cause: nil,
@@ -124,7 +106,6 @@ func refusal(name string, status int, code, message string) finishCase {
 	}
 }
 
-// defective is a case answered with the opaque 500, logged under code.
 func defective(name, code string) finishCase {
 	c := refusal(name, http.StatusInternalServerError, "", "")
 	c.body, c.logged = bodyInternal, code
@@ -132,17 +113,14 @@ func defective(name, code string) finishCase {
 	return c
 }
 
-// badRequest is a 400 about the request itself.
 func badRequest(name, code, message string) finishCase {
 	return refusal(name, http.StatusBadRequest, code, message)
 }
 
-// badPasskey is a 400 invalid_credential.
 func badPasskey(name string) finishCase {
 	return badRequest(name, codeInvalidCredential, msgInvalidCredential)
 }
 
-// badChallenge is a 400 invalid_challenge.
 func badChallenge(name string) finishCase {
 	return badRequest(name, codeInvalidChallenge, msgInvalidChallenge)
 }
@@ -160,7 +138,6 @@ func (c finishCase) rewriting(f func(string) string) finishCase { c.rewrite = f;
 
 func (c finishCase) editing(f func(jsonBody)) finishCase { c.edit = f; return c }
 
-// answeredBy changes the answer a case expects.
 func (c finishCase) answeredBy(status int, code, message string) finishCase {
 	c.status, c.body, c.logged = status, errorBody(code, message), code
 
@@ -171,14 +148,12 @@ func (c finishCase) because(cause error) finishCase { c.cause = cause; return c 
 
 func (c finishCase) afterBegin(f func(*rig)) finishCase { c.between = f; return c }
 
-// afterReads says how many invitation reads and account writes the finish made.
 func (c finishCase) afterReads(redeems, creates int) finishCase {
 	c.redeems, c.creates = redeems, creates
 
 	return c
 }
 
-// shapeFailures are requests the decoder or a parser refuses.
 func shapeFailures() []finishCase {
 	cases := []finishCase{
 		badRequest("not JSON", "invalid_json", "request body is not valid JSON").rawBody("{"),
@@ -207,8 +182,6 @@ func shapeFailures() []finishCase {
 			afterBegin(func(r *rig) { r.with(map[string]string{config.SecretHMAC: ""}) }),
 	}
 
-	// Every kind of malformed token: refused before the passkey is looked at
-	// and before the store is read.
 	tokens := invalidInvitationTokens()
 	malformedTokens := make([]finishCase, len(tokens))
 
@@ -220,7 +193,6 @@ func shapeFailures() []finishCase {
 	return slices.Concat(cases, malformedTokens)
 }
 
-// envelopeFailures are credentials whose envelope is wrong.
 func envelopeFailures() []finishCase {
 	return []finishCase{
 		badPasskey("credential type missing").editing(func(b jsonBody) { b.remove("credential.type") }),
@@ -232,7 +204,6 @@ func envelopeFailures() []finishCase {
 	}
 }
 
-// passkeyFailures are registrations the verifier refuses.
 func passkeyFailures() []finishCase {
 	return []finishCase{
 		badPasskey("another origin").withAuthenticator(func(a *authenticator) { a.origin = "https://evil.example" }),
@@ -249,8 +220,6 @@ func passkeyFailures() []finishCase {
 	}
 }
 
-// transportFailures are transport lists too odd to be hints. Each is refused as
-// a bad passkey, whole: a list is never truncated.
 func transportFailures() []finishCase {
 	refused := []struct {
 		name       string
@@ -274,9 +243,7 @@ func transportFailures() []finishCase {
 	return cases
 }
 
-// transportCountFailures are lists over the count limit. The decoder refuses a
-// list over it before it allocates it, and a list too long to fit the body cap
-// never reaches the decoder at all. Repeats count as sent.
+// Repeats count as sent; a list too long for the body cap never reaches the decoder.
 func transportCountFailures() []finishCase {
 	refused := []struct {
 		name       string
@@ -305,7 +272,6 @@ func transportCountFailures() []finishCase {
 	return cases
 }
 
-// numberedTransports returns n distinct transports in ascending order.
 func numberedTransports(n int) []string {
 	out := make([]string, n)
 	for i := range out {
@@ -315,11 +281,7 @@ func numberedTransports(n int) []string {
 	return out
 }
 
-// publicKeyFailures are passkeys whose public key is not a canonical ES256
-// P-256 COSE_Key. Registration is where a key is validated, so each is a 400
-// invalid_credential with no account written (TestFinishFailures checks that
-// the account write was never reached), and login can rely on every stored key
-// parsing.
+// publicKeyFailures: registration is where a key is validated, so login can rely on every stored key parsing.
 func publicKeyFailures() []finishCase {
 	key := func(change func(cose []byte) []byte) func(*authenticator) {
 		return func(a *authenticator) { a.cose = change(slices.Clone(a.cose)) }
@@ -337,8 +299,6 @@ func publicKeyFailures() []finishCase {
 	}
 }
 
-// challengeFailures are valid passkeys answering a challenge that is forged,
-// altered, stale, or made for another ceremony.
 func challengeFailures() []finishCase {
 	return []finishCase{
 		badChallenge("version byte flipped").echoing(flipByte(offVersion)),
@@ -388,7 +348,6 @@ func challengeFailures() []finishCase {
 	}
 }
 
-// invitationFailures are refusals at the invitation read.
 func invitationFailures() []finishCase {
 	read := func(c finishCase) finishCase { return c.afterReads(1, 0) }
 
@@ -406,8 +365,7 @@ func invitationFailures() []finishCase {
 	}
 }
 
-// roleFailures are invitations whose type grants no role: the type is matched
-// exactly, and an unknown one is refused rather than given a default.
+// roleFailures: an unknown invitation type is refused, not given a default role.
 func roleFailures() []finishCase {
 	types := []string{"mystery", "", "FIRST_RUN", "first_run "}
 	cases := make([]finishCase, 0, len(types))
@@ -421,7 +379,6 @@ func roleFailures() []finishCase {
 	return cases
 }
 
-// writeFailures are refusals at the account write.
 func writeFailures() []finishCase {
 	written := func(c finishCase, outcome error) finishCase {
 		return c.because(errDB).afterReads(1, 1).afterBegin(func(r *rig) { r.store.createErrs = []error{outcome} })
@@ -439,14 +396,12 @@ func writeFailures() []finishCase {
 	}
 }
 
-// allFailures is every way a finish is refused.
 func allFailures() []finishCase {
 	return slices.Concat(
 		shapeFailures(), envelopeFailures(), passkeyFailures(), publicKeyFailures(), transportFailures(),
 		transportCountFailures(), challengeFailures(), invitationFailures(), roleFailures(), writeFailures())
 }
 
-// request builds the finish request the case sends, after begin has run.
 func (c finishCase) request(t *testing.T, r *rig) string {
 	t.Helper()
 
@@ -485,9 +440,8 @@ func (c finishCase) request(t *testing.T, r *rig) string {
 	return text
 }
 
-// TestFinishFailures: every way a finish is refused, with the exact answer and
-// proof of which store calls it made. Everything that can be refused without the
-// database is refused before it.
+// TestFinishFailures: every refusal, with the exact answer and which store calls it made. Whatever needs no database is
+// refused first.
 func TestFinishFailures(t *testing.T) {
 	t.Parallel()
 
@@ -517,18 +471,16 @@ func TestFinishFailures(t *testing.T) {
 	}
 }
 
-// success is a finish that is accepted, and what must then be written.
 type success struct {
 	name  string
 	authn func(*authenticator)
 	edit  func(authenticator, jsonBody)
-	// flags, aaguid and transports are what the store must be given.
+	// flags, aaguid and transports are what the store must receive.
 	flags      uint8
 	aaguid     string
 	transports []string
 }
 
-// deviceBound is the default registration: UP | UV, one transport.
 func deviceBound(name string) success {
 	return success{
 		name: name, authn: nil, edit: nil, flags: 0x05, aaguid: zeroAAGUID, transports: []string{transportInternal},
@@ -597,8 +549,7 @@ func successes() []success {
 	}
 }
 
-// checkTokenHash holds that the store looks the invitation up by the hash of the
-// whole token as the client sent it.
+// checkTokenHash: the store looks the invitation up by the hash of the whole token as sent.
 func checkTokenHash(t *testing.T, r *rig) {
 	t.Helper()
 
@@ -608,8 +559,7 @@ func checkTokenHash(t *testing.T, r *rig) {
 	}
 }
 
-// TestFinishSucceeds pins the whole of a successful finish: the response, and
-// exactly what is written, for each shape of authenticator.
+// TestFinishSucceeds pins the response and exactly what is written, for each authenticator shape.
 func TestFinishSucceeds(t *testing.T) {
 	t.Parallel()
 
@@ -657,8 +607,7 @@ func TestFinishSucceeds(t *testing.T) {
 				AAGUID:          tc.aaguid,
 				Transports:      tc.transports,
 				CreatedAt:       r.now,
-				// No first-run secret is configured in this rig, but what a
-				// write would need to create the invitation is always offered.
+				// No first-run secret here, but the write is always offered its invitation id.
 				FirstRun:          nil,
 				FirstRunID:        firstRunID3,
 				FirstRunLabel:     registration.FirstRunLabel,
@@ -674,11 +623,8 @@ func TestFinishSucceeds(t *testing.T) {
 	}
 }
 
-// TestFinishNamesTheOrganizationAsChosen: the organization created for the
-// account is named as the registrant chose at begin, or after the account when
-// they chose none (null and empty are the same), and a chosen name reaches the
-// store exactly as it was sent, whatever it is, so that the organization name's
-// column bound is the parser's and nothing else.
+// TestFinishNamesTheOrganizationAsChosen: a chosen name reaches the store exactly as sent, so the column bound is the
+// parser's.
 func TestFinishNamesTheOrganizationAsChosen(t *testing.T) {
 	t.Parallel()
 
@@ -706,9 +652,7 @@ func TestFinishNamesTheOrganizationAsChosen(t *testing.T) {
 	}
 }
 
-// TestFinishRefusesABadOrgName: the organization name is parsed at finish as at
-// begin, before anything is verified or read, so a bad one is refused with its
-// own code and nothing is written.
+// TestFinishRefusesABadOrgName: parsed before anything is verified or read, with its own code.
 func TestFinishRefusesABadOrgName(t *testing.T) {
 	t.Parallel()
 
@@ -746,8 +690,7 @@ func TestFinishRefusesABadOrgName(t *testing.T) {
 	}
 }
 
-// checkCreatedResponse checks the whole of a 201: body, headers, and that
-// registering issues no session and logs nothing.
+// checkCreatedResponse: registering issues no session and logs nothing.
 func checkCreatedResponse(t *testing.T, r *rig, rec *httptest.ResponseRecorder) {
 	t.Helper()
 
@@ -759,11 +702,8 @@ func checkCreatedResponse(t *testing.T, r *rig, rec *httptest.ResponseRecorder) 
 	wantQuietSuccess(t, r, rec)
 }
 
-// TestFinishNamesTheAccountsOrganizationAfterIt: the organization the account is
-// given is named exactly as the account is, whatever the name, so the parser of
-// an organization's name never refuses what the parser of an account's name
-// accepted (the store is never handed a name its column would refuse): the
-// longest and the most escaped names, and names in every script.
+// TestFinishNamesTheAccountsOrganizationAfterIt: the organization parser never refuses a name the account parser
+// accepted.
 func TestFinishNamesTheAccountsOrganizationAfterIt(t *testing.T) {
 	t.Parallel()
 
@@ -816,8 +756,6 @@ func TestFinishNamesTheAccountsOrganizationAfterIt(t *testing.T) {
 	}
 }
 
-// sameAccount compares accounts, treating no transports and an empty list as the
-// same (the store writes both as []).
 func sameAccount(got, want store.NewAccount) bool {
 	if len(got.Transports) == 0 && len(want.Transports) == 0 {
 		got.Transports, want.Transports = nil, nil
@@ -826,9 +764,8 @@ func sameAccount(got, want store.NewAccount) bool {
 	return reflect.DeepEqual(got, want)
 }
 
-// TestFinishChallengeClockBoundaries: the challenge is good from the second it
-// is issued until the second before its expiry, and an expiry further ahead
-// than one TTL is refused even when its tag is valid.
+// TestFinishChallengeClockBoundaries: the challenge is good until the second before its expiry; an expiry over one TTL
+// ahead is refused even with a valid tag.
 func TestFinishChallengeClockBoundaries(t *testing.T) {
 	t.Parallel()
 
@@ -862,8 +799,7 @@ func TestFinishChallengeClockBoundaries(t *testing.T) {
 	}
 }
 
-// TestFinishForgedExpiryBoundaries: with a challenge forged for an exact expiry
-// (what a leaked key allows), the far-future rule bites at exactly one TTL.
+// TestFinishForgedExpiryBoundaries: with a leaked key, the far-future rule bites at exactly one TTL.
 func TestFinishForgedExpiryBoundaries(t *testing.T) {
 	t.Parallel()
 
@@ -897,10 +833,7 @@ func TestFinishForgedExpiryBoundaries(t *testing.T) {
 	}
 }
 
-// TestFinishReplay: the challenge is stateless, so a replay is stopped where the
-// account is written. The fake database refuses the second write as a conflict,
-// as the real one does for a repeated user handle or credential id, and the
-// client is told so.
+// TestFinishReplay: the challenge is stateless, so a replay is stopped at the account write as a conflict.
 func TestFinishReplay(t *testing.T) {
 	t.Parallel()
 
@@ -923,7 +856,6 @@ func TestFinishReplay(t *testing.T) {
 		t.Fatalf("account writes = %d, want 2", len(r.store.created))
 	}
 
-	// The replay is the same registration: same handle, credential and token.
 	got, want := r.store.created[1], r.store.created[0]
 	if string(got.UserHandle) != string(want.UserHandle) || string(got.CredentialID) != string(want.CredentialID) ||
 		got.Token != want.Token {
@@ -931,16 +863,14 @@ func TestFinishReplay(t *testing.T) {
 	}
 }
 
-// TestFinishBodyLimitIsExact: a body of exactly MaxFinishBody bytes is read and
-// answered, one byte more is refused before it is parsed, and a request
-// legitimately takes far less than the limit.
+// TestFinishBodyLimitIsExact: exactly MaxFinishBody is read; one byte more is refused before parsing.
 func TestFinishBodyLimitIsExact(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
 		name string
 		size int
-		// status is the answer: 201 when the whole body was read.
+		// status is the expected answer.
 		status int
 	}{
 		{caseAtLimit, registration.MaxFinishBody, http.StatusCreated},
@@ -968,18 +898,14 @@ func TestFinishBodyLimitIsExact(t *testing.T) {
 	}
 }
 
-// TestFinishBodyCapFitsEveryLegitimateRequest: MaxFinishBody must be larger than
-// a request whose every member is at its own limit, or the cap would refuse a
-// request the members would accept; and it must stay far below the default cap,
-// which is what bounds the parsing work.
+// TestFinishBodyCapFitsEveryLegitimateRequest: the cap must exceed a request with every member at its limit, yet stay
+// far below the default cap.
 func TestFinishBodyCapFitsEveryLegitimateRequest(t *testing.T) {
 	t.Parallel()
 
 	b64Len := func(n int) int { return base64.RawURLEncoding.EncodedLen(n) }
 
-	// Worst case JSON: every member at its limit, each byte of the name and
-	// token escaped as \u00XX (six bytes), and a full list of full-length
-	// transports.
+	// Worst case JSON: every member at its limit and escaped.
 	biggest := b64Len(1023)*2 + // id, rawId
 		b64Len(webauthn.MaxClientDataJSON) +
 		b64Len(webauthn.MaxAttestationObject) +

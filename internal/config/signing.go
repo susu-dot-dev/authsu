@@ -13,14 +13,9 @@ import (
 )
 
 // SecretOAuthSigningKey is the Worker secret holding the RSA private key the ID
-// tokens are signed with (docs/oauth_design.md). It is its own secret and is
-// never derived from SecretHMAC: the root secret is symmetric key material that
-// is rotated as a whole, while a signing key is published as a public key
-// (JWKS) and is rotated on its own.
-//
-// The value is the key's PKCS#8 DER encoding in base64url without padding, as
-// one line, so it fits a .dev.vars file and a `wrangler secret put` stdin pipe
-// unchanged. Make it with:
+// tokens are signed with (docs/oauth_design.md). It is its own secret, never
+// derived from SecretHMAC. The value is the key's PKCS#8 DER in base64url
+// without padding, as one line. Make it with:
 //
 //	openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER |
 //	  base64 -w0 | tr '+/' '-_' | tr -d '='
@@ -28,17 +23,12 @@ const SecretOAuthSigningKey = "OAUTH_SIGNING_KEY" //nolint:gosec // the name of 
 
 // What a signing key may be.
 const (
-	// MinSigningKeyBits and MaxSigningKeyBits bound the modulus, inclusive. Below
-	// 2048 bits a key is no longer considered strong, and above 4096 signing
-	// costs more CPU in the Worker than a token is worth.
+	// MinSigningKeyBits and MaxSigningKeyBits bound the modulus, inclusive.
 	MinSigningKeyBits = 2048
 	MaxSigningKeyBits = 4096
-	// SigningKeyExponent is the one public exponent accepted. Every verifier
-	// supports it and the JWKS "e" is its fixed "AQAB".
+	// SigningKeyExponent is the one public exponent accepted.
 	SigningKeyExponent = 65537
-	// MaxSigningKeyChars bounds the encoded secret. A 4096 bit key is about
-	// 3200 characters, so this leaves room and only stops a runaway value from
-	// being decoded and parsed.
+	// MaxSigningKeyChars bounds the encoded secret, so a runaway value is not decoded.
 	MaxSigningKeyChars = 8192
 )
 
@@ -46,22 +36,17 @@ const (
 const kidBytes = 8
 
 // ErrSigningKey means OAUTH_SIGNING_KEY is missing or is not an RSA key the
-// service accepts. Like ErrSecret and ErrOrigin it describes the deployment,
-// not the request, and the caller answers it 503 not_configured. The wrapped
-// reason names what is wrong and never includes any of the value.
+// service accepts. The wrapped reason never includes any of the value.
 var ErrSigningKey = errors.New("oauth signing key is missing or invalid")
 
 // SigningKey is a loaded OAUTH_SIGNING_KEY: an RSA private key accepted for
-// signing, and its key ID. The zero value holds no key and is never returned
-// with a nil error.
+// signing, and its key ID. The zero value holds no key.
 type SigningKey struct {
 	private *rsa.PrivateKey
 	kid     string
 }
 
-// JWK is a public RSA key as a JSON Web Key (RFC 7517), the form the key set at
-// /.well-known/jwks.json lists. n and e are base64url, big-endian, unsigned and
-// without padding.
+// JWK is a public RSA key as a JSON Web Key (RFC 7517), as listed in the key set.
 type JWK struct {
 	Kty string `json:"kty"`
 	Use string `json:"use"`
@@ -71,18 +56,11 @@ type JWK struct {
 	E   string `json:"e"`
 }
 
-// LoadSigningKey reads and validates OAUTH_SIGNING_KEY. It is a separate loader
-// from Load on purpose: parsing and checking an RSA key is expensive under
-// wasm, and only the token and key set handlers need it, so no other request
-// pays for it. getenv is the same per-request reader Load takes.
-//
-// The value must be exactly base64url without padding, strictly: the standard
-// alphabet, padding, whitespace (a trailing newline included) and
-// non-canonical trailing bits are refused, so one key has one spelling. What
-// it decodes to must be a PKCS#8 PrivateKeyInfo holding an RSA key and nothing
-// after it (a PKCS#1 key, an EC or Ed25519 key, and trailing bytes are all
-// refused), with a modulus of MinSigningKeyBits to MaxSigningKeyBits bits and
-// the exponent SigningKeyExponent. Every failure is ErrSigningKey.
+// LoadSigningKey reads and validates OAUTH_SIGNING_KEY. It is separate from Load
+// because parsing an RSA key is expensive under wasm. The value must be strict
+// base64url without padding wrapping a PKCS#8 RSA key and nothing after it, with
+// a modulus within the bounds and the accepted exponent, so one key has one
+// spelling. Every failure is ErrSigningKey.
 func LoadSigningKey(getenv func(string) string) (SigningKey, error) {
 	return ParseSigningKey(getenv(SecretOAuthSigningKey))
 }
@@ -162,8 +140,7 @@ func signingKeyError(reason string) error {
 }
 
 // keyID is the key ID of a modulus: base64url of the first eight bytes of the
-// SHA-256 of its big-endian bytes. It is derived from the public key alone, so
-// the same key always has the same ID, and the JWKS and every token agree on it.
+// SHA-256 of its big-endian bytes, so the same key always has the same ID.
 func keyID(modulus *big.Int) string {
 	digest := sha256.Sum256(modulus.Bytes())
 
@@ -177,8 +154,6 @@ func (k SigningKey) Private() *rsa.PrivateKey { return k.private }
 func (k SigningKey) KeyID() string { return k.kid }
 
 // JWK is the public half as a key for the key set: use "sig", algorithm RS256.
-// "n" is the modulus and "e" the exponent, both big-endian, unsigned and
-// without leading zero bytes, which for the one accepted exponent is "AQAB".
 func (k SigningKey) JWK() JWK {
 	public := k.private.PublicKey
 

@@ -9,10 +9,8 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/session"
 )
 
-// TestRouteDeclarations pins every route's method, path, credential and
-// requirement. It is the permission-confusion test: the route needs a session
-// or key and no particular role, because a caller may always end their own
-// session; a requirement added to it would lock members out of logging out.
+// TestRouteDeclarations: logout needs a session or key and no role, so a requirement added here would lock members out
+// of logging out.
 func TestRouteDeclarations(t *testing.T) {
 	t.Parallel()
 
@@ -61,7 +59,6 @@ func TestRouteDeclarations(t *testing.T) {
 	}
 }
 
-// TestPathConstants keeps the exported paths in step with the routes.
 func TestPathConstants(t *testing.T) {
 	t.Parallel()
 
@@ -70,8 +67,7 @@ func TestPathConstants(t *testing.T) {
 	}
 }
 
-// TestRoutesRequireEveryDependency checks that a missing dependency is found
-// when the routes are built, not by a request.
+// TestRoutesRequireEveryDependency: a missing dependency is found when the routes are built.
 func TestRoutesRequireEveryDependency(t *testing.T) {
 	t.Parallel()
 

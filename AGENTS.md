@@ -16,8 +16,19 @@ Read only what the task needs. The first five are generic scaffolding and hold n
 | Configuring, migrating, deploying or upkeeping a deployment | [docs/runbook.md](docs/runbook.md) |
 | Changing a feature's behaviour | that feature's `docs/*_design.md` (rationale, not spec: when it disagrees with the code about what exists, the code wins) and the package godoc |
 | Reviewing code | [docs/REVIEW.md](docs/REVIEW.md) |
+| Writing or editing any document in `docs/`, or any comment in code | [docs/DOCS.md](docs/DOCS.md) |
 
 Each document says where its own kind of content belongs; [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) has the overall map. Do not add content to a document because it is the closest one: put it with the code (godoc, test comments) or the feature's design doc unless it is a change to a scaffolding principle or convention.
+
+## Documentation and comments: keep them small
+
+Read [docs/DOCS.md](docs/DOCS.md) before touching a doc or writing more than a one-line comment. The short version:
+
+- **The code says what exists; a design doc says only why.** A design doc records a decision a reader cannot recover from the code: the problem, the rejected alternatives, the accepted costs. If the code can answer it, the doc must not.
+- **Most changes edit no design doc.** Implementing, extending or refactoring an existing decision is not a reason to edit one. Edit a design doc only when a *decision* changes, and then rewrite the paragraph as if it had always said so. Never append a bullet, caveat or "update", and never describe the change or what it replaced.
+- **Design docs never contain** identifiers from the code (functions, fields, columns, routes, scope names, error codes), numbers the code defines (lifetimes, limits, sizes), inventories or tables of any of those, step-by-step behaviour, history ("was", "no longer", "used to"), or time-bound claims ("today", "not yet", "planned"). Edge cases and race analyses go in the test or code comment that pins them.
+- **Size is the alarm.** A design doc is about a thousand words. If an edit grows one by more than a paragraph, you are describing the code: stop and put it in a comment instead. Prefer deleting.
+- **Most code needs no comment, and a paragraph of comment is a flag.** Design rationale goes in the design doc, with a one-line pointer in code. A technical choice is justified by making the code clearer, not by explaining it. A pinned behaviour is explained in the test that pins it. A comment is for the exceptional case the code cannot show. Godoc is a sentence or two of contract, never a route or error-code list, never history, and never cites a doc section.
 
 ## Cloudflare: check current docs
 

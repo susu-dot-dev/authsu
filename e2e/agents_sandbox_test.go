@@ -3,37 +3,9 @@
 //nolint:goconst,funlen,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// agents_sandbox_test.go drives the sandbox half of /api/agent against the real
-// Worker (docs/orgs_design.md): creating an agent in a sandbox, what an agent
-// of a sandbox may reach, and the boundary that refuses it everywhere else.
-// The unit tests fake the store, so what only the real build and the real
-// SQLite can show is here:
-//
-//   - the create's write: the sandbox must be a sandbox, unexpired as of the
-//     write, and the caller its administrator, and a refusal says "sandbox"
-//     and not "limit" by the column D1 names in its error;
-//   - an agent's create takes the creating agent's sandbox from its row, and
-//     no request value can move it;
-//   - the confinement of the list and the read (IS equality, so ordinary agents
-//     see only ordinary ones and a sandbox's agents only their sandbox), through
-//     paging and the sandbox filter;
-//   - the key of an agent in a sandbox that has expired, or been deleted, is
-//     refused as any dead key is;
-//   - an agent of a sandbox is refused on every route that has not opted in,
-//     whatever scopes it holds, and the consent that attaches an agent to an
-//     OAuth grant cannot attach one.
-//
-// The sandboxes are seeded through the side channel, because the organization
-// routes are another file's: the behaviour under test here is always a request
-// to the Worker.
-//
-// REVIEW.md categories covered: permission confusion (another user's sandbox,
-// a standard organization, an administrator of nothing, a platform
-// administrator, an agent choosing a sandbox, an agent on routes it has no
-// business with), interleaving (creates racing at the agent limit, a sandbox
-// expiring under a live key), input edge cases (every spelling of a sandbox id
-// in a body and a query), and type/bound confusion (an id where a sandbox is
-// wanted).
+// Drives the sandbox half of /api/agent against the real Worker. See docs/orgs_design.md.
+// Sandboxes are seeded through the side channel; the behaviour under test is always a
+// request to the Worker.
 
 import (
 	"encoding/json"
@@ -53,20 +25,15 @@ const (
 	sbCodeInvalidQ    = "invalid_sandbox_filter"
 	sbCodeScopes      = "agent_scopes_inherited"
 
-	// sbWeek is how long a seeded sandbox stands, in seconds.
 	sbWeek = 7 * 24 * 3600
 
-	// Families of the ids this file seeds.
 	sbSandboxFam = "0c10"
 	sbOrgFam     = "0c11"
 	sbAgentFam   = "0c12"
 	sbKeyFam     = "0c13"
 
-	// sbAgentScope is the scope list of the agents and keys this file seeds: the
-	// two an agent needs to read and to create agents.
 	sbAgentScope = `["agent:read","agent:create"]`
-	// sbEverything is the widest list there is, so that no refusal of a route
-	// can be put down to a missing scope.
+	// sbEverything is the widest list, so no refusal can be put down to a missing scope.
 	sbEverything = `["default:session"]`
 )
 
@@ -193,8 +160,7 @@ func sbCreate(t *testing.T, as func(body []byte) reply, name, sandboxJSON string
 // sbQuoted is s as a JSON string.
 func sbQuoted(s string) string { return `"` + s + `"` }
 
-// sbWorld is two users, an administrator A and a member B, both signed in by
-// real logins, with the sandboxes the tests share:
+// sbWorld is an administrator A and a member B, both signed in, with the shared sandboxes:
 //
 //	mine      B's, standing        others    A's, standing
 //	expired   B's, run out         adminless B created it but no longer administers it
@@ -232,9 +198,8 @@ func sbNewWorld(t *testing.T) sbWorld {
 	return world
 }
 
-// sbCheckCreatedIn checks a create that succeeded in sandbox for owner: the
-// response and the stored row say so, the agent's one key belongs to it and its
-// user, and that key resolves and sees only the sandbox.
+// sbCheckCreatedIn checks a create that succeeded in sandbox for owner, and that the
+// agent's key sees only the sandbox.
 func sbCheckCreatedIn(t *testing.T, got reply, owner, sandbox string) {
 	t.Helper()
 
@@ -254,7 +219,6 @@ func sbCheckCreatedIn(t *testing.T, got reply, owner, sandbox string) {
 		t.Errorf("key row = %q, want the user and the agent", keyRow)
 	}
 
-	// It reads its sandbox, which holds every agent created in it so far.
 	listed := agDecode[sbPage](t, sbAs(t, created.Key.Token, http.MethodGet, pathAgent, nil))
 	if !slices.Contains(sbIDs(listed), made.ID) {
 		t.Errorf("the new agent's own list = %v, want it to hold itself", sbIDs(listed))
@@ -269,13 +233,8 @@ func sbCheckCreatedIn(t *testing.T, got reply, owner, sandbox string) {
 
 // ---- a user creates an agent in a sandbox ----------------------------------
 
-// TestSandboxCreateByAUser: a user creates an agent in a sandbox they
-// administer, by session or by their own key, and it is stored there, shown
-// there and given a key that works. Every other sandbox is the same 404 and
-// writes nothing: someone else's, one that has run out, one the caller no
-// longer administers, a standard organization (even one the caller
-// administers), an id that is not a sandbox, one that does not exist, and a
-// platform administrator's own reach does not include a user's sandbox.
+// TestSandboxCreateByAUser: a user creates an agent in a sandbox they administer; every
+// other sandbox is the same 404 and writes nothing.
 //
 //nolint:paralleltest // shares one database
 func TestSandboxCreateByAUser(t *testing.T) {
@@ -332,7 +291,6 @@ func TestSandboxCreateByAUser(t *testing.T) {
 		})
 	}
 
-	// Without a sandbox, and with null: an ordinary agent, with no sandboxId.
 	for _, body := range []string{`{"name":"plain"}`, `{"name":"plain","sandboxId":null}`} {
 		got := post(t, pathAgent, []byte(body), world.tokenB)
 		got.expect(t, "create "+body, http.StatusCreated, "")
@@ -348,9 +306,8 @@ func TestSandboxCreateByAUser(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestSandboxCreateRefusesABadSandboxId: a sandboxId that is not exactly a
-// canonical lower-case id, or not a string, is a 400 before anything is
-// written, and nothing about it is corrected.
+// TestSandboxCreateRefusesABadSandboxId: anything but a canonical lower-case id is a 400
+// before anything is written.
 //
 //nolint:paralleltest // shares one database
 func TestSandboxCreateRefusesABadSandboxId(t *testing.T) {
@@ -383,7 +340,6 @@ func TestSandboxCreateRefusesABadSandboxId(t *testing.T) {
 		})
 	}
 
-	// Given twice, the decoder refuses the repetition before the id is read.
 	got := post(t, pathAgent, []byte(`{"name":"x","sandboxId":"`+world.mine+`","sandboxId":"`+world.second+`"}`), world.tokenB)
 	got.expect(t, "a repeated member", http.StatusBadRequest, "duplicate_field")
 
@@ -392,10 +348,8 @@ func TestSandboxCreateRefusesABadSandboxId(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestSandboxAgentsCountAgainstTheLimit: an agent in a sandbox is one of the
-// user's active agents, so it takes a place and the 26th, in a sandbox or not,
-// is refused as the limit and not as a missing sandbox, and a revoked agent
-// frees its place. Concurrent creates at the limit cannot both succeed.
+// TestSandboxAgentsCountAgainstTheLimit: a sandbox agent is one of the user's active
+// agents, so the 26th is refused as the limit and not as a missing sandbox.
 //
 //nolint:paralleltest // shares one database
 func TestSandboxAgentsCountAgainstTheLimit(t *testing.T) {
@@ -409,7 +363,7 @@ func TestSandboxAgentsCountAgainstTheLimit(t *testing.T) {
 		t.Fatal("the 24th agent was not created in the sandbox")
 	}
 
-	// One place is left: eight creates in a sandbox race for it.
+	// One place is left: eight creates race for it.
 	replies := agRelease(8, func(int) reply {
 		return sbCreate(t, func(b []byte) reply { return post(t, pathAgent, b, world.tokenB) }, "racer", sbQuoted(world.mine))
 	})
@@ -425,7 +379,6 @@ func TestSandboxAgentsCountAgainstTheLimit(t *testing.T) {
 	expectCount(t, "agents WHERE sandbox_id = ?", "2", world.mine)
 	expectNoOrphanSecrets(t)
 
-	// At the limit, every create is the limit's 409, whatever it names.
 	for _, sandbox := range []string{world.mine, world.second} {
 		got := sbCreate(t, func(b []byte) reply { return post(t, pathAgent, b, world.tokenB) }, "over", sbQuoted(sandbox))
 		got.expect(t, "create over the limit in "+sandbox, http.StatusConflict, agCodeLimit)
@@ -434,29 +387,19 @@ func TestSandboxAgentsCountAgainstTheLimit(t *testing.T) {
 	got := post(t, pathAgent, []byte(`{"name":"over"}`), world.tokenB)
 	got.expect(t, "ordinary create over the limit", http.StatusConflict, agCodeLimit)
 
-	// The limit is a condition of the insert's WHERE, which matches no row and is
-	// the key insert's conflict, and the sandbox is the value of a column that is
-	// only reached for a row the WHERE let through: so at the limit a sandbox that
-	// is not usable is the limit's answer too, and it is the sandbox's only under
-	// the limit.
+	// The limit is a condition of the insert's WHERE, so at the limit an unusable
+	// sandbox is the limit's answer too.
 	got = sbCreate(t, func(b []byte) reply { return post(t, pathAgent, b, world.tokenB) }, "over", sbQuoted(world.others))
 	got.expect(t, "create in someone else's sandbox at the limit", http.StatusConflict, agCodeLimit)
 
-	// Revoking the sandbox agent frees its place.
 	del(t, agItem(first.Agent.ID), world.tokenB).expect(t, "revoke", http.StatusOK, "")
 	sbCreate(t, func(b []byte) reply { return post(t, pathAgent, b, world.tokenB) }, "after", sbQuoted(world.mine)).
 		expect(t, "create after a revocation", http.StatusCreated, "")
 	expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NULL", "25", owner)
 }
 
-// TestSandboxExpiryFreesTheAgentLimit: the agents of a sandbox that has expired
-// stop counting against their user's limit, though nothing has deleted them
-// (docs/orgs_design.md, principle 6). The user's 25 agents are one ordinary one
-// and 24 in a sandbox: at the limit, a create by the user and a create by the
-// ordinary agent are both refused. Once the sandbox expires, behind the
-// Worker's back, both succeed, a create in the expired sandbox itself is still
-// refused as a missing sandbox, and the agents in it are still there. There is
-// no cap of a sandbox's own: only the user's total counts.
+// TestSandboxExpiryFreesTheAgentLimit: the agents of an expired sandbox stop counting
+// against their user's limit though nothing has deleted them. See docs/orgs_design.md.
 //
 //nolint:paralleltest // shares one database
 func TestSandboxExpiryFreesTheAgentLimit(t *testing.T) {
@@ -476,16 +419,13 @@ func TestSandboxExpiryFreesTheAgentLimit(t *testing.T) {
 	}
 	byAgent := func() reply { return sbAs(t, ordinaryKey, http.MethodPost, pathAgent, []byte(`{"name":"extra"}`)) }
 
-	// A standing sandbox's agents count, so the user is at the limit.
 	byUser("").expect(t, "a user at the limit", http.StatusConflict, agCodeLimit)
 	byUser(sbQuoted(world.second)).expect(t, "a user at the limit, in another sandbox", http.StatusConflict, agCodeLimit)
 	byAgent().expect(t, "an agent at the limit", http.StatusConflict, agCodeLimit)
 
-	// The last second of the sandbox: it still stands, so it still counts.
 	seed(t, "UPDATE orgs SET expires_at = strftime('%s','now') + 3600 WHERE id = ?", world.mine)
 	byUser("").expect(t, "a user at the limit, the sandbox standing", http.StatusConflict, agCodeLimit)
 
-	// Expired, and not deleted: the 24 agents stop counting.
 	seed(t, "UPDATE orgs SET expires_at = strftime('%s','now') - 1 WHERE id = ?", world.mine)
 
 	byUser("").expect(t, "a user whose sandbox expired", http.StatusCreated, "")
@@ -496,9 +436,6 @@ func TestSandboxExpiryFreesTheAgentLimit(t *testing.T) {
 	expectCount(t, "agents WHERE sandbox_id = ?", strconv.Itoa(agMaxAgents-1), world.mine)
 	expectCount(t, "agents WHERE user_id = ?", strconv.Itoa(agMaxAgents+3), owner)
 
-	// The limit is the user's total of agents that count, so the user can fill
-	// the rest and is then refused again: the expired sandbox's agents are not
-	// a place held.
 	for i := range agMaxAgents - 4 {
 		byUser("").expect(t, "filling the freed places, create "+strconv.Itoa(i), http.StatusCreated, "")
 	}
@@ -509,10 +446,8 @@ func TestSandboxExpiryFreesTheAgentLimit(t *testing.T) {
 
 // ---- an agent creates an agent ----------------------------------------------
 
-// TestSandboxAgentCreatesIntoItsOwnSandbox: the new agent of an agent is in the
-// creating agent's sandbox (or in none), read from its row in the write. The
-// agent may leave the sandbox out or repeat its own; it may not choose another,
-// its user's own sandbox or not, and a refused request writes nothing.
+// TestSandboxAgentCreatesIntoItsOwnSandbox: the new agent is in the creating agent's
+// sandbox, read from its row in the write; it may not choose another.
 //
 //nolint:paralleltest // shares one database
 func TestSandboxAgentCreatesIntoItsOwnSandbox(t *testing.T) {
@@ -571,12 +506,10 @@ func TestSandboxAgentCreatesIntoItsOwnSandbox(t *testing.T) {
 				t.Errorf("stored sandbox = %q, want %q", stored, test.want)
 			}
 
-			// The new agent is its creator's copy and its user's.
 			if row := scalar(t, "SELECT user_id||'|'||scopes FROM agents WHERE id = ?", made.ID); row != owner+"|"+sbAgentScope {
 				t.Errorf("stored agent = %q, want the owner's and the creator's scopes", row)
 			}
 
-			// Its key resolves, and sees what its sandbox sees and no more.
 			token := agDecode[sbCreated](t, got).Key.Token
 			listed := agDecode[sbPage](t, sbAs(t, token, http.MethodGet, pathAgent, nil))
 
@@ -588,7 +521,6 @@ func TestSandboxAgentCreatesIntoItsOwnSandbox(t *testing.T) {
 		})
 	}
 
-	// Choosing the scopes is refused first, whatever the sandbox says.
 	got := sbAs(t, inMine, http.MethodPost, pathAgent,
 		[]byte(`{"name":"x","scopes":["agent:read"],"sandboxId":"`+world.second+`"}`))
 	got.expect(t, "scopes and another sandbox", http.StatusForbidden, sbCodeScopes)
@@ -598,9 +530,7 @@ func TestSandboxAgentCreatesIntoItsOwnSandbox(t *testing.T) {
 
 // ---- what an agent reaches ---------------------------------------------------
 
-// sbReach is user B's agents in and out of sandboxes, and the keys that read
-// them: three ordinary agents, two in one sandbox (one revoked), one in another,
-// and an agent of user A in A's sandbox.
+// sbReach is user B's agents in and out of sandboxes, and the keys that read them.
 type sbReach struct {
 	sbWorld
 
@@ -618,7 +548,6 @@ func sbNewReach(t *testing.T) sbReach {
 	reach := sbReach{sbWorld: sbNewWorld(t)}
 	owner := reach.b.userID
 
-	// Ids rise with n, so the agents read newest first as n falls.
 	reach.ordinary = make([]string, 2)
 	reach.ordinary[0], reach.keyOrdinary = sbSeedAgentWithKey(t, 1, owner, "")
 	reach.ordinary[1], _ = sbSeedAgentWithKey(t, 2, owner, "")
@@ -631,15 +560,13 @@ func sbNewReach(t *testing.T) sbReach {
 	return reach
 }
 
-// TestSandboxAgentListsOnlyItsSandbox: the list of an agent holds exactly the
-// agents of its own sandbox, an ordinary agent's exactly the ordinary ones, and
-// the user's everything of theirs, through the sandbox filter and the paging.
+// TestSandboxAgentListsOnlyItsSandbox: an agent's list holds exactly the agents of its
+// own sandbox, through the filter and the paging.
 //
 //nolint:paralleltest // shares one database
 func TestSandboxAgentListsOnlyItsSandbox(t *testing.T) {
 	reach := sbNewReach(t)
 
-	// Newest first, as the list is.
 	all := []string{reach.inSecond, reach.inMineRevoked, reach.inMine, reach.ordinary[1], reach.ordinary[0]}
 
 	tests := []struct {
@@ -689,8 +616,6 @@ func TestSandboxAgentListsOnlyItsSandbox(t *testing.T) {
 		})
 	}
 
-	// Paging an agent's list to its end never leaves the sandbox: the next
-	// cursor of a confined page is an agent it may see.
 	var seen []string
 
 	query := "?limit=1"
@@ -710,7 +635,6 @@ func TestSandboxAgentListsOnlyItsSandbox(t *testing.T) {
 		t.Errorf("paging a sandbox agent's list saw %v, want %v", seen, want)
 	}
 
-	// The filter is parsed, not corrected, and at most once.
 	for _, query := range []string{
 		"?sandbox=", "?sandbox=nope", "?sandbox=" + strings.ToUpper(reach.mine),
 		"?sandbox=" + reach.mine + "&sandbox=" + reach.mine, "?sandbox=" + reach.mine + "&sandbox=" + reach.second,
@@ -722,9 +646,8 @@ func TestSandboxAgentListsOnlyItsSandbox(t *testing.T) {
 	}
 }
 
-// TestSandboxAgentReadsOnlyItsSandbox: the read of one agent is the same
-// confinement, and an agent outside the caller's reach is the 404 of one that
-// does not exist, so the answer teaches nothing about it.
+// TestSandboxAgentReadsOnlyItsSandbox: an agent outside the caller's reach is the 404 of
+// one that does not exist.
 //
 //nolint:paralleltest // shares one database
 func TestSandboxAgentReadsOnlyItsSandbox(t *testing.T) {
@@ -771,7 +694,6 @@ func TestSandboxAgentReadsOnlyItsSandbox(t *testing.T) {
 		}
 	}
 
-	// The read shows where an agent is.
 	inSandbox := agDecode[sbView](t, get(t, agItem(reach.inSecond), reach.tokenB))
 	if sbSandboxOf(inSandbox) != reach.second {
 		t.Errorf("sandboxId = %q, want %q", sbSandboxOf(inSandbox), reach.second)
@@ -783,10 +705,8 @@ func TestSandboxAgentReadsOnlyItsSandbox(t *testing.T) {
 	}
 }
 
-// TestSandboxAgentsStayTheOwnersToChange: renaming and revoking stay with the
-// owner, who reaches an agent of their sandbox with them; nobody else does, and
-// no agent does, the agent of the sandbox included. Revoking the agent ends its
-// key.
+// TestSandboxAgentsStayTheOwnersToChange: renaming and revoking stay with the owner; no
+// agent, the sandbox's own included, may do either.
 //
 //nolint:paralleltest // shares one database
 func TestSandboxAgentsStayTheOwnersToChange(t *testing.T) {
@@ -799,12 +719,10 @@ func TestSandboxAgentsStayTheOwnersToChange(t *testing.T) {
 		t.Errorf("renamed = %+v, want the new name and the same sandbox", view)
 	}
 
-	// Another user: the 404 of an agent that does not exist, for both.
 	patch(t, agItem(reach.inSecond), []byte(`{"name":"mine now"}`), reach.tokenA).
 		expect(t, "another user renames", http.StatusNotFound, agCodeMissing)
 	del(t, agItem(reach.inSecond), reach.tokenA).expect(t, "another user revokes", http.StatusNotFound, agCodeMissing)
 
-	// An agent of a sandbox, of its own sandbox or not: the boundary.
 	sbAs(t, reach.keyInMine, http.MethodPatch, agItem(reach.inMine), []byte(`{"name":"me"}`)).
 		expect(t, "an agent renames itself", http.StatusForbidden, sbCodeConfined)
 	sbAs(t, reach.keyInMine, http.MethodDelete, agItem(reach.inMine), nil).
@@ -816,7 +734,6 @@ func TestSandboxAgentsStayTheOwnersToChange(t *testing.T) {
 		t.Errorf("agent row = %q, want renamed and not revoked", got)
 	}
 
-	// The owner revokes one: its key is dead from then on.
 	sbAs(t, reach.keyInMine, http.MethodGet, pathAgent, nil).expect(t, "key before", http.StatusOK, "")
 	del(t, agItem(reach.inMine), reach.tokenB).expect(t, "owner revokes", http.StatusOK, "")
 	sbAs(t, reach.keyInMine, http.MethodGet, pathAgent, nil).expect(t, "key after", http.StatusUnauthorized, codeUnauthenticated)
@@ -824,11 +741,8 @@ func TestSandboxAgentsStayTheOwnersToChange(t *testing.T) {
 
 // ---- the boundary -------------------------------------------------------------
 
-// TestSandboxAgentIsRefusedWhereItMayNotGo: a sandbox's agent may use only the
-// list, the read and the create. Every other route refuses it before the
-// handler, whatever scopes its key and the agent hold (the widest list there
-// is here), with a code of its own, and nothing is written. An ordinary agent
-// with the same scopes is not refused for it.
+// TestSandboxAgentIsRefusedWhereItMayNotGo: a sandbox's agent may use only the list, the
+// read and the create; every other route refuses it before the handler.
 //
 //nolint:paralleltest // shares one database
 func TestSandboxAgentIsRefusedWhereItMayNotGo(t *testing.T) {
@@ -845,7 +759,6 @@ func TestSandboxAgentIsRefusedWhereItMayNotGo(t *testing.T) {
 	keyInSandbox := sbSeedKey(t, idN(sbKeyFam, 1), owner, sandboxed, sbEverything)
 	keyPlain := sbSeedKey(t, idN(sbKeyFam, 2), owner, plain, sbEverything)
 
-	// A key of the user's own for the key routes to name.
 	sbSeedKey(t, idN(sbKeyFam, 9), owner, "", `["default:user"]`)
 
 	routes := []struct {
@@ -894,9 +807,7 @@ func TestSandboxAgentIsRefusedWhereItMayNotGo(t *testing.T) {
 		}
 	}
 
-	// The refusal is the sandbox's own and not a missing scope or role: an
-	// ordinary agent holding the same lists is not refused as confined on any
-	// route that only reads.
+	// The refusal is the sandbox's own and not a missing scope or role.
 	for _, route := range routes {
 		if route.method != http.MethodGet {
 			continue
@@ -910,7 +821,6 @@ func TestSandboxAgentIsRefusedWhereItMayNotGo(t *testing.T) {
 		})
 	}
 
-	// The three routes it may use work.
 	sbAs(t, keyInSandbox, http.MethodGet, pathAgent, nil).expect(t, "list", http.StatusOK, "")
 	sbAs(t, keyInSandbox, http.MethodGet, agItem(sandboxed), nil).expect(t, "read", http.StatusOK, "")
 	sbAs(t, keyInSandbox, http.MethodPost, pathAgent, []byte(`{"name":"child"}`)).expect(t, "create", http.StatusCreated, "")
@@ -918,12 +828,8 @@ func TestSandboxAgentIsRefusedWhereItMayNotGo(t *testing.T) {
 
 // ---- a sandbox that stops standing -------------------------------------------
 
-// TestSandboxKeysDieWithTheirSandbox: the key of an agent in a sandbox works
-// while the sandbox stands, is the 401 of any dead key once it has expired
-// (checked when the key is used, not by anything that deletes on time) and works
-// again if the expiry moves out, because nothing was removed. Deleting the
-// sandbox deletes its agents and their keys, and the keys are the same 401.
-// Other sandboxes' and ordinary agents' keys are never touched by either.
+// TestSandboxKeysDieWithTheirSandbox: expiry is checked when the key is used, not by
+// anything that deletes on time; deleting the sandbox deletes its agents and keys.
 //
 //nolint:paralleltest // shares one database
 func TestSandboxKeysDieWithTheirSandbox(t *testing.T) {
@@ -942,7 +848,6 @@ func TestSandboxKeysDieWithTheirSandbox(t *testing.T) {
 
 	check("a standing sandbox's key", keyMine, http.StatusOK, "")
 
-	// It has expired: dead on every route it could reach, create included.
 	seed(t, "UPDATE orgs SET expires_at = strftime('%s','now') - 1 WHERE id = ?", world.mine)
 
 	check("an expired sandbox's key", keyMine, http.StatusUnauthorized, codeUnauthenticated)
@@ -954,8 +859,6 @@ func TestSandboxKeysDieWithTheirSandbox(t *testing.T) {
 		expect(t, "an expired sandbox's key on a route it never had", http.StatusUnauthorized, codeUnauthenticated)
 	expectCount(t, "agents WHERE name = 'late'", "0")
 
-	// The others do not notice, and the user still sees the agent: expired is
-	// inert, not gone.
 	check("another sandbox's key", keySecond, http.StatusOK, "")
 	check("an ordinary agent's key", keyOrdinary, http.StatusOK, "")
 
@@ -964,20 +867,16 @@ func TestSandboxKeysDieWithTheirSandbox(t *testing.T) {
 		t.Errorf("the user's list of the expired sandbox = %v, want its agent", sbIDs(seen))
 	}
 
-	// Creating in an expired sandbox is refused to its own administrator.
 	sbCreate(t, func(b []byte) reply { return post(t, pathAgent, b, world.tokenB) }, "late", sbQuoted(world.mine)).
 		expect(t, "a create in an expired sandbox", http.StatusNotFound, sbCodeNotFound)
 
-	// The expiry exactly now is expired: the sandbox stands only while now is
-	// before it.
+	// The sandbox stands only while now is before its expiry.
 	seed(t, "UPDATE orgs SET expires_at = strftime('%s','now') WHERE id = ?", world.mine)
 	check("a sandbox that expires this second", keyMine, http.StatusUnauthorized, codeUnauthenticated)
 
-	// Moved out, it stands again.
 	seed(t, "UPDATE orgs SET expires_at = strftime('%s','now') + 3600 WHERE id = ?", world.mine)
 	check("a sandbox that stands again", keyMine, http.StatusOK, "")
 
-	// Deleted: the agents go with it, and so do their keys.
 	seed(t, "DELETE FROM orgs WHERE id = ?", world.mine)
 
 	check("a deleted sandbox's key", keyMine, http.StatusUnauthorized, codeUnauthenticated)
@@ -993,10 +892,8 @@ func TestSandboxKeysDieWithTheirSandbox(t *testing.T) {
 
 // ---- consent ------------------------------------------------------------------
 
-// TestSandboxAgentCannotHoldAnOAuthGrant: consent can attach an ordinary agent
-// to a grant and cannot attach an agent of a sandbox, which the write answers
-// as it does an agent that is not the user's. Nothing is written for the
-// refusal, and the agent a consent creates is never in a sandbox.
+// TestSandboxAgentCannotHoldAnOAuthGrant: consent cannot attach an agent of a sandbox,
+// and the agent a consent creates is never in one.
 //
 //nolint:paralleltest // shares one database
 func TestSandboxAgentCannotHoldAnOAuthGrant(t *testing.T) {
@@ -1012,13 +909,11 @@ func TestSandboxAgentCannotHoldAnOAuthGrant(t *testing.T) {
 		expect(t, "a sandbox agent", http.StatusNotFound, codeAgentNotFound)
 	oaNothingWritten(t, "a sandbox agent", 2)
 
-	// The same consent, still open, goes through with an ordinary agent.
 	consent(t, holder.session, refusedPending, true, agentChoiceID(ordinary)).
 		expect(t, "an ordinary agent", http.StatusOK, "")
 	expectCount(t, tableOAuthGrants, "1")
 	expectCount(t, "oauth_grants_v3 WHERE agent_id = ?", "0", inSandbox)
 
-	// A consent that creates the agent makes an ordinary one.
 	_, createPending := oaPending(t)
 	consent(t, holder.session, createPending, true, newAgentChoice("made by consent")).
 		expect(t, "a new agent", http.StatusOK, "")
@@ -1027,14 +922,9 @@ func TestSandboxAgentCannotHoldAnOAuthGrant(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestSandboxAgentsAreRefusedAnOAuthGrantAfterTheFact: consent never attaches an
-// agent of a sandbox to a grant (TestSandboxAgentCannotHoldAnOAuthGrant), and
-// the token routes hold the same line themselves, as defence in depth. A grant
-// on an agent that is in a sandbox, however it came to be (here the agent is
-// moved into one behind the Worker's back after the consent and again after the
-// tokens were issued), can be neither exchanged, nor refreshed, nor
-// introspected as active. Moving the agent out again is all it takes to work,
-// which shows the sandbox is the whole reason for each refusal.
+// TestSandboxAgentsAreRefusedAnOAuthGrantAfterTheFact: the token routes hold the line
+// themselves as defence in depth. An agent moved into a sandbox behind the Worker's
+// back can be neither exchanged, refreshed nor introspected as active.
 //
 //nolint:paralleltest // shares one database
 func TestSandboxAgentsAreRefusedAnOAuthGrantAfterTheFact(t *testing.T) {
@@ -1058,7 +948,6 @@ func TestSandboxAgentsAreRefusedAnOAuthGrantAfterTheFact(t *testing.T) {
 		a.exchange(t).expectOAuth(t, "the exchange of a sandbox agent's code", http.StatusBadRequest, "invalid_grant")
 		expectCount(t, "secrets WHERE kind = ?", "0", kindOAuthAccess)
 
-		// The refusal spent nothing: the same code works once the agent is out.
 		leave(agent)
 		a.exchange(t).expect(t, "the same code, the agent out of the sandbox", http.StatusOK, "")
 	})

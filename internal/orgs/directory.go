@@ -17,7 +17,6 @@ type directoryResponse struct {
 	Members []store.DirectoryMember `json:"members"`
 }
 
-// directory handles both picker search and grant-time lookups against the same active population.
 func (d Deps) directory(call *auth.Call) result.Result[httpapi.Response] {
 	return httpapi.Decode[directoryBody](call.Request).
 		Then(func(body directoryBody) (input.DirectoryLookup, error) {

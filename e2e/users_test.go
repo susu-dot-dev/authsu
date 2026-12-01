@@ -3,24 +3,9 @@
 //nolint:goconst,funlen,cyclop,gocognit,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// users_test.go drives /api/user (admin only) against the real TinyGo Worker
-// and the real D1/SQLite. What it proves that the host unit tests cannot:
-//
-//   - the GET/DELETE routing of "/api/user/{id}" under TinyGo's ServeMux;
-//   - that a stored profile reaches the client as a JSON OBJECT (not an escaped
-//     string) through TinyGo's encoding/json, including 6x-escaped names, and
-//     which stored profiles SQLite's json_valid lets in that the handler then
-//     refuses;
-//   - the revoke batch (user, keys, agents) and its last-admin guard against
-//     real SQLite, including the effect on logins and sessions;
-//   - interleavings: admins revoking each other concurrently must never leave
-//     the deployment without an active admin.
-//
-// REVIEW.md categories covered: input edge cases (ids, profiles, roles),
-// interleaving (mutual and self revocation, repeated revoke), permission
-// confusion (role spellings that must not be admin, a revoked admin, a session
-// that dies on revoke), and type/bound confusion (revoked_at of 0 or far
-// future, JSON profile vs string, JS-number-sized timestamps).
+// users_test.go drives /api/user (admin only) against the real Worker and D1: routing
+// under TinyGo's ServeMux, profiles served as JSON objects, the revoke batch and its
+// last-admin guard, and races between revocations. See docs/users_design.md.
 
 import (
 	"encoding/hex"
@@ -38,15 +23,13 @@ import (
 const (
 	usrCodeNotFound  = "user_not_found"
 	usrCodeLastAdmin = "user_last_admin"
-	// usrCodeProfile is the code in the Worker's log; an Internal error is served as
-	// the bare "internal" (httpapi.marshalError), so a client can never see it.
+	// An internal error is served as the bare "internal", so a client never sees its code.
 	usrCodeInternal = "internal"
 	usrActive       = "active"
 	usrRevoked      = "revoked"
 )
 
-// usrView is the JSON an account is served as. Profile is raw so a test can see
-// whether it is an object or an escaped string.
+// usrView is the JSON an account is served as; Profile is raw to tell an object from a string.
 type usrView struct {
 	ID           string          `json:"id"`
 	Role         string          `json:"role"`
@@ -57,7 +40,6 @@ type usrView struct {
 	CreatedAt    int64           `json:"createdAt"`
 }
 
-// usrDecode strictly decodes body into out: an unknown member fails.
 func usrDecode(t *testing.T, body string, out any) {
 	t.Helper()
 
@@ -70,13 +52,11 @@ func usrDecode(t *testing.T, body string, out any) {
 	}
 }
 
-// usrPage is one page of GET /api/user.
 type usrPage struct {
 	Users []usrView `json:"users"`
 	Next  string    `json:"next"`
 }
 
-// usrListPage reads GET /api/user with a query string such as "?limit=2".
 func usrListPage(t *testing.T, token, query string) usrPage {
 	t.Helper()
 
@@ -92,7 +72,6 @@ func usrListPage(t *testing.T, token, query string) usrPage {
 	return out
 }
 
-// usrList reads every account, page after page, at the largest page size.
 func usrList(t *testing.T, token string) []usrView {
 	t.Helper()
 
@@ -112,7 +91,6 @@ func usrList(t *testing.T, token string) []usrView {
 	}
 }
 
-// usrOne reads GET /api/user/{id}.
 func usrOne(t *testing.T, token, id string) usrView {
 	t.Helper()
 
@@ -130,18 +108,15 @@ func usrOne(t *testing.T, token, id string) usrView {
 
 func usrItem(id string) string { return pathUser + "/" + id }
 
-// usrRevoke is DELETE /api/user/{id}.
 func usrRevoke(t *testing.T, token, id string) reply { t.Helper(); return del(t, usrItem(id), token) }
 
-// usrStoredRevoked is users.revoked_at of id ("" when NULL).
 func usrStoredRevoked(t *testing.T, id string) string {
 	t.Helper()
 
 	return scalar(t, "SELECT revoked_at FROM users WHERE id = ?", id)
 }
 
-// usrAssertNoHandle fails when a response names the user handle in any spelling or
-// encoding.
+// usrAssertNoHandle fails when a response names the user handle in any spelling or encoding.
 func usrAssertNoHandle(t *testing.T, what, body string, handles ...[]byte) {
 	t.Helper()
 
@@ -165,8 +140,8 @@ func usrAssertNoHandle(t *testing.T, what, body string, handles ...[]byte) {
 
 // ---- access ---------------------------------------------------------------------
 
-// TestUserRoutesSpotCheckAccess: each route is 401 without a session and 403 for
-// a non-admin (the full matrix is owned elsewhere). Nothing is revoked.
+// TestUserRoutesSpotCheckAccess: each route is 401 without a session and 403 for a
+// non-admin, and nothing is revoked.
 //
 //nolint:paralleltest // shares one database
 func TestUserRoutesSpotCheckAccess(t *testing.T) {
@@ -200,9 +175,8 @@ func TestUserRoutesSpotCheckAccess(t *testing.T) {
 	expectCount(t, "users WHERE revoked_at IS NOT NULL", "0")
 }
 
-// TestUserRoleSpellingsAreNotAdmin: only the exact role "admin" administers. The
-// session of an account whose stored role differs in case, by whitespace or by a
-// look-alike is a 403 on every route, and so is the removed e2e_member role.
+// TestUserRoleSpellingsAreNotAdmin: only the exact role "admin" administers; a role
+// differing in case, whitespace or a look-alike is a 403 on every route.
 //
 //nolint:paralleltest // shares one database
 func TestUserRoleSpellingsAreNotAdmin(t *testing.T) {
@@ -230,16 +204,14 @@ func TestUserRoleSpellingsAreNotAdmin(t *testing.T) {
 		})
 	}
 
-	// Control: the exact spelling is an admin.
 	setRole(t, admin.userID, roleAdmin)
 	get(t, pathUser, token).expect(t, "GET /api/user as admin", http.StatusOK, "")
 }
 
 // ---- list and get --------------------------------------------------------------------
 
-// TestUserListShape: the exact JSON an account is served as, in the exact order
-// the store says (id DESC), with the user handle nowhere, and the profile a JSON
-// object.
+// TestUserListShape: the exact JSON an account is served as, ordered by id DESC, with
+// the user handle nowhere and the profile a JSON object.
 //
 //nolint:paralleltest // shares one database
 func TestUserListShape(t *testing.T) {
@@ -323,8 +295,7 @@ func TestUserListShape(t *testing.T) {
 		}
 	}
 
-	// Order: id DESC (a UUIDv7's time order is its id's order, and the id is the
-	// cursor), whatever created_at says. The seeded ids are below the admin's own.
+	// The id is the cursor, whatever created_at says.
 	var ids []string
 
 	for _, view := range usrList(t, token) {
@@ -342,7 +313,6 @@ func TestUserListShape(t *testing.T) {
 		t.Errorf("first = %+v, want an account", first)
 	}
 
-	// Status is derived from revoked_at being set at all, including 0 and 5.
 	byID := map[string]usrView{}
 	for _, view := range usrList(t, token) {
 		byID[view.ID] = view
@@ -370,8 +340,8 @@ func TestUserListShape(t *testing.T) {
 	}
 }
 
-// TestUserGet: one account, its exact shape, 404 for an unknown id, a revoked
-// account is still readable, and a malformed id is 400 before the session is read.
+// TestUserGet: a revoked account is still readable, an unknown id is 404, and a
+// malformed id is 400 before the session is read.
 //
 //nolint:paralleltest // shares one database
 func TestUserGet(t *testing.T) {
@@ -466,9 +436,8 @@ func TestUserGet(t *testing.T) {
 	})
 }
 
-// TestUserProfileServedAsObject: a profile registered through the Worker is
-// served as a JSON object equal to {"name": ..., "email": ...}, for normal names and for the
-// worst case a name can reach: 128 bytes of '<', which JSON-escapes six-fold.
+// TestUserProfileServedAsObject: a registered profile is served as a JSON object, even
+// for the worst case, 128 bytes of '<', which JSON-escapes six-fold.
 //
 //nolint:paralleltest // shares one database
 func TestUserProfileServedAsObject(t *testing.T) {
@@ -497,7 +466,6 @@ func TestUserProfileServedAsObject(t *testing.T) {
 
 			stored := scalar(t, "SELECT profile FROM users WHERE id = ?", pk.userID)
 
-			// The stored text, and what the Worker serves, both decode to the name.
 			var want, fromDB struct {
 				Name  string `json:"name"`
 				Email string `json:"email"`
@@ -543,18 +511,11 @@ func TestUserProfileServedAsObject(t *testing.T) {
 	}
 }
 
-// TestUserProfileDefects: stored profiles that SQLite's json_valid accepts but are
-// not the JSON object the response promises. The handler logs
-// user_profile_invalid and serves the account with {}: the request succeeds, the
-// list still shows every account, and a revoke that was applied is still
-// reported as done. Profiles that are valid objects (whitespace, nesting,
-// duplicate keys) are served as stored.
+// TestUserProfileDefects: stored profiles that json_valid accepts but are not objects
+// are served as {} without failing the request.
 //
-// Invalid UTF-8 is a different case: the D1 driver goes through JS strings, so
-// the bytes are already replaced by U+FFFD when Go sees them. The profile that
-// reaches the client is then valid text, and is served with the replacement
-// character rather than refused. The Go check cannot see that, and does not need
-// to: what is served is valid JSON.
+// Invalid UTF-8 never reaches Go: the D1 driver goes through JS strings, which replace
+// the bytes with U+FFFD, so the profile is served with the replacement character.
 //
 //nolint:paralleltest // shares one database
 func TestUserProfileDefects(t *testing.T) {
@@ -567,8 +528,7 @@ func TestUserProfileDefects(t *testing.T) {
 		name    string
 		profile any
 		ok      bool
-		// served is the profile expected in a 200. ok is false when the stored
-		// profile is not an object: it is then served as {}.
+		// served is the profile expected in a 200; a non-object is served as {}.
 		served string
 	}{
 		{"empty object", `{}`, true, `{}`},
@@ -593,7 +553,6 @@ func TestUserProfileDefects(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			id := idN("0c20", i+1)
 
-			// A Go string with invalid UTF-8 is bound as TEXT with those bytes.
 			deleteAccount(t, id)
 
 			refusedBySchema := refused(t, "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at, org_id) "+
@@ -622,7 +581,6 @@ func TestUserProfileDefects(t *testing.T) {
 				return
 			}
 
-			// Not an object: logged, and served as {} without failing the request.
 			one.expect(t, "GET "+tt.name, http.StatusOK, "")
 			list.expect(t, "list with "+tt.name, http.StatusOK, "")
 
@@ -634,7 +592,6 @@ func TestUserProfileDefects(t *testing.T) {
 				t.Errorf("profile served = %s, want {}", view.Profile)
 			}
 
-			// The list still holds this account (with {}) and every other one.
 			if !strings.Contains(list.body, id) || !strings.Contains(list.body, admin.userID) {
 				t.Errorf("the list lost an account: %s", list.body)
 			}
@@ -654,8 +611,7 @@ func usrSeedProfileFor(t *testing.T, id, invitation string, profile any) {
 		"VALUES (?, randomblob(16), 'e2e_none', ?, ?, 1)", id, invitation, profile)
 }
 
-// TestUserListLarge: 300 accounts are listed in full, in pages, in a sane time,
-// and no page is larger than the largest the route allows.
+// TestUserListLarge: 300 accounts are listed in full, in pages no larger than the route allows.
 //
 //nolint:paralleltest // shares one database
 func TestUserListLarge(t *testing.T) {
@@ -708,11 +664,8 @@ func TestUserListLarge(t *testing.T) {
 	}
 }
 
-// TestUserListPaging: a page is the newest accounts below its cursor and names
-// the next only when there is one, the pages together are every account exactly
-// once with none repeated or skipped, an account made between two pages never
-// disturbs the pages after it, and a limit or cursor the parsers refuse is a 400
-// before the database is read.
+// TestUserListPaging: pages together are every account exactly once, an account made
+// between two pages does not disturb the later ones, and a refused limit or cursor is a 400.
 //
 //nolint:paralleltest // shares one database
 func TestUserListPaging(t *testing.T) {
@@ -825,10 +778,8 @@ func TestUserListPaging(t *testing.T) {
 	}
 }
 
-// TestUserSelf: GET /api/user/me is the caller's own account in the view an
-// administrator has of any account, found by the credential and never by the
-// request, and "me" is not an id: the literal path is the real TinyGo ServeMux's
-// to prefer over /api/user/{id}.
+// TestUserSelf: GET /api/user/me is the caller's own account, found by the credential,
+// and "me" is not an id: TinyGo's ServeMux must prefer the literal path over /api/user/{id}.
 //
 //nolint:paralleltest // shares one database
 func TestUserSelf(t *testing.T) {
@@ -896,8 +847,7 @@ func TestUserSelf(t *testing.T) {
 
 // ---- revoke --------------------------------------------------------------------------
 
-// usrKeys are the secrets and the agent usrSeedKeys gives a user: a session and
-// two keys of one agent, with the agent, all with fresh ids from one family.
+// usrKeys are the secrets and the agent usrSeedKeys gives a user.
 type usrKeys struct {
 	session, key, otherKey string
 	agent                  string
@@ -918,17 +868,14 @@ func usrSeedKeys(t *testing.T, family, user string) usrKeys {
 	return out
 }
 
-// usrRevokedKeys is the number of revoked secrets (sessions and keys) of user.
 func usrRevokedKeys(t *testing.T, user string) string {
 	t.Helper()
 
 	return count(t, ownedSecrets+" WHERE o.user_id = ? AND s.revoked_at IS NOT NULL", user)
 }
 
-// TestUserRevoke: revoking a member answers 200 with the revoked view, revokes the
-// account, every key it has (sessions and agent keys) and every agent in the same
-// write and touches nobody else, never deletes a row, and a second revoke keeps
-// the first time even after seconds pass.
+// TestUserRevoke: revoking a member revokes the account, its keys and its agents in the
+// same write, touches nobody else, deletes no row, and a second revoke keeps the first time.
 //
 //nolint:paralleltest // shares one database
 func TestUserRevoke(t *testing.T) {
@@ -941,8 +888,6 @@ func TestUserRevoke(t *testing.T) {
 	victim := usrSeedKeys(t, "0c40", idUserB)
 	bystander := usrSeedKeys(t, "0c41", idUserC)
 
-	// Expired and pre-revoked keys: a revoke keeps an earlier revocation and an
-	// already-due time, and brings a later one forward.
 	seed(t, "UPDATE secrets SET revoked_at = 100 WHERE id = ?", victim.otherKey)
 	seed(t, "UPDATE secrets SET revoked_at = ? WHERE id = ?", invUnixFar, victim.key)
 
@@ -970,8 +915,6 @@ func TestUserRevoke(t *testing.T) {
 		t.Errorf("stored revoked_at = %s, response %s", stored, revokedAt)
 	}
 
-	// Keys: all of the victim's are revoked; the pre-revoked one keeps 100, the
-	// far-future one is brought forward to now.
 	expectCount(t, ownedSecrets+" WHERE o.user_id = ? AND s.revoked_at IS NULL", "0", idUserB)
 
 	if got := scalar(t, "SELECT revoked_at FROM secrets WHERE id = ?", victim.otherKey); got != "100" {
@@ -988,7 +931,6 @@ func TestUserRevoke(t *testing.T) {
 
 	expectCount(t, "agents WHERE user_id = ? AND revoked_at = ?", "1", idUserB, revokedAt)
 
-	// Nobody else is touched.
 	expectCount(t, "users WHERE revoked_at IS NOT NULL", "1")
 	expectCount(t, ownedSecrets+" WHERE o.user_id = ? AND s.revoked_at IS NULL", "3", idUserC)
 	expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NULL", "1", idUserC)
@@ -998,11 +940,9 @@ func TestUserRevoke(t *testing.T) {
 		t.Errorf("a bystander's keys were revoked")
 	}
 
-	// Never deletes.
 	expectCount(t, "users", usersBefore)
 	expectCount(t, "credentials", credsBefore)
 
-	// Idempotent, keeping the first time after seconds pass.
 	time.Sleep(2100 * time.Millisecond)
 
 	second := usrRevoke(t, token, idUserB)
@@ -1020,12 +960,10 @@ func TestUserRevoke(t *testing.T) {
 		t.Errorf("stored revoked_at moved to %s, want %s", stored, revokedAt)
 	}
 
-	// The second revoke does not touch keys or agents again.
 	if got := scalar(t, "SELECT revoked_at FROM secrets WHERE id = ?", victim.session); got != revokedAt {
 		t.Errorf("session revoked_at moved to %s, want %s", got, revokedAt)
 	}
 
-	// A revoked account is still readable and listed, as revoked.
 	if one := usrOne(t, token, idUserB); one.Status != usrRevoked || *one.RevokedAt != *view.RevokedAt {
 		t.Errorf("get after revoke = %+v", one)
 	}
@@ -1033,10 +971,8 @@ func TestUserRevoke(t *testing.T) {
 	usrRevoke(t, token, idMissing).expect(t, "DELETE unknown", http.StatusNotFound, usrCodeNotFound)
 }
 
-// TestUserRevokeLastAdminGuard: the only active admin cannot be revoked (409,
-// nothing changed, including their keys and agents), a second admin can, revoked
-// admins and active non-admins do not count as "another admin", and the removed
-// e2e_member role is not an admin.
+// TestUserRevokeLastAdminGuard: the only active admin cannot be revoked (409, nothing
+// changed); revoked admins and non-admins do not count as "another admin".
 //
 //nolint:paralleltest // shares one database
 func TestUserRevokeLastAdminGuard(t *testing.T) {
@@ -1086,7 +1022,6 @@ func TestUserRevokeLastAdminGuard(t *testing.T) {
 		})
 	}
 
-	// The refusal body carries no account detail.
 	got := usrRevoke(t, token, admin.userID)
 	if strings.Contains(got.body, admin.userID) {
 		t.Errorf("refusal names the account: %s", got.body)
@@ -1099,7 +1034,6 @@ func TestUserRevokeLastAdminGuard(t *testing.T) {
 		usrRevoke(t, token, idN("0c63", 1)).expect(t, "DELETE the second admin", http.StatusOK, "")
 		expectCount(t, ownedSecrets+" WHERE o.user_id = ? AND s.revoked_at IS NOT NULL", "1", idN("0c63", 1))
 
-		// After which the first is the last again.
 		usrRevoke(t, token, admin.userID).expect(t, "DELETE the last admin again", http.StatusConflict, usrCodeLastAdmin)
 		unchanged(t, "after revoking the second admin")
 	})
@@ -1113,14 +1047,12 @@ func TestUserRevokeLastAdminGuard(t *testing.T) {
 		expectCount(t, "users WHERE id = ? AND revoked_at IS NOT NULL", "1", admin.userID)
 		expectCount(t, "users WHERE id = ? AND revoked_at IS NULL", "1", other)
 
-		// The other admin is now the last active admin.
 		expectCount(t, "users WHERE role = 'admin' AND revoked_at IS NULL", "1")
 	})
 }
 
 // ---- interleavings ----------------------------------------------------------------------
 
-// usrRace runs n calls together, released by one channel.
 func usrRace(n int, call func(i int) reply) []reply {
 	replies := make([]reply, n)
 	start := make(chan struct{})
@@ -1141,7 +1073,6 @@ func usrRace(n int, call func(i int) reply) []reply {
 	return replies
 }
 
-// usrStatuses summarises replies for t.Logf.
 func usrStatuses(replies []reply) map[string]int {
 	out := map[string]int{}
 
@@ -1157,9 +1088,8 @@ func usrStatuses(replies []reply) map[string]int {
 	return out
 }
 
-// TestUserConcurrentRevokesOfOneMember: 16 DELETEs of one member at once are all
-// 200, report one revokedAt (the stored one), and revoke the member's keys and
-// agent exactly once.
+// TestUserConcurrentRevokesOfOneMember: 16 DELETEs of one member at once are all 200
+// with one revokedAt, and revoke the member's keys and agent exactly once.
 //
 //nolint:paralleltest // shares one database
 func TestUserConcurrentRevokesOfOneMember(t *testing.T) {
@@ -1197,9 +1127,7 @@ func TestUserConcurrentRevokesOfOneMember(t *testing.T) {
 }
 
 // TestUserRevokeKeepsTheInvitationUseCount: revoking an account does not give its
-// invitation a use back: the account is the redemption, and a revoked account
-// still is one (docs/invitations_design.md). The invitation's list entry shows
-// the same uses before and after, and a cap equal to the uses stays exhausted.
+// invitation a use back. See docs/invitations_design.md.
 //
 //nolint:paralleltest // shares one database
 func TestUserRevokeKeepsTheInvitationUseCount(t *testing.T) {
@@ -1224,7 +1152,6 @@ func TestUserRevokeKeepsTheInvitationUseCount(t *testing.T) {
 		t.Errorf("after revoking an account = %+v, want the same 2 uses, still exhausted", after)
 	}
 
-	// The cap cannot be lowered below the accounts made, revoked ones included.
 	patch(t, invItem(idInvitationA), []byte(`{"numInvites":1}`), token).
 		expect(t, "PATCH below uses", http.StatusConflict, invCodeBelowUses)
 }

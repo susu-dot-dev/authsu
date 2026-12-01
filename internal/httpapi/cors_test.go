@@ -41,9 +41,8 @@ func corsHeaders(rec *httptest.ResponseRecorder) []string {
 	return names
 }
 
-// TestCORSAllowedOriginPreflight: the configured origin's preflight is
-// answered with 204 and exactly the headers that let a JSON POST with
-// credentials proceed.
+// TestCORSAllowedOriginPreflight: the configured origin's preflight is answered
+// with 204 and the headers that let a JSON POST with credentials proceed.
 func TestCORSAllowedOriginPreflight(t *testing.T) {
 	t.Parallel()
 
@@ -82,8 +81,7 @@ func TestCORSAllowedOriginPreflight(t *testing.T) {
 	}
 }
 
-// TestCORSPreflightRefusesWhatTheAPIDoesNotUse: the allowed origin may not
-// preflight a method or header the API does not use.
+// TestCORSPreflightRefusesWhatTheAPIDoesNotUse: the allowed origin may not preflight an unused method or header.
 func TestCORSPreflightRefusesWhatTheAPIDoesNotUse(t *testing.T) {
 	t.Parallel()
 
@@ -142,8 +140,7 @@ func TestCORSPreflightRefusesWhatTheAPIDoesNotUse(t *testing.T) {
 	}
 }
 
-// TestCORSAllowedOriginResponse: an actual request from the allowed origin is
-// served normally and may be read, with its cookie.
+// TestCORSAllowedOriginResponse: a real request from the allowed origin is served normally.
 func TestCORSAllowedOriginResponse(t *testing.T) {
 	t.Parallel()
 
@@ -171,11 +168,9 @@ func TestCORSAllowedOriginResponse(t *testing.T) {
 	}
 }
 
-// TestCORSRefusesEveryOtherOrigin is what keeps the CSRF defence: an origin
-// that is not exactly the configured one gets no CORS header on a preflight
-// (which is answered as before, 405) or on a real request, so the browser
-// never sends, or lets script read, anything. Look-alikes and an unconfigured
-// deployment are included.
+// TestCORSRefusesEveryOtherOrigin is what keeps the CSRF defence: any origin
+// that is not exactly the configured one gets no CORS header, look-alikes and an
+// unconfigured deployment included.
 func TestCORSRefusesEveryOtherOrigin(t *testing.T) {
 	t.Parallel()
 
@@ -226,8 +221,7 @@ func TestCORSRefusesEveryOtherOrigin(t *testing.T) {
 	}
 }
 
-// TestCORSIgnoresRequestsWithoutOrigin: same-origin and non-browser callers
-// send no Origin and are not touched.
+// TestCORSIgnoresRequestsWithoutOrigin: same-origin and non-browser callers are not touched.
 func TestCORSIgnoresRequestsWithoutOrigin(t *testing.T) {
 	t.Parallel()
 
@@ -250,9 +244,8 @@ func TestCORSIgnoresRequestsWithoutOrigin(t *testing.T) {
 	}
 }
 
-// TestCORSBareOptionsIsNotAPreflight: an OPTIONS from the allowed origin that
-// does not name a method falls through to the route (405), though it still
-// gets the allow headers a real response from that origin carries.
+// TestCORSBareOptionsIsNotAPreflight: an OPTIONS that names no method falls
+// through to the route (405).
 func TestCORSBareOptionsIsNotAPreflight(t *testing.T) {
 	t.Parallel()
 

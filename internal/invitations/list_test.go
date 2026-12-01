@@ -9,16 +9,12 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// statusCase is a stored row and the status a client must be told for it.
 type statusCase struct {
 	name   string
 	mutate func(*store.Invitation)
 	want   string
 }
 
-// statusCases are the rows of the status table, at the boundaries of the clock
-// (fixedNow): the second before, of and after an expiry, and each way of
-// combining the facts.
 func statusCases() []statusCase {
 	now := fixedNow().Unix()
 
@@ -42,9 +38,7 @@ func statusCases() []statusCase {
 		{"revoked now", func(r *store.Invitation) { r.RevokedAt = new(now) }, statusRevoked},
 		{"revoked one second ago", func(r *store.Invitation) { r.RevokedAt = new(now - 1) }, statusRevoked},
 		{"revoked at the epoch", func(r *store.Invitation) { r.RevokedAt = new(int64(0)) }, statusRevoked},
-		// A revocation set for later has not taken effect: the store's active
-		// predicate is (revoked_at IS NULL OR revoked_at > now), so the
-		// invitation is whatever else it is until then.
+		// A future revocation has not taken effect yet.
 		{"revoked one second from now", func(r *store.Invitation) { r.RevokedAt = new(now + 1) }, statusActive},
 		{"revoked in the future", func(r *store.Invitation) { r.RevokedAt = new(now + 5) }, statusActive},
 		{"revoked in the future and exhausted", func(r *store.Invitation) {
@@ -68,11 +62,8 @@ func statusCases() []statusCase {
 	}
 }
 
-// TestListDerivesStatusAtTheClock: status is decided from the row and the clock,
-// revoked then expired then exhausted then active, and the boundaries fall where
-// the store's active predicate puts them: an invitation is revoked AT its
-// revoked_at (a later one has not taken effect), expires AT its expires_at, and
-// is exhausted once its uses reach its cap.
+// TestListDerivesStatusAtTheClock: revoked and expired AT their timestamps, as the store's active
+// predicate has it.
 func TestListDerivesStatusAtTheClock(t *testing.T) {
 	t.Parallel()
 
@@ -101,10 +92,7 @@ func TestListDerivesStatusAtTheClock(t *testing.T) {
 	}
 }
 
-// TestListIsTheStoresRowsInTheStoresOrder: the body is the wire shape exactly,
-// every row is listed (revoked ones included), the order is the store's, expiresAt
-// is always present, and the other optional fields are absent, not null, when
-// they are not set.
+// TestListIsTheStoresRowsInTheStoresOrder: optional fields are absent, not null.
 func TestListIsTheStoresRowsInTheStoresOrder(t *testing.T) {
 	t.Parallel()
 
@@ -147,8 +135,7 @@ func TestListIsTheStoresRowsInTheStoresOrder(t *testing.T) {
 	}
 }
 
-// TestListWithNothingIsAnEmptyArray: the body is `[]`, never `null`, so a client
-// need not special-case it, for no rows and for a nil slice alike.
+// TestListWithNothingIsAnEmptyArray: the body is [], never null.
 func TestListWithNothingIsAnEmptyArray(t *testing.T) {
 	t.Parallel()
 
@@ -168,8 +155,6 @@ func TestListWithNothingIsAnEmptyArray(t *testing.T) {
 	}
 }
 
-// TestListFailsWhenTheStoreDoes: the store's classified failure is the response,
-// unchanged, and an unclassified one is a bare internal error.
 func TestListFailsWhenTheStoreDoes(t *testing.T) {
 	t.Parallel()
 
@@ -187,10 +172,7 @@ func TestListFailsWhenTheStoreDoes(t *testing.T) {
 	}
 }
 
-// TestNoReadRouteReturnsTheCodeOrItsHash: no body the list, update or revoke
-// route produces can mention a code or a hash. Only the create's own response
-// has a code (see TestCreateShowsTheCodeOnce), and the store's rows have no
-// field to put one in.
+// TestNoReadRouteReturnsTheCodeOrItsHash: only create's response may carry a code.
 func TestNoReadRouteReturnsTheCodeOrItsHash(t *testing.T) {
 	t.Parallel()
 
