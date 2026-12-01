@@ -229,7 +229,7 @@ func grantCreatesUserHeld() []grantCreate {
 			want: http.StatusForbidden, code: codeOAuthScopesExceeded},
 		{name: "user-held: an app scope is no scope of the request's, whatever the token says", spec: held("profile pages:read agent:create"),
 			body: named(map[string]any{fieldScopes: []string{"pages:read"}}),
-			want: http.StatusBadRequest, code: "invalid_scopes"},
+			want: http.StatusBadRequest, code: "invalid_scope"},
 		{name: "user-held: no sandbox is refused", spec: held(tokenAll), body: map[string]any{"name": "box"},
 			want: http.StatusForbidden, code: codeOAuthNeedsSandbox},
 		{name: "user-held: a null sandbox is no sandbox", spec: held(tokenAll), body: map[string]any{"name": "box", "sandboxId": nil},
