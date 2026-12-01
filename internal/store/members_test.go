@@ -34,7 +34,7 @@ func TestListMembers(t *testing.T) {
 
 	listing := func(size string, names bool, cursor ...string) func(*store.Store) (store.MemberPage, error) {
 		return func(s *store.Store) (store.MemberPage, error) {
-			return s.ListMembers(context.Background(), mustUserID(t, orgTestID), callerID, adminRole,
+			return s.ListMembers(context.Background(), mustUserID(t, orgTestID), sessionActor,
 				orgCursorOf(t, cursor...), orgLimitOf(t, size), names)
 		}
 	}
@@ -105,19 +105,19 @@ func TestListMembers(t *testing.T) {
 			checkNumberedStatements(t, fake,
 				wantStatement{
 					fragments: append([]string{
-						"FROM users u WHERE u.org_id = ?1 AND u.id < ?4 AND",
-						"ORDER BY u.id DESC LIMIT ?5",
+						"FROM users u WHERE u.org_id = ?1 AND u.id < ?5 AND",
+						"ORDER BY u.id DESC LIMIT ?6",
 						"CASE WHEN u.revoked_at IS NULL AND EXISTS",
-						"WHERE reader.id = ?6 AND reader.org_id = u.org_id AND reader.revoked_at IS NULL",
+						"WHERE reader.id = ?7 AND reader.org_id = u.org_id AND reader.revoked_at IS NULL",
 						"json_type(u.profile, '$.name') = 'text'",
 						"ELSE '' END AS name",
 						"EXISTS (SELECT 1 FROM org_admins ma WHERE ma.org_id = u.org_id AND ma.user_id = u.id) AS is_admin",
 					}, seesFragments...),
-					args: []any{orgTestID, callerID, adminRole, targetID, int64(26), tc.reader},
+					args: []any{orgTestID, callerID, int64(1), store.ProtectedRole, targetID, int64(26), tc.reader},
 				},
 				wantStatement{
 					fragments: append([]string{"FROM orgs o WHERE o.id = ?1 AND"}, seesFragments...),
-					args:      []any{orgTestID, callerID, adminRole},
+					args:      sessionArgs(orgTestID),
 				},
 			)
 		})
@@ -139,7 +139,7 @@ func TestSetMemberAdmin(t *testing.T) {
 
 	setting := func(admin bool) func(*store.Store) (store.Member, error) {
 		return func(s *store.Store) (store.Member, error) {
-			return s.SetMemberAdmin(context.Background(), mustUserID(t, targetID), admin, callerID, adminRole, now)
+			return s.SetMemberAdmin(context.Background(), mustUserID(t, targetID), admin, sessionActor, now)
 		}
 	}
 
@@ -220,7 +220,7 @@ func TestSetMemberAdmin(t *testing.T) {
 
 		standingStatement := wantStatement{
 			fragments: append(standingFragments, targetSeesFragments...),
-			args:      []any{targetID, callerID, adminRole},
+			args:      sessionArgs(targetID),
 		}
 
 		promoting := newFake(batch(memberStandingOf(0, nil, 1), true))
@@ -230,13 +230,13 @@ func TestSetMemberAdmin(t *testing.T) {
 
 		checkNumberedStatements(t, promoting, standingStatement, wantStatement{
 			fragments: append([]string{
-				"INSERT INTO org_admins (org_id, user_id, created_at) SELECT tu.org_id, tu.id, ?4 FROM users tu",
+				"INSERT INTO org_admins (org_id, user_id, created_at) SELECT tu.org_id, tu.id, ?5 FROM users tu",
 
 				"WHERE tu.id = ?1 AND tu.revoked_at IS NULL AND",
 
 				"ON CONFLICT (org_id, user_id) DO UPDATE SET created_at = org_admins.created_at RETURNING user_id",
 			}, targetAdministersFragments...),
-			args: []any{targetID, callerID, adminRole, now.Unix()},
+			args: append(sessionArgs(targetID), now.Unix()),
 		}, callerStandingStatement())
 
 		demoting := newFake(batch(memberStandingOf(1, nil, 1), true))
@@ -252,7 +252,7 @@ func TestSetMemberAdmin(t *testing.T) {
 				otherAdminFragment,
 				"RETURNING user_id",
 			}, targetAdministersFragments...),
-			args: []any{targetID, callerID, adminRole},
+			args: sessionArgs(targetID),
 		}, callerStandingStatement())
 	})
 
@@ -282,7 +282,7 @@ func TestRevokeMember(t *testing.T) {
 
 	revoking := func(id string) func(*store.Store) (store.Member, error) {
 		return func(s *store.Store) (store.Member, error) {
-			return s.RevokeMember(context.Background(), mustUserID(t, id), callerID, adminRole, now)
+			return s.RevokeMember(context.Background(), mustUserID(t, id), sessionActor, now)
 		}
 	}
 
@@ -340,7 +340,7 @@ func TestRevokeMember(t *testing.T) {
 		}
 
 		for _, statement := range fake.calls[0][:4] {
-			if want := []any{targetID, callerID, adminRole}; !reflect.DeepEqual(statement.Args[:3], want) {
+			if want := sessionArgs(targetID); !reflect.DeepEqual(statement.Args[:4], want) {
 				t.Errorf("args = %#v, want %v first", statement.Args, want)
 			}
 		}
@@ -358,6 +358,6 @@ func TestDirectoryRow(t *testing.T) {
 		want: []store.DirectoryMember{{ID: targetID, Name: "Person"}},
 	}}
 	runOpCases(t, cases, store.CodeMemberListRejected, func(s *store.Store) ([]store.DirectoryMember, error) {
-		return s.Directory(context.Background(), mustUserID(t, orgTestID), callerID, pick)
+		return s.Directory(context.Background(), mustUserID(t, orgTestID), sessionActor, pick)
 	})
 }

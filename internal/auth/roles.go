@@ -5,8 +5,9 @@ import (
 )
 
 // RoleAdmin is the role of an administrator. A role is the account's, read from
-// the database on every request.
-const RoleAdmin = "admin"
+// the database on every request. It is the role the store protects (store.ProtectedRole),
+// so the two cannot disagree.
+const RoleAdmin = store.ProtectedRole
 
 // RoleMember is the role of an ordinary account.
 const RoleMember = "member"
@@ -46,14 +47,12 @@ func CreatableInvitationType(invitationType string) bool {
 	return known && invitationType != store.InvitationFirstRun
 }
 
-// PlatformRole is the role the store compares the caller's own role with to
-// grant the platform administrator's override: RoleAdmin, except for an OAuth
-// access token, for which it is the empty role no account has, so the override
-// never applies to it. See docs/orgs_design.md.
-func (p Principal) PlatformRole() string {
-	if p.Kind == KindOAuthAccess {
-		return ""
-	}
-
-	return RoleAdmin
+// Actor is who the store acts for on this request: the principal's account, with the platform
+// administrator's override only for the kinds of credential that carry it, a session and an API key.
+// An OAuth access token never has it however much it names and whatever the account is, and a kind
+// this does not know has none either, so a new kind of credential starts without the override and is
+// given it here on purpose. It is the only way a feature obtains an Actor, so the override is decided
+// here, from the credential, and not by a feature passing a role. See docs/orgs_design.md.
+func (p Principal) Actor() store.Actor {
+	return store.ActorFor(p.UserID, p.Kind == KindSession || p.Kind == KindAPIKey)
 }

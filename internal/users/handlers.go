@@ -23,6 +23,12 @@ const (
 	CodeNotFound = "user_not_found"
 	// CodeLastAdmin means the account is the last active administrator.
 	CodeLastAdmin = "user_last_admin"
+	// CodeNotAdmin means the caller does not administer the account's organization.
+	CodeNotAdmin = "org_admin_required"
+	// CodePlatformAdminProtected means only a platform administrator may revoke a platform administrator.
+	CodePlatformAdminProtected = "platform_admin_protected"
+	// CodeSelfRevoke means an organization administrator may not revoke themself.
+	CodeSelfRevoke = "self_revoke_refused"
 	// CodeProfileInvalid means a stored profile is not a JSON object. It is logged
 	// and the account is served with an empty profile.
 	CodeProfileInvalid = "user_profile_invalid"
@@ -119,8 +125,7 @@ func (h handlers) get(call *auth.Call) result.Result[httpapi.Response] {
 // revoke answers DELETE /api/user/{id}. Revoking a revoked account succeeds and
 // reports the earlier time.
 func (h handlers) revoke(call *auth.Call) result.Result[httpapi.Response] {
-	return result.Of(h.store.RevokeUser(
-		call.Request.Context, call.ID(), call.Principal.UserID, auth.RoleAdmin, h.now())).
+	return result.Of(h.store.RevokeUser(call.Request.Context, call.ID(), call.Principal.Actor(), h.now())).
 		MapErr(outcome).
 		Map(func(stored store.User) User { return h.present(call.Request, stored) }).
 		Map(ok)
@@ -138,6 +143,21 @@ func outcome(err error) error {
 		return auth.Unauthenticated(err) //nolint:wrapcheck // the boundary's own classified 401, with err as its cause
 	case errors.Is(err, store.ErrLastAdmin):
 		return refuse(apierr.Conflict, CodeLastAdmin, "the last active administrator cannot be revoked", err)
+	default:
+		return forbidden(err)
+	}
+}
+
+// forbidden maps the refusals of a caller who may see the account but may not revoke it.
+func forbidden(err error) error {
+	switch {
+	case errors.Is(err, store.ErrNotAdmin):
+		return refuse(apierr.Forbidden, CodeNotAdmin, "administering the organization is required", err)
+	case errors.Is(err, store.ErrPlatformAdminTarget):
+		return refuse(apierr.Forbidden, CodePlatformAdminProtected,
+			"only a platform administrator may revoke a platform administrator", err)
+	case errors.Is(err, store.ErrSelfRevoke):
+		return refuse(apierr.Forbidden, CodeSelfRevoke, "an organization administrator may not revoke themself", err)
 	default:
 		return err
 	}

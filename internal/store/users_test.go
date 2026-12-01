@@ -469,7 +469,7 @@ func TestRevokeUserOutcomes(t *testing.T) {
 
 	revoking := func(id, caller string) func(*store.Store) (store.User, error) {
 		return func(s *store.Store) (store.User, error) {
-			return s.RevokeUser(context.Background(), mustUserID(t, id), caller, userAdminRole, now)
+			return s.RevokeUser(context.Background(), mustUserID(t, id), store.ActorFor(caller, true), now)
 		}
 	}
 
@@ -541,31 +541,32 @@ func TestRevokeUserOutcomes(t *testing.T) {
 
 //nolint:gochecknoglobals // fixed lists shared by the table tests
 var (
-	revokeMayFragment = "AND ((tu.role <> ?3 AND tu.id <> ?2) OR EXISTS (SELECT 1 FROM users pa " +
-		"WHERE pa.id = ?2 AND pa.revoked_at IS NULL AND pa.role = ?3))"
-	revokeRemainsFragment = "AND (tu.revoked_at IS NOT NULL OR tu.role <> ?3 OR EXISTS (SELECT 1 FROM users other " +
-		"WHERE other.id <> tu.id AND other.role = ?3 AND other.revoked_at IS NULL))"
+	revokeMayFragment = "AND ((tu.role <> ?4 AND tu.id <> ?2) OR EXISTS (SELECT 1 FROM users pa " +
+		"WHERE pa.id = ?2 AND pa.revoked_at IS NULL AND ?3 = 1 AND pa.role = ?4))"
+	revokeRemainsFragment = "AND (tu.revoked_at IS NOT NULL OR tu.role <> ?4 OR EXISTS (SELECT 1 FROM users other " +
+		"WHERE other.id <> tu.id AND other.role = ?4 AND other.revoked_at IS NULL))"
 )
 
 func revokeAllowedFragments() []string {
 	return append(slices.Clone(targetAdministersFragments), revokeMayFragment, revokeRemainsFragment)
 }
 
-// The role is bound, not written in the SQL.
+// The protected role is bound by the store and the override by the actor; neither is written in the SQL.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestRevokeUserStatements(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name   string
-		id     string
-		caller string
-		role   string
-		at     int64
+		name      string
+		id        string
+		caller    string
+		overrides bool
+		at        int64
 	}{
-		{name: "an admin role and an account", id: userID2, caller: userID1, role: userAdminRole, at: now.Unix()},
-		{name: "another role, account and caller", id: userID1, caller: callerID, role: "owner", at: 1_700_000_999},
+		{name: "an actor that overrides", id: userID2, caller: userID1, overrides: true, at: now.Unix()},
+		{name: "another account and caller", id: userID1, caller: callerID, overrides: true, at: 1_700_000_999},
+		{name: "an actor with no override", id: userID2, caller: userID1, overrides: false, at: now.Unix()},
 	}
 
 	for _, test := range tests {
@@ -575,9 +576,15 @@ func TestRevokeUserStatements(t *testing.T) {
 			fake := newFake(revokeBatch(standingOf(test.id, nil, 0, 1, 1), userRowOf(test.id, "member", test.at, 1)))
 
 			_, err := fake.store().RevokeUser(
-				context.Background(), mustUserID(t, test.id), test.caller, test.role, time.Unix(test.at, 0))
+				context.Background(), mustUserID(t, test.id), store.ActorFor(test.caller, test.overrides), time.Unix(test.at, 0))
 			checkErr(t, err, nil)
 
+			flag := int64(0)
+			if test.overrides {
+				flag = 1
+			}
+
+			actorArgs := []any{test.id, test.caller, flag, store.ProtectedRole}
 			exists := "EXISTS (SELECT 1 FROM users tu WHERE tu.id = ?1 AND "
 
 			checkNumberedStatements(t, fake,
@@ -586,40 +593,40 @@ func TestRevokeUserStatements(t *testing.T) {
 
 						"FROM users tu WHERE tu.id = ?1 AND",
 						"tu.org_id AS org_id",
-						"tu.role = ?3 AS platform_admin",
+						"tu.role = ?4 AS platform_admin",
 						"AS administers", "AS may_revoke",
 					}, append(slices.Clone(targetSeesFragments), revokeMayFragment)...),
-					args: []any{test.id, test.caller, test.role},
+					args: actorArgs,
 				},
 				wantStatement{
 					fragments: append([]string{
 
-						"UPDATE secrets SET revoked_at = ?4",
+						"UPDATE secrets SET revoked_at = ?5",
 						"WHERE id IN (SELECT id FROM sessions WHERE user_id = ?1 UNION ALL SELECT id FROM api_keys " +
 							"WHERE user_id = ?1 UNION ALL SELECT id FROM oauth_grants_v3 WHERE user_id = ?1 " +
 							"UNION ALL SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
 							"WHERE g.user_id = ?1)",
-						"AND (revoked_at IS NULL OR revoked_at > ?4)",
+						"AND (revoked_at IS NULL OR revoked_at > ?5)",
 						exists,
 					}, revokeAllowedFragments()...),
-					args: []any{test.id, test.caller, test.role, test.at},
+					args: append(slices.Clone(actorArgs), test.at),
 				},
 				wantStatement{
 					fragments: append([]string{
 
-						"UPDATE agents SET revoked_at = ?4",
+						"UPDATE agents SET revoked_at = ?5",
 						"WHERE user_id = ?1 AND revoked_at IS NULL",
 						exists,
 					}, revokeAllowedFragments()...),
-					args: []any{test.id, test.caller, test.role, test.at},
+					args: append(slices.Clone(actorArgs), test.at),
 				},
 				wantStatement{
 					fragments: append([]string{
 
-						"UPDATE users AS tu SET revoked_at = COALESCE(tu.revoked_at, ?4) WHERE tu.id = ?1 AND",
+						"UPDATE users AS tu SET revoked_at = COALESCE(tu.revoked_at, ?5) WHERE tu.id = ?1 AND",
 						"RETURNING " + userColumns,
 					}, revokeAllowedFragments()...),
-					args: []any{test.id, test.caller, test.role, test.at},
+					args: append(slices.Clone(actorArgs), test.at),
 				},
 				wantStatement{
 					fragments: callerStandingStatement().fragments,
@@ -630,23 +637,25 @@ func TestRevokeUserStatements(t *testing.T) {
 	}
 }
 
+// Neither the protected role nor the override is written into the SQL: each is bound, and only to a
+// statement that uses it, so a statement cannot compare a role the caller never chose.
 func TestRevokeUserGuardIsNotABareLiteral(t *testing.T) {
 	t.Parallel()
 
 	fake := newFake(revokeBatch(standingOf(userID2, nil, 0, 1, 1), revokedUserRow()))
 
-	_, err := fake.store().RevokeUser(context.Background(), mustUserID(t, userID2), userID1, "customrole", now)
+	_, err := fake.store().RevokeUser(context.Background(), mustUserID(t, userID2), store.ActorFor(userID1, true), now)
 	checkErr(t, err, nil)
 
 	for i, statement := range fake.calls[0] {
 		query := squash(statement.Query)
 
-		if strings.Contains(query, "'admin'") || strings.Contains(query, "'customrole'") {
-			t.Errorf("statement %d writes a role into the SQL:\n%s", i, query)
+		if strings.Contains(query, "'"+store.ProtectedRole+"'") {
+			t.Errorf("statement %d writes the protected role into the SQL:\n%s", i, query)
 		}
 
-		if strings.Contains(query, "?3") != slices.Contains(statement.Args, any("customrole")) {
-			t.Errorf("statement %d binds the role only if it uses it: args = %#v", i, statement.Args)
+		if strings.Contains(query, "?4") != slices.Contains(statement.Args, any(store.ProtectedRole)) {
+			t.Errorf("statement %d binds the protected role only if it uses it: args = %#v", i, statement.Args)
 		}
 	}
 }
@@ -658,7 +667,8 @@ func TestRevokeUserFailures(t *testing.T) {
 
 	runDefectFailures(t, 5, store.CodeUserRevokeFailed, store.CodeUserRevokeRejected, usersDescription,
 		func(s *store.Store) error {
-			return lastErr(s.RevokeUser(context.Background(), mustUserID(t, userID1), userID1, userAdminRole, now))
+			return lastErr(s.RevokeUser(
+				context.Background(), mustUserID(t, userID1), store.ActorFor(userID1, true), now))
 		})
 }
 

@@ -173,9 +173,9 @@ func TestGrantActsAsTheUser(t *testing.T) {
 		prefix string
 	}{
 		{"create sandbox", "create sandbox", "CreateSandbox id=" + newID + " name=Scratch creator=" + userID},
-		{"list orgs", "list orgs", "ListOrgs caller=" + userID + " role= "},
-		{"get org", "get org", "GetOrg id=" + orgID + " caller=" + userID + " role="},
-		{"delete sandbox", "delete sandbox", "DeleteSandbox id=" + orgID + " caller=" + userID + " role="},
+		{"list orgs", "list orgs", "ListOrgs caller=" + userID + " override=false "},
+		{"get org", "get org", "GetOrg id=" + orgID + " caller=" + userID + " override=false"},
+		{"delete sandbox", "delete sandbox", "DeleteSandbox id=" + orgID + " caller=" + userID + " override=false"},
 	}
 
 	// Whatever the user's role, and whoever holds the grant: the admin user's
@@ -203,9 +203,8 @@ func TestGrantActsAsTheUser(t *testing.T) {
 						method: route.method, target: route.target, body: route.body, authorization: rg.signInGrant(spec),
 					})
 
-					if len(rg.store.calls) != 1 || !strings.HasPrefix(rg.store.calls[0], test.prefix) ||
-						strings.Contains(rg.store.calls[0], "role=admin") {
-						t.Errorf("store calls = %q, want one starting %q, with no platform role", rg.store.calls, test.prefix)
+					if len(rg.store.calls) != 1 || !strings.HasPrefix(rg.store.calls[0], test.prefix) {
+						t.Errorf("store calls = %q, want one starting %q, with no override", rg.store.calls, test.prefix)
 					}
 				})
 			}

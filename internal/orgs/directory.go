@@ -23,7 +23,7 @@ func (d Deps) directory(call *auth.Call) result.Result[httpapi.Response] {
 			return input.ParseDirectoryLookup(body.Query, body.MemberID)
 		}).
 		Then(func(pick input.DirectoryLookup) ([]store.DirectoryMember, error) {
-			return d.Store.Directory(call.Request.Context, call.ID(), call.Principal.UserID, pick)
+			return d.Store.Directory(call.Request.Context, call.ID(), call.Principal.Actor(), pick)
 		}).
 		Map(func(members []store.DirectoryMember) httpapi.Response { return ok(directoryResponse{Members: members}) })
 }

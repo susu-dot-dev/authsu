@@ -22,7 +22,7 @@ func (d Deps) listMembers(call *auth.Call) result.Result[httpapi.Response] {
 	return parsePage(call.Request.Query).
 		Then(func(p page) (store.MemberPage, error) {
 			return d.Store.ListMembers(
-				call.Request.Context, call.ID(), call.Principal.UserID, platformRole(call), p.cursor, p.limit,
+				call.Request.Context, call.ID(), call.Principal.Actor(), p.cursor, p.limit,
 				call.Principal.Authority().Permits(scope.DirectoryRead) == auth.Permitted)
 		}).
 		MapErr(asOrg).
@@ -48,15 +48,14 @@ func (d Deps) setMemberAdmin(call *auth.Call) result.Result[httpapi.Response] {
 		Then(func(body setAdminBody) (input.OrgAdmin, error) { return input.ParseOrgAdmin(body.Admin) }).
 		Then(func(admin input.OrgAdmin) (store.Member, error) {
 			return d.Store.SetMemberAdmin(
-				call.Request.Context, call.ID(), admin.Admin(), call.Principal.UserID, platformRole(call), d.Now())
+				call.Request.Context, call.ID(), admin.Admin(), call.Principal.Actor(), d.Now())
 		}).
 		MapErr(asMember).
 		Map(func(stored store.Member) httpapi.Response { return ok(presentMember(stored)) })
 }
 
 func (d Deps) revokeMember(call *auth.Call) result.Result[httpapi.Response] {
-	return result.Of(d.Store.RevokeMember(
-		call.Request.Context, call.ID(), call.Principal.UserID, platformRole(call), d.Now())).
+	return result.Of(d.Store.RevokeMember(call.Request.Context, call.ID(), call.Principal.Actor(), d.Now())).
 		MapErr(asMember).
 		Map(func(stored store.Member) httpapi.Response { return ok(presentMember(stored)) })
 }

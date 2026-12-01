@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -226,7 +225,7 @@ func TestRenameOrg(t *testing.T) {
 	t.Parallel()
 
 	target := "/api/org/" + orgID
-	call := fmt.Sprintf("RenameOrg id=%s name=New caller=%s role=%s at=%d", orgID, userID, auth.RoleAdmin, now)
+	call := fmt.Sprintf("RenameOrg id=%s name=New caller=%s override=true at=%d", orgID, userID, now)
 
 	renamed := storedOrg(orgID)
 	renamed.Name = "New"
@@ -284,7 +283,7 @@ func TestDeleteSandbox(t *testing.T) {
 	t.Parallel()
 
 	target := "/api/org/" + orgID
-	call := fmt.Sprintf("DeleteSandbox id=%s caller=%s role=%s", orgID, userID, auth.RoleAdmin)
+	call := fmt.Sprintf("DeleteSandbox id=%s caller=%s override=true", orgID, userID)
 
 	cases := []routeCase{
 		{name: "a sandbox is deleted", method: http.MethodDelete, target: target,
@@ -333,7 +332,7 @@ func TestGetOrg(t *testing.T) {
 	t.Parallel()
 
 	target := "/api/org/" + orgID
-	call := fmt.Sprintf("GetOrg id=%s caller=%s role=%s", orgID, userID, auth.RoleAdmin)
+	call := fmt.Sprintf("GetOrg id=%s caller=%s override=true", orgID, userID)
 
 	cases := []routeCase{
 		{name: "a standard organization", method: http.MethodGet, target: target,
@@ -367,7 +366,7 @@ func TestListOrgs(t *testing.T) {
 	t.Parallel()
 
 	call := func(cursor string, limit int) string {
-		return fmt.Sprintf("ListOrgs caller=%s role=%s cursor=%s limit=%d", userID, auth.RoleAdmin, cursor, limit)
+		return fmt.Sprintf("ListOrgs caller=%s override=true cursor=%s limit=%d", userID, cursor, limit)
 	}
 
 	page := store.OrgPage{Orgs: []store.Org{storedOrg(orgID), storedSandbox(sandboxID, future)}, Next: sandboxID}

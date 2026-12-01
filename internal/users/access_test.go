@@ -194,7 +194,7 @@ func expectedCall(rt route, rg *rig) storeCall {
 	case opGet:
 		return getCall(targetID)
 	default:
-		return storeCall{op: opRevoke, id: targetID, caller: adminID, role: roleAdmin, now: rg.now}
+		return storeCall{op: opRevoke, id: targetID, caller: adminID, override: true, now: rg.now}
 	}
 }
 

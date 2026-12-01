@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/input"
@@ -56,8 +57,8 @@ func readMemberStanding(r *row) memberStanding {
 }
 
 // The orgs.go caller conditions over the user's own organization (tu.org_id), with
-// ?1 the user, ?2 the caller and ?3 the platform administrator role. They stay in
-// the write and require an unrevoked caller.
+// ?1 the user, ?2 the caller, ?3 whether the caller overrides and ?4 the protected role
+// (Actor.actorArgs). They stay in the write and require an unrevoked caller.
 const (
 	callerAdministersTargetOrg = orgSubjectFrom + `tu.org_id` + callerAdministersOrgTo
 
@@ -71,18 +72,18 @@ const (
 )
 
 // listMembersQuery keeps visibility in the match, so a caller who may not see the
-// organization gets no member. ?6 is the caller for directory names, or empty.
+// organization gets no member. ?7 is the caller for directory names, or empty.
 const listMembersQuery = `
 SELECT u.id AS id, u.org_id AS org_id,
        EXISTS (SELECT 1 FROM org_admins ma WHERE ma.org_id = u.org_id AND ma.user_id = u.id) AS is_admin,
        u.revoked_at AS revoked_at, u.created_at AS created_at,
        CASE WHEN u.revoked_at IS NULL AND EXISTS (
-         SELECT 1 FROM users reader WHERE reader.id = ?6 AND reader.org_id = u.org_id AND reader.revoked_at IS NULL
+         SELECT 1 FROM users reader WHERE reader.id = ?7 AND reader.org_id = u.org_id AND reader.revoked_at IS NULL
        ) AND ` + visibleProfileName + ` THEN ` + profileName + ` ELSE '' END AS name
 FROM users u
-WHERE u.org_id = ?1 AND u.id < ?4 AND ` + callerSeesOrg + `
+WHERE u.org_id = ?1 AND u.id < ?5 AND ` + callerSeesOrg + `
 ORDER BY u.id DESC
-LIMIT ?5`
+LIMIT ?6`
 
 // MemberPage is one page of the members of an organization, newest first.
 type MemberPage struct {
@@ -92,11 +93,11 @@ type MemberPage struct {
 	Next string
 }
 
-// ListMembers returns a page of the members of a standard organization the caller
+// ListMembers returns a page of the members of a standard organization the actor
 // may see, newest first. It returns ErrNotFound when the caller may not see the
 // organization and ErrNotStandard for a sandbox.
 func (s *Store) ListMembers(
-	ctx context.Context, id input.ID, caller, adminRole string, cursor input.Cursor, limit input.PageLimit,
+	ctx context.Context, id input.ID, by Actor, cursor input.Cursor, limit input.PageLimit,
 	directoryNames bool,
 ) (MemberPage, error) {
 	o := op{failed: CodeMemberListFailed, rejected: CodeMemberListRejected, description: orgsDescription}
@@ -104,12 +105,12 @@ func (s *Store) ListMembers(
 	before, size := pageWindow(cursor, limit)
 	var reader string
 	if directoryNames {
-		reader = caller
+		reader = by.id
 	}
 
 	return outcome(result.Of(s.run(ctx, o,
-		Statement{Query: listMembersQuery, Args: []any{id.String(), caller, adminRole, before, int64(size + 1), reader}},
-		Statement{Query: getOrgQuery, Args: []any{id.String(), caller, adminRole}},
+		Statement{Query: listMembersQuery, Args: append(by.actorArgs(id.String()), before, int64(size+1), reader)},
+		Statement{Query: getOrgQuery, Args: by.actorArgs(id.String())},
 	)).
 		Then(func(results []Result) (MemberPage, error) {
 			return pageOf(o,
@@ -151,7 +152,7 @@ WHERE tu.id = ?1 AND ` + callerSeesTargetOrg
 // administrator) and never promotes a revoked member.
 const promoteMemberQuery = `
 INSERT INTO org_admins (org_id, user_id, created_at)
-SELECT tu.org_id, tu.id, ?4
+SELECT tu.org_id, tu.id, ?5
 FROM users tu
 WHERE tu.id = ?1
   AND tu.revoked_at IS NULL
@@ -172,23 +173,23 @@ WHERE user_id = ?1
 RETURNING user_id`
 
 // SetMemberAdmin promotes or demotes a member as one batch and returns the member
-// as left; a no-op change succeeds. The caller must administer the member's
-// organization or be a platform administrator. It returns ErrNotFound,
+// as left; a no-op change succeeds. The actor must administer the member's
+// organization or override. It returns ErrNotFound,
 // ErrAccountRevoked, ErrNotAdmin, ErrMemberRevoked or ErrLastOrgAdmin.
 func (s *Store) SetMemberAdmin(
-	ctx context.Context, id input.ID, admin bool, caller, adminRole string, now time.Time,
+	ctx context.Context, id input.ID, admin bool, by Actor, now time.Time,
 ) (Member, error) {
 	o := op{failed: CodeMemberUpdateFailed, rejected: CodeMemberUpdateRejected, description: orgsDescription}
 
-	args := []any{id.String(), caller, adminRole}
+	args := by.actorArgs(id.String())
 
 	change := Statement{Query: demoteMemberQuery, Args: args}
 	if admin {
-		change = Statement{Query: promoteMemberQuery, Args: []any{id.String(), caller, adminRole, now.Unix()}}
+		change = Statement{Query: promoteMemberQuery, Args: append(slices.Clone(args), now.Unix())}
 	}
 
 	return outcome(s.runChecked(ctx, o,
-		Statement{Query: memberStandingQuery, Args: args}, change, Statement{Query: callerStandingQuery, Args: []any{caller}},
+		Statement{Query: memberStandingQuery, Args: args}, change, Statement{Query: callerStandingQuery, Args: []any{by.id}},
 	).
 		Then(func(results []Result) (Member, error) {
 			return memberBefore(o, results[0].Rows, results[2].Rows).
@@ -250,12 +251,10 @@ func callerAdministers(before memberStanding) error {
 // batch and returns the member as left. It is idempotent and a refused call
 // changes nothing. It returns ErrNotFound, ErrNotAdmin, ErrPlatformAdminTarget,
 // ErrSelfRevoke or ErrLastAdmin. See docs/orgs_design.md.
-func (s *Store) RevokeMember(
-	ctx context.Context, id input.ID, caller, adminRole string, now time.Time,
-) (Member, error) {
+func (s *Store) RevokeMember(ctx context.Context, id input.ID, by Actor, now time.Time) (Member, error) {
 	o := op{failed: CodeMemberRevokeFailed, rejected: CodeMemberRevokeRejected, description: orgsDescription}
 
-	return outcome(result.Of(s.revoke(ctx, o, id, caller, adminRole, now)).
+	return outcome(result.Of(s.revoke(ctx, o, id, by, now)).
 		Map(func(done revocation) Member {
 			member := done.member
 			member.RevokedAt = done.user.RevokedAt

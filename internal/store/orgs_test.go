@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +23,19 @@ const (
 	orgTestID = "01890000-0000-7000-8000-0000000000b1"
 	callerID  = "01890000-0000-7000-8000-000000000001"
 	targetID  = "01890000-0000-7000-8000-000000000002"
-	adminRole = "admin"
 )
+
+// sessionActor is the caller of the tests that do not care how they got in: an account with the
+// platform administrator's override, as a session or an API key has it.
+//
+//nolint:gochecknoglobals // a fixed value shared by the table tests
+var sessionActor = store.ActorFor(callerID, true)
+
+// sessionArgs are the arguments every statement built on the caller conditions starts with, for
+// sessionActor and the subject: the subject, the account, the override and the protected role.
+func sessionArgs(subject string) []any {
+	return []any{subject, callerID, int64(1), store.ProtectedRole}
+}
 
 func orgNameOf(tb testing.TB, raw string) input.OrgName {
 	tb.Helper()
@@ -329,7 +341,7 @@ func TestGetOrg(t *testing.T) {
 	t.Parallel()
 
 	call := func(s *store.Store) (store.Org, error) {
-		return s.GetOrg(context.Background(), mustUserID(t, orgTestID), callerID, adminRole)
+		return s.GetOrg(context.Background(), mustUserID(t, orgTestID), sessionActor)
 	}
 
 	expires := longAt
@@ -361,7 +373,7 @@ func TestGetOrg(t *testing.T) {
 
 		checkNumberedStatements(t, fake, wantStatement{
 			fragments: append([]string{"FROM orgs o WHERE o.id = ?1 AND"}, seesFragments...),
-			args:      []any{orgTestID, callerID, adminRole},
+			args:      sessionArgs(orgTestID),
 		})
 	})
 
@@ -379,7 +391,7 @@ func seesOf(org string) []string {
 	return []string{
 		"EXISTS (SELECT 1 FROM (SELECT " + org + " AS org_id) subject, users actor " +
 			"WHERE actor.id = ?2 AND actor.revoked_at IS NULL",
-		"AND ((?3 <> '' AND actor.role = ?3) OR actor.org_id = subject.org_id OR EXISTS (SELECT 1 FROM org_admins oa " +
+		"AND ((?3 = 1 AND actor.role = ?4) OR actor.org_id = subject.org_id OR EXISTS (SELECT 1 FROM org_admins oa " +
 			"WHERE oa.org_id = subject.org_id AND oa.user_id = actor.id)))",
 	}
 }
@@ -388,7 +400,7 @@ func administersOf(org string) []string {
 	return []string{
 		"EXISTS (SELECT 1 FROM (SELECT " + org + " AS org_id) subject, users actor " +
 			"WHERE actor.id = ?2 AND actor.revoked_at IS NULL",
-		"AND ((?3 <> '' AND actor.role = ?3) OR EXISTS (SELECT 1 FROM org_admins oa " +
+		"AND ((?3 = 1 AND actor.role = ?4) OR EXISTS (SELECT 1 FROM org_admins oa " +
 			"WHERE oa.org_id = subject.org_id AND oa.user_id = actor.id)))",
 	}
 }
@@ -405,7 +417,7 @@ func TestListOrgs(t *testing.T) {
 
 	listing := func(size string, cursor ...string) func(*store.Store) (store.OrgPage, error) {
 		return func(s *store.Store) (store.OrgPage, error) {
-			return s.ListOrgs(context.Background(), callerID, adminRole, orgCursorOf(t, cursor...), orgLimitOf(t, size))
+			return s.ListOrgs(context.Background(), sessionActor, orgCursorOf(t, cursor...), orgLimitOf(t, size))
 		}
 	}
 
@@ -485,7 +497,7 @@ func TestListOrgs(t *testing.T) {
 		{name: "the first page", call: listing("25"), before: "g", wanted: 26},
 		{name: "after a cursor", call: listing("1", orgTestID), before: orgTestID, wanted: 2},
 		{name: "a zero limit is read as one", call: func(s *store.Store) (store.OrgPage, error) {
-			return s.ListOrgs(context.Background(), callerID, adminRole, input.Cursor{}, input.PageLimit{})
+			return s.ListOrgs(context.Background(), sessionActor, input.Cursor{}, input.PageLimit{})
 		}, before: "g", wanted: 2},
 	}
 
@@ -503,14 +515,14 @@ func TestListOrgs(t *testing.T) {
 
 					"FROM orgs o WHERE o.id IN (",
 					"SELECT id FROM (SELECT g.id AS id FROM orgs g WHERE g.id < ?2 AND EXISTS (SELECT 1 FROM users a " +
-						"WHERE a.id = ?1 AND a.revoked_at IS NULL AND ?4 <> '' AND a.role = ?4) ORDER BY g.id DESC LIMIT ?3)",
+						"WHERE a.id = ?1 AND a.revoked_at IS NULL AND ?4 = 1 AND a.role = ?5) ORDER BY g.id DESC LIMIT ?3)",
 					"UNION SELECT id FROM (SELECT oa.org_id AS id FROM org_admins oa WHERE oa.user_id = ?1 " +
 						"AND oa.org_id < ?2 AND EXISTS (SELECT 1 FROM users a WHERE a.id = ?1 AND a.revoked_at IS NULL) " +
 						"ORDER BY oa.org_id DESC LIMIT ?3)",
 					"UNION SELECT a.org_id FROM users a WHERE a.id = ?1 AND a.revoked_at IS NULL AND a.org_id < ?2)",
 					"ORDER BY o.id DESC LIMIT ?3",
 				},
-				args: []any{callerID, test.before, test.wanted, adminRole},
+				args: []any{callerID, test.before, test.wanted, int64(1), store.ProtectedRole},
 			})
 		})
 	}
@@ -528,7 +540,7 @@ func TestRenameOrg(t *testing.T) {
 	t.Parallel()
 
 	call := func(s *store.Store) (store.Org, error) {
-		return s.RenameOrg(context.Background(), mustUserID(t, orgTestID), orgNameOf(t, "New"), callerID, adminRole, now)
+		return s.RenameOrg(context.Background(), mustUserID(t, orgTestID), orgNameOf(t, "New"), sessionActor, now)
 	}
 
 	expired := now.Unix() - 1
@@ -575,12 +587,12 @@ func TestRenameOrg(t *testing.T) {
 		checkNumberedStatements(t, fake,
 			wantStatement{
 				fragments: append([]string{
-					"UPDATE orgs SET name = ?4 WHERE id = ?1",
+					"UPDATE orgs SET name = ?5 WHERE id = ?1",
 
-					"AND (expires_at IS NULL OR expires_at > ?5) AND",
+					"AND (expires_at IS NULL OR expires_at > ?6) AND",
 					"RETURNING id, kind, name, created_by, expires_at, created_at",
 				}, administersFragments...),
-				args: []any{orgTestID, callerID, adminRole, "New", now.Unix()},
+				args: append(sessionArgs(orgTestID), "New", now.Unix()),
 			},
 			wantStatement{
 				fragments: append([]string{
@@ -588,7 +600,7 @@ func TestRenameOrg(t *testing.T) {
 						"EXISTS (SELECT 1 FROM (SELECT ?1 AS org_id) subject, users actor",
 					"AS administers FROM orgs o WHERE o.id = ?1 AND",
 				}, seesFragments...),
-				args: []any{orgTestID, callerID, adminRole},
+				args: sessionArgs(orgTestID),
 			},
 			callerStandingStatement(),
 		)
@@ -607,7 +619,7 @@ func TestDeleteSandbox(t *testing.T) {
 	t.Parallel()
 
 	call := func(s *store.Store) (store.Org, error) {
-		return s.DeleteSandbox(context.Background(), mustUserID(t, orgTestID), callerID, adminRole)
+		return s.DeleteSandbox(context.Background(), mustUserID(t, orgTestID), sessionActor)
 	}
 
 	expires := longAt
@@ -657,14 +669,14 @@ func TestDeleteSandbox(t *testing.T) {
 		checkNumberedStatements(t, fake,
 			wantStatement{
 				fragments: append([]string{
-					"DELETE FROM orgs WHERE id = ?1 AND kind = ?4 AND",
+					"DELETE FROM orgs WHERE id = ?1 AND kind = ?5 AND",
 					"RETURNING id, kind, name, created_by, expires_at, created_at",
 				}, administersFragments...),
-				args: []any{orgTestID, callerID, adminRole, store.OrgKindSandbox},
+				args: append(sessionArgs(orgTestID), store.OrgKindSandbox),
 			},
 			wantStatement{
 				fragments: []string{"AS administers FROM orgs o WHERE o.id = ?1 AND"},
-				args:      []any{orgTestID, callerID, adminRole},
+				args:      sessionArgs(orgTestID),
 			},
 			callerStandingStatement(),
 		)
@@ -711,52 +723,68 @@ func TestOrgCodes(t *testing.T) {
 	}
 }
 
-// An OAuth grant is asked with the empty role, so every role comparison must sit behind the
-// guard that makes the empty role no role.
-func TestThePlatformOverrideNeverAppliesToTheEmptyRole(t *testing.T) {
+// The override is a flag bound by the store from the Actor, and every comparison of an account's
+// role sits behind it, so a caller that lacks it can never match the protected role through an
+// organization's conditions. The protected role itself is bound by the store, never by a caller.
+func TestThePlatformOverrideIsBoundFromTheActor(t *testing.T) {
 	t.Parallel()
 
 	id := mustUserID(t, orgTestID)
 	ctx := context.Background()
 
-	operations := map[string]struct {
-		call  func(s *store.Store)
-		guard string
-	}{
-		"GetOrg": {func(s *store.Store) { _, _ = s.GetOrg(ctx, id, callerID, "") }, "?3"},
-		"ListOrgs": {func(s *store.Store) {
-			_, _ = s.ListOrgs(ctx, callerID, "", input.Cursor{}, input.PageLimit{})
-		}, "?4"},
-		"RenameOrg": {func(s *store.Store) {
-			_, _ = s.RenameOrg(ctx, id, orgNameOf(t, "New"), callerID, "", now)
-		}, "?3"},
-		"DeleteSandbox": {func(s *store.Store) { _, _ = s.DeleteSandbox(ctx, id, callerID, "") }, "?3"},
-	}
+	for _, overrides := range []bool{true, false} {
+		actor := store.ActorFor(callerID, overrides)
+		want := int64(0)
 
-	for name, test := range operations {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+		if overrides {
+			want = 1
+		}
 
-			fake := newFake(failing(errStopRecording))
-			test.call(fake.store())
+		operations := map[string]struct {
+			call func(s *store.Store)
+			// flag and role are the placeholders the override and the protected role are bound to.
+			flag, role string
+			at         int
+		}{
+			"GetOrg": {func(s *store.Store) { _, _ = s.GetOrg(ctx, id, actor) }, "?3", "?4", 2},
+			"ListOrgs": {func(s *store.Store) {
+				_, _ = s.ListOrgs(ctx, actor, input.Cursor{}, input.PageLimit{})
+			}, "?4", "?5", 3},
+			"RenameOrg": {func(s *store.Store) {
+				_, _ = s.RenameOrg(ctx, id, orgNameOf(t, "New"), actor, now)
+			}, "?3", "?4", 2},
+			"DeleteSandbox": {func(s *store.Store) { _, _ = s.DeleteSandbox(ctx, id, actor) }, "?3", "?4", 2},
+		}
 
-			if len(fake.calls) != 1 {
-				t.Fatalf("exec called %d times, want one batch", len(fake.calls))
-			}
+		for name, test := range operations {
+			t.Run(name+" overrides="+strconv.FormatBool(overrides), func(t *testing.T) {
+				t.Parallel()
 
-			statement := fake.calls[0][0]
-			text := squash(statement.Query)
+				fake := newFake(failing(errStopRecording))
+				test.call(fake.store())
 
-			comparisons := regexp.MustCompile(`\w+\.role = \`+test.guard).FindAllString(text, -1)
-			guarded := strings.Count(text, test.guard+" <> '' AND ")
+				if len(fake.calls) != 1 {
+					t.Fatalf("exec called %d times, want one batch", len(fake.calls))
+				}
 
-			if len(comparisons) == 0 || len(comparisons) != guarded {
-				t.Errorf("%d comparisons of the role but %d guards:\n%s", len(comparisons), guarded, text)
-			}
+				statement := fake.calls[0][0]
+				text := squash(statement.Query)
 
-			if !slices.Contains(statement.Args, any("")) {
-				t.Errorf("args = %v, want the empty role bound as given", statement.Args)
-			}
-		})
+				comparisons := regexp.MustCompile(`\w+\.role = \`+test.role).FindAllString(text, -1)
+				guarded := strings.Count(text, test.flag+" = 1 AND ")
+
+				if len(comparisons) == 0 || len(comparisons) != guarded {
+					t.Errorf("%d comparisons of the role but %d guards:\n%s", len(comparisons), guarded, text)
+				}
+
+				if statement.Args[test.at] != any(want) {
+					t.Errorf("args = %v, want the override %d at %d", statement.Args, want, test.at)
+				}
+
+				if statement.Args[test.at+1] != any(store.ProtectedRole) {
+					t.Errorf("args = %v, want the protected role %q at %d", statement.Args, store.ProtectedRole, test.at+1)
+				}
+			})
+		}
 	}
 }

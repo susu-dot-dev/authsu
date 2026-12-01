@@ -370,25 +370,28 @@ func TestUnauthenticatedIsTheOneAnswer(t *testing.T) {
 	}
 }
 
-// TestPlatformRole: every credential but an OAuth access token gets the platform
-// role; the token is asked as the empty role, which no account has.
-func TestPlatformRole(t *testing.T) {
+// TestActor: only a session and an API key carry the platform administrator's override. An OAuth
+// access token, and a credential of a kind nobody has taught the boundary about, are asked for as
+// the account with none, whatever its role and whoever holds the grant.
+func TestActor(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name string
 		kind string
 		role string
-		want string
+		want bool
 	}{
-		{"a session of an administrator", auth.KindSession, auth.RoleAdmin, auth.RoleAdmin},
-		{"a session of a member", auth.KindSession, roleMember, auth.RoleAdmin},
-		{"an API key of an administrator", auth.KindAPIKey, auth.RoleAdmin, auth.RoleAdmin},
-		{"an API key of a member", auth.KindAPIKey, roleMember, auth.RoleAdmin},
-		{"an OAuth token of an administrator", auth.KindOAuthAccess, auth.RoleAdmin, ""},
-		{"an OAuth token of a member", auth.KindOAuthAccess, roleMember, ""},
-		{"an OAuth token of no role", auth.KindOAuthAccess, "", ""},
-		{"no kind", "", auth.RoleAdmin, auth.RoleAdmin},
+		{"a session of an administrator", auth.KindSession, auth.RoleAdmin, true},
+		{"a session of a member", auth.KindSession, roleMember, true},
+		{"an API key of an administrator", auth.KindAPIKey, auth.RoleAdmin, true},
+		{"an API key of a member", auth.KindAPIKey, roleMember, true},
+		{"an OAuth token of an administrator", auth.KindOAuthAccess, auth.RoleAdmin, false},
+		{"an OAuth token of a member", auth.KindOAuthAccess, roleMember, false},
+		{"an OAuth token of no role", auth.KindOAuthAccess, "", false},
+		{"no kind, of an administrator", "", auth.RoleAdmin, false},
+		{"a kind nobody knows", "passkey", auth.RoleAdmin, false},
+		{"a kind that only looks like a session", "Session", auth.RoleAdmin, false},
 	}
 
 	// The override is decided by the kind of credential alone, not by who holds the grant.
@@ -397,9 +400,12 @@ func TestPlatformRole(t *testing.T) {
 			t.Run(test.name+" agent "+agent, func(t *testing.T) {
 				t.Parallel()
 
-				who := auth.Principal{Kind: test.kind, Role: test.role, AgentID: agent}
-				if got := who.PlatformRole(); got != test.want {
-					t.Errorf("PlatformRole() = %q, want %q", got, test.want)
+				who := auth.Principal{UserID: "the-user", Kind: test.kind, Role: test.role, AgentID: agent}
+
+				got := who.Actor()
+				if got.Overrides() != test.want || got.ID() != "the-user" {
+					t.Errorf("Actor() = {%q overrides %t}, want {%q overrides %t}",
+						got.ID(), got.Overrides(), "the-user", test.want)
 				}
 			})
 		}

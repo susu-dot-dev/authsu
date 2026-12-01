@@ -20,6 +20,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 	"github.com/susu-dot-dev/authsu/internal/users"
 )
@@ -69,6 +70,12 @@ const (
 	bodyNotFound        = `{"error":{"code":"user_not_found","message":"no such user"}}` + "\n"
 	bodyLastAdmin       = `{"error":{"code":"user_last_admin",` +
 		`"message":"the last active administrator cannot be revoked"}}` + "\n"
+	bodyPlatformAdminProtected = `{"error":{"code":"platform_admin_protected",` +
+		`"message":"only a platform administrator may revoke a platform administrator"}}` + "\n"
+	bodyNotOrgAdmin = `{"error":{"code":"org_admin_required",` +
+		`"message":"administering the organization is required"}}` + "\n"
+	bodySelfRevoke = `{"error":{"code":"self_revoke_refused",` +
+		`"message":"an organization administrator may not revoke themself"}}` + "\n"
 	bodyInvalidID = `{"error":{"code":"invalid_id","message":` +
 		`"id must be a lower-case UUID such as 01234567-89ab-cdef-0123-456789abcdef"}}` + "\n"
 	bodyUnavailableSession = `{"error":{"code":"session_verify_failed",` +
@@ -98,8 +105,9 @@ type storeCall struct {
 	op     string
 	id     string
 	caller string
-	role   string
-	now    time.Time
+	// override is whether the actor has the platform administrator's override, for a revocation.
+	override bool
+	now      time.Time
 	// cursor and limit are the list's page window.
 	cursor string
 	limit  int
@@ -121,7 +129,7 @@ type fakeStore struct {
 func (f *fakeStore) ListUsers(_ context.Context, cursor input.Cursor, limit input.PageLimit) (store.UserPage, error) {
 	after, _ := cursor.ID()
 	f.calls = append(f.calls, storeCall{
-		op: opList, id: "", caller: "", role: "", now: time.Time{}, cursor: after.String(), limit: limit.Int(),
+		op: opList, id: "", caller: "", now: time.Time{}, cursor: after.String(), limit: limit.Int(),
 	})
 
 	return f.users, f.listErr
@@ -134,10 +142,10 @@ func (f *fakeStore) GetUser(_ context.Context, id input.ID) (store.User, error) 
 }
 
 func (f *fakeStore) RevokeUser(
-	_ context.Context, id input.ID, caller, adminRole string, now time.Time,
+	_ context.Context, id input.ID, by store.Actor, now time.Time,
 ) (store.User, error) {
 	f.calls = append(f.calls, storeCall{
-		op: opRevoke, id: id.String(), caller: caller, role: adminRole, now: now, cursor: "", limit: 0,
+		op: opRevoke, id: id.String(), caller: by.ID(), override: by.Overrides(), now: now, cursor: "", limit: 0,
 	})
 
 	return f.revoked, f.revokeErr
@@ -145,6 +153,8 @@ func (f *fakeStore) RevokeUser(
 
 type fakeCredentials struct {
 	rows map[string]store.ActiveSession
+	// keys are the API keys that are active, by token.
+	keys map[string]store.ActiveAPIKey
 	// err, when set, fails every read.
 	err error
 	// reads counts credential resolutions.
@@ -166,11 +176,13 @@ func (f *fakeCredentials) ResolveSession(
 }
 
 func (f *fakeCredentials) ResolveAPIKey(
-	context.Context, input.APIKeyToken, time.Time,
+	_ context.Context, token input.APIKeyToken, _ time.Time,
 ) (store.ActiveAPIKey, bool, error) {
 	f.reads++
 
-	return store.ActiveAPIKey{}, false, f.err
+	row, ok := f.keys[token.String()]
+
+	return row, ok && f.err == nil, f.err
 }
 
 func (f *fakeCredentials) ResolveAPIAccessToken(
@@ -230,9 +242,12 @@ func newRig(t *testing.T) *rig {
 	}
 
 	rg := &rig{
-		t:       t,
-		store:   &fakeStore{},
-		creds:   &fakeCredentials{rows: map[string]store.ActiveSession{}},
+		t:     t,
+		store: &fakeStore{},
+		creds: &fakeCredentials{
+			rows: map[string]store.ActiveSession{},
+			keys: map[string]store.ActiveAPIKey{},
+		},
 		now:     time.Now(),
 		entropy: &sequence{reads: 0},
 		ids:     0,
@@ -268,6 +283,22 @@ func (r *rig) signIn(owner, role string) *http.Cookie {
 	return sessionCookie(issued.Token)
 }
 
+// signInKey issues an API key of the owner holding the scopes and returns its Authorization header value.
+func (r *rig) signInKey(owner, role string, scopes scope.List) string {
+	r.t.Helper()
+
+	issued, err := auth.IssueUserAPIKey(r.entropy, r.newID, r.now, time.Hour)
+	if err != nil {
+		r.t.Fatalf("IssueUserAPIKey: %v", err)
+	}
+
+	r.creds.keys[issued.Token] = store.ActiveAPIKey{
+		ID: issued.ID, UserID: owner, Role: role, ExpiresAt: issued.ExpiresAt, Scope: scopes.JSON(),
+	}
+
+	return "Bearer " + issued.Token
+}
+
 func sessionCookie(value string) *http.Cookie {
 	//nolint:gosec // a request cookie carries no attributes; G124 is about Set-Cookie
 	return &http.Cookie{Name: auth.CookieName, Value: value}
@@ -289,6 +320,8 @@ type request struct {
 	// contentType defaults to application/json; "-" sends none.
 	contentType string
 	cookies     []*http.Cookie
+	// authorization is the value of the Authorization header, when not empty.
+	authorization string
 }
 
 func (r *rig) do(req request) *httptest.ResponseRecorder {
@@ -306,6 +339,10 @@ func (r *rig) do(req request) *httptest.ResponseRecorder {
 
 	for _, cookie := range req.cookies {
 		httpReq.AddCookie(cookie)
+	}
+
+	if req.authorization != "" {
+		httpReq.Header.Set("Authorization", req.authorization)
 	}
 
 	rec := httptest.NewRecorder()
@@ -501,15 +538,18 @@ func wantViewMembers(t *testing.T, view json.RawMessage) {
 var clockAt = time.Date(2026, time.November, 17, 12, 30, 45, 123_456_789, time.FixedZone("test", 5*60*60))
 
 func getCall(id string) storeCall {
-	return storeCall{op: opGet, id: id, caller: "", role: "", now: time.Time{}, cursor: "", limit: 0}
+	return storeCall{op: opGet, id: id, caller: "", now: time.Time{}, cursor: "", limit: 0}
 }
 
 func listCall(cursor string, limit int) storeCall {
-	return storeCall{op: opList, id: "", caller: "", role: "", now: time.Time{}, cursor: cursor, limit: limit}
+	return storeCall{op: opList, id: "", caller: "", now: time.Time{}, cursor: cursor, limit: limit}
 }
 
 func revokeCall(id string) storeCall {
-	return storeCall{op: opRevoke, id: id, caller: adminID, role: auth.RoleAdmin, now: clockAt, cursor: "", limit: 0}
+	return storeCall{
+		op: opRevoke, id: id, caller: adminID, override: true, now: clockAt,
+		cursor: "", limit: 0,
+	}
 }
 
 type outcomeCase struct {

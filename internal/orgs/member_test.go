@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/orgs"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -27,8 +26,8 @@ func TestListMembers(t *testing.T) {
 
 	target := "/api/org/" + orgID + "/member"
 	call := func(cursor string, limit int) string {
-		return fmt.Sprintf("ListMembers id=%s caller=%s role=%s cursor=%s limit=%d names=true",
-			orgID, userID, auth.RoleAdmin, cursor, limit)
+		return fmt.Sprintf("ListMembers id=%s caller=%s override=true cursor=%s limit=%d names=true",
+			orgID, userID, cursor, limit)
 	}
 
 	named := storedMember(userID, true)
@@ -92,8 +91,8 @@ func TestSetMemberAdmin(t *testing.T) {
 
 	target := "/api/member/" + otherID
 	call := func(admin bool) string {
-		return fmt.Sprintf("SetMemberAdmin id=%s admin=%t caller=%s role=%s at=%d",
-			otherID, admin, userID, auth.RoleAdmin, now)
+		return fmt.Sprintf("SetMemberAdmin id=%s admin=%t caller=%s override=true at=%d",
+			otherID, admin, userID, now)
 	}
 
 	cases := []routeCase{
@@ -186,7 +185,8 @@ func TestRevokeMember(t *testing.T) {
 	t.Parallel()
 
 	call := func(id string) string {
-		return fmt.Sprintf("RevokeMember id=%s caller=%s role=%s at=%d", id, userID, auth.RoleAdmin, now)
+		return fmt.Sprintf("RevokeMember id=%s caller=%s override=true at=%d",
+			id, userID, now)
 	}
 
 	target := "/api/member/" + otherID
