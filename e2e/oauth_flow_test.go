@@ -317,8 +317,16 @@ func TestOAuthFullFlow(t *testing.T) {
 				if got := scalar(t, "SELECT scopes || '|' || name FROM agents WHERE id = ?", agentID); got != `["mcp:read","mcp:write"]|E2E flow agent` {
 					t.Errorf("the new agent is %q, want the approved scopes and the chosen name", got)
 				}
-			} else if got := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", grantID); got != agentID {
-				t.Errorf("the grant's agent = %s, want the existing %s", got, agentID)
+			} else {
+				if got := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", grantID); got != agentID {
+					t.Errorf("the grant's agent = %s, want the existing %s", got, agentID)
+				}
+
+				// The approved App scopes were added to the agent's own list, after the
+				// bundle it held, in the batch that wrote the grant.
+				if got := scalar(t, "SELECT scopes FROM agents WHERE id = ?", agentID); got != `["default:agent","mcp:read","mcp:write"]` {
+					t.Errorf("the existing agent's list = %s, want its bundle and the approved scopes", got)
+				}
 			}
 
 			sessionCreated := mustSecretOf(t, holder.session).createdAt
@@ -404,7 +412,8 @@ func TestOAuthFullFlow(t *testing.T) {
 
 			// The scope introspection reports is what the token may do at the resource: the
 			// token's own, without openid (the flow's, no scope of the resource), limited to
-			// the agent's list, which consent wrote from what was approved.
+			// the agent's list, which consent wrote from what was approved (for a new agent)
+			// or added to (for the existing one).
 			if !live.Active || live.Scope != "mcp:read mcp:write" || live.ClientID != client.id || live.TokenType != "Bearer" ||
 				live.Sub != holder.userID || live.Act.Sub != agentID || live.Aud != oauthResource || live.Iss != target.apiOrigin ||
 				live.Oid != orgID || orgID == "" {

@@ -32,8 +32,8 @@ const grantsDescription = "grants are temporarily unavailable"
 // (agentsFirstPage): every id is below it.
 const grantsFirstPage = "g"
 
-// maxGrantStatements is the most statements an AgentGrant runs: the agent, the
-// code's secret and the grant.
+// maxGrantStatements is the most statements an AgentGrant runs: the agent (made,
+// or extended), the code's secret and the grant.
 const maxGrantStatements = 3
 
 // The refusals of CreateUserGrant and CreateAgentGrant. Each is the consent
@@ -56,6 +56,15 @@ var (
 	// tell which, and they are answered alike so that a request cannot probe
 	// another user's agents.
 	ErrAgentUnavailable = errors.New("the agent is not an active agent of the user")
+
+	// ErrAgentListTooLong means the scope names the consent adds to an existing
+	// agent's list do not fit the column with the list it already has
+	// (agents.scopes holds input.MaxScopeListJSONBytes). The names an approval adds
+	// are at most the App resource's five, and a list the parsers accept is at
+	// most authsu's own names, so this needs a list no parser wrote; it is
+	// refused, with nothing written, instead of failing the column's CHECK as a
+	// defect.
+	ErrAgentListTooLong = errors.New("the agent's scope list would be too long")
 
 	// ErrUserInactive means the account was revoked after the request was
 	// authenticated.
@@ -173,13 +182,24 @@ type AgentGrant struct {
 	GrantRequest
 
 	// AgentID is the agent that holds the grant. With NewAgent nil it is an
-	// existing agent of the owner, which must be active; with NewAgent set it is
-	// the id of the agent to create, a fresh UUIDv7, which is inserted with the
-	// scopes and profile the user chose (GrantAgent). An existing agent is
-	// never written: its list stays as it was, and the grant, which carries its
-	// own claim, cannot widen it.
+	// existing agent of the owner, which must be active and in no sandbox; with
+	// NewAgent set it is the id of the agent to create, a fresh UUIDv7, which is
+	// inserted with the scopes and profile the user chose (GrantAgent).
 	AgentID  string
 	NewAgent *GrantAgent
+
+	// Approved are the names of the App resource's own scopes the user approved
+	// in this request (pages:read, mcp:write, ...), which the user is explicitly
+	// granting to this agent at consent. For an existing agent the batch adds
+	// them to the agent's stored list, each once, after the names it already
+	// holds, in the same batch as the grant (agentAddScopesQuery); nothing else of
+	// the agent is written, and nothing is ever removed. A new agent's list is
+	// GrantAgent.Scopes, which the caller has already made to include them, so
+	// Approved is not read when NewAgent is set. It must hold only names that are
+	// not authsu's own, which the caller guarantees: an authsu scope is never
+	// added to an agent by a consent, so an authsu-resource grant to an agent is
+	// bounded by the list the user chose for it.
+	Approved scope.List
 }
 
 // insertUserGrantQuery writes the grant row of a UserGrant, after its secret
@@ -282,6 +302,53 @@ SELECT ?1, ?2,
           AND (s.revoked_at IS NULL OR s.revoked_at > ?14) AND s.expires_at > ?14),
        ?15`
 
+// agentAddScopesQuery adds the scope names a consent approved to the list of the
+// existing agent that is to hold the grant, as the first statement of that batch.
+// The union is computed here, from the row's own list as it is when the write
+// runs, and not from a list read before it, so an edit of the agent's list between
+// the request and the write is never overwritten with a stale one: the names the
+// row holds stay, in their order, and the approved names that it does not hold
+// follow, in theirs, each once (a name found in both keeps its first place).
+//
+// The agent must be the one the grant will name, under the conditions of
+// insertAgentGrantQuery's agent subselect and the account's, so the two cannot
+// disagree: the owner's, not revoked, in no sandbox, and its owner an active
+// account. When any fails the UPDATE matches nothing, which is not an error, and
+// the grant row that follows finds no agent and fails the batch (grant_held_by),
+// which says why, as it always did.
+//
+// The stored list must be a JSON array to be extended. One that is not (text no
+// parser of this service wrote, which scope.Read reads as an empty list that
+// grants nothing) is left exactly as it is: the UPDATE matches nothing, which is
+// not an error, and the grant is still written for the agent, which is still the
+// user's and active. The grant is then bounded by a list that allows nothing, so
+// the approval grants nothing until the list is repaired, and nothing was made
+// worse: an agent with a damaged list was already one that allows nothing.
+// Rewriting it would have the consent decide what the damaged text meant. An array
+// is extended whatever its elements are.
+//
+// The new list must fit the column: a result longer than ?4 bytes (the bound of
+// agents.scopes, input.MaxScopeListJSONBytes) sets scopes to NULL, which its
+// NOT NULL refuses, and the batch fails naming agents.scopes, which the caller
+// reads as ErrAgentListTooLong. Without that the column's CHECK would refuse the
+// row as a defect (ErrRejected, 500) for what is the user's list and not a
+// fault of the service.
+//
+// Arguments, by number: ?1 agent id, ?2 user id, ?3 the approved names (a JSON
+// array of strings), ?4 the longest list the column holds.
+const agentAddScopesQuery = `
+UPDATE agents
+SET scopes = (SELECT CASE WHEN length(cast(l.list AS BLOB)) <= ?4 THEN l.list END
+              FROM (SELECT json_group_array(m.name) AS list
+                    FROM (SELECT e.value AS name
+                          FROM (SELECT j.value AS value, j.key AS ord FROM json_each(agents.scopes) j
+                                UNION ALL
+                                SELECT n.value, 1000 + n.key FROM json_each(?3) n) e
+                          GROUP BY e.value ORDER BY min(e.ord)) m) l)
+WHERE id = ?1 AND user_id = ?2 AND revoked_at IS NULL AND sandbox_id IS NULL
+  AND json_valid(scopes) AND json_type(scopes) = 'array'
+  AND EXISTS (SELECT 1 FROM users u WHERE u.id = ?2 AND u.revoked_at IS NULL)`
+
 // grantHeldByConstraint is the name of the CHECK an AgentGrant fails when its
 // agent is not usable, as SQLite words it in "CHECK constraint failed:
 // grant_held_by". Only an agent's grant can fail it (a UserGrant writes 'user'
@@ -337,8 +404,14 @@ func (s *Store) CreateUserGrant(ctx context.Context, grant UserGrant) error {
 //   - ErrAgentLimit: a new agent was asked for and the user is at the limit;
 //   - ErrAgentUnavailable: an existing agent was asked for and it is not the
 //     user's, is revoked or is in a sandbox;
+//   - ErrAgentListTooLong: the names approved do not fit the existing agent's
+//     list (see agentAddScopesQuery);
 //   - ErrSessionInactive: the approving session ended or is not the user's;
 //   - ErrGrantReplayed: this consent was already used.
+//
+// For an existing agent, the names the user approved (AgentGrant.Approved) are
+// added to its list in the same batch, before the grant row, so the grant and the
+// list change together or not at all.
 //
 // Which condition failed is read from the constraint the database names (see
 // insertAgentGrantQuery): an agent that is not usable fails the grant's
@@ -365,6 +438,17 @@ func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 				grant.NewAgent.MaxActive, "", grant.NewAgent.Profile.JSON()))
 	}
 
+	// An agent the user attached gets the names they approved added to its list, by
+	// the one UPDATE that can touch it: the row's own list is extended where it is,
+	// so no concurrent change of it is lost. With nothing approved at the App
+	// resource (an Auth grant, or one that names no scope of the App's) there is
+	// nothing to add and no write: the agent is not touched.
+	if grant.NewAgent == nil && len(grant.Approved) > 0 {
+		statements = append(statements, Statement{Query: agentAddScopesQuery, Args: []any{
+			grant.AgentID, grant.Owner, grant.Approved.JSON(), int64(input.MaxScopeListJSONBytes),
+		}})
+	}
+
 	statements = append(statements,
 		insertSecret(grant.ID, KindOAuthGrant, grant.CodeHash, grant.RetainUntil.Unix(), created),
 		Statement{Query: insertAgentGrantQuery, Args: []any{
@@ -378,6 +462,12 @@ func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 
 	return refuseGrant(err, agentGrantRefusals(grant.NewAgent != nil))
 }
+
+// agentScopesColumn is the column agentAddScopesQuery fails on when the list it
+// would write is too long, as SQLite names it in "NOT NULL constraint failed:
+// agents.scopes". No other statement of an AgentGrant's batch writes that column
+// to NULL (the new agent's insert gives it a list), so the name is unambiguous.
+const agentScopesColumn = "agents.scopes"
 
 // nonce is the nonce argument: its text, or NULL for none.
 func (g GrantRequest) nonce() any {
@@ -419,6 +509,9 @@ func agentGrantRefusals(newAgent bool) []refusal {
 	}
 
 	return []refusal{
+		// The list too long is the first statement's, which runs before the grant row,
+		// so it is what the database names when it is the one that fails.
+		{agentScopesColumn, ErrAgentListTooLong},
 		{"oauth_grants_v3.user_id", ErrUserInactive},
 		{"oauth_grants_v3.auth_time", ErrSessionInactive},
 		{grantHeldByConstraint, missingAgent},

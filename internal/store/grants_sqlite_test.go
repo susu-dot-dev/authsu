@@ -1923,3 +1923,321 @@ func TestUserProfileOnTheRealSchema(t *testing.T) {
 		})
 	}
 }
+
+// agentListWorld seeds the agent's list (grantAgent), and returns it as stored.
+func (d testDB) agentList() string {
+	d.t.Helper()
+
+	var list string
+
+	err := d.db.QueryRowContext(d.t.Context(), "SELECT scopes FROM agents WHERE id = ?", grantAgent).Scan(&list)
+	if err != nil {
+		d.t.Fatalf("read the agent's list: %v", err)
+	}
+
+	return list
+}
+
+// unionCase is a consent of an existing agent against the real schema: the list the
+// agent holds, the names approved, the changes to the seeded world, the list
+// afterwards and the refusal.
+type unionCase struct {
+	held     string
+	approved scope.List
+	setup    []func(testDB)
+	want     string
+	refusal  error
+}
+
+// accepted is a case that is written: the list held becomes want.
+func accepted(held string, approved scope.List, want string) unionCase {
+	return unionCase{held: held, approved: approved, want: want}
+}
+
+// refused is a case that is refused after the change to the world: the agent holds
+// one name, and its list is left as it was.
+func refused(change func(testDB), refusal error) unionCase {
+	const held = `["agent:read"]`
+
+	return unionCase{
+		held: held, approved: scope.List{"mcp:read"}, setup: []func(testDB){change}, want: held, refusal: refusal,
+	}
+}
+
+// japanese is the stored list of the multibyte names the table uses: the first of
+// them, or both.
+func japanese(n int) string {
+	return scope.List([]string{"\u65e5\u672c", "\u8a9e"}[:n]).JSON()
+}
+
+// unionCases are the consents of an existing agent, as a table.
+func unionCases() map[string]unionCase {
+	read, write := "mcp:read", "mcp:write"
+
+	return map[string]unionCase{
+		"an empty list": accepted(`[]`, scope.List{read, write}, `["mcp:read","mcp:write"]`),
+		"a bundle held": accepted(`["default:agent"]`, scope.List{read}, `["default:agent","mcp:read"]`),
+		"one already held": accepted(`["mcp:read","agent:read"]`, scope.List{read, write},
+			`["mcp:read","agent:read","mcp:write"]`),
+		"all already held": accepted(`["agent:read","pages:read"]`, scope.List{"pages:read"}, `["agent:read","pages:read"]`),
+		"the approved order is kept": accepted(`["agent:read"]`, scope.List{write, "pages:read", read},
+			`["agent:read","mcp:write","pages:read","mcp:read"]`),
+		"a repeat in the approved names": accepted(`[]`, scope.List{read, read}, `["mcp:read"]`),
+		"a repeat in the list held":      accepted(`["a","a"]`, scope.List{"b"}, `["a","b"]`),
+		"a name with a quote":            accepted(`[]`, scope.List{`a"b`}, `["a\"b"]`),
+		"multibyte names":                accepted(japanese(1), scope.List{"\u65e5\u672c", "\u8a9e"}, japanese(2)),
+
+		// What is refused writes nothing: not the list, not the grant, not its secret.
+		"the agent is revoked":      refused(testDB.revokeAgent, store.ErrAgentUnavailable),
+		"the agent is in a sandbox": refused(testDB.sandboxAgent, store.ErrAgentUnavailable),
+		"the account is revoked":    refused(testDB.revokeAccount, store.ErrUserInactive),
+		"the session ended":         refused(testDB.endSession, store.ErrSessionInactive),
+		"the consent was used":      refused(testDB.useConsent, store.ErrGrantReplayed),
+
+		// A stored list that is not an array is left as it is, and the grant is still
+		// written for the agent: it reads as an empty list that allows nothing, so the
+		// approval grants nothing until it is repaired (agentAddScopesQuery).
+		"a list that is not JSON":  accepted(`not json`, scope.List{read}, `not json`),
+		"a list that is an object": accepted(`{"mcp:read":true}`, scope.List{read}, `{"mcp:read":true}`),
+		"a list that is a string":  accepted(`"mcp:read"`, scope.List{read}, `"mcp:read"`),
+		"a list that is null":      accepted(`null`, scope.List{read}, `null`),
+	}
+}
+
+// TestCreateAgentGrantAddsTheApprovedNamesToAnExistingAgent runs the consent of an
+// existing agent against the real schema: the names the user approved are added to
+// the agent's own list, in the grant's batch, after the names it holds and each
+// once, and a refused grant leaves the list as it was. The union is the write's, so
+// it is of the list the row holds when the write runs.
+func TestCreateAgentGrantAddsTheApprovedNamesToAnExistingAgent(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range unionCases() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			db := openDB(t, "")
+			db.seedWorld()
+			db.must("UPDATE agents SET scopes = ? WHERE id = ?", test.held, grantAgent)
+
+			for _, change := range test.setup {
+				change(db)
+			}
+
+			grant := agentGrantCases(t)[0].grant
+			grant.GrantRequest = ownedBy(grant.GrantRequest)
+			grant.Approved = test.approved
+
+			err := db.store().CreateAgentGrant(context.Background(), grant)
+			if !errors.Is(err, test.refusal) {
+				t.Fatalf("error = %v, want %v", err, test.refusal)
+			}
+
+			if got := db.agentList(); got != test.want {
+				t.Errorf("the agent's list = %s, want %s", got, test.want)
+			}
+
+			// A grant exists unless refused, and the replayed consent leaves the one it was
+			// used for.
+			wantGrants := 1
+			if test.refusal != nil && !errors.Is(test.refusal, store.ErrGrantReplayed) {
+				wantGrants = 0
+			}
+
+			if got := db.count(countGrants); got != wantGrants {
+				t.Errorf("%d grants, want %d", got, wantGrants)
+			}
+		})
+	}
+}
+
+// sandboxAgent confines the seeded agent to a sandbox.
+func (d testDB) sandboxAgent() {
+	d.t.Helper()
+
+	d.must("INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at) VALUES (?, 'sandbox', 's', ?, ?, ?)",
+		exSandbox, sqOwner, farFuture.Unix(), now.Unix())
+	d.must("UPDATE agents SET sandbox_id = ? WHERE id = ?", exSandbox, grantAgent)
+}
+
+// worstLists are the longest lists the parsers admit: every authsu scope and bundle a
+// user can give an agent, and the five names of the App resource consent adds.
+func worstLists() (scope.List, scope.List) {
+	authsu := make(scope.List, 0, 4+len(scope.Scopes()))
+	authsu = append(authsu, scope.DefaultSession, scope.DefaultAdmin, scope.DefaultUser, scope.DefaultAgent)
+
+	for _, s := range scope.Scopes() {
+		authsu = append(authsu, string(s))
+	}
+
+	return authsu, scope.List(scopeStringsOf(audience.OwnOf(audience.KindApp)))
+}
+
+// scopeStringsOf is the names of scopes as strings.
+func scopeStringsOf(scopes []scope.Scope) []string {
+	names := make([]string, len(scopes))
+	for i, s := range scopes {
+		names[i] = string(s)
+	}
+
+	return names
+}
+
+// sizeCase is a consent of an existing agent whose list is the held one, judged
+// against the column's size.
+type sizeCase struct {
+	held     string
+	approved scope.List
+	refusal  error
+}
+
+// sizeCases are the lists around the column's bound. "mcp:read" added to a list adds
+// 11 bytes (`,"mcp:read"`), so a list of room-11 bytes becomes exactly the column's
+// size, which fits, and one byte more does not.
+func sizeCases() map[string]sizeCase {
+	const room = input.MaxScopeListJSONBytes
+
+	authsu, app := worstLists()
+	add := len(`,"mcp:read"`)
+
+	// exactly is a list of exactly n bytes: one name padded to fill it.
+	exactly := func(n int) string { return `["` + strings.Repeat("p", n-4) + `"]` }
+	read := scope.List{"mcp:read"}
+
+	return map[string]sizeCase{
+		"the worst case the parsers admit":   {held: authsu.JSON(), approved: app},
+		"the worst case with App names held": {held: slices.Concat(authsu, app).JSON(), approved: app},
+		"a result exactly the column's size": {held: exactly(room - add), approved: read},
+		"a result one byte over": {
+			held: exactly(room - add + 1), approved: read, refusal: store.ErrAgentListTooLong,
+		},
+		"a list the column's own size, a name it holds": {
+			held: exactly(room), approved: scope.List{strings.Repeat("p", room-4)},
+		},
+		"a list the column's own size, another name": {
+			held: exactly(room), approved: read, refusal: store.ErrAgentListTooLong,
+		},
+	}
+}
+
+// TestCreateAgentGrantRefusesAListThatWouldNotFit holds the size of the union
+// against the real column: a result at the bound is written, one byte over is
+// ErrAgentListTooLong with nothing written (not a schema defect), and the
+// worst case the parsers admit, every authsu name and bundle the user can give an
+// agent plus every name of the App resource, fits with room to spare.
+func TestCreateAgentGrantRefusesAListThatWouldNotFit(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range sizeCases() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			db := openDB(t, "")
+			db.seedWorld()
+			db.must("UPDATE agents SET scopes = ? WHERE id = ?", test.held, grantAgent)
+
+			grant := agentGrantCases(t)[0].grant
+			grant.GrantRequest = ownedBy(grant.GrantRequest)
+			grant.Approved = test.approved
+
+			err := db.store().CreateAgentGrant(context.Background(), grant)
+			if !errors.Is(err, test.refusal) {
+				t.Fatalf("error = %v, want %v", err, test.refusal)
+			}
+
+			if test.refusal == nil {
+				if got := len(db.agentList()); got > input.MaxScopeListJSONBytes {
+					t.Errorf("the list is %d bytes, over the column's %d", got, input.MaxScopeListJSONBytes)
+				}
+
+				return
+			}
+
+			// A refusal is the user's list and not a fault of the service, so it is not the
+			// schema's defect, and nothing is written.
+			if errors.Is(err, store.ErrRejected) {
+				t.Errorf("an overflow is the schema's defect %v, want a refusal", err)
+			}
+
+			if got := db.agentList(); got != test.held || db.count(countGrants) != 0 {
+				t.Errorf("a refused write changed the list %q or wrote a grant", got)
+			}
+		})
+	}
+}
+
+// TestWorstListsFitTheColumn holds the numbers the design states: the longest list a
+// user can choose for an agent, with every App name added, is well inside the column.
+func TestWorstListsFitTheColumn(t *testing.T) {
+	t.Parallel()
+
+	authsu, app := worstLists()
+
+	_, err := input.ParseScopeList(authsu)
+	if err != nil {
+		t.Fatalf("the longest list a user can choose is refused: %v", err)
+	}
+
+	if got := len(slices.Concat(authsu, app).JSON()); got > input.MaxScopeListJSONBytes/2 {
+		t.Errorf("the worst list is %d bytes, over half the %d the column holds: raise the bound deliberately",
+			got, input.MaxScopeListJSONBytes)
+	}
+}
+
+// TestIntrospectedAgentAndItsListAreNullTogether pins what the effective scope relies
+// on (oauth.effectiveScope reads "no agent narrows" off the agent id, not the list):
+// on the real schema a token's agent id and the agent's stored list are both empty
+// for a grant the user holds and both set for a grant an agent holds, never one
+// without the other, whatever list the agent has (a damaged one and the empty list
+// are lists, so they are not mistaken for the absence of an agent).
+func TestIntrospectedAgentAndItsListAreNullTogether(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		agentList string // "" leaves the list the world seeded
+		user      bool
+		wantAgent bool
+		wantList  string
+	}{
+		{name: "a grant the user holds", user: true, wantAgent: false, wantList: ""},
+		{name: "a grant an agent holds", wantAgent: true, wantList: "mcp:read"},
+		{name: "an agent of an empty list", agentList: `[]`, wantAgent: true, wantList: `[]`},
+		{name: "an agent of a damaged list", agentList: `not json`, wantAgent: true, wantList: `not json`},
+		{name: "an agent of a null list text", agentList: `null`, wantAgent: true, wantList: `null`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			world := newExchangeWorld(t)
+			if test.agentList != "" {
+				world.must("UPDATE agents SET scopes = ? WHERE id = ?", test.agentList, grantAgent)
+			}
+
+			token := world.agentToken
+			if test.user {
+				token = world.userToken
+			}
+
+			got, found, err := world.store().IntrospectAccessToken(t.Context(), token, mustResourceID(t), now)
+			if err != nil || !found {
+				t.Fatalf("introspect = %v, %v, want a live token", found, err)
+			}
+
+			hasAgent, hasList := got.AgentID != "", got.AgentScopes != ""
+
+			if hasAgent != test.wantAgent || got.AgentScopes != test.wantList {
+				t.Errorf("agent id %q and list %q, want an agent: %t and list %q",
+					got.AgentID, got.AgentScopes, test.wantAgent, test.wantList)
+			}
+
+			// "" is never the list of an agent: the empty list is "[]", and a list that is
+			// there cannot read as the absence of one.
+			if test.user == hasAgent || test.user == hasList {
+				t.Errorf("agent id present %t and list present %t for a user's grant: %t", hasAgent, hasList, test.user)
+			}
+		})
+	}
+}

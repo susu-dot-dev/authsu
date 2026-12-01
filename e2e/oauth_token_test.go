@@ -18,17 +18,40 @@ import (
 	"testing"
 )
 
-// oaFormRoutes are the form routes with their body caps (oauth.MaxTokenBody,
-// MaxRevokeBody and MaxIntrospectBody).
-func oaFormRoutes() []struct {
+// oaFormRoute is a form route with its body cap (oauth.MaxTokenBody,
+// MaxRevokeBody and MaxIntrospectBody) and what it makes of a form with nothing
+// in it.
+type oaFormRoute struct {
 	path string
 	cap  int
-} {
-	return []struct {
-		path string
-		cap  int
-	}{
-		{pathOAuthToken, 8 << 10}, {pathOAuthRevoke, 4 << 10}, {pathOAuthIntrospect, 2 << 10},
+
+	// credentials is the form of the client's own credentials, which a route that
+	// authenticates its caller (introspection) needs before it reads anything else
+	// of the form, and "" for a route that does not. It is prefixed to every body
+	// the boundary tests send, so the form's reading is still what they exercise.
+	credentials string
+
+	// bare is the answer to a form with nothing in it: the route's own refusal. A
+	// route that authenticates the client before it needs the token is 401
+	// invalid_client; the others are 400 invalid_request.
+	bareStatus int
+	bareCode   string
+}
+
+// oaFormRoutes are the form routes. Introspection requires the client's
+// authentication (RFC 7662 section 2.1), so its bare form is a 401; each test that
+// is about the form and the boundary, and not about the client, sends the client's
+// credentials first.
+func oaFormRoutes() []oaFormRoute {
+	creds := url.Values{paramClientID: {appAudience}, paramClientSecret: {appClientSecret}}.Encode()
+
+	return []oaFormRoute{
+		{path: pathOAuthToken, cap: 8 << 10, bareStatus: http.StatusBadRequest, bareCode: "invalid_request"},
+		{path: pathOAuthRevoke, cap: 4 << 10, bareStatus: http.StatusBadRequest, bareCode: "invalid_request"},
+		{
+			path: pathOAuthIntrospect, cap: 2 << 10, credentials: creds,
+			bareStatus: http.StatusUnauthorized, bareCode: "invalid_client",
+		},
 	}
 }
 
@@ -50,13 +73,21 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 				})
 			}
 
-			// The form with nothing in it: past the boundary, refused by the route.
+			// The form with nothing in it: past the boundary, refused by the route. A route
+			// that authenticates its caller refuses it as an unauthenticated client; the
+			// same form with the client's credentials and no token is the route's own
+			// invalid_request, which shows the form was read.
 			t.Run("a form is read", func(t *testing.T) {
 				for _, contentType := range []string{
 					formType, formType + "; charset=utf-8", formType + ";charset=UTF-8", "Application/X-WWW-Form-Urlencoded",
 				} {
 					got := typed(contentType, "")
-					got.expectOAuth(t, "an empty form as "+contentType, http.StatusBadRequest, "invalid_request")
+					got.expectOAuth(t, "an empty form as "+contentType, route.bareStatus, route.bareCode)
+
+					if route.credentials != "" {
+						typed(contentType, route.credentials).
+							expectOAuth(t, "a form of the client's credentials alone as "+contentType, http.StatusBadRequest, "invalid_request")
+					}
 				}
 			})
 
@@ -81,12 +112,23 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 			})
 
 			t.Run("the body cap is exact", func(t *testing.T) {
+				// The padding is empty pairs, which no route reads. A route that needs the
+				// client's credentials has them first, inside the cap, and the padding fills
+				// the rest, so the form is exactly the size under test and is still read.
+				padded := func(size int) string {
+					if route.credentials == "" {
+						return strings.Repeat("&", size)
+					}
+
+					return route.credentials + strings.Repeat("&", size-len(route.credentials))
+				}
+
 				for _, size := range []int{route.cap - 1, route.cap} {
-					got := typed(formType, strings.Repeat("&", size))
+					got := typed(formType, padded(size))
 					got.expectOAuth(t, fmt.Sprintf("a form of %d bytes", size), http.StatusBadRequest, "invalid_request")
 				}
 
-				got := typed(formType, strings.Repeat("&", route.cap+1))
+				got := typed(formType, padded(route.cap+1))
 				got.expectOAuth(t, "a form one byte over its cap", http.StatusRequestEntityTooLarge, "invalid_request")
 
 				// The media type is judged before the size (a 415, not a 413).
@@ -114,7 +156,17 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 					method: http.MethodPost, path: route.path, token: holder.session, body: []byte(""),
 					headers: map[string]string{"Content-Type": formType},
 				})
-				got.expectOAuth(t, "an empty form with a session cookie", http.StatusBadRequest, "invalid_request")
+				got.expectOAuth(t, "an empty form with a session cookie", route.bareStatus, route.bareCode)
+
+				// With the client's credentials, where the route needs them, the session
+				// still changes nothing: the form is read as it was without it.
+				if route.credentials != "" {
+					got = send(t, request{
+						method: http.MethodPost, path: route.path, token: holder.session, body: []byte(route.credentials),
+						headers: map[string]string{"Content-Type": formType},
+					})
+					got.expectOAuth(t, "the client's credentials with a session cookie", http.StatusBadRequest, "invalid_request")
+				}
 			})
 		})
 	}

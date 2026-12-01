@@ -2,11 +2,13 @@
 package oauth_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
+
+// bothMCP is the request scope of the App's two MCP scopes.
+const bothMCP = "mcp:read mcp:write"
 
 // inactiveBody is the one answer for everything that is not a live access token
 // for the resource.
@@ -664,6 +669,14 @@ func effectiveCases() map[string]effectiveCase {
 		"openid alone with a scope":                         {ask: "openid pages:read", want: "pages:read"},
 		"the claims scopes are the resource's":              {ask: "profile pages:read", want: "profile pages:read"},
 
+		// profile and email choose what the ID token says of the person and authorize
+		// nothing, so no agent's list holds them and the agent does not limit them: they
+		// are reported when the token carries them, whatever the agent's list, and an
+		// agent that holds nothing else reports nothing else.
+		"the claims with an agent of nothing":  {ask: "profile email pages:read", agent: `[]`, want: "profile email"},
+		"the claims with an agent of one name": {ask: "profile email pages:read mcp:read", agent: `["mcp:read"]`, want: "profile email mcp:read"},
+		"the claims with a damaged agent list": {ask: "email pages:read", agent: `not json`, want: "email"},
+
 		// The agent's list is read now: narrowing it shows at once.
 		"an agent narrowed to one of two":     {ask: "pages:read pages:write", agent: `["pages:read"]`, want: "pages:read"},
 		"an agent narrowed to the other":      {ask: "pages:read pages:write", agent: `["pages:write"]`, want: "pages:write"},
@@ -775,97 +788,473 @@ func TestIntrospectEffectiveScopeIsReadLive(t *testing.T) {
 	}
 }
 
-// TestConsentCreatesAnAgentThatHoldsTheApprovedScopes: the agent a consent creates
-// holds the authsu scopes the user chose for it and, after them, the names of the
-// resource's own scopes the user approved in the request (never the body's), so the
-// agent bounds the grant and does not erase it. An existing agent chosen at consent
-// is never written, and bounds the grant as it is.
-func TestConsentCreatesAnAgentThatHoldsTheApprovedScopes(t *testing.T) {
+// agentListCase is an approval and the list its agent ends with: what the user
+// asked the client for (ask, at resource), the agent they chose (a new one with
+// the scopes chosen, or an existing one with the list it already holds), and the
+// list the write must leave the agent with.
+type agentListCase struct {
+	// resource is the resource asked for ("" for the app's).
+	resource string
+	ask      string
+
+	// chosen is the authsu scopes the user gave a new agent (nil for none); existing
+	// is true to attach the seeded agent instead, whose list is held (nil for none).
+	chosen   []string
+	existing bool
+	held     []string
+
+	// want is the agent's list afterwards, and wantAdded the names the batch was
+	// asked to add to an existing agent (nil when it is not asked to).
+	want      []string
+	wantAdded []string
+}
+
+// agentListCases are the rule of what consent adds to an agent's list, as a table:
+// only the App resource's own scopes the user approved are added, never an authsu
+// scope, never openid, offline_access, profile or email; for a new agent after the
+// authsu names the user chose, and for an existing agent after the names it holds,
+// each once.
+func agentListCases() map[string]agentListCase {
+	const auth = authResourceURL
+
+	return map[string]agentListCase{
+		// A new agent at the App resource: chosen authsu names, then the approved App names.
+		"app, nothing chosen":             {ask: "pages:read pages:write", want: []string{"pages:read", "pages:write"}},
+		"app, openid is not kept":         {ask: "openid mcp:read", want: []string{"mcp:read"}},
+		"app, the claims are not kept":    {ask: "openid profile email mcp:read", want: []string{"mcp:read"}},
+		"app, offline_access is dropped":  {ask: "offline_access pages:read", want: []string{"pages:read"}},
+		"app, claims alone add nothing":   {ask: "profile email pages:read", want: []string{"pages:read"}},
+		"app, every name of the resource": {ask: "openid profile email pages:read pages:write pages:share mcp:read mcp:write", want: []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}},
+		"app, authsu names come first": {
+			ask: "mcp:write mcp:read", chosen: []string{"agent:read", "default:agent"},
+			want: []string{"agent:read", "default:agent", "mcp:write", "mcp:read"},
+		},
+		"app, the order asked for is kept": {ask: "mcp:write pages:read mcp:read", want: []string{"mcp:write", "pages:read", "mcp:read"}},
+
+		// A new agent at the Auth resource: nothing is added, and the chosen list is as chosen.
+		"auth, nothing chosen":                       {resource: auth, ask: "agent:read org:read", want: []string{}},
+		"auth, the chosen list":                      {resource: auth, ask: "agent:read", chosen: []string{"agent:read", "key:read"}, want: []string{"agent:read", "key:read"}},
+		"auth, approved is wider":                    {resource: auth, ask: "agent:read agent:create org:read", chosen: []string{"agent:read"}, want: []string{"agent:read"}},
+		"auth, approved is another":                  {resource: auth, ask: "agent:create", chosen: []string{"agent:read"}, want: []string{"agent:read"}},
+		"auth, a bundle chosen":                      {resource: auth, ask: "agent:read", chosen: []string{"default:user"}, want: []string{"default:user"}},
+		"auth, the claims":                           {resource: auth, ask: "openid profile email agent:read", want: []string{}},
+		"auth, an admin scope asked and none chosen": {resource: auth, ask: "agent:read org:read", chosen: []string{}, want: []string{}},
+
+		// An existing agent at the App resource: the approved names are added to its list,
+		// after what it holds, each once.
+		"app, existing, empty list": {
+			ask: bothMCP, existing: true, want: []string{"mcp:read", "mcp:write"},
+			wantAdded: []string{"mcp:read", "mcp:write"},
+		},
+		"app, existing, a bundle held": {
+			ask: bothMCP, existing: true, held: []string{"default:agent"},
+			want: []string{"default:agent", "mcp:read", "mcp:write"}, wantAdded: []string{"mcp:read", "mcp:write"},
+		},
+		"app, existing, one already held": {
+			ask: bothMCP, existing: true, held: []string{"mcp:read", "agent:read"},
+			want: []string{"mcp:read", "agent:read", "mcp:write"}, wantAdded: []string{"mcp:read", "mcp:write"},
+		},
+		"app, existing, all already held": {
+			ask: "pages:read", existing: true, held: []string{"agent:read", "pages:read"},
+			want: []string{"agent:read", "pages:read"}, wantAdded: []string{"pages:read"},
+		},
+		"app, existing, the claims and openid add nothing": {
+			ask: "openid profile email pages:write", existing: true, held: []string{"agent:read"},
+			want: []string{"agent:read", "pages:write"}, wantAdded: []string{"pages:write"},
+		},
+		"app, existing, only claims asked": {
+			ask: "openid profile", existing: true, held: []string{"agent:read"}, want: []string{"agent:read"},
+		},
+
+		// An existing agent at the Auth resource: its list is the user's, and is not written.
+		"auth, existing, list unchanged": {
+			resource: auth, ask: "agent:read agent:create", existing: true, held: []string{"agent:read"},
+			want: []string{"agent:read"},
+		},
+		"auth, existing, an empty list stays empty": {
+			resource: auth, ask: "agent:read", existing: true, want: []string{},
+		},
+	}
+}
+
+// TestConsentWritesTheAgentsList is agentListCases through the real consent route:
+// the list the write gives a new agent, and the names it is asked to add to an
+// existing one, are the rule's, and the fake applies the same union the write does.
+func TestConsentWritesTheAgentsList(t *testing.T) {
 	t.Parallel()
 
+	for name, tt := range agentListCases() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+
+			text := r.pending(func(v url.Values) {
+				v.Set("scope", tt.ask)
+
+				if tt.resource != "" {
+					v.Set("resource", tt.resource)
+				}
+			})
+			cookie, _ := r.signIn(userA)
+
+			if tt.existing && tt.held != nil {
+				r.store.agentScopes[agentA1] = slices.Clone(tt.held)
+			}
+
+			rec := r.consent(cookie, consentJSON(t, map[string]any{
+				"request": text, "approve": true, "agent": tt.agentChoice(),
+			}))
+			redirectOf(t, rec, redirectURL)
+
+			tt.check(t, r.store.grants[0], r.store.agentScopes)
+		})
+	}
+}
+
+// agentChoice is the agent the case's approval names: the seeded one, or a new one
+// with the scopes chosen.
+func (c agentListCase) agentChoice() map[string]any {
+	if c.existing {
+		return map[string]any{"id": agentA1}
+	}
+
+	fresh := map[string]any{"name": "Claude Code"}
+	if c.chosen != nil {
+		fresh["scopes"] = c.chosen
+	}
+
+	return map[string]any{"new": fresh}
+}
+
+// check holds the list the agent ended with, and what the write was asked to do.
+func (c agentListCase) check(t *testing.T, grant grantData, lists map[string][]string) {
+	t.Helper()
+
+	stored := lists[grant.AgentID]
+	if stored == nil {
+		stored = []string{}
+	}
+
+	if !slices.Equal(stored, c.want) {
+		t.Errorf("the agent's list = %v, want %v", stored, c.want)
+	}
+
+	if !c.existing {
+		if grant.NewAgent == nil || len(grant.Approved) != 0 {
+			t.Errorf("grant = %+v, want a new agent and nothing to add to an existing one", grant)
+		}
+
+		return
+	}
+
+	if grant.NewAgent != nil || grant.AgentID != agentA1 {
+		t.Errorf("grant = %+v, want the existing agent and none created", grant)
+	}
+
+	if !slices.Equal([]string(grant.Approved), c.wantAdded) {
+		t.Errorf("the write was asked to add %v, want %v", grant.Approved, c.wantAdded)
+	}
+}
+
+// TestConsentNeverAddsAnAuthsuScope: whatever is approved, and at whichever
+// resource, no name that is an authsu scope or bundle is written to an agent's list
+// by consent. An authsu-resource grant to an agent is bounded by the list the user
+// chose, and the App resource's approvals add only the App's names.
+func TestConsentNeverAddsAnAuthsuScope(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range agentListCases() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			chosen := scope.List(tt.chosen)
+			request := parseApproved(t, tt)
+
+			list := oauth.AgentList(chosen, request)
+			for _, added := range list[len(chosen):] {
+				if scope.Known(added) {
+					t.Errorf("consent added %q, which is an authsu scope or bundle, to the list %v", added, list)
+				}
+
+				if kind, owned := audience.Owner(scope.Scope(added)); !owned || kind != audience.KindApp {
+					t.Errorf("consent added %q, which is not a scope only the App resource defines", added)
+				}
+			}
+
+			if !slices.Equal(list[:len(chosen)], chosen) {
+				t.Errorf("the list %v does not begin with what the user chose, %v", list, chosen)
+			}
+		})
+	}
+}
+
+// parseApproved is the OAuthScopes the case asks for, at its resource.
+func parseApproved(t *testing.T, tt agentListCase) input.OAuthScopes {
+	t.Helper()
+
+	table := audience.Select(apiOrigin)
+	target := table.App()
+
+	if tt.resource != "" {
+		target = table.Auth()
+	}
+
+	parsed, err := input.ParseOAuthScopes(tt.ask, true, target)
+	if err != nil {
+		t.Fatalf("scope %q at %s: %v", tt.ask, target, err)
+	}
+
+	return parsed
+}
+
+// TestAgentListIsDeduplicated: the union of the chosen names and the approved ones
+// repeats none, whatever the two hold. The parser of the user's choice refuses any
+// name that is not authsu's, so the two are disjoint on every path the routes
+// take; the function holds it for itself.
+func TestAgentListIsDeduplicated(t *testing.T) {
+	t.Parallel()
+
+	approved, err := input.ParseOAuthScopes("mcp:read pages:read", true, audience.Select(apiOrigin).App())
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	tests := map[string]struct {
-		ask    string
-		chosen []string
-		want   []string
+		chosen scope.List
+		want   scope.List
 	}{
-		"nothing chosen":         {ask: "pages:read pages:write", want: []string{"pages:read", "pages:write"}},
-		"openid is not kept":     {ask: "openid mcp:read", want: []string{"mcp:read"}},
-		"the claims are kept":    {ask: "openid profile email mcp:read", want: []string{"profile", "email", "mcp:read"}},
-		"authsu scopes first":    {ask: "mcp:write mcp:read", chosen: []string{"agent:read", "default:agent"}, want: []string{"agent:read", "default:agent", "mcp:write", "mcp:read"}},
-		"offline_access dropped": {ask: "offline_access pages:read", want: []string{"pages:read"}},
+		"nothing chosen":          {chosen: nil, want: scope.List{"mcp:read", "pages:read"}},
+		"authsu names":            {chosen: scope.List{"agent:read"}, want: scope.List{"agent:read", "mcp:read", "pages:read"}},
+		"a chosen app name":       {chosen: scope.List{"mcp:read"}, want: scope.List{"mcp:read", "pages:read"}},
+		"every approved chosen":   {chosen: scope.List{"pages:read", "mcp:read"}, want: scope.List{"pages:read", "mcp:read"}},
+		"the chosen list is kept": {chosen: scope.List{"b", "a"}, want: scope.List{"b", "a", "mcp:read", "pages:read"}},
 	}
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			r := newRig(t)
-			params := authorizeParams()
-			params.Set("scope", tt.ask)
-
-			text := r.pending(setParam("scope", tt.ask))
-			cookie, _ := r.signIn(userA)
-
-			agent := map[string]any{"name": "Claude Code"}
-			if tt.chosen != nil {
-				agent["scopes"] = tt.chosen
-			}
-
-			rec := r.consent(cookie, consentJSON(t, map[string]any{
-				"request": text, "approve": true, "agent": map[string]any{"new": agent},
-			}))
-			redirectOf(t, rec, redirectURL)
-
-			grant := r.store.grants[0]
-			if grant.NewAgent == nil || !reflect.DeepEqual([]string(grant.NewAgent.Scopes), tt.want) {
-				t.Errorf("the new agent's list = %+v, want %v", grant.NewAgent, tt.want)
+			if got := oauth.AgentList(tt.chosen, approved); !slices.Equal(got, tt.want) {
+				t.Errorf("AgentList(%v) = %v, want %v", tt.chosen, got, tt.want)
 			}
 		})
 	}
-
-	t.Run("an existing agent is not written", func(t *testing.T) {
-		t.Parallel()
-
-		r := newRig(t)
-		text := r.pending(setParam("scope", "mcp:read"))
-		cookie, _ := r.signIn(userA)
-
-		rec := r.consent(cookie, consentJSON(t, map[string]any{
-			"request": text, "approve": true, "agent": map[string]any{"id": agentA1},
-		}))
-		redirectOf(t, rec, redirectURL)
-
-		if grant := r.store.grants[0]; grant.NewAgent != nil || grant.AgentID != agentA1 {
-			t.Errorf("grant = %+v, want the existing agent and none created", grant)
-		}
-	})
 }
 
-// TestAgentListFitsItsColumn: the longest list consent can write, every authsu
-// scope and bundle the parser accepts and every name of the app resource, is far
-// inside the 1024 bytes the agents.scopes column holds, so approving a grant can
-// never fail on the size of the list it writes.
+// TestAppNamesInAnAgentListGrantNothingAtAuthsu: the names consent adds to an
+// agent's list are not authsu's, and the list is expanded at authsu's own API,
+// which knows only authsu's names and bundles: they add no permission there. The
+// expansion of a list of them is empty, beside an authsu name they add nothing to
+// it, and through the route boundary a token of authsu's own resource, which carries
+// every scope the probes need, is allowed nothing by an agent that holds only them.
+func TestAppNamesInAnAgentListGrantNothingAtAuthsu(t *testing.T) {
+	t.Parallel()
+
+	app := append(scope.List(scopeStrings(audience.OwnOf(audience.KindApp))), string(scope.Profile), string(scope.Email))
+
+	if got := app.Expand(); got.Len() != 0 {
+		t.Errorf("App names %v expand to %v at authsu, want nothing", app, got.Sorted())
+	}
+
+	mixed := slices.Concat(scope.List{"org:read"}, app)
+	if got, want := mixed.Expand().Sorted(), (scope.List{"org:read"}).Expand().Sorted(); !slices.Equal(got, want) {
+		t.Errorf("%v expands to %v, want only what org:read does: %v", mixed, got, want)
+	}
+
+	tests := map[string]struct {
+		agent   string
+		allowed []string
+	}{
+		"an agent of every App name":           {agent: `["pages:read","pages:write","pages:share","mcp:read","mcp:write","profile","email"]`},
+		"an agent of App names and org:read":   {agent: `["pages:read","mcp:write","org:read"]`, allowed: []string{"org:read"}},
+		"an agent of org:read alone, for ref.": {agent: `["org:read"]`, allowed: []string{"org:read"}},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := loginRig(t)
+			ex := &exchangeRig{rig: r, subject: r.exchanged(nil).access}
+			token := wantExchange(t, ex.post(ex.exchangeForm(), ""), allowedScopes)
+
+			r.store.agentScopes[r.store.rows[0].grant.AgentID] = scopeNamesOf(t, tt.agent)
+
+			wantProbes(t, r, token, tt.allowed, allowedScopes, tt.agent)
+		})
+	}
+}
+
+// scopeNamesOf is a JSON list of names.
+func scopeNamesOf(t *testing.T, text string) []string {
+	t.Helper()
+
+	var names []string
+
+	err := json.Unmarshal([]byte(text), &names)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return names
+}
+
+// TestAgentListFitsItsColumn: the longest list consent can write fits the 1024 bytes
+// the agents.scopes column holds, whichever resource is approved. The list is the
+// user's chosen authsu names (at most every scope and bundle once: the parser admits
+// no other and no repeat) and the App names the approval adds (at most the five the
+// resource defines; profile, email, openid and offline_access are never added). For an
+// existing agent the same names are added to the list it already holds, which is at
+// worst the same longest list, and the sum is still every name once.
 func TestAgentListFitsItsColumn(t *testing.T) {
 	t.Parallel()
 
-	chosen := make([]string, 0, 4+len(scope.Scopes()))
+	chosen := make(scope.List, 0, 4+len(scope.Scopes()))
 	chosen = append(chosen, scope.DefaultSession, scope.DefaultAdmin, scope.DefaultUser, scope.DefaultAgent)
 
 	for _, s := range scope.Scopes() {
 		chosen = append(chosen, string(s))
 	}
 
-	names := slices.Concat(chosen, []string{
-		string(scope.Profile), string(scope.Email), string(scope.PagesRead), string(scope.PagesWrite),
-		string(scope.PagesShare), string(scope.MCPRead), string(scope.MCPWrite),
-	})
-
-	if len(names) > input.MaxScopeEntries+input.MaxOAuthScopeEntries {
-		t.Errorf("%d names, over the %d the parsers admit", len(names), input.MaxScopeEntries+input.MaxOAuthScopeEntries)
+	_, err := input.ParseScopeList(chosen)
+	if err != nil {
+		t.Fatalf("the longest list the user can choose is refused: %v", err)
 	}
 
-	if encoded := scope.List(names).JSON(); len(encoded) > input.MaxScopeListJSONBytes {
-		t.Errorf("the longest list is %d bytes, over the column's %d", len(encoded), input.MaxScopeListJSONBytes)
+	table := audience.Select(apiOrigin)
+
+	tests := map[string]struct {
+		resource audience.Resource
+		ask      string
+	}{
+		"the app, every name asked for": {
+			resource: table.App(), ask: "openid offline_access profile email pages:read pages:write pages:share mcp:read mcp:write",
+		},
+		// A request is bounded too (input.MaxOAuthScopeEntries names, MaxOAuthScopeBytes
+		// bytes), so the most an Auth approval can name is far from every scope.
+		"the auth resource, the most a request may name": {
+			resource: table.Auth(), ask: "openid profile email " + strings.Join(scopeStrings(audience.Own(table.Auth())[:13]), " "),
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			approved, err := input.ParseOAuthScopes(tt.ask, true, tt.resource)
+			if err != nil {
+				t.Fatalf("scope %q: %v", tt.ask, err)
+			}
+
+			// A new agent: the chosen names then the approved App names.
+			list := oauth.AgentList(chosen, approved)
+
+			if len(list) > input.MaxScopeEntries+len(audience.OwnOf(audience.KindApp)) {
+				t.Errorf("%d names, over the %d the parsers admit", len(list), input.MaxScopeEntries+len(audience.OwnOf(audience.KindApp)))
+			}
+
+			if encoded := list.JSON(); len(encoded) > input.MaxScopeListJSONBytes {
+				t.Errorf("the longest list is %d bytes, over the column's %d", len(encoded), input.MaxScopeListJSONBytes)
+			}
+
+			// An existing agent that already holds the longest list a user can give an
+			// agent, with the approved names added by the write's union: the result is
+			// the same list, each name once.
+			union := slices.Clone(chosen)
+
+			for _, name := range oauth.ResourceNames(approved) {
+				if !slices.Contains(union, name) {
+					union = append(union, name)
+				}
+			}
+
+			if !slices.Equal(union, list) {
+				t.Errorf("the existing agent's union %v differs from the new agent's list %v", union, list)
+			}
+		})
+	}
+}
+
+// scopeStrings is the names of scopes as strings.
+func scopeStrings(scopes []scope.Scope) []string {
+	names := make([]string, len(scopes))
+	for i, s := range scopes {
+		names[i] = string(s)
+	}
+
+	return names
+}
+
+// TestConsentRefusesAnExistingAgentWhoseListCannotHoldTheApproval: the names an
+// approval adds to an existing agent's list that would not fit the column are
+// refused cleanly, a 409 with its own code, with nothing written, and not a 500 for
+// a constraint of the schema.
+func TestConsentRefusesAnExistingAgentWhoseListCannotHoldTheApproval(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+
+	// A list no parser wrote that leaves no room: names of the maximum length, until
+	// the column is full.
+	long := make([]string, 0, 16)
+	for i := range 16 {
+		long = append(long, strings.Repeat("x", 63-len(strconv.Itoa(i)))+strconv.Itoa(i))
+	}
+
+	r.store.agentScopes[agentA1] = long
+
+	text := r.pending(setParam("scope", "mcp:read"))
+	cookie, _ := r.signIn(userA)
+
+	rec := r.consent(cookie, consentJSON(t, map[string]any{
+		"request": text, "approve": true, "agent": map[string]any{"id": agentA1},
+	}))
+
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), oauth.CodeAgentListTooLong) {
+		t.Errorf("= %d %s, want 409 %s", rec.Code, rec.Body, oauth.CodeAgentListTooLong)
+	}
+
+	if len(r.store.grants) != 0 || !slices.Equal(r.store.agentScopes[agentA1], long) {
+		t.Errorf("a refused approval wrote: grants %d, list %v", len(r.store.grants), r.store.agentScopes[agentA1])
+	}
+}
+
+// TestConsentToAnAgentThatIsGone: an existing agent that was revoked, or confined to
+// a sandbox, between the user choosing it and the write is the one 404, and its list
+// is not written.
+func TestConsentToAnAgentThatIsGone(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]func(*rig){
+		"revoked":   func(r *rig) { r.store.revokedAgents[agentA1] = true },
+		"sandboxed": func(r *rig) { r.store.sandboxed[agentA1] = true },
+		"deleted":   func(r *rig) { delete(r.store.agents, agentA1) },
+	}
+
+	for name, gone := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			r.store.agentScopes[agentA1] = []string{"agent:read"}
+			gone(r)
+
+			text := r.pending(setParam("scope", "mcp:read"))
+			cookie, _ := r.signIn(userA)
+
+			rec := r.consent(cookie, consentJSON(t, map[string]any{
+				"request": text, "approve": true, "agent": map[string]any{"id": agentA1},
+			}))
+
+			if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "agent_not_found") {
+				t.Errorf("= %d %s, want the one 404", rec.Code, rec.Body)
+			}
+
+			if !slices.Equal(r.store.agentScopes[agentA1], []string{"agent:read"}) || len(r.store.grants) != 0 {
+				t.Errorf("a refused approval wrote: grants %d, list %v", len(r.store.grants), r.store.agentScopes[agentA1])
+			}
+		})
 	}
 }
 
@@ -1031,5 +1420,85 @@ func TestIntrospectionMetadata(t *testing.T) {
 	got, _ := doc["introspection_endpoint_auth_methods_supported"].([]any)
 	if !reflect.DeepEqual(got, []any{"client_secret_basic", "client_secret_post"}) {
 		t.Errorf("introspection_endpoint_auth_methods_supported = %v", got)
+	}
+}
+
+// orderCredential is a way of presenting the client to introspection, with what
+// it adds to the form, the header it sends, and the status of the form without a
+// repeat.
+type orderCredential struct {
+	form   func(url.Values)
+	header string
+	status int
+}
+
+// orderCredentials are the ways the client is presented in TestIntrospectOrder: the
+// answer to the form without a repeat is the client's authentication, 401 for none
+// and for a wrong one and 200 for the right one by either method.
+func orderCredentials() map[string]orderCredential {
+	wrong := strings.Repeat("z", len(testAppSecret))
+
+	return map[string]orderCredential{
+		"no credentials": {form: dropAll("client_id", "client_secret"), status: http.StatusUnauthorized},
+		"wrong credentials": {
+			form: func(v url.Values) { v.Set("client_secret", wrong) }, status: http.StatusUnauthorized,
+		},
+		"right credentials": {form: func(url.Values) {}, status: http.StatusOK},
+		"right credentials in basic": {
+			form: dropAll("client_id", "client_secret"), header: basic(audience.AppClientID, testAppSecret),
+			status: http.StatusOK,
+		},
+	}
+}
+
+// TestIntrospectOrder pins the order introspection answers in: the form's syntax,
+// then the client, then the token (see introspect's godoc). A form that repeats a
+// parameter the endpoint reads is 400 invalid_request whoever sent it, with no
+// credentials, wrong ones or right ones, because the repeat is refused before the
+// client is looked at and says nothing of any secret or token; the same form
+// without the repeat is 401 for the first two and 200 for the last.
+func TestIntrospectOrder(t *testing.T) {
+	t.Parallel()
+
+	for _, param := range []string{"token", "token_type_hint", "client_id", "client_secret"} {
+		for name, tt := range orderCredentials() {
+			t.Run(param+" repeated with "+name, func(t *testing.T) {
+				t.Parallel()
+
+				r := newRig(t)
+				form := introspectForm(r.exchanged(nil).access)
+				tt.form(form)
+
+				// The same form once: the client's authentication decides.
+				once := r.serve(request{
+					method: http.MethodPost, target: oauth.PathIntrospect, body: form.Encode(), contentType: formType,
+					authorization: tt.header,
+				})
+				if once.Code != tt.status {
+					t.Fatalf("without the repeat = %d %s, want %d", once.Code, once.Body, tt.status)
+				}
+
+				// The parameter twice, whatever the credentials left of it (it is replaced by
+				// two pairs here): the form is refused before the client is looked at.
+				form.Del(param)
+
+				body := form.Encode() + "&" + url.Values{param: {"one", "two"}}.Encode()
+				calls := len(r.store.calls)
+				rec := r.serve(request{
+					method: http.MethodPost, target: oauth.PathIntrospect, body: body, contentType: formType,
+					authorization: tt.header,
+				})
+
+				wantOAuthError(t, rec, http.StatusBadRequest, codeInvalidReq)
+
+				if challenge := rec.Header().Get("WWW-Authenticate"); challenge != "" {
+					t.Errorf("a malformed form carries a challenge %q: the client was not judged", challenge)
+				}
+
+				if len(r.store.calls) != calls {
+					t.Errorf("a malformed form reached the store: calls %d -> %d", calls, len(r.store.calls))
+				}
+			})
+		}
 	}
 }

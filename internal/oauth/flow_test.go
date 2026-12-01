@@ -119,7 +119,7 @@ func TestTheWholeFlow(t *testing.T) {
 	tokens := f.exchange(code)
 
 	asked := f.introspects(tokens.access)
-	if asked["active"] != true || asked["sub"] != userA || asked["scope"] != "mcp:read mcp:write" ||
+	if asked["active"] != true || asked["sub"] != userA || asked["scope"] != bothMCP ||
 		asked["aud"] != resourceURL {
 		t.Fatalf("introspection = %v", asked)
 	}

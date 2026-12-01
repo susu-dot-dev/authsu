@@ -125,11 +125,15 @@ func presentedSecret(header []string, params httpapi.Params) result.Result[input
 }
 
 // basicSecret reads "Basic base64(client_id:client_secret)" (RFC 6749 section
-// 2.3.1). The id and the secret are form-urlencoded before they are joined, as
-// the RFC says, and the id must be the app's, also when the body names one: the
-// two cannot disagree.
+// 2.3.1). The scheme is matched without regard to case, as RFC 7235 section 2.1
+// says of every authentication scheme, and followed by exactly one space (the
+// credentials are not trimmed: a doubled space or a tab is malformed). The id and
+// the secret are form-urlencoded before they are joined, as the RFC says (so a
+// "+" is a space and a ":" in the secret is its own, because only the first colon
+// separates), and the id must be the app's, also when the body names one: the two
+// cannot disagree.
 func basicSecret(header, bodyID string, hasBodyID bool) result.Result[input.ClientSecret] {
-	encoded, ok := strings.CutPrefix(header, "Basic ")
+	encoded, ok := cutScheme(header, basicScheme)
 	if !ok {
 		return result.Fail[input.ClientSecret](errBasicMalformed)
 	}
@@ -150,6 +154,21 @@ func basicSecret(header, bodyID string, hasBodyID bool) result.Result[input.Clie
 	}
 
 	return result.Of(input.ParseClientSecret(formDecode(rawSecret)))
+}
+
+// basicScheme is the authentication scheme of client_secret_basic, followed in the
+// header by one space.
+const basicScheme = "Basic "
+
+// cutScheme returns what follows scheme at the start of header, comparing the
+// scheme without regard to case (RFC 7235 section 2.1), and whether header began
+// with it.
+func cutScheme(header, scheme string) (string, bool) {
+	if len(header) < len(scheme) || !strings.EqualFold(header[:len(scheme)], scheme) {
+		return "", false
+	}
+
+	return header[len(scheme):], true
 }
 
 // formDecode undoes the application/x-www-form-urlencoded encoding of a Basic

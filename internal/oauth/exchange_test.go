@@ -397,10 +397,6 @@ func clientAuthenticationFailures() map[string]clientFailure {
 		"basic with two spaces": {
 			edit: noIDs, authorization: "Basic  " + encoded(audience.AppClientID + ":" + testAppSecret)[len("Basic "):],
 		},
-		"an upper-case scheme": {
-			edit:          noIDs,
-			authorization: "BASIC " + encoded(audience.AppClientID + ":" + testAppSecret)[len("Basic "):],
-		},
 		"basic with unpadded base64": {
 			edit:          noIDs,
 			authorization: strings.TrimRight(encoded(audience.AppClientID+":"+testAppSecret), "="),
@@ -420,10 +416,6 @@ func clientAuthenticationFailures() map[string]clientFailure {
 		"basic with the id of the auth audience": {edit: noIDs, authorization: basic(authResourceURL, testAppSecret)},
 		"an upper-case id in the body":           {edit: setParam("client_id", "APP.SUSU.DEV")},
 		"the id with a trailing dot":             {edit: setParam("client_id", audience.AppClientID+".")},
-		"a lower-case scheme": {
-			edit:          noIDs,
-			authorization: strings.Replace(encoded(audience.AppClientID+":"+testAppSecret), "Basic", "basic", 1),
-		},
 	}
 }
 
@@ -1600,4 +1592,244 @@ func TestExchangedTokenInterleavings(t *testing.T) {
 
 		wantOAuthError(t, r.post(r.exchangeForm(), ""), http.StatusBadRequest, codeInvalidGrant)
 	})
+}
+
+// clientAccept is one way the app client authenticates that is accepted: the secret
+// the deployment is configured with ("" for the usual one), an edit of the valid
+// form (which carries the secret in its body), and the Authorization header sent
+// with it.
+type clientAccept struct {
+	secret        string
+	edit          func(url.Values)
+	authorization string
+}
+
+// basicRaw is a Basic header over text exactly as written, with no form-encoding
+// of its parts, and basicWith is the same with the scheme spelled as given.
+func basicRaw(text string) string { return basicWith("Basic", text) }
+
+func basicWith(scheme, text string) string {
+	return scheme + " " + base64.StdEncoding.EncodeToString([]byte(text))
+}
+
+// clientAuthenticationSuccesses are the edge cases of client authentication that
+// are accepted, and the same for the token exchange and for introspection, which
+// share one implementation (authenticateApp): a row that one accepted and the
+// other refused would be a divergence the shared code is there to prevent.
+//
+// The rules they pin are RFC 6749 section 2.3.1's and RFC 7235's: the scheme is
+// matched without regard to case; the id and the secret of a Basic credential are
+// form-urlencoded before they are joined, so "+" is a space and a percent escape
+// is its byte, and only the first colon separates them, so a secret may hold one;
+// and a secret in the body is read as sent.
+func clientAuthenticationSuccesses() map[string]clientAccept {
+	noIDs := dropAll("client_secret", "client_id")
+	plain := testAppSecret
+	id := audience.AppClientID
+
+	// with is a secret the deployment holds, sent in basic (form-encoded as a client
+	// does) or in the body.
+	inBasic := func(secret string) clientAccept {
+		return clientAccept{secret: secret, edit: noIDs, authorization: basic(id, secret)}
+	}
+	inBody := func(secret string) clientAccept {
+		return clientAccept{secret: secret, edit: setParam("client_secret", secret)}
+	}
+	// spelled is the plain secret in basic with the scheme or the bytes given.
+	spelled := func(scheme string) clientAccept {
+		return clientAccept{edit: noIDs, authorization: basicWith(scheme, id+":"+plain)}
+	}
+	// escaped is a secret the deployment holds, sent as the raw bytes of a credential
+	// the client already form-encoded by hand.
+	escaped := func(secret, sent string) clientAccept {
+		return clientAccept{secret: secret, edit: noIDs, authorization: basicRaw(id + ":" + sent)}
+	}
+
+	return map[string]clientAccept{
+		"a secret in the body":               {},
+		"basic":                              {edit: noIDs, authorization: basic(id, plain)},
+		"basic and the same id in the body":  {edit: dropAll("client_secret"), authorization: basic(id, plain)},
+		"a lower-case scheme":                spelled("basic"),
+		"an upper-case scheme":               spelled("BASIC"),
+		"a mixed-case scheme":                spelled("bAsIc"),
+		"a secret with a colon, in basic":    inBasic(plain + ":x:y"),
+		"a secret with a plus, in basic":     inBasic(plain + "+1"),
+		"a secret with a percent, in basic":  inBasic(plain + "%41"),
+		"a secret with a colon, in the body": inBody(plain + ":x"),
+		"a secret with a plus, in the body":  inBody(plain + "+1"),
+		"an escaped plus is a plus":          escaped(plain+"+1", plain+"%2B1"),
+		"an escaped colon is a colon":        escaped(plain+":1", plain+"%3A1"),
+		"an escaped id":                      {edit: noIDs, authorization: basicRaw("app%2Esusu%2Edev:" + plain)},
+	}
+}
+
+// clientRefusals are the edge cases that are refused and are not in
+// clientAuthenticationFailures (which is about the secret and the id): the form
+// of the Basic credential. Each is the one invalid_client.
+func clientRefusals() map[string]clientFailure {
+	noIDs := dropAll("client_secret", "client_id")
+	plain := testAppSecret
+	id := audience.AppClientID
+
+	// header is a refusal made of the Authorization header alone.
+	header := func(authorization string) clientFailure {
+		return clientFailure{edit: noIDs, authorization: authorization}
+	}
+	bytesOf := func(parts ...[]byte) string {
+		return "Basic " + base64.StdEncoding.EncodeToString(slices.Concat(parts...))
+	}
+
+	return map[string]clientFailure{
+		// An unescaped "+" is a space once decoded, and a space is not in a secret.
+		"a plus that decodes to a space":  header(basicRaw(id + ":" + plain[:20] + "+" + plain[21:])),
+		"a plus in the id is a space":     header(basicRaw("app.susu+dev:" + plain)),
+		"non-UTF-8 bytes in the secret":   header(bytesOf([]byte(id+":"), []byte{0xff, 0xfe})),
+		"non-UTF-8 bytes in the id":       header(bytesOf([]byte{0xff, 0xfe}, []byte(":"+plain))),
+		"a NUL in the secret":             header(basicRaw(id + ":" + plain + "\x00")),
+		"an invalid escape in the secret": header(basicRaw(id + ":" + plain + "%zz")),
+		"an invalid escape in the id":     header(basicRaw("app%zzsusu.dev:" + plain)),
+		"basic with only a colon":         header(basicRaw(":")),
+		"basic with an empty id":          header(basicRaw(":" + plain)),
+		"basic with an empty secret":      header(basicRaw(id + ":")),
+		"basic with no colon":             header(basicRaw(id + plain)),
+		"basic with an empty header body": header("Basic "),
+		// An Authorization header that is only a space is a header, not an absent one,
+		// and a body secret beside it is two ways to authenticate (a header with no
+		// value at all is TestAnEmptyAuthorizationHeaderIsAHeader).
+		"a blank Authorization and a body secret": {authorization: " "},
+		"a scheme of another length":              header(basicWith("Basicx", id+":"+plain)),
+		"a tab after the scheme":                  header("Basic\t" + basicRaw(id + ":" + plain)[len("Basic "):]),
+	}
+}
+
+// bothEndpoints are the two endpoints that authenticate the app client, each as a
+// function that sends a form and an Authorization header to it, and the valid form
+// of each: the exchange's, which has the secret in its body, and introspection's,
+// which asks about the subject's own token.
+type endpoint struct {
+	send func(*exchangeRig, url.Values, string) *httptest.ResponseRecorder
+	form func(*exchangeRig) url.Values
+}
+
+func bothEndpoints() map[string]endpoint {
+	return map[string]endpoint{
+		"the token exchange": {
+			send: func(r *exchangeRig, form url.Values, authorization string) *httptest.ResponseRecorder {
+				return r.post(form, authorization)
+			},
+			form: func(r *exchangeRig) url.Values { return r.exchangeForm() },
+		},
+		"introspection": {
+			send: func(r *exchangeRig, form url.Values, authorization string) *httptest.ResponseRecorder {
+				return r.serve(request{
+					method: http.MethodPost, target: oauth.PathIntrospect, body: form.Encode(), contentType: formType,
+					authorization: authorization,
+				})
+			},
+			form: func(r *exchangeRig) url.Values { return introspectForm(r.subject) },
+		},
+	}
+}
+
+// TestClientAuthenticationIsTheSameAtBothEndpoints runs every accepted and every
+// refused way of authenticating against both endpoints that authenticate the app
+// client, the token exchange and introspection, in one table: they share
+// authenticateApp, and this holds that they cannot disagree about who the client
+// is.
+func TestClientAuthenticationIsTheSameAtBothEndpoints(t *testing.T) {
+	t.Parallel()
+
+	for name, ep := range bothEndpoints() {
+		for caseName, tt := range clientAuthenticationSuccesses() {
+			t.Run(name+"/accepts "+caseName, func(t *testing.T) {
+				t.Parallel()
+
+				r := newExchangeRig(t)
+				form := ep.form(r)
+				tt.apply(r, form)
+
+				if rec := ep.send(r, form, tt.authorization); rec.Code != http.StatusOK {
+					t.Errorf("= %d %s, want it accepted", rec.Code, rec.Body)
+				}
+			})
+		}
+
+		for caseName, tt := range clientRefusals() {
+			t.Run(name+"/refuses "+caseName, func(t *testing.T) {
+				t.Parallel()
+
+				r := newExchangeRig(t)
+				form := ep.form(r)
+
+				if tt.edit != nil {
+					tt.edit(form)
+				}
+
+				before := len(r.store.calls)
+				rec := ep.send(r, form, tt.authorization)
+
+				wantOAuthError(t, rec, http.StatusUnauthorized, codeInvalidClient)
+				wantChallenge(t, rec)
+
+				if len(r.store.calls) != before {
+					t.Errorf("a refused client reached the store: calls %d -> %d", before, len(r.store.calls))
+				}
+			})
+		}
+	}
+}
+
+// apply sets up the rig and the form for the accepted way: the secret the
+// deployment is configured with, which a case that has no edit sends in the body,
+// and the edit.
+func (c clientAccept) apply(r *exchangeRig, form url.Values) {
+	if c.secret != "" {
+		r.env["APP_CLIENT_SECRET"] = c.secret
+
+		if c.edit == nil {
+			form.Set("client_secret", c.secret)
+		}
+	}
+
+	if c.edit != nil {
+		c.edit(form)
+	}
+}
+
+// TestAnEmptyAuthorizationHeaderIsAHeader: an Authorization header that is present
+// with no value is a credential that was sent and cannot be read, not the absence
+// of one, at both endpoints that authenticate the client. With the secret in the
+// body as well it is two ways to authenticate, and with none it is no secret: both
+// are the one invalid_client, never the body's secret taken alone.
+func TestAnEmptyAuthorizationHeaderIsAHeader(t *testing.T) {
+	t.Parallel()
+
+	for _, endpoint := range []string{oauth.PathToken, oauth.PathIntrospect} {
+		for name, withBody := range map[string]bool{"a body secret": true, "no body secret": false} {
+			t.Run(endpoint+" with "+name, func(t *testing.T) {
+				t.Parallel()
+
+				r := newExchangeRig(t)
+
+				form := r.exchangeForm()
+				if endpoint == oauth.PathIntrospect {
+					form = introspectForm(r.subject)
+				}
+
+				if !withBody {
+					dropAll("client_secret", "client_id")(form)
+				}
+
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+				req.Header.Set("Content-Type", formType)
+				req.Header["Authorization"] = []string{""}
+
+				rec := httptest.NewRecorder()
+				r.handler.ServeHTTP(rec, req)
+
+				wantOAuthError(t, rec, http.StatusUnauthorized, codeInvalidClient)
+				wantChallenge(t, rec)
+			})
+		}
+	}
 }

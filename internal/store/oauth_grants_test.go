@@ -630,6 +630,10 @@ type agentGrantCase struct {
 	newAgent bool
 }
 
+// extends is whether the batch extends the existing agent's list: an existing
+// agent and names approved.
+func (c agentGrantCase) extends() bool { return !c.newAgent && len(c.grant.Approved) > 0 }
+
 func agentGrantCases(t *testing.T) []agentGrantCase {
 	t.Helper()
 
@@ -650,6 +654,12 @@ func agentGrantCases(t *testing.T) []agentGrantCase {
 	withAgent.SessionID, withAgent.GrantedFrom, withAgent.CodeHash = grantIDAt(9), hashOf(4), hashOf(3)
 	withAgent.RetainUntil, withAgent.CreatedAt = now.Add(12*time.Minute), now.Add(time.Second)
 
+	withNames := typical
+	withNames.ID = grantIDAt(13)
+	withNames.Scope = mustOAuthScopes(t, "openid mcp:read pages:write")
+	withNames.Approved = scope.List{"mcp:read", "pages:write"}
+	withNames.GrantedFrom, withNames.CodeHash = hashOf(8), hashOf(7)
+
 	onAuth := typical
 	onAuth.ID = grantIDAt(11)
 	onAuth.Resource = mustAuthResourceID(t)
@@ -660,6 +670,7 @@ func agentGrantCases(t *testing.T) []agentGrantCase {
 		{name: "an existing agent and no nonce", grant: typical, newAgent: false},
 		{name: "a new agent, a nonce and multibyte names", grant: withAgent, newAgent: true},
 		{name: "an existing agent at the auth resource", grant: onAuth, newAgent: false},
+		{name: "an existing agent and approved names to add", grant: withNames, newAgent: false},
 	}
 }
 
@@ -735,6 +746,11 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 		})
 	}
 
+	// An existing agent's list is extended by the one UPDATE that can touch it, first.
+	if grant.NewAgent == nil && len(grant.Approved) > 0 {
+		want = append(want, extendListWant(grant))
+	}
+
 	return append(want,
 		wantStatement{
 			fragments: []string{"INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)"},
@@ -767,10 +783,32 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 	)
 }
 
+// extendListWant is the UPDATE that adds the approved names to an existing agent's
+// list.
+func extendListWant(grant store.AgentGrant) wantStatement {
+	return wantStatement{
+		fragments: []string{
+			"UPDATE agents SET scopes =",
+			// The union is of the row's own list and the approved names, in the write: the
+			// row's names first in their order, then the approved ones, each once.
+			"json_each(agents.scopes)", "json_each(?3)", "GROUP BY e.value ORDER BY min(e.ord)",
+			// The size is judged in the write: over the bound the list is NULL, which the
+			// column refuses, so the batch fails by a name the store reads.
+			"CASE WHEN length(cast(l.list AS BLOB)) <= ?4 THEN l.list END",
+			// Under the conditions of the grant's own agent subselect, and the account's.
+			"WHERE id = ?1 AND user_id = ?2 AND revoked_at IS NULL AND sandbox_id IS NULL",
+			"json_valid(scopes) AND json_type(scopes) = 'array'",
+			"EXISTS (SELECT 1 FROM users u WHERE u.id = ?2 AND u.revoked_at IS NULL)",
+		},
+		args: []any{grant.AgentID, grant.Owner, grant.Approved.JSON(), int64(input.MaxScopeListJSONBytes)},
+	}
+}
+
 // agentGrantStatements is how many statements an AgentGrant's batch has: the
-// secret and the grant, and one more for the agent a consent creates.
-func agentGrantStatements(newAgent bool) int {
-	if newAgent {
+// secret and the grant, and one more for the agent a consent creates or for the
+// names added to the list of an existing one.
+func agentGrantStatements(c agentGrantCase) int {
+	if c.newAgent || c.extends() {
 		return 3
 	}
 
@@ -815,7 +853,7 @@ func TestCreateAgentGrantStatements(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(applied(agentGrantStatements(test.newAgent)))
+			fake := newFake(applied(agentGrantStatements(test)))
 
 			checkErr(t, fake.store().CreateAgentGrant(context.Background(), test.grant), nil)
 
@@ -899,6 +937,7 @@ func agentGrantRefusals() []grantRefusal {
 		{"the agent is missing", heldByFailure, store.ErrAgentUnavailable},
 		{"the session ended", notNullFailure("oauth_grants_v3.auth_time"), store.ErrSessionInactive},
 		{"the consent was used", replayedFailure, store.ErrGrantReplayed},
+		{"the agent's list would be too long", notNullFailure("agents.scopes"), store.ErrAgentListTooLong},
 	}
 }
 
@@ -906,7 +945,7 @@ func agentGrantRefusals() []grantRefusal {
 func allGrantRefusals() []error {
 	return []error{
 		store.ErrUserInactive, store.ErrAgentLimit, store.ErrAgentUnavailable, store.ErrSessionInactive,
-		store.ErrGrantReplayed, store.ErrClientNotTrusted,
+		store.ErrGrantReplayed, store.ErrClientNotTrusted, store.ErrAgentListTooLong,
 	}
 }
 
@@ -981,8 +1020,8 @@ func TestCreateAgentGrantRefusals(t *testing.T) {
 				err := fake.store().CreateAgentGrant(context.Background(), c.grant)
 				requireRefusal(t, err, want, test.text)
 
-				if got := len(fake.calls[0]); got != agentGrantStatements(c.newAgent) {
-					t.Errorf("batch has %d statements, want %d", got, agentGrantStatements(c.newAgent))
+				if got := len(fake.calls[0]); got != agentGrantStatements(c) {
+					t.Errorf("batch has %d statements, want %d", got, agentGrantStatements(c))
 				}
 			})
 		}
@@ -1123,31 +1162,72 @@ func TestCreateGrantFailures(t *testing.T) {
 		t.Run("agent: "+test.name, func(t *testing.T) {
 			t.Parallel()
 
-			runFailures(t, agentGrantStatements(test.newAgent), store.CodeGrantCreateFailed,
+			runFailures(t, agentGrantStatements(test), store.CodeGrantCreateFailed,
 				store.CodeGrantCreateRejected, grantsUnavailable,
 				func(s *store.Store) error { return passErr(s.CreateAgentGrant(context.Background(), test.grant)) })
 		})
 	}
 }
 
-// TestCreateAgentGrantNeverWritesAnAttachedAgent holds that the consent that
-// attaches an agent the user chose has no statement that writes an agent at all:
-// the batch is the code's secret and the grant row, and the grant row only reads
-// the agent.
-func TestCreateAgentGrantNeverWritesAnAttachedAgent(t *testing.T) {
+// TestCreateAgentGrantWritesAnAttachedAgentOnlyWhenNamesAreApproved holds that the
+// consent that attaches an agent the user chose writes that agent only to add the
+// names the user approved: with none approved (an Auth grant, or one that names no
+// scope of the App's) the batch is the code's secret and the grant row, which only
+// reads the agent; with some, exactly one more statement, the UPDATE of the agent's
+// list, which is first and touches nothing but scopes.
+func TestCreateAgentGrantWritesAnAttachedAgentOnlyWhenNamesAreApproved(t *testing.T) {
 	t.Parallel()
 
-	grant := agentGrantCases(t)[0].grant
+	for _, test := range agentGrantCases(t) {
+		if test.newAgent {
+			continue
+		}
 
-	fake := newFake(applied(agentGrantStatements(false)))
-	checkErr(t, fake.store().CreateAgentGrant(context.Background(), grant), nil)
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 
-	for i, statement := range fake.calls[0] {
+			fake := newFake(applied(agentGrantStatements(test)))
+			checkErr(t, fake.store().CreateAgentGrant(context.Background(), test.grant), nil)
+
+			if got, want := agentWrites(t, fake.calls[0]), map[bool]int{false: 0, true: 1}[test.extends()]; got != want {
+				t.Errorf("an attach writes the agent %d times, want %d", got, want)
+			}
+		})
+	}
+}
+
+// agentWrites is how many statements of the batch write the agent, holding that none
+// inserts one and that any that does write one writes nothing but its list.
+func agentWrites(t *testing.T, batch []store.Statement) int {
+	t.Helper()
+
+	writes := 0
+
+	for _, statement := range batch {
 		query := squash(statement.Query)
-		if strings.Contains(query, "UPDATE agents") || strings.Contains(query, "INTO agents") {
-			t.Errorf("statement %d of an attach writes an agent: %s", i, query)
+
+		if strings.Contains(query, "INTO agents") {
+			t.Errorf("an attach inserts an agent: %s", query)
+		}
+
+		if !strings.Contains(query, "UPDATE agents") {
+			continue
+		}
+
+		writes++
+
+		for _, other := range []string{"SET name", "revoked_at =", "sandbox_id ="} {
+			if strings.Contains(query, other) {
+				t.Errorf("an attach writes more than the list (%s): %s", other, query)
+			}
+		}
+
+		if !strings.HasPrefix(query, "UPDATE agents SET scopes =") {
+			t.Errorf("an attach writes something other than the list: %s", query)
 		}
 	}
+
+	return writes
 }
 
 // TestNewAgentIsInsertedWithTheUsersList holds that an agent the consent creates
@@ -1168,7 +1248,7 @@ func TestNewAgentIsInsertedWithTheUsersList(t *testing.T) {
 			grant := agentGrantCases(t)[1].grant
 			grant.Scope = mustOAuthScopes(t, scopes)
 
-			fake := newFake(applied(agentGrantStatements(true)))
+			fake := newFake(applied(3))
 			checkErr(t, fake.store().CreateAgentGrant(context.Background(), grant), nil)
 
 			if got := fake.calls[0][0].Args[2]; got != grant.NewAgent.Scopes.JSON() {

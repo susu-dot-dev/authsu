@@ -73,8 +73,10 @@ func idTokenClaims() []string {
 // endpoints: neither authenticates it, which is why they are a request's own
 // proof (a code with its verifier, a token) and never a credential. The token
 // endpoint also lists the two secret methods of the one confidential client, the
-// app's token exchange (exchange.go), and introspection lists only those two
-// (RFC 7662 section 2.1 requires the caller to authenticate), with "none" absent.
+// app's token exchange (exchange.go). Introspection is a separate endpoint of the
+// resource server, not part of that exchange, and lists the same two methods
+// because it authenticates the same client with the same secret (RFC 7662
+// section 2.1 requires the caller to authenticate); "none" is absent from it.
 // response_modes_supported is query only: a response is never
 // sent in a fragment or a form post, and the default (query and fragment) would
 // say it is.

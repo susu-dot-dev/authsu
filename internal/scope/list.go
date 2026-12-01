@@ -156,6 +156,13 @@ func (l List) SubsetOf(of List) bool {
 // and is never held, whatever the list says. It is the one reading of
 // "does this agent's list allow this scope" for a scope of any resource, which is
 // what introspection asks of a grant whose resource is not authsu's API.
+//
+// Holds must always be paired with a resource filter. It is true for any name the
+// list spells exactly, whatever the name is, so on its own it says that a list
+// contains a string and not that the string is a scope of anything: the caller
+// must first have established that the name is one the resource it is asking about
+// defines (introspection checks audience.Allowed and audience.Own first), or it
+// would report an arbitrary name written into a list as a permission.
 func (l List) Holds(name Scope) bool {
 	return name != "" && (slices.Contains(l, string(name)) || l.Expand().Has(name))
 }

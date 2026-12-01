@@ -125,9 +125,9 @@ type approved struct {
 
 // wantNewAgent checks a grant that creates the agent named name, for which the user
 // chose nothing but the name: no authsu scopes and no profile, never a default. Its
-// list is what the request approved at the resource (the resource's own names, in
-// order, which a grant's scope holds beyond openid), so the agent bounds the grant
-// and does not erase it.
+// list is what the request approved of the App resource's own names, in order
+// (oauth.ResourceNames: never an authsu scope, openid, profile or email), so the
+// agent bounds the grant and does not erase it.
 func wantNewAgent(name string) func(*testing.T, grantData) {
 	return func(t *testing.T, g grantData) {
 		t.Helper()
@@ -139,8 +139,8 @@ func wantNewAgent(name string) func(*testing.T, grantData) {
 			return
 		}
 
-		approved := g.Scope.Resource()
-		if !slices.Equal([]string(g.NewAgent.Scopes), approved) || g.NewAgent.Profile.JSON() != "{}" {
+		approved := oauth.ResourceNames(g.Scope)
+		if !slices.Equal([]string(g.NewAgent.Scopes), []string(approved)) || g.NewAgent.Profile.JSON() != "{}" {
 			t.Errorf("agent = %+v, want the approved scopes %v and the empty profile", g.NewAgent, approved)
 		}
 	}
@@ -153,7 +153,7 @@ func wantChosenAgent(name string, scopes []string, profile string) func(*testing
 	return func(t *testing.T, g grantData) {
 		t.Helper()
 
-		scopes = slices.Concat(scopes, g.Scope.Resource())
+		scopes = slices.Concat(scopes, oauth.ResourceNames(g.Scope))
 
 		if g.AgentID != newAgentID || g.NewAgent == nil || g.NewAgent.Name.String() != name ||
 			!slices.Equal([]string(g.NewAgent.Scopes), scopes) || g.NewAgent.Profile.JSON() != profile {

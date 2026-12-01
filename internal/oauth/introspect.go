@@ -70,6 +70,21 @@ type Actor struct {
 // not is 401 invalid_client, with the Basic challenge, before the token is looked
 // at, so the secret cannot be tried against anything else of the request.
 //
+// # The order: the form's syntax, then the client, then the token
+//
+// The form is parsed first, so a form that repeats a parameter the endpoint reads
+// (token, token_type_hint, client_id, client_secret) is 400 invalid_request
+// whoever sent it, with or without credentials, right or wrong. That is
+// deliberate: RFC 6749 section 3.1 forbids a repeat and a request that does is
+// malformed before it is anyone's, and the answer says nothing about any token or
+// secret (it is the same for every caller and every value, so it is no oracle).
+// Only after the syntax is accepted is the client authenticated, and only after
+// that is the token required and looked at. A client that fails to authenticate
+// therefore learns nothing of tokens, and one that sends a malformed form learns
+// nothing of its secret.
+// TestIntrospectOrder pins this for each repeated parameter against no, wrong and
+// right credentials.
+//
 // # The audience is the caller's
 //
 // The resource a token must be for is a fact about who authenticated and not a
@@ -178,15 +193,24 @@ func activeIntrospection(cfg config.Config, live store.ActiveAccessToken, resour
 // effectiveScope is what the token may do at its resource, now: the names of the
 // token's own scope that
 //
-//   - the agent that holds the grant allows, if one does (scope.List.Holds, which
-//     reads the agent's stored list as Read does, expanding the bundles of authsu's
-//     scopes and holding a name of the resource's own only if the list names it),
-//     so narrowing an agent shows at the next question and an agent whose list is
-//     empty or damaged allows nothing; and
-//   - the resource the caller is defines, now (audience.Allowed), so a scope removed from the
-//     resource cuts the live tokens that hold it, and the protocol words and any
-//     name that is not the resource's (openid, a name no longer defined, a
-//     repeat) are dropped.
+//   - the agent that holds the grant allows, if one does, for the names that say
+//     what may be done at the resource (the resource's own scopes: audience.Own).
+//     The agent's stored list is read as scope.Read reads it and a name is allowed
+//     if the list holds it (scope.List.Holds, always asked of a name already
+//     known to be the resource's: Holds is true for any name the list spells), so
+//     narrowing an agent shows at the next question and an agent whose list is
+//     empty or damaged allows nothing;
+//   - the resource the caller is defines, now (audience.Allowed), so a scope
+//     removed from the resource cuts the live tokens that hold it, and the
+//     protocol words and any name that is not the resource's (openid, a name no
+//     longer defined, a repeat) are dropped.
+//
+// profile and email are the exception to the agent's term. They are OpenID
+// Connect's: they choose which claims the ID token and UserInfo carry about the
+// person and authorize nothing at the resource, so no agent's list holds them
+// (resourceNames never writes them) and they are limited by the resource alone.
+// Asking the agent for them would drop them from every answer for a grant an agent
+// holds, though the user approved them and the agent has no way to be given them.
 //
 // The order is the token's, each name once, so what a resource server reads is
 // what the client was told. A grant the user holds has no agent, so the agent's
@@ -199,12 +223,14 @@ func activeIntrospection(cfg config.Config, live store.ActiveAccessToken, resour
 // An empty result is not inactive: the token is live. The member is omitted.
 func effectiveScope(live store.ActiveAccessToken, resource input.ResourceID) string {
 	allowed := audience.Allowed(resource.Resource())
+	own := audience.Own(resource.Resource())
 	agent := scope.Read(live.AgentScopes)
 	kept := make([]string, 0, len(allowed))
 
 	for name := range strings.SplitSeq(live.Scope, " ") {
 		defined := slices.Contains(allowed, scope.Scope(name))
-		permitted := live.AgentID == "" || agent.Holds(scope.Scope(name))
+		claim := !slices.Contains(own, scope.Scope(name))
+		permitted := live.AgentID == "" || claim || agent.Holds(scope.Scope(name))
 
 		if defined && permitted && !slices.Contains(kept, name) {
 			kept = append(kept, name)
