@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
@@ -34,7 +35,7 @@ const (
 	// agent, and the agent is served with an empty profile.
 	CodeProfileInvalid = "agent_profile_invalid"
 	// CodeNothingToChange is a PATCH that names nothing to change: no name, no
-	// profile, and no label to add or remove.
+	// profile, no app scopes, and no label to add or remove.
 	CodeNothingToChange = "missing_agent_change"
 	// CodeRevoked is a change to an agent that is revoked.
 	CodeRevoked = "agent_revoked"
@@ -60,6 +61,11 @@ const (
 	// asked for an agent or key list holding a scope the token (or the agent
 	// that holds its grant, when one does) does not.
 	CodeOAuthScopesExceeded = "oauth_scopes_exceeded"
+	// CodeAppScopesExceeded is a create by an agent, or through an OAuth access
+	// token whose grant an agent holds, that asked for app scopes the agent does
+	// not hold. It is decided in the write, against the agent's row as the write
+	// reads it, so an agent narrowed after its request was verified is refused too.
+	CodeAppScopesExceeded = "app_scopes_exceeded"
 	// CodeLabelLimit is a PATCH that would leave an agent with more than
 	// input.MaxLabelsPerAgent labels. Nothing in the request took effect.
 	CodeLabelLimit = "agent_label_limit_reached"
@@ -259,6 +265,14 @@ type createBody struct {
 	Scopes    *[]string `json:"scopes"`
 	KeyScopes *[]string `json:"keyScopes"`
 
+	// AppScopes is the new agent's app scope list: names of the app's own scopes
+	// (input.ParseAppScopeList), kept apart from Scopes and never merged with it.
+	// Absent and null mean none. An agent creating an agent (and an OAuth token
+	// whose grant an agent holds) may name only app scopes that agent holds, which
+	// the write checks. The array carries a maxitems tag, so the decoder refuses an
+	// oversized one before it has allocated it; the parser checks the bound again.
+	AppScopes *[]string `json:"appScopes" maxitems:"16"`
+
 	// Profile is the new agent's profile. Absent and null mean none (an empty
 	// profile). Any user or agent may set it: it is presentation, not authority.
 	Profile *profileBody `json:"profile"`
@@ -334,6 +348,9 @@ type request struct {
 	profile   input.AgentProfile
 	scopes    scope.List
 	keyScopes scope.List
+	// appScopes is the new agent's app scopes: the empty list when the request
+	// names none, and never defaulted to anything wider.
+	appScopes input.AppScopeList
 	sandbox   input.SandboxID
 	// recipient is the key the first key's token is sealed to, the zero value
 	// when the caller is to be sent it as it is.
@@ -368,6 +385,11 @@ func parseCreate(body createBody) result.Result[request] {
 		Then(func(req request) (request, error) {
 			return parseOptionalScopes(body.KeyScopes).
 				Map(func(scopes scope.List) request { req.keyScopes = scopes; return req }).
+				Get()
+		}).
+		Then(func(req request) (request, error) {
+			return result.Of(input.ParseAppScopeList(deref(body.AppScopes))).
+				Map(func(list input.AppScopeList) request { req.appScopes = list; return req }).
 				Get()
 		}).
 		Then(func(req request) (request, error) {
@@ -418,6 +440,9 @@ type creation struct {
 	// sandbox is the sandbox the agent is in, "" for none, set from the write
 	// too: an agent's create copies it from the creating agent's row.
 	sandbox string
+	// appScopes is what the response reports for the agent's app scopes, set from
+	// the write's own result like scopes.
+	appScopes audience.AppScopes
 }
 
 func (d Deps) create(call *auth.Call) result.Result[httpapi.Response] {
@@ -445,13 +470,14 @@ func (d Deps) parseRequest(call *auth.Call, body createBody) result.Result[reque
 		})
 }
 
-// write stores the plan and records the scopes and the sandbox the write
-// returned on it, which are what the response reports for the agent.
+// write stores the plan and records the scopes, the app scopes and the sandbox the
+// write returned on it, which are what the response reports for the agent.
 func (d Deps) write(call *auth.Call, plan creation) result.Result[creation] {
 	return result.Of(d.Store.CreateAgent(call.Request.Context, plan.agent)).
 		Map(func(stored store.CreatedAgent) creation {
 			plan.scopes = scope.Read(stored.Scopes)
 			plan.sandbox = stored.SandboxID
+			plan.appScopes = stored.AppScopes
 
 			return plan
 		})
@@ -624,17 +650,21 @@ func userScopes(req request) request {
 	return req
 }
 
-// createRefused is the client's answer to a create the store refused. A sandbox
-// the user does not administer, or that has expired, is a 404. Otherwise a
-// conflict is the user already having MaxAgentsPerUser active agents, their
-// account having been revoked after the request was authenticated, or the
-// creating agent having been revoked or its sandbox having expired (the write
-// cannot tell which, and a revoked account has no session to be told on). The
-// id and the key id are fresh UUIDv7s, so no other constraint can conflict. The
-// sandbox is judged first because the store's refusal for it also carries the
-// conflict. Any other failure is returned as it is.
+// createRefused is the client's answer to a create the store refused. App scopes
+// the bounding agent does not hold, which includes that agent having been revoked
+// or not being the owner's, are a 403. A sandbox the user does not administer, or
+// that has expired, is a 404. Otherwise a conflict is the user already having
+// MaxAgentsPerUser active agents, their account having been revoked after the
+// request was authenticated, or the creating agent's sandbox having expired (the
+// write cannot tell which, and a revoked account has no session to be told on).
+// The id and the key id are fresh UUIDv7s, so no other constraint can conflict.
+// The app scopes and the sandbox are judged before the conflict, in the order
+// their guards run, because the store's refusals for them also carry it. Any
+// other failure is returned as it is.
 func createRefused(err error) error {
 	switch {
+	case errors.Is(err, store.ErrAppScopesExceeded):
+		return appScopesExceeded(err)
 	case errors.Is(err, store.ErrSandboxUnavailable):
 		return noSuchSandbox(err)
 	case errors.Is(err, store.ErrConflict):
@@ -642,6 +672,14 @@ func createRefused(err error) error {
 	default:
 		return err
 	}
+}
+
+// appScopesExceeded is the client's 403 for a create, by an agent or through an
+// OAuth token whose grant an agent holds, that asked for app scopes the agent does
+// not hold.
+func appScopesExceeded(cause error) *apierr.Error {
+	return apierr.New(apierr.Forbidden, CodeAppScopesExceeded,
+		"the new agent may only hold app scopes the creating agent holds").WithCause(cause)
 }
 
 // noSuchSandbox is the client's 404 for a sandbox the user cannot create an
@@ -693,6 +731,7 @@ func (d Deps) plan(call *auth.Call, req request) result.Result[creation] {
 		agent: store.NewAgent{
 			ID: id, Owner: owner, Name: req.name, Scopes: req.scopes.JSON(), KeyScope: req.keyScopes.JSON(),
 			Labels: req.labels, Profile: req.profile, CreatedBy: creator(call.Principal), Sandbox: req.sandbox,
+			AppScopes: req.appScopes.AppScopes(), AppScopesBoundBy: call.Principal.AgentID,
 			MaxActive: MaxAgentsPerUser,
 			KeyID:     issued.ID, KeyHash: issued.Hash, KeyExpiresAt: issued.ExpiresAt, CreatedAt: now,
 		},
@@ -731,9 +770,9 @@ func respondCreated(plan creation) CreateResponse {
 
 	return CreateResponse{
 		Agent: Agent{
-			ID: agent.ID, Name: agent.Name.String(), Scopes: plan.scopes.Claim(), Status: StatusActive,
-			RevokedAt: nil, CreatedAt: agent.CreatedAt.Unix(), Labels: sortedLabels(agent.Labels), SandboxID: sandbox,
-			Profile: json.RawMessage(agent.Profile.JSON()),
+			ID: agent.ID, Name: agent.Name.String(), Scopes: plan.scopes.Claim(), AppScopes: plan.appScopes.Claim(),
+			Status: StatusActive, RevokedAt: nil, CreatedAt: agent.CreatedAt.Unix(), Labels: sortedLabels(agent.Labels),
+			SandboxID: sandbox, Profile: json.RawMessage(agent.Profile.JSON()),
 		},
 		Key: Key{
 			ID: agent.KeyID, Token: plan.token, Sealed: plan.sealed, Scopes: plan.keyScopes.Claim(),
@@ -776,18 +815,26 @@ func sortedLabels(set input.LabelSet) []string {
 //
 // The arrays carry maxitems tags, so the decoder refuses an oversized one before
 // it has allocated it; input.ParseLabelPatch checks the bound again.
+//
+// AppScopes replaces the agent's app scope list whole, parsed as a create parses
+// it (input.ParseAppScopeList); absent and null leave it alone, and an empty list
+// clears it. Only the user reaches this route (it refuses agents), so there is no
+// bound by a creating agent: the user may give their agent any app scopes, as at
+// a create. It never touches the authsu list.
 type patchBody struct {
 	Name         *string            `json:"name"`
 	Profile      map[string]*string `json:"profile"`
+	AppScopes    *[]string          `json:"appScopes"    maxitems:"16"`
 	AddLabels    *[]string          `json:"addLabels"    maxitems:"20"`
 	RemoveLabels *[]string          `json:"removeLabels" maxitems:"20"`
 }
 
 // change is a parsed PATCH: what to write.
 type change struct {
-	name    *input.AgentName
-	profile *input.AgentProfilePatch
-	labels  input.LabelPatch
+	name      *input.AgentName
+	profile   *input.AgentProfilePatch
+	appScopes *audience.AppScopes
+	labels    input.LabelPatch
 }
 
 func (d Deps) patch(call *auth.Call) result.Result[httpapi.Response] {
@@ -795,7 +842,7 @@ func (d Deps) patch(call *auth.Call) result.Result[httpapi.Response] {
 		Then(parsePatch).
 		Then(func(c change) (store.Agent, error) {
 			return d.Store.PatchAgent(call.Request.Context, call.Principal.UserID, call.ID(), store.AgentPatch{
-				Name: c.name, Profile: c.profile, Labels: c.labels, MaxLabels: input.MaxLabelsPerAgent,
+				Name: c.name, Profile: c.profile, AppScopes: c.appScopes, Labels: c.labels, MaxLabels: input.MaxLabelsPerAgent,
 			})
 		}).
 		MapErr(patchFailed).
@@ -817,44 +864,65 @@ func (d Deps) patch(call *auth.Call) result.Result[httpapi.Response] {
 // changes nothing. A member that is present but null is absent, as for any
 // optional member.
 func parsePatch(body patchBody) (change, error) {
-	var name *input.AgentName
+	//nolint:wrapcheck // every error in the chain is already the classified client error
+	return parsePatchName(body, change{}).
+		Then(func(c change) (change, error) { return parsePatchProfile(body, c).Get() }).
+		Then(func(c change) (change, error) { return parsePatchAppScopes(body, c).Get() }).
+		Then(func(c change) (change, error) {
+			return result.Of(input.ParseLabelPatch(deref(body.AddLabels), deref(body.RemoveLabels))).
+				Map(func(labels input.LabelPatch) change { c.labels = labels; return c }).
+				Get()
+		}).
+		Check(func(c change) error {
+			if c.name == nil && c.profile == nil && c.appScopes == nil && c.labels.Empty() {
+				return nothingToChange()
+			}
 
-	if body.Name != nil {
-		parsed, err := input.ParseAgentName(*body.Name)
-		if err != nil {
-			return change{}, err //nolint:wrapcheck // the parser's error is already the classified client error
-		}
+			return nil
+		}).
+		Get()
+}
 
-		name = &parsed
+// parsePatchName parses the name of a patch, if it has one.
+func parsePatchName(body patchBody, c change) result.Result[change] {
+	if body.Name == nil {
+		return result.Ok(c)
 	}
 
-	var profile *input.AgentProfilePatch
+	return result.Of(input.ParseAgentName(*body.Name)).
+		Map(func(parsed input.AgentName) change { c.name = &parsed; return c })
+}
 
-	if body.Profile != nil {
-		parsed, err := input.ParseAgentProfilePatch(body.Profile)
-		if err != nil {
-			return change{}, err //nolint:wrapcheck // the parser's error is already the classified client error
-		}
-
-		profile = &parsed
+// parsePatchProfile parses the profile merge patch of a patch, if it has one.
+func parsePatchProfile(body patchBody, c change) result.Result[change] {
+	if body.Profile == nil {
+		return result.Ok(c)
 	}
 
-	labels, err := input.ParseLabelPatch(deref(body.AddLabels), deref(body.RemoveLabels))
-	if err != nil {
-		return change{}, err //nolint:wrapcheck // the parser's error is already the classified client error
+	return result.Of(input.ParseAgentProfilePatch(body.Profile)).
+		Map(func(parsed input.AgentProfilePatch) change { c.profile = &parsed; return c })
+}
+
+// parsePatchAppScopes parses the app scopes of a patch, if it has them: the
+// list the agent's become, which may be empty.
+func parsePatchAppScopes(body patchBody, c change) result.Result[change] {
+	if body.AppScopes == nil {
+		return result.Ok(c)
 	}
 
-	if name == nil && profile == nil && labels.Empty() {
-		return change{}, nothingToChange()
-	}
+	return result.Of(input.ParseAppScopeList(*body.AppScopes)).
+		Map(func(parsed input.AppScopeList) change {
+			list := parsed.AppScopes()
+			c.appScopes = &list
 
-	return change{name: name, profile: profile, labels: labels}, nil
+			return c
+		})
 }
 
 // nothingToChange is the client's 400 for a PATCH that names nothing to change.
 func nothingToChange() *apierr.Error {
 	return apierr.New(apierr.BadRequest, CodeNothingToChange,
-		"a name, a profile, labels to add or labels to remove is required")
+		"a name, a profile, appScopes, labels to add or labels to remove is required")
 }
 
 // deref returns the list a pointer holds, or none.

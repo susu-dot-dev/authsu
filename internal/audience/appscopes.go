@@ -2,8 +2,10 @@ package audience
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 
+	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
@@ -22,11 +24,12 @@ const MaxAppScopeListJSONBytes = 512
 // agent is allowed to do at the Pages application. It is held apart from an
 // agent's authsu scopes (scope.List), which never name these.
 //
-// Every AppScopes is made of names the App resource owns, each once, in the
-// order of the App resource's table (OwnOf(KindApp)): its constructors drop
-// anything else, so a value of this type cannot name an authsu scope, an OpenID
-// Connect scope, a bundle or a name no resource knows. The zero value is the
-// empty list, which grants nothing.
+// Every AppScopes is made of names the App resource owns, each once: its
+// constructors refuse (NewAppScopes, for what a client wrote) or drop
+// (ReadAppScopes, for stored text, which also puts them in the order of the App
+// resource's table, OwnOf(KindApp)) anything else, so a value of this type
+// cannot name an authsu scope, an OpenID Connect scope, a bundle or a name no
+// resource knows. The zero value is the empty list, which grants nothing.
 type AppScopes struct{ names []scope.Scope }
 
 // NoAppScopes is the empty list: what an agent has unless it was given some.
@@ -36,6 +39,51 @@ func NoAppScopes() AppScopes { return AppScopes{names: nil} }
 // is what every agent that existed before agents had app scopes was given
 // (migration 0006).
 func AllAppScopes() AppScopes { return AppScopes{names: OwnOf(KindApp)} }
+
+// ErrNotAppScopes is why NewAppScopes refused a list: a name is not a scope the
+// App resource owns, or repeats. It never carries the name, which is whatever a
+// client sent.
+var ErrNotAppScopes = errors.New("not a list of distinct scopes the App resource owns")
+
+// NewAppScopes makes an AppScopes from names a client wrote, strictly: every
+// name must be exactly a scope the App resource owns and each may appear once,
+// or the whole list is refused with ErrNotAppScopes. Nothing is dropped,
+// trimmed, case-folded or reordered, so what is accepted is exactly what was
+// written, in the order written (ReadAppScopes, the lenient reader of stored
+// text, is the one that drops and reorders). The empty list and a nil one are
+// the empty list. The result is a copy.
+func NewAppScopes(names []string) result.Result[AppScopes] {
+	owned := OwnOf(KindApp)
+
+	// The empty list is the zero AppScopes (a nil slice), as NoAppScopes and
+	// ReadAppScopes make it, so two empty lists are equal however they were made.
+	var kept []scope.Scope
+
+	for _, name := range names {
+		named := scope.Scope(name)
+
+		if !slices.Contains(owned, named) || slices.Contains(kept, named) {
+			return result.Fail[AppScopes](ErrNotAppScopes)
+		}
+
+		kept = append(kept, named)
+	}
+
+	return result.Ok(AppScopes{names: kept})
+}
+
+// SubsetOf reports whether every name of a is a name of of. Both lists are made
+// only of the App resource's own scope names, so a literal comparison is the
+// whole rule: there are no bundles here to expand.
+func (a AppScopes) SubsetOf(of AppScopes) bool {
+	for _, name := range a.names {
+		if !slices.Contains(of.names, name) {
+			return false
+		}
+	}
+
+	return true
+}
 
 // ReadAppScopes reads an AppScopes from its stored JSON. It never fails and
 // never widens: it decodes as scope.Read does (text that is not a JSON array of

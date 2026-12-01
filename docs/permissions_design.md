@@ -55,7 +55,7 @@ Unknown names are refused wherever a list is written, because a typo should fail
 | Layer | Held as | Can it change while the credential is valid? |
 |---|---|---|
 | User | Their role. It gates admin scopes; it is not mapped to bundles. | Yes, so it is read live |
-| Agent | Its scope list, written when it is created | Only through the agent routes. A consent that creates a new agent gives it the list the user chose; no OAuth flow ever changes a list afterwards ([agents_design.md](agents_design.md#credentials)) |
+| Agent | Two lists, apart: its scope list (authsu's scopes and bundles) and its app-scope list (`pages:*`, `mcp:*`), each written when it is created | Only through the agent routes. A consent that creates a new agent gives it the lists the user chose; no OAuth flow ever changes a list afterwards ([agents_design.md](agents_design.md#credentials)) |
 | API key | Its scope list, written when it is issued | No |
 | OAuth access token (for authsu) | The authsu names in its scope | The token's scope never widens; which names count is read live |
 | Session | Always `default:session` | No |
@@ -64,7 +64,7 @@ Unknown names are refused wherever a list is written, because a typo should fail
 
 **A credential's scopes are fixed when it is issued**, and nothing changes them afterwards. Whatever can change, the role, the account's standing, the agent's standing, is read on every request, in the same read that resolves the credential ([secrets_design.md](secrets_design.md)). A credential carries nothing: the scopes are stored with it and read with it.
 
-**An agent's list is changed only through the agent routes, never by an OAuth flow.** An agent a user creates takes the list the user names. An agent made at an OAuth consent takes exactly the authsu scopes and bundles the user chose for it, and an agent the user attached is never written, so several grants may share one agent without any of them reshaping what it may do ([oauth_design.md](oauth_design.md#consent-and-sign-in)). Effective permissions are always computed at read time and never stored to make a read work: what a grant's token may do is its scope intersected, now, with what the resource defines and, for authsu's own scopes, with the agent's list. The app's own scopes (`pages:*`, `mcp:*`) are not held in that list: an agent has a separate app-scope list for them ([agents_design.md](agents_design.md#credentials)), which is stored but does not yet bound a grant.
+**An agent's lists are changed only through the agent routes, never by an OAuth flow.** An agent a user creates takes the lists the user names. An agent made at an OAuth consent takes exactly the authsu scopes and bundles, and the app scopes, the user chose for it, and an agent the user attached is never written, so several grants may share one agent without any of them reshaping what it may do ([oauth_design.md](oauth_design.md#consent-and-sign-in)). Effective permissions are always computed at read time and never stored to make a read work: what a grant's token may do is its scope intersected, now, with what the resource defines and, for authsu's own scopes, with the agent's list. The app's own scopes (`pages:*`, `mcp:*`) are not held in that list: an agent has a separate app-scope list for them ([agents_design.md](agents_design.md#credentials)), which is stored but does not yet bound a grant. The two lists are never merged, and the app-scope list is empty unless a request names some: there is no default for it, and the frontend pre-fills the choice a person sees.
 
 Every list is written out in full when it is written. Nothing ever means "the default" by being absent, and an empty list is a valid, deliberate value: a credential that can use only the routes that need no scope.
 
@@ -139,12 +139,13 @@ A user's own keys are listed, read, renamed and revoked by the same routes, and 
 
 Creating an agent requires `agent:create` in the request's effective permissions and counts against the per-user agent limit. What happens next depends on who is asking.
 
-**A user** (by session or key) chooses the new agent's scopes and its key's scopes freely. Both are bounded on every request by the role gate and by the lists themselves, so neither can exceed what the user may do. Allowing this from user keys, not only sessions, is deliberate: creating agents programmatically is a use case. If a user key leaks, the user revokes everything (see "Revocation").
+**A user** (by session or key) chooses the new agent's scopes, its app scopes and its key's scopes freely. Both are bounded on every request by the role gate and by the lists themselves, so neither can exceed what the user may do. Allowing this from user keys, not only sessions, is deliberate: creating agents programmatically is a use case. If a user key leaks, the user revokes everything (see "Revocation").
 
 **An agent** is bounded by itself:
 
 - The new agent's scopes are a copy of the creating agent's.
 - The new agent's key scopes must be a subset of the creating credential's list, compared as written. A bundle is passed on whole or not at all: a credential holding a bundle cannot hand on one scope from inside it.
+- The new agent's app scopes (empty unless the request names some) must be a subset of the creating agent's own app scopes. App scopes have no bundles, so the comparison is by name. It is a condition of the write that creates the agent, read from the creating agent's row there: an agent narrowed after its request was verified cannot create a wider one, and a list outside the bound creates nothing (`app_scopes_exceeded`).
 
 The literal comparison is what keeps this simple. If one list is contained in another, its expansion is contained in the other's expansion, however the bundles change later, because both are expanded the same way at request time:
 
@@ -164,7 +165,7 @@ effective(new) ⊆ E(token) ∩ E(acting agent) = effective(the grant)
 
 An absent list defaults to those common entries in the token's order. A request that asks for an entry in only one of the lists is refused whole.
 
-The new agent's scopes are copied from the creating agent *inside the write*, not taken from the request, and the write requires that agent to belong to the owner and still be active. An agent revoked between being resolved and creating an agent therefore creates nothing. The new agent is an ordinary agent of the same user, and nothing records which agent created it.
+The same bound on the app scopes applies when an agent holds the grant (a user-held grant has no agent, so only the parser bounds the list). The new agent's scopes are copied from the creating agent *inside the write*, not taken from the request, and the write requires that agent to belong to the owner and still be active. An agent revoked between being resolved and creating an agent therefore creates nothing, and is told `app_scopes_exceeded` (403) whatever app scopes it asked for. The new agent is an ordinary agent of the same user, and nothing records which agent created it.
 
 ## Revocation
 

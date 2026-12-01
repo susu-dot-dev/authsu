@@ -1,4 +1,4 @@
-//nolint:goconst // table-driven tests repeat case names and inputs on purpose; a constant per row would hide the table
+//nolint:goconst,lll,funlen // table-driven tests repeat case names and inputs on purpose, and the case table is the test; a constant or a line break per row would hide it
 package oauth_test
 
 import (
@@ -143,14 +143,24 @@ const wantMaxActive = 25
 // scopes and the profile JSON given, at most wantMaxActive agents. Never what the
 // request approved: consent does not write the list.
 func wantChosenAgent(name string, scopes []string, profile string) func(*testing.T, grantData) {
+	return wantChosenAgentWithApps(name, scopes, profile, []string{})
+}
+
+// wantChosenAgentWithApps is wantChosenAgent with the app scopes the user chose:
+// exactly the list, and the empty list (never a default)
+// when they chose none.
+func wantChosenAgentWithApps(
+	name string, scopes []string, profile string, appScopes []string,
+) func(*testing.T, grantData) {
 	return func(t *testing.T, g grantData) {
 		t.Helper()
 
 		if g.AgentID != newAgentID || g.NewAgent == nil || g.NewAgent.Name.String() != name ||
 			g.NewAgent.MaxActive != wantMaxActive || g.NewAgent.Scopes == nil ||
-			!slices.Equal([]string(g.NewAgent.Scopes), scopes) || g.NewAgent.Profile.JSON() != profile {
-			t.Errorf("agent = %q %+v, want %q with scopes %v (never nil) and profile %s, at most %d",
-				g.AgentID, g.NewAgent, name, scopes, profile, wantMaxActive)
+			!slices.Equal([]string(g.NewAgent.Scopes), scopes) || g.NewAgent.Profile.JSON() != profile ||
+			!slices.Equal(slices.Sorted(slices.Values(g.NewAgent.AppScopes.Claim())), slices.Sorted(slices.Values(appScopes))) {
+			t.Errorf("agent = %q %+v, want %q with scopes %v (never nil), profile %s and app scopes %v, at most %d",
+				g.AgentID, g.NewAgent, name, scopes, profile, appScopes, wantMaxActive)
 		}
 	}
 }
@@ -193,6 +203,46 @@ func chosenAgentApprovals() map[string]approved {
 			agent:     newAgentWith("A", map[string]any{"profile": map[string]any{"sprite": nil}, "scopes": nil}),
 			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
 			wantAgent: wantNewAgent("A"),
+		},
+	}
+}
+
+// appScopeApprovals are the approvals that choose the new agent's app scopes. They
+// are apart from its authsu scopes, never defaulted (absent, null and [] are all
+// none), and not bounded by what the request asked the grant for (the user may
+// give their new agent any app scopes).
+func appScopeApprovals() map[string]approved {
+	const defaults = "pages:read pages:write"
+
+	with := func(members map[string]any, want []string) approved {
+		return approved{
+			agent: newAgentWith("A", members), wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
+			wantAgent: wantChosenAgentWithApps("A", []string{scope.DefaultAgent}, "{}", want),
+		}
+	}
+
+	return map[string]approved{
+		"app scopes absent are none, not a default": with(map[string]any{}, []string{}),
+		"app scopes null are none":                  with(map[string]any{"appScopes": nil}, []string{}),
+		"app scopes empty are none":                 with(map[string]any{"appScopes": []string{}}, []string{}),
+		"one app scope":                             with(map[string]any{"appScopes": []string{"pages:read"}}, []string{"pages:read"}),
+		"several":                                   with(map[string]any{"appScopes": []string{"mcp:write", "pages:read"}}, []string{"mcp:write", "pages:read"}),
+		"every app scope":                           with(map[string]any{"appScopes": []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}}, []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}),
+		"app scopes the grant did not ask for": {
+			edit:  func(v url.Values) { v.Set("scope", "mcp:read") },
+			agent: newAgentWith("A", map[string]any{"appScopes": []string{"pages:share", "mcp:write"}}), wantState: "xyz",
+			wantScope: "mcp:read", wantRedir: redirectURL,
+			wantAgent: wantChosenAgentWithApps("A", []string{scope.DefaultAgent}, "{}", []string{"pages:share", "mcp:write"}),
+		},
+		"app scopes beside explicit empty authsu scopes": {
+			agent:     newAgentWith("A", map[string]any{"scopes": []string{}, "appScopes": []string{"mcp:read"}}),
+			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
+			wantAgent: wantChosenAgentWithApps("A", []string{}, "{}", []string{"mcp:read"}),
+		},
+		"authsu scopes beside app scopes: apart": {
+			agent:     newAgentWith("A", map[string]any{"scopes": []string{"agent:read"}, "appScopes": []string{"pages:read"}}),
+			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
+			wantAgent: wantChosenAgentWithApps("A", []string{"agent:read"}, "{}", []string{"pages:read"}),
 		},
 	}
 }
@@ -248,6 +298,7 @@ func approvals() map[string]approved {
 	}
 
 	maps.Copy(cases, chosenAgentApprovals())
+	maps.Copy(cases, appScopeApprovals())
 
 	return cases
 }
@@ -550,6 +601,25 @@ func shapeCases(t *testing.T, text string) map[string]bodyCase {
 		"an agent that is a string": {
 			body: bodies(map[string]any{"approve": true, "agent": "A"}), wantCode: "invalid_field_type",
 		},
+
+		// Consent never edits an existing agent's lists, and appScopes is a member of
+		// agent.new only: beside agent.id, or alone, it is refused with the consent's
+		// own code and not as an unknown member.
+		"app scopes beside an existing agent's id": invalid(approving(map[string]any{
+			"id": agentA1, "appScopes": []string{"pages:read"},
+		})),
+		"empty app scopes beside an existing agent's id": invalid(approving(map[string]any{
+			"id": agentA1, "appScopes": []string{},
+		})),
+		"app scopes beside a new agent": invalid(approving(map[string]any{
+			"new": map[string]any{"name": "A"}, "appScopes": []string{"pages:read"},
+		})),
+		"app scopes alone": invalid(approving(map[string]any{"appScopes": []string{"pages:read"}})),
+		"app scopes beside an id that is not valid": {
+			body:     approving(map[string]any{"id": "mine", "appScopes": []string{"pages:read"}}),
+			wantCode: oauth.CodeInvalidConsent,
+		},
+		"app scopes in a refusal": invalid(refusal(map[string]any{"appScopes": []string{"pages:read"}})),
 	}
 
 	maps.Copy(cases, newAgentShapeCases(t, text))
@@ -578,6 +648,12 @@ func memberCases(t *testing.T, text string) map[string]bodyCase {
 		return chosen(map[string]any{"profile": map[string]any{"sprite": value}}, code)
 	}
 	scopes := func(value any, code string) bodyCase { return chosen(map[string]any{"scopes": value}, code) }
+	apps := func(value any, code string) bodyCase { return chosen(map[string]any{"appScopes": value}, code) }
+
+	manyApps := make([]string, 0, input.MaxAppScopeEntries+1)
+	for range input.MaxAppScopeEntries + 1 {
+		manyApps = append(manyApps, "pages:read")
+	}
 
 	many := make([]string, 0, input.MaxScopeEntries+1)
 	for i := range input.MaxScopeEntries + 1 {
@@ -596,6 +672,18 @@ func memberCases(t *testing.T, text string) map[string]bodyCase {
 		"scopes with a name padded by space":  scopes([]string{" agent:read"}, "invalid_scopes"),
 		"scopes with a number":                scopes([]any{5}, "invalid_field_type"),
 		"scopes over the entry bound":         scopes(many, "too_many_items"),
+		"app scopes with an authsu scope":     apps([]string{"agent:read"}, input.CodeInvalidAppScopes),
+		"app scopes with a bundle":            apps([]string{"default:agent"}, input.CodeInvalidAppScopes),
+		"app scopes with an unknown name":     apps([]string{"pages:read", "nope"}, input.CodeInvalidAppScopes),
+		"app scopes in another case":          apps([]string{"Pages:read"}, input.CodeInvalidAppScopes),
+		"app scopes with a repeated name":     apps([]string{"pages:read", "pages:read"}, input.CodeInvalidAppScopes),
+		"app scopes padded by space":          apps([]string{"pages:read "}, input.CodeInvalidAppScopes),
+		"app scopes with a NUL":               apps([]string{"pages:read\x00"}, input.CodeInvalidAppScopes),
+		"app scopes with an OpenID word":      apps([]string{"openid"}, input.CodeInvalidAppScopes),
+		"app scopes with an empty name":       apps([]string{""}, input.CodeInvalidAppScopes),
+		"app scopes with a number":            apps([]any{5}, "invalid_field_type"),
+		"app scopes that are a string":        apps("pages:read", "invalid_field_type"),
+		"app scopes over the entry bound":     apps(manyApps, "too_many_items"),
 		"a new agent that is a number":        name(5, "invalid_field_type"),
 		"a new agent with an empty name":      name("", "invalid_agent_name"),
 		"a new agent named by control":        name("a\u0001b", "invalid_agent_name"),

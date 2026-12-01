@@ -406,11 +406,13 @@ func (h *harness) lastCall() []store.Statement {
 func batchOf(n int) []store.Result { return make([]store.Result, n) }
 
 // createdAgentBatch is the answer of an agent create's batch: the agent insert
-// returns the scope list it stored and its sandbox (RETURNING scopes, sandbox_id,
-// as D1 sends text and NULL), and the key's secret and the key's own row return
-// nothing.
+// returns the scope list it stored, its sandbox and its app scopes (RETURNING
+// scopes, sandbox_id, app_scopes, as D1 sends text, NULL and text), and the key's
+// secret and the key's own row return nothing.
 func createdAgentBatch(scopes string) []store.Result {
-	return []store.Result{{Changes: 1, Rows: [][]any{{scopes, nil}}}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}}
+	return []store.Result{
+		{Changes: 1, Rows: [][]any{{scopes, nil, "[]"}}}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
+	}
 }
 
 // passkey is a software authenticator: a fresh ES256 key and the credential id

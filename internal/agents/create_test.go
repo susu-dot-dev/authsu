@@ -167,8 +167,8 @@ func checkToken(t *testing.T, key agents.Key, written store.NewAgent) {
 // createdAgent is the agent a create returns.
 func createdAgent(id, name string, createdAt int64) agents.Agent {
 	return agents.Agent{
-		ID: id, Name: name, Scopes: []string{scope.DefaultAgent}, Status: agents.StatusActive, RevokedAt: nil,
-		CreatedAt: createdAt, Labels: []string{}, Profile: json.RawMessage(`{}`),
+		ID: id, Name: name, Scopes: []string{scope.DefaultAgent}, AppScopes: []string{}, Status: agents.StatusActive,
+		RevokedAt: nil, CreatedAt: createdAt, Labels: []string{}, Profile: json.RawMessage(`{}`),
 	}
 }
 

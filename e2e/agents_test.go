@@ -72,6 +72,7 @@ type agView struct {
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
 	Scopes    []string `json:"scopes"`
+	AppScopes []string `json:"appScopes"`
 	Status    string   `json:"status"`
 	RevokedAt *int64   `json:"revokedAt"`
 	CreatedAt int64    `json:"createdAt"`
@@ -338,7 +339,7 @@ func TestAgentCreateStoresExactlyWhatItReturns(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 
-	wantAgentKeys := []string{"createdAt", "id", "labels", "name", "profile", "scopes", "status"}
+	wantAgentKeys := []string{"appScopes", "createdAt", "id", "labels", "name", "profile", "scopes", "status"}
 	wantKeyKeys := []string{"expiresAt", "id", "scopes", "token"}
 
 	if slices.Sorted(mapKeys(generic["agent"])) == nil || !slices.Equal(slices.Sorted(mapKeys(generic["agent"])), wantAgentKeys) {

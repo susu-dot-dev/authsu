@@ -33,15 +33,25 @@ type consentBody struct {
 
 // agentChoice is the agent an approval gives the grant to: exactly one of a
 // new agent, which is created with the grant, and an existing one.
+//
+// AppScopes is not a member a request may use: the new agent's app scopes are
+// agent.new.appScopes. It is declared only so that a client that sends it here, and
+// above all one that sends it beside agent.id, is refused with a code that says what
+// is wrong (errAppScopesOutsideNew) and not as an unknown member: consent never
+// edits an existing agent's lists, and an agent's list is changed only by the agent
+// routes.
 type agentChoice struct {
-	New *newAgentBody `json:"new"`
-	ID  *string       `json:"id"`
+	New       *newAgentBody `json:"new"`
+	ID        *string       `json:"id"`
+	AppScopes *[]string     `json:"appScopes"`
 }
 
 // newAgentBody is the agent to create with the grant, as the user chose it. Only
 // the name is required: an absent profile is the empty one, and absent scopes
 // are the default agent list (scope.DefaultAgentList), as for an agent a user
-// creates. An explicit empty list is a list of nothing.
+// creates. An explicit empty list is a list of nothing. Absent app scopes are the
+// empty list, never a default: the frontend fills in the choice the user sees, and
+// the server adds nothing of its own.
 type newAgentBody struct {
 	Name *string `json:"name"`
 
@@ -52,6 +62,12 @@ type newAgentBody struct {
 	// decoder refuses an oversized one before it has allocated it;
 	// input.ParseScopeList checks the bound again.
 	Scopes *[]string `json:"scopes" maxitems:"32"`
+
+	// AppScopes is the agent's app scope list (input.ParseAppScopeList), apart
+	// from Scopes and never merged with it. It is not bounded by what the grant
+	// asks for: the user may give their new agent any app scopes. The array
+	// carries a maxitems tag as Scopes does; the parser checks the bound again.
+	AppScopes *[]string `json:"appScopes" maxitems:"16"`
 }
 
 // profileBody is the profile member of a new agent. A member that is present but
@@ -84,9 +100,10 @@ type answer struct {
 
 // chosenAgent is a new agent as the user chose it, parsed.
 type chosenAgent struct {
-	name    input.AgentName
-	profile input.AgentProfile
-	scopes  scope.List
+	name      input.AgentName
+	profile   input.AgentProfile
+	scopes    scope.List
+	appScopes input.AppScopeList
 }
 
 // errBadAnswer is why a consent body was refused, for the log.
@@ -97,6 +114,11 @@ var (
 	errNoAgentChoice   = errors.New("an approval names neither a new agent nor an existing one")
 	errBothAgentChoice = errors.New("an approval names both a new agent and an existing one")
 	errLoginAgent      = errors.New("the trusted client's approval names an agent")
+
+	// errAppScopesOutsideNew is an approval that gives appScopes anywhere but in
+	// agent.new, which includes beside agent.id: an existing agent is attached as it
+	// is, and its lists are not edited by a consent.
+	errAppScopesOutsideNew = errors.New("appScopes is only a member of agent.new")
 )
 
 // invalidConsent is the 400 for a body that is not an answer.
@@ -131,13 +153,28 @@ func parseAnswer(body consentBody) result.Result[answer] {
 		return result.Ok(answer{approve: false})
 	case body.Agent == nil:
 		return result.Ok(answer{approve: true})
-	case body.Agent.New == nil && body.Agent.ID == nil:
-		return result.Fail[answer](invalidConsent(errNoAgentChoice))
-	case body.Agent.New != nil && body.Agent.ID != nil:
-		return result.Fail[answer](invalidConsent(errBothAgentChoice))
 	}
 
-	return parseAgent(*body.Agent)
+	return result.Ok(*body.Agent).
+		Check(agentChoiceIsOne).
+		Then(func(choice agentChoice) (answer, error) { return parseAgent(choice).Get() })
+}
+
+// agentChoiceIsOne holds the member of an approval's agent to the rules of its
+// shape: appScopes is not a member of the choice itself (it is agent.new's, and
+// beside agent.id it would edit an agent a consent only attaches), and exactly one
+// of agent.new and agent.id is named.
+func agentChoiceIsOne(choice agentChoice) error {
+	switch {
+	case choice.AppScopes != nil:
+		return invalidConsent(errAppScopesOutsideNew)
+	case choice.New == nil && choice.ID == nil:
+		return invalidConsent(errNoAgentChoice)
+	case choice.New != nil && choice.ID != nil:
+		return invalidConsent(errBothAgentChoice)
+	default:
+		return nil
+	}
 }
 
 // chooseAgent holds an answer to what the opened request needs, which only the
@@ -191,7 +228,22 @@ func parseNewAgent(body newAgentBody) result.Result[chosenAgent] {
 			agent.scopes = scopes
 
 			return agent, err
+		}).
+		Then(func(agent chosenAgent) (chosenAgent, error) {
+			return result.Of(input.ParseAppScopeList(deref(body.AppScopes))).
+				Map(func(list input.AppScopeList) chosenAgent { agent.appScopes = list; return agent }).
+				Get()
 		})
+}
+
+// deref returns the list a pointer holds, or none: an absent list is the empty
+// one.
+func deref(list *[]string) []string {
+	if list == nil {
+		return nil
+	}
+
+	return *list
 }
 
 // parseProfile parses a profile that may be absent, or have no sprite.
@@ -322,10 +374,11 @@ func (d Deps) grant(
 // write is given the list of trusted clients from code (audience.TrustedClients)
 // to check again in the write itself.
 //
-// Consent never changes an agent's scope list except by creating a new agent with
-// exactly the list the user chose (agent.new.scopes, or scope.DefaultAgentList
-// when absent). An existing agent is attached as it is: its list is changed only
-// through the agent routes, and several grants may share one agent.
+// Consent never changes an agent's lists except by creating a new agent with
+// exactly the lists the user chose: agent.new.scopes (or scope.DefaultAgentList
+// when absent) and agent.new.appScopes (the empty list when absent). An existing
+// agent is attached as it is: its lists are changed only through the agent routes,
+// and several grants may share one agent.
 func (d Deps) create(
 	call *auth.Call, cfg config.Config, pending opened, chosen answer, code auth.Issued, now time.Time,
 ) error {
@@ -342,7 +395,8 @@ func (d Deps) create(
 			GrantRequest: approved, AgentID: d.NewID(),
 			NewAgent: &store.GrantAgent{
 				Name: chosen.newAgent.name, Scopes: chosen.newAgent.scopes,
-				Profile: chosen.newAgent.profile, MaxActive: d.MaxAgents,
+				AppScopes: chosen.newAgent.appScopes.AppScopes(),
+				Profile:   chosen.newAgent.profile, MaxActive: d.MaxAgents,
 			},
 		}))
 	default:

@@ -6,10 +6,11 @@
 //	                         ?label=x keeps only those that have the label x,
 //	                         ?sandbox=id only those in that sandbox
 //	POST   /api/agent        create an agent, its first API key and its labels, if any,
-//	                         optionally in a sandbox (sandboxId) and with a profile
+//	                         optionally in a sandbox (sandboxId), with a profile
+//	                         and with app scopes (appScopes)
 //	GET    /api/agent/{id}   one of the caller's agents
-//	PATCH  /api/agent/{id}   rename it, merge-patch its profile, and add and
-//	                         remove labels, atomically
+//	PATCH  /api/agent/{id}   rename it, merge-patch its profile, replace its app
+//	                         scopes, and add and remove labels, atomically
 //	DELETE /api/agent/{id}   revoke it and its keys
 //
 // An agent is not an account. It is something a user has, so every route acts
@@ -60,6 +61,19 @@
 // presentation and carries no authority, so an agent creating an agent chooses
 // its profile freely and it is never copied from the creating agent. A stored
 // profile is checked on the way out, as for users.
+//
+// An agent has two lists that are never merged, in a request or a response: scopes
+// (authsu's own scopes and bundles, as above) and appScopes (names of the app's own
+// scopes, pages:* and mcp:*, input.AppScopeList). appScopes is empty unless the
+// request names some: an absent list is never a default, and the frontend is what
+// fills in a choice for the user. Both are changed only by these routes (and by the
+// one create at an OAuth consent that makes a new agent). A user names the new
+// agent's appScopes freely, and a PATCH replaces them whole. An agent creating an
+// agent is bounded on both lists: the new agent's scopes are a copy of its own and
+// its appScopes must be a subset of its own, which the write checks against the
+// agent's row (store.NewAgent.AppScopesBoundBy), so an agent narrowed after its
+// request was verified cannot create a wider one. The same bound applies to a create
+// through an OAuth access token whose grant an agent holds.
 //
 // A create may give the new agent labels, whoever is creating. They are written
 // in the same batch as the agent and its key, so a create gives the agent all of
@@ -181,9 +195,16 @@ type Agent struct {
 	// Name is the display name its user gave it.
 	Name string `json:"name"`
 
-	// Scopes is the agent's scope list as stored, as written.
+	// Scopes is the agent's scope list as stored, as written: authsu's own scopes
+	// and bundles, never an app scope.
 	Scopes []string `json:"scopes"`
-	Status Status   `json:"status"`
+
+	// AppScopes is the agent's app scope list: names of the app's own scopes
+	// (pages:*, mcp:*) and nothing else. It is apart from Scopes and the two are
+	// never merged. It is always present, and an empty list for an agent with
+	// none, which is what an agent has unless it was given some.
+	AppScopes []string `json:"appScopes"`
+	Status    Status   `json:"status"`
 
 	// RevokedAt is absent when the agent is not revoked.
 	RevokedAt *int64 `json:"revokedAt,omitempty"`
@@ -229,7 +250,8 @@ func (d Deps) present(req httpapi.Request, stored store.Agent) Agent {
 	}
 
 	return Agent{
-		ID: stored.ID, Name: stored.Name, Scopes: scope.Read(stored.Scopes).Claim(), Status: status,
+		ID: stored.ID, Name: stored.Name, Scopes: scope.Read(stored.Scopes).Claim(), AppScopes: stored.AppScopes.Claim(),
+		Status:    status,
 		RevokedAt: stored.RevokedAt, CreatedAt: stored.CreatedAt, Labels: stored.Labels, SandboxID: stored.SandboxID,
 		Profile: profile,
 	}
