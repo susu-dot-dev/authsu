@@ -16,7 +16,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/secret"
 )
 
-// This file holds the OAuth grant as a credential of authsu's own API
+// This file holds an OAuth access token as a credential of authsu's own API
 // (docs/permissions_design.md): how a bearer token is told to be one, who it
 // speaks for, and that a route accepts it only by opting in. The store's own
 // conditions (a revoked grant, an expired token, a sandboxed agent, a token of
@@ -46,17 +46,18 @@ func (r *rig) grantRoutes() []auth.Route {
 		declare("/sandbox-read", auth.Needs(scope.AgentRead).InSandbox()),
 		declare("/everything", auth.Needs(scope.AgentRead).Sessions().WithoutAgents().InSandbox()),
 		// Opted in.
-		declare("/grant-open", auth.Open().FromGrants()),
-		declare("/grant-agent-read", auth.Needs(scope.AgentRead).FromGrants()),
-		declare("/grant-agent-create", auth.Needs(scope.AgentCreate).FromGrants()),
-		declare("/grant-org-read", auth.Needs(scope.OrgRead).FromGrants()),
-		declare("/grant-user-read", auth.Needs(scope.UserRead).FromGrants()),
-		declare("/grant-no-agents", auth.Needs(scope.AgentRead).FromGrants().WithoutAgents()),
-		declare("/grant-sessions", auth.Open().FromGrants().Sessions()),
-		declare("/grant-sandbox", auth.Open().FromGrants().InSandbox()),
-		// Opted in and let through the refusal of agents, as a grant only.
-		declare("/grant-as-user", auth.Needs(scope.SandboxCreate).WithoutAgents().FromGrants().GrantsAsUser()),
-		declare("/grant-as-user-sessions", auth.Open().WithoutAgents().FromGrants().GrantsAsUser().Sessions()),
+		declare("/grant-open", auth.Open().FromOAuth()),
+		declare("/grant-agent-read", auth.Needs(scope.AgentRead).FromOAuth()),
+		declare("/grant-agent-create", auth.Needs(scope.AgentCreate).FromOAuth()),
+		declare("/grant-org-read", auth.Needs(scope.OrgRead).FromOAuth()),
+		declare("/grant-user-read", auth.Needs(scope.UserRead).FromOAuth()),
+		declare("/grant-no-agents", auth.Needs(scope.AgentRead).FromOAuth().WithoutAgents()),
+		declare("/grant-sessions", auth.Open().FromOAuth().Sessions()),
+		declare("/grant-sandbox", auth.Open().FromOAuth().InSandbox()),
+		// Opted in and refusing agents: an OAuth token the user holds has no agent
+		// and passes, one an agent holds is an agent and does not.
+		declare("/grant-sandbox-create", auth.Needs(scope.SandboxCreate).WithoutAgents().FromOAuth()),
+		declare("/grant-no-agents-sessions", auth.Open().WithoutAgents().FromOAuth().Sessions()),
 	}
 }
 
@@ -104,8 +105,8 @@ func grantRefusalCases() []grantAccessCase {
 
 	for _, path := range paths {
 		cases = append(cases,
-			grantAccessCase{"a generous grant is refused at " + path, generous, path, grantRefused},
-			grantAccessCase{"a grant with nothing is refused at " + path, empty, path, grantRefused},
+			grantAccessCase{"a generous grant is refused at " + path, generous, path, oauthRefused},
+			grantAccessCase{"a grant with nothing is refused at " + path, empty, path, oauthRefused},
 		)
 	}
 
@@ -191,15 +192,17 @@ func roleCases() []grantAccessCase {
 			adminToken("user:read"), "/grant-user-read", allowed},
 		{"a member's token naming an admin scope is the role's 403",
 			grantSpec{scope: "user:read", agentScopes: session}, "/grant-user-read", forbiddenAccess},
-		grantAt("an opted-in route that refuses agents refuses a grant, which has one", tokenAll, grantAgentList(),
+		grantAt("an opted-in route that refuses agents refuses a token an agent holds, as it refuses the agent's key", tokenAll, grantAgentList(),
 			"/grant-no-agents", forbiddenAccess),
 		grantAt("an opted-in session route refuses a grant", tokenAll, grantAgentList(), "/grant-sessions", forbiddenAccess),
-		grantAt("a route that lets a grant past the refusal of agents admits it", tokenAll, grantAgentList(),
-			"/grant-as-user", allowed),
-		grantAt("and still needs the scope of the token", "agent:read", grantAgentList(), "/grant-as-user", noScope),
-		grantAt("and still needs the scope of the agent", tokenAll, none, "/grant-as-user", noScope),
-		grantAt("and still refuses a grant where a session is required", tokenAll, grantAgentList(),
-			"/grant-as-user-sessions", forbiddenAccess),
+		grantAt("a route that refuses agents and takes OAuth refuses a token an agent holds", tokenAll, grantAgentList(),
+			"/grant-sandbox-create", forbiddenAccess),
+		grantAt("whatever the token and the agent hold, an agent's token is the agent's 403 there", "sandbox:create",
+			list("sandbox:create").JSON(), "/grant-sandbox-create", forbiddenAccess),
+		grantAt("the scope is judged before the agent: no scope is the scope's 403", "agent:read", grantAgentList(),
+			"/grant-sandbox-create", noScope),
+		grantAt("and where a session is required it is refused too", tokenAll, grantAgentList(),
+			"/grant-no-agents-sessions", forbiddenAccess),
 		grantAt("an opted-in sandbox route is no different: a grant has no sandbox", tokenAll, grantAgentList(),
 			"/grant-sandbox", allowed),
 	}
@@ -221,10 +224,12 @@ func userHeldCases() []grantAccessCase {
 		held("a user-held grant with every scope", tokenAll, create, allowed),
 		held("a user-held grant with openid, profile and email only", "openid profile email", read, noScope),
 		held("a user-held grant opens an open route", "profile", "/grant-open", allowed),
-		held("a user-held grant is refused where the route has not opted in", "agent:read", "/agent-read", grantRefused),
+		held("a user-held grant is refused where the route has not opted in", "agent:read", "/agent-read", oauthRefused),
 		held("a user-held grant is refused where a session is needed", "agent:read", "/grant-sessions", forbiddenAccess),
 		held("a user-held grant passes a refusal of agents: it has none", "agent:read", "/grant-no-agents", allowed),
-		held("and one that says so", "sandbox:create", "/grant-as-user", allowed),
+		held("a user-held grant creates a sandbox, which refuses agents", "sandbox:create", "/grant-sandbox-create", allowed),
+		held("and needs the scope there", "agent:read", "/grant-sandbox-create", noScope),
+		held("and is refused where a session is needed even though it has no agent", "sandbox:create", "/grant-no-agents-sessions", forbiddenAccess),
 		held("a user-held grant naming an admin scope is the member's 403", "user:read", "/grant-user-read", forbiddenAccess),
 		{"a user-held grant of an admin names an admin scope: the role and the list allow it",
 			grantSpec{scope: "user:read", noAgent: true, role: auth.RoleAdmin}, "/grant-user-read", allowed},
@@ -258,7 +263,7 @@ func TestGrantAccessMatrix(t *testing.T) {
 
 			checkOutcome(t, r, rec, test.want)
 
-			if len(r.creds.calls) != 1 || r.creds.calls[0].kind != auth.KindGrant {
+			if len(r.creds.calls) != 1 || r.creds.calls[0].kind != auth.KindOAuthAccess {
 				t.Errorf("store reads = %+v, want one read of a grant", r.creds.calls)
 			}
 		})
@@ -283,7 +288,7 @@ func TestGrantIsRefusedWhateverElseIsWrongWithTheRequest(t *testing.T) {
 
 			rec := r.serveWith(append(r.standardRoutes(), r.grantRoutes()...), target, []string{bearer(issued)}, nil)
 
-			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), auth.CodeGrantNotAccepted) || len(r.handled) != 0 {
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), auth.CodeOAuthNotAccepted) || len(r.handled) != 0 {
 				t.Errorf("response = %d %s, handled %d times", rec.Code, rec.Body, len(r.handled))
 			}
 		})
@@ -301,15 +306,15 @@ type accessOrderCase struct {
 
 const grantRefusalText = "an OAuth access token may not be used here"
 
-// grantOrderCases are callers of KindGrant that fail several checks, so the
+// grantOrderCases are callers of KindOAuthAccess that fail several checks, so the
 // first of them is what they are told.
 func grantOrderCases() []accessOrderCase {
 	everything := auth.Needs(scope.UserRead).Sessions().WithoutAgents()
 	grantOf := func(role string) auth.Principal {
-		return auth.Principal{Role: role, Kind: auth.KindGrant, AgentID: agentOne}
+		return auth.Principal{Role: role, Kind: auth.KindOAuthAccess, AgentID: agentOne}
 	}
 	holding := auth.Principal{
-		Role: auth.RoleAdmin, Kind: auth.KindGrant, AgentID: agentOne,
+		Role: auth.RoleAdmin, Kind: auth.KindOAuthAccess, AgentID: agentOne,
 		Scope: list(scope.DefaultSession), AgentScope: list(scope.DefaultSession),
 	}
 	sandboxed := grantOf(roleMember)
@@ -317,20 +322,20 @@ func grantOrderCases() []accessOrderCase {
 
 	return []accessOrderCase{
 		{"a grant that fails everything else is told about the grant first", sandboxed, everything,
-			auth.CodeGrantNotAccepted, grantRefusalText},
-		{"an open route refuses a grant too", grantOf(roleMember), auth.Open(), auth.CodeGrantNotAccepted, grantRefusalText},
+			auth.CodeOAuthNotAccepted, grantRefusalText},
+		{"an open route refuses a grant too", grantOf(roleMember), auth.Open(), auth.CodeOAuthNotAccepted, grantRefusalText},
 		{"an open route that refuses agents refuses a grant for the grant's own reason", grantOf(roleMember),
-			auth.Open().WithoutAgents(), auth.CodeGrantNotAccepted, grantRefusalText},
+			auth.Open().WithoutAgents(), auth.CodeOAuthNotAccepted, grantRefusalText},
 		{"a sandbox opt-in is not a grant opt-in", grantOf(roleMember), auth.Open().InSandbox(),
-			auth.CodeGrantNotAccepted, grantRefusalText},
-		{"an opted-in route then tells a member about the role", grantOf(roleMember), everything.FromGrants(),
+			auth.CodeOAuthNotAccepted, grantRefusalText},
+		{"an opted-in route then tells a member about the role", grantOf(roleMember), everything.FromOAuth(),
 			auth.CodeForbidden, "administrator access is required"},
 		{"an opted-in route then tells an admin without the scope about the scope", grantOf(auth.RoleAdmin),
-			everything.FromGrants(), auth.CodeInsufficientScope, "this credential lacks the scope user:read"},
-		{"an opted-in route then tells an admin with the scope about the session", holding, everything.FromGrants(),
+			everything.FromOAuth(), auth.CodeInsufficientScope, "this credential lacks the scope user:read"},
+		{"an opted-in route then tells an admin with the scope about the session", holding, everything.FromOAuth(),
 			auth.CodeForbidden, "a signed-in session is required"},
 		{"an opted-in route for agents last refuses the agent", holding,
-			auth.Needs(scope.UserRead).WithoutAgents().FromGrants(), auth.CodeForbidden, "an agent may not do this"},
+			auth.Needs(scope.UserRead).WithoutAgents().FromOAuth(), auth.CodeForbidden, "an agent may not do this"},
 	}
 }
 
@@ -357,49 +362,129 @@ func TestAccessOrderWithGrants(t *testing.T) {
 	}
 }
 
-// TestFromGrantsIsOnlyAboutGrants: the builder returns a copy that sets only
-// its own flag, so a shared base cannot be changed by deriving from it.
-func TestFromGrantsIsOnlyAboutGrants(t *testing.T) {
-	t.Parallel()
+// kindAt is the outcome of one credential at one route: the credential built on a
+// rig, and the outcome the declaration and the credential decide.
+type kindAt struct {
+	credential string
+	build      credentialFn
+	want       scopedOutcome
+}
 
-	base := auth.Needs(scope.AgentRead)
-	derived := base.FromGrants()
-
-	if base.GrantOK || !derived.GrantOK || derived == base {
-		t.Error("FromGrants must set only GrantOK, on a copy")
+// everyKind builds the table of one route: each of the credentials a request may
+// present, with the outcome the route's declaration must give it. An exchanged
+// token is a row of the grant it was issued from, with that grant's agent, and the
+// boundary reads it exactly as any other OAuth access token (the store has already
+// checked it is for the Auth resource), so it is the same two rows as an ordinary
+// token, named for what they are. It is written out per route and never computed
+// from the declaration, so the table states the rule independently of the code. A
+// session is admitted at every route of the table: it is a person, and no route
+// of it refuses one.
+func everyKind(byUserKey, byAgentKey, userHeld, agentHeld scopedOutcome) []kindAt {
+	oauthOf := func(noAgent bool) credentialFn {
+		return func(r *rig) (string, *http.Cookie) {
+			return bearer(r.grant(grantSpec{scope: tokenAll, agentScopes: grantAgentList(), noAgent: noAgent})), nil
+		}
 	}
 
-	only := auth.Open().FromGrants()
-	if only == auth.Open() || only.SandboxOK || only.NoAgents || only.SessionOnly || only.Scope != "" {
-		t.Errorf("FromGrants must set only GrantOK: %+v", only)
+	everything := list(bundleSession)
+
+	return []kindAt{
+		{"a passkey session", member(session), allowed},
+		{"user API key", userKey(everything...), byUserKey},
+		{"agent API key", agentKey(everything, everything), byAgentKey},
+		{"user-held OAuth token", oauthOf(true), userHeld},
+		{"agent-held OAuth token", oauthOf(false), agentHeld},
+		{"exchanged token of a user-held grant", oauthOf(true), userHeld},
+		{"exchanged token of an agent-held grant", oauthOf(false), agentHeld},
 	}
 }
 
-// TestGrantsAsUserRelaxesNoAgentsForGrantsOnly: on a route that refuses agents and
-// declares GrantsAsUser, a grant passes the refusal and nothing else does: an
-// agent's API key, with the same lists, is still refused, and so is a grant on a
-// route that did not declare it.
-func TestGrantsAsUserRelaxesNoAgentsForGrantsOnly(t *testing.T) {
+// TestCredentialKindsAtRoutesThatRefuseAgents is the permission-confusion table of
+// this boundary: every kind of credential against routes that refuse agents, with
+// and without taking OAuth tokens, and one that is for sessions. What decides is
+// what the credential is and whether an agent holds it: an agent's credential of any
+// kind is refused where agents are, a user's of any kind is admitted, an OAuth token
+// included where the route takes OAuth tokens, and an OAuth token is refused first
+// where the route does not.
+func TestCredentialKindsAtRoutesThatRefuseAgents(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		path  string
+		kinds []kindAt
+	}{
+		// Refuses agents and takes OAuth: the user's credentials pass, the agent's do not.
+		{"/grant-sandbox-create", everyKind(allowed, forbiddenAccess, allowed, forbiddenAccess)},
+		// And is for sessions only: nothing but a session passes.
+		{"/grant-no-agents-sessions", everyKind(forbiddenAccess, forbiddenAccess, forbiddenAccess, forbiddenAccess)},
+		// Refuses agents and does not take OAuth: an OAuth token never gets as far as
+		// the agent check, whoever holds it.
+		{"/open-no-agents", everyKind(allowed, forbiddenAccess, oauthRefused, oauthRefused)},
+		// Allows agents and takes OAuth: every credential passes.
+		{"/grant-agent-read", everyKind(allowed, allowed, allowed, allowed)},
+		// Allows agents and does not take OAuth.
+		{"/agent-read", everyKind(allowed, allowed, oauthRefused, oauthRefused)},
+	}
+
+	for _, test := range tests {
+		for _, kind := range test.kinds {
+			t.Run(test.path+"/"+kind.credential, func(t *testing.T) {
+				t.Parallel()
+
+				r := newRig(t)
+				header, cookie := kind.build(r)
+				rec := r.serveWith(r.grantRoutes(), test.path, optionalHeader(header), optionalCookie(cookie))
+
+				checkOutcome(t, r, rec, kind.want)
+			})
+		}
+	}
+}
+
+// TestFromOAuthIsOnlyAboutOAuth: the builder returns a copy that sets only
+// its own flag, so a shared base cannot be changed by deriving from it.
+func TestFromOAuthIsOnlyAboutOAuth(t *testing.T) {
+	t.Parallel()
+
+	base := auth.Needs(scope.AgentRead)
+	derived := base.FromOAuth()
+
+	if base.OAuthOK || !derived.OAuthOK || derived == base {
+		t.Error("FromOAuth must set only OAuthOK, on a copy")
+	}
+
+	only := auth.Open().FromOAuth()
+	if only == auth.Open() || only.SandboxOK || only.NoAgents || only.SessionOnly || only.Scope != "" {
+		t.Errorf("FromOAuth must set only OAuthOK: %+v", only)
+	}
+}
+
+// TestNoAgentsIsAboutTheAgentNotTheKind: on a route that refuses agents and takes
+// OAuth, a principal is refused exactly when an agent holds its credential,
+// whatever the kind: the user's own session and key and an OAuth token the user
+// holds pass, an agent's key and an OAuth token an agent holds do not.
+func TestNoAgentsIsAboutTheAgentNotTheKind(t *testing.T) {
 	t.Parallel()
 
 	held := list("sandbox:create")
-	access := auth.Needs(scope.SandboxCreate).WithoutAgents().FromGrants().GrantsAsUser()
-	plain := auth.Needs(scope.SandboxCreate).WithoutAgents().FromGrants()
+	access := auth.Needs(scope.SandboxCreate).WithoutAgents().FromOAuth()
 
 	tests := []struct {
 		name     string
 		kind     string
+		agent    string
 		sandbox  string
-		access   auth.Access
 		wantCode string
 		wantText string
 	}{
-		{"a grant on a route that declares it", auth.KindGrant, "", access, "", ""},
-		{"a grant on a route that does not", auth.KindGrant, "", plain, auth.CodeForbidden, "an agent may not do this"},
-		{"an agent's key on a route that declares it", auth.KindAPIKey, "", access, auth.CodeForbidden, "an agent may not do this"},
-		{"an agent's key of a sandbox on a route that declares it", auth.KindAPIKey, sandboxOne, access,
+		{"an OAuth token the user holds", auth.KindOAuthAccess, "", "", "", ""},
+		{"an OAuth token an agent holds", auth.KindOAuthAccess, agentOne, "", auth.CodeForbidden, "an agent may not do this"},
+		{"key held by an agent", auth.KindAPIKey, agentOne, "", auth.CodeForbidden, "an agent may not do this"},
+		{"key held by the user", auth.KindAPIKey, "", "", "", ""},
+		{"session of the user", auth.KindSession, "", "", "", ""},
+		{"key held by an agent of a sandbox", auth.KindAPIKey, agentOne, sandboxOne,
 			auth.CodeSandboxConfined, "an agent of a sandbox may not do this"},
-		{"a grant with a sandbox on a route that declares it", auth.KindGrant, sandboxOne, access,
+		{"an OAuth token with a sandbox", auth.KindOAuthAccess, agentOne, sandboxOne,
 			auth.CodeSandboxConfined, "an agent of a sandbox may not do this"},
 	}
 
@@ -408,10 +493,10 @@ func TestGrantsAsUserRelaxesNoAgentsForGrantsOnly(t *testing.T) {
 			t.Parallel()
 
 			who := auth.Principal{
-				Role: roleMember, Kind: test.kind, AgentID: agentOne, SandboxID: test.sandbox, Scope: held, AgentScope: held,
+				Role: roleMember, Kind: test.kind, AgentID: test.agent, SandboxID: test.sandbox, Scope: held, AgentScope: held,
 			}
 
-			err := auth.CheckAccess(test.access, who)
+			err := auth.CheckAccess(access, who)
 
 			if test.wantCode == "" {
 				if err != nil {
@@ -429,39 +514,26 @@ func TestGrantsAsUserRelaxesNoAgentsForGrantsOnly(t *testing.T) {
 	}
 }
 
-// TestGrantsAsUserIsOnlyAboutNoAgents: the builder sets only its own flag, on a
-// copy, and does not by itself admit a grant or refuse agents.
-func TestGrantsAsUserIsOnlyAboutNoAgents(t *testing.T) {
-	t.Parallel()
-
-	base := auth.Needs(scope.SandboxCreate)
-	derived := base.GrantsAsUser()
-
-	if base.GrantAsUserOK || !derived.GrantAsUserOK || derived.GrantOK || derived.NoAgents || derived == base {
-		t.Error("GrantsAsUser must set only GrantAsUserOK, on a copy")
-	}
-}
-
-// TestFromGrantsIsDeclared: an Access that opts in is no less declared than one
+// TestFromOAuthIsDeclared: an Access that opts in is no less declared than one
 // that does not, and the order of the builders does not matter.
-func TestFromGrantsIsDeclared(t *testing.T) {
+func TestFromOAuthIsDeclared(t *testing.T) {
 	t.Parallel()
 
-	if auth.Open() == (auth.Access{}) || auth.Open().FromGrants() == (auth.Access{}) {
+	if auth.Open() == (auth.Access{}) || auth.Open().FromOAuth() == (auth.Access{}) {
 		t.Error("an Access that opts in is no less declared than one that does not")
 	}
 
-	forward := auth.Needs(scope.AgentRead).FromGrants().Sessions().InSandbox()
-	backward := auth.Needs(scope.AgentRead).InSandbox().Sessions().FromGrants()
+	forward := auth.Needs(scope.AgentRead).FromOAuth().Sessions().InSandbox()
+	backward := auth.Needs(scope.AgentRead).InSandbox().Sessions().FromOAuth()
 
 	if forward != backward {
 		t.Error("the order of the builders changed what they declare")
 	}
 }
 
-// TestSessionsAndKeysNeverMeetTheGrantCheck: a session and a key are admitted by
+// TestSessionsAndKeysNeverMeetTheOAuthCheck: a session and a key are admitted by
 // a route that is not for grants, as they always were.
-func TestSessionsAndKeysNeverMeetTheGrantCheck(t *testing.T) {
+func TestSessionsAndKeysNeverMeetTheOAuthCheck(t *testing.T) {
 	t.Parallel()
 
 	for name, kind := range map[string]string{"session": auth.KindSession, "API key": auth.KindAPIKey} {
@@ -499,8 +571,8 @@ func grantCases() []boundaryCase {
 	gone := unauthenticated(1, logNotActive).viaGrant()
 	failed := unavailable(errDB, "on fire").viaGrant()
 	refusedRoute := outcome{
-		status: http.StatusForbidden, body: errorBody(auth.CodeGrantNotAccepted, "an OAuth access token may not be used here"),
-		code: auth.CodeGrantNotAccepted, storeCalls: 1, kind: auth.KindGrant,
+		status: http.StatusForbidden, body: errorBody(auth.CodeOAuthNotAccepted, "an OAuth access token may not be used here"),
+		code: auth.CodeOAuthNotAccepted, storeCalls: 1, kind: auth.KindOAuthAccess,
 	}
 
 	return []boundaryCase{
@@ -785,7 +857,7 @@ func grantPrincipalCases() []grantPrincipalCase {
 			just("agent:read"), allNames, just("agent:read")),
 		principalOf("an empty stored scope is an empty list", "", agentAll, just(), allNames, just()),
 
-		// How the stored text is cut into names (grantScope) is pinned here, as the
+		// How the stored text is cut into names (oauthScope) is pinned here, as the
 		// resolver will meet it. The text always comes from input.OAuthScopes, whose
 		// names are separated by one space, so these are damaged values: each fails
 		// closed (a name is kept only if it is spelled exactly as the allowlist
@@ -821,9 +893,9 @@ func grantPrincipalCases() []grantPrincipalCase {
 	}
 }
 
-// TestGrantPrincipal: who an access token speaks for is the stored row, read now,
+// TestOAuthPrincipal: who an access token speaks for is the stored row, read now,
 // and its permissions are those of a key: its own list, narrowed by the agent's.
-func TestGrantPrincipal(t *testing.T) {
+func TestOAuthPrincipal(t *testing.T) {
 	t.Parallel()
 
 	for _, test := range grantPrincipalCases() {
@@ -834,7 +906,7 @@ func TestGrantPrincipal(t *testing.T) {
 			issued := r.grant(test.spec)
 
 			want := test.want
-			want.secretID, want.kind = issued.ID, auth.KindGrant
+			want.secretID, want.kind = issued.ID, auth.KindOAuthAccess
 
 			want.agentID = agentOne
 			if test.noAgent {
@@ -1131,16 +1203,16 @@ func TestGrantDependenciesAreRequired(t *testing.T) {
 	auth.Handler(r.grantRoutes(), deps)
 }
 
-// TestGrantKindIsTheStoresKind: the kind a grant's principal carries is the one
+// TestOAuthKindIsTheStoresKind: the kind a grant's principal carries is the one
 // the store records for an access token, so the two cannot drift.
-func TestGrantKindIsTheStoresKind(t *testing.T) {
+func TestOAuthKindIsTheStoresKind(t *testing.T) {
 	t.Parallel()
 
-	if auth.KindGrant != "oauth_access" {
-		t.Errorf("KindGrant = %q", auth.KindGrant)
+	if auth.KindOAuthAccess != "oauth_access" {
+		t.Errorf("KindOAuthAccess = %q", auth.KindOAuthAccess)
 	}
 
-	kinds := []string{auth.KindSession, auth.KindAPIKey, auth.KindGrant}
+	kinds := []string{auth.KindSession, auth.KindAPIKey, auth.KindOAuthAccess}
 
 	seen := map[string]bool{}
 

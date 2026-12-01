@@ -1080,7 +1080,7 @@ func (d testDB) exchange(
 func (d testDB) live(t *testing.T, token input.AccessToken, at time.Time) bool {
 	t.Helper()
 
-	_, found, err := d.store().ResolveGrant(t.Context(), token, mustAuthResourceID(t), at)
+	_, found, err := d.store().ResolveAPIAccessToken(t.Context(), token, mustAuthResourceID(t), at)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -1329,7 +1329,7 @@ func TestExchangedTokenAtTheAPIAndIntrospection(t *testing.T) {
 func (d testDB) holdsResolution(t *testing.T, issued input.AccessToken, agent string) {
 	t.Helper()
 
-	active, found, err := d.store().ResolveGrant(t.Context(), issued, mustAuthResourceID(t), now)
+	active, found, err := d.store().ResolveAPIAccessToken(t.Context(), issued, mustAuthResourceID(t), now)
 	if err != nil || !found {
 		t.Fatalf("resolve = %+v, %v, %v", active, found, err)
 	}
@@ -1404,7 +1404,7 @@ func (d testDB) holdsNotForOtherResources(t *testing.T, token input.AccessToken)
 		t.Fatal(err)
 	}
 
-	_, found, err := d.store().ResolveGrant(t.Context(), token, other, now)
+	_, found, err := d.store().ResolveAPIAccessToken(t.Context(), token, other, now)
 	if err != nil || found {
 		t.Errorf("an exchanged token resolved for a resource it is not for: %v, %v", found, err)
 	}
@@ -1743,7 +1743,7 @@ func TestDeletingAGrantDeletesItsExchangedTokens(t *testing.T) {
 
 // TestUserInfoReadsOnTheRealSchema holds, against the real database, what
 // UserInfo's two reads find: a token of any resource at ResolveAccessToken, and
-// only the Auth resource's at ResolveGrant, with the same user, agent, role, scope
+// only the Auth resource's at ResolveAPIAccessToken, with the same user, agent, role, scope
 // and organization at both; and the profile of an account that is not revoked.
 //
 //nolint:cyclop // the case table is the test; splitting it would only scatter the cases
@@ -1785,9 +1785,9 @@ func TestUserInfoReadsOnTheRealSchema(t *testing.T) {
 					everything, tt.agent, sqOrg, tt.wantScope)
 			}
 
-			api, atAPI, err := world.store().ResolveGrant(t.Context(), tt.token, mustAuthResourceID(t), now)
+			api, atAPI, err := world.store().ResolveAPIAccessToken(t.Context(), tt.token, mustAuthResourceID(t), now)
 			if err != nil || atAPI != tt.forAPI {
-				t.Fatalf("ResolveGrant = %+v, %v, %v; want found %t", api, atAPI, err, tt.forAPI)
+				t.Fatalf("ResolveAPIAccessToken = %+v, %v, %v; want found %t", api, atAPI, err, tt.forAPI)
 			}
 
 			if atAPI && api != everything {

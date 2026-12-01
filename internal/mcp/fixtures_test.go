@@ -76,6 +76,8 @@ func (f *fakeREST) do(
 type fakeCredentials struct {
 	sessions map[string]store.ActiveSession
 	keys     map[string]store.ActiveAPIKey
+	// tokens are the active OAuth access tokens of the Auth resource, by text.
+	tokens map[string]store.ActiveOAuthAccess
 }
 
 func (f *fakeCredentials) ResolveSession(
@@ -94,19 +96,21 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row, found, nil
 }
 
-// ResolveGrant finds no grant: these routes are exercised through sessions and
-// keys, and an access token presented to them is unknown.
-func (f *fakeCredentials) ResolveGrant(
-	context.Context, input.AccessToken, input.ResourceID, time.Time,
-) (store.ActiveGrant, bool, error) {
-	return store.ActiveGrant{}, false, nil
+// ResolveAPIAccessToken answers for an active OAuth access token of the Auth
+// resource, the only kind the boundary asks for.
+func (f *fakeCredentials) ResolveAPIAccessToken(
+	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
+) (store.ActiveOAuthAccess, bool, error) {
+	row, found := f.tokens[token.String()]
+
+	return row, found, nil
 }
 
-// ResolveAccessToken finds no token, as ResolveGrant does.
+// ResolveAccessToken finds no token: the route never takes an Identified credential.
 func (f *fakeCredentials) ResolveAccessToken(
 	context.Context, input.AccessToken, time.Time,
-) (store.ActiveGrant, bool, error) {
-	return store.ActiveGrant{}, false, nil
+) (store.ActiveOAuthAccess, bool, error) {
+	return store.ActiveOAuthAccess{}, false, nil
 }
 
 // harness is the route under test behind the real auth boundary.
@@ -124,7 +128,10 @@ func newHarness(t *testing.T) *harness {
 
 	harn := &harness{
 		t: t, rest: &fakeREST{status: http.StatusOK, body: `{"ok":true}` + "\n"},
-		creds: &fakeCredentials{sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{}},
+		creds: &fakeCredentials{
+			sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{},
+			tokens: map[string]store.ActiveOAuthAccess{},
+		},
 	}
 
 	env := map[string]string{config.SecretHMAC: testKey, config.VarAPIOrigin: apiOrigin, config.VarUIOrigin: uiOrigin}
@@ -162,6 +169,26 @@ func (h *harness) key() string {
 
 	h.creds.keys[string(issued.Hash)] = store.ActiveAPIKey{
 		ID: issued.ID, UserID: adminID, Role: auth.RoleAdmin, ExpiresAt: issued.ExpiresAt, Scope: scope.List{}.JSON(),
+	}
+
+	return "Bearer " + issued.Token
+}
+
+// oauthToken issues an OAuth access token of the Auth resource, registers it as
+// active, held by an agent or by the user, and returns the Authorization header a
+// client sends.
+func (h *harness) oauthToken(agent string) string {
+	h.t.Helper()
+
+	issued, err := auth.IssueAccessToken(
+		bytes.NewReader(sequence(50, 8*secret.BodyBytes)), func() string { return adminID }, time.Now())
+	if err != nil {
+		h.t.Fatalf("IssueAccessToken: %v", err)
+	}
+
+	h.creds.tokens[issued.Token] = store.ActiveOAuthAccess{
+		ID: issued.ID, UserID: adminID, Role: auth.RoleAdmin, ExpiresAt: issued.ExpiresAt, AgentID: agent,
+		AgentScopes: scope.List{}.JSON(), Scope: "org:read",
 	}
 
 	return "Bearer " + issued.Token

@@ -111,7 +111,7 @@ func TestIdentifiedPrincipal(t *testing.T) {
 
 				return carried{headers: []string{bearer(issued)}}
 			},
-			want{auth.KindGrant, agentOne, "org-1", "openid profile org:read"},
+			want{auth.KindOAuthAccess, agentOne, "org-1", "openid profile org:read"},
 		},
 		"a token for the App resource": {
 			func(r *rig) carried {
@@ -121,7 +121,7 @@ func TestIdentifiedPrincipal(t *testing.T) {
 
 				return carried{headers: []string{bearer(issued)}}
 			},
-			want{auth.KindGrant, agentOne, "org-2", "openid email pages:read"},
+			want{auth.KindOAuthAccess, agentOne, "org-2", "openid email pages:read"},
 		},
 		"a token of a grant the user holds": {
 			func(r *rig) carried {
@@ -129,7 +129,7 @@ func TestIdentifiedPrincipal(t *testing.T) {
 
 				return carried{headers: []string{bearer(issued)}}
 			},
-			want{auth.KindGrant, "", "org-3", "openid pages:read"},
+			want{auth.KindOAuthAccess, "", "org-3", "openid pages:read"},
 		},
 		"a token whose scope the agent does not hold": {
 			func(r *rig) carried {
@@ -137,7 +137,7 @@ func TestIdentifiedPrincipal(t *testing.T) {
 
 				return carried{headers: []string{bearer(issued)}}
 			},
-			want{auth.KindGrant, agentOne, "org-1", "openid profile"},
+			want{auth.KindOAuthAccess, agentOne, "org-1", "openid profile"},
 		},
 	}
 
@@ -165,7 +165,7 @@ func TestIdentifiedPrincipal(t *testing.T) {
 						got, tt.want.kind, tt.want.agent, tt.want.org, tt.want.oauthScope)
 				}
 
-				if tt.want.kind == auth.KindGrant && len(got.Scope) != 0 {
+				if tt.want.kind == auth.KindOAuthAccess && len(got.Scope) != 0 {
 					t.Errorf("a token holds the scope list %v at an Identified route, want none", got.Scope)
 				}
 			})
@@ -186,7 +186,7 @@ func TestIdentifiedReadsWhatItShould(t *testing.T) {
 		t.Fatalf("= %d %s", rec.Code, rec.Body)
 	}
 
-	if len(r.creds.calls) != 1 || r.creds.calls[0].kind != auth.KindGrant || r.creds.calls[0].resource != "" {
+	if len(r.creds.calls) != 1 || r.creds.calls[0].kind != auth.KindOAuthAccess || r.creds.calls[0].resource != "" {
 		t.Errorf("reads = %+v, want one read of a token that names no resource", r.creds.calls)
 	}
 
@@ -255,7 +255,7 @@ func TestIdentifiedRefusals(t *testing.T) {
 		}, nil},
 		"a token the store does not know": {pathWho, func(r *rig) carried {
 			return carried{headers: []string{"Bearer " + r.foreign(secret.TagOAuthAccess)}}
-		}, []string{auth.KindGrant}},
+		}, []string{auth.KindOAuthAccess}},
 		"a session the store does not know": {pathWho, func(r *rig) carried {
 			issued := r.session()
 			r.unstore(issued)

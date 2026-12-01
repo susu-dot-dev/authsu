@@ -382,8 +382,9 @@ func TestUnauthenticatedIsTheOneAnswer(t *testing.T) {
 
 // TestPlatformRole: the role a store call compares the caller's own with, to give
 // the platform administrator's override, is the platform role for every credential
-// but an OAuth grant, whose user's role (even an administrator's) never carries the
-// override: the grant is asked as the empty role, which no account has.
+// but an OAuth access token, whose user's role (even an administrator's) never
+// carries the override whoever holds its grant: the token is asked as the empty
+// role, which no account has.
 func TestPlatformRole(t *testing.T) {
 	t.Parallel()
 
@@ -397,19 +398,25 @@ func TestPlatformRole(t *testing.T) {
 		{"a session of a member", auth.KindSession, roleMember, auth.RoleAdmin},
 		{"an API key of an administrator", auth.KindAPIKey, auth.RoleAdmin, auth.RoleAdmin},
 		{"an API key of a member", auth.KindAPIKey, roleMember, auth.RoleAdmin},
-		{"a grant of an administrator", auth.KindGrant, auth.RoleAdmin, ""},
-		{"a grant of a member", auth.KindGrant, roleMember, ""},
-		{"a grant of no role", auth.KindGrant, "", ""},
+		{"an OAuth token of an administrator", auth.KindOAuthAccess, auth.RoleAdmin, ""},
+		{"an OAuth token of a member", auth.KindOAuthAccess, roleMember, ""},
+		{"an OAuth token of no role", auth.KindOAuthAccess, "", ""},
 		{"no kind", "", auth.RoleAdmin, auth.RoleAdmin},
 	}
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
+	// The override is decided by the kind of credential and by nothing else: not
+	// by who holds the grant, so a token the user holds and one an agent holds
+	// are alike.
+	for _, agent := range []string{"", agentOne} {
+		for _, test := range tests {
+			t.Run(test.name+" agent "+agent, func(t *testing.T) {
+				t.Parallel()
 
-			if got := (auth.Principal{Kind: test.kind, Role: test.role}).PlatformRole(); got != test.want {
-				t.Errorf("PlatformRole() = %q, want %q", got, test.want)
-			}
-		})
+				who := auth.Principal{Kind: test.kind, Role: test.role, AgentID: agent}
+				if got := who.PlatformRole(); got != test.want {
+					t.Errorf("PlatformRole() = %q, want %q", got, test.want)
+				}
+			})
+		}
 	}
 }

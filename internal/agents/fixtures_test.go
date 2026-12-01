@@ -539,7 +539,7 @@ type fakeCredentials struct {
 	keys     map[string]store.ActiveAPIKey
 	// grants are the active OAuth access tokens of the Auth resource, by the
 	// token's text.
-	grants map[string]store.ActiveGrant
+	grants map[string]store.ActiveOAuthAccess
 }
 
 // ResolveSession answers for an active session.
@@ -560,11 +560,11 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row, found, nil
 }
 
-// ResolveGrant answers for an active access token. The fake holds only tokens of
+// ResolveAPIAccessToken answers for an active access token. The fake holds only tokens of
 // the Auth resource, which is the only resource the boundary asks for.
-func (f *fakeCredentials) ResolveGrant(
+func (f *fakeCredentials) ResolveAPIAccessToken(
 	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	row, found := f.grants[token.String()]
 
 	return row, found, nil
@@ -574,8 +574,8 @@ func (f *fakeCredentials) ResolveGrant(
 // credential.
 func (f *fakeCredentials) ResolveAccessToken(
 	context.Context, input.AccessToken, time.Time,
-) (store.ActiveGrant, bool, error) {
-	return store.ActiveGrant{}, false, nil
+) (store.ActiveOAuthAccess, bool, error) {
+	return store.ActiveOAuthAccess{}, false, nil
 }
 
 // sequence is a deterministic source of entropy: each read returns bytes that
@@ -642,7 +642,7 @@ func newRig(t *testing.T) *rig {
 		store: &fakeStore{rows: nil, sandboxes: map[string]fakeSandbox{}, failures: map[string]error{}, calls: nil},
 		creds: &fakeCredentials{
 			sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{},
-			grants: map[string]store.ActiveGrant{},
+			grants: map[string]store.ActiveOAuthAccess{},
 		},
 		// A fixed instant, in whole seconds: the response carries Unix seconds.
 		now:     time.Date(2030, time.March, 4, 5, 6, 7, 0, time.UTC),
@@ -1080,7 +1080,7 @@ func (r *rig) signInGrant(spec grantSpec) string {
 		role = roleMember
 	}
 
-	active := store.ActiveGrant{
+	active := store.ActiveOAuthAccess{
 		ID: issued.ID, UserID: userA, Role: role, ExpiresAt: issued.ExpiresAt, OrgID: "",
 		AgentID: agentA1, AgentScopes: spec.agentScopes, Scope: spec.scope,
 	}

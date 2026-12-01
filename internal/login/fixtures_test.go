@@ -187,20 +187,20 @@ func (c noCredentials) ResolveAPIKey(
 	return store.ActiveAPIKey{}, false, nil
 }
 
-func (c noCredentials) ResolveGrant(
+func (c noCredentials) ResolveAPIAccessToken(
 	context.Context, input.AccessToken, input.ResourceID, time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	c.t.Error("an open route resolved an access token")
 
-	return store.ActiveGrant{}, false, nil
+	return store.ActiveOAuthAccess{}, false, nil
 }
 
 func (c noCredentials) ResolveAccessToken(
 	context.Context, input.AccessToken, time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	c.t.Error("an open route resolved an access token")
 
-	return store.ActiveGrant{}, false, nil
+	return store.ActiveOAuthAccess{}, false, nil
 }
 
 // issueCall is one call of the injected session issuing: the time it was asked

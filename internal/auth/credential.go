@@ -30,20 +30,20 @@ type CredentialReader interface {
 	// ResolveAPIKey returns the API key the token names, with its account and,
 	// when it belongs to one, its agent.
 	ResolveAPIKey(ctx context.Context, token input.APIKeyToken, now time.Time) (store.ActiveAPIKey, bool, error)
-	// ResolveGrant returns the OAuth access token the token names, if it is
+	// ResolveAPIAccessToken returns the OAuth access token the token names, if it is
 	// active and is for exactly the Auth resource (authsu's own API), the token's
 	// own resource being compared, with its account and its agent. A token that an
 	// exchange issued is for the Auth resource; a grant's own token for the App
 	// resource is not found.
-	ResolveGrant(
+	ResolveAPIAccessToken(
 		ctx context.Context, token input.AccessToken, auth input.ResourceID, now time.Time,
-	) (store.ActiveGrant, bool, error)
+	) (store.ActiveOAuthAccess, bool, error)
 	// ResolveAccessToken returns the OAuth access token the token names, if it is
 	// active, whichever resource it is for, with its account and its agent. It is
 	// what UserInfo asks about a token, and it is no credential of authsu's own API.
 	ResolveAccessToken(
 		ctx context.Context, token input.AccessToken, now time.Time,
-	) (store.ActiveGrant, bool, error)
+	) (store.ActiveOAuthAccess, bool, error)
 }
 
 // Why a request was refused. They are causes for the log: the client is told
@@ -102,7 +102,7 @@ func unavailable(cause error) error {
 // The cookie accepts exactly one kind, a session token. The header accepts two,
 // told apart by the token's own tag (secret.TagAPIKey, "susu_key_", or
 // secret.TagOAuthAccess, "susu_at_"), which names the kind and which no other
-// kind shares: an API key, and an OAuth grant's access token. Anything else in
+// kind shares: an API key, and an OAuth access token. Anything else in
 // the header (a session, a refresh token, a code, an invitation, garbage) is
 // refused by the parser of the API key, as it always was, before the store is
 // read. A token that is neither is therefore one refusal, and a token of one
@@ -181,7 +181,7 @@ func choose(held carriers) result.Result[resolver] {
 // unambiguous, and each parser still checks the whole shape.
 func chooseBearer(value string) result.Result[resolver] {
 	if strings.HasPrefix(value, secret.Prefix(secret.TagOAuthAccess)) {
-		return result.Of(input.ParseAccessToken(value)).Map(resolveGrant)
+		return result.Of(input.ParseAccessToken(value)).Map(resolveOAuthAccess)
 	}
 
 	return result.Of(input.ParseAPIKeyToken(value)).Map(resolveAPIKey)
@@ -275,7 +275,7 @@ func resolveAPIKey(token input.APIKeyToken) resolver {
 	}
 }
 
-// resolveGrant resolves token as an OAuth access token at authsu's own API. The
+// resolveOAuthAccess resolves token as an OAuth access token at authsu's own API. The
 // deployment's Auth resource (authsu's own API) is read first, from API_ORIGIN.
 // The token is bound to the resource it was issued for (its own, not its grant's),
 // and only a token of exactly that one is found. A token issued for any other
@@ -283,7 +283,7 @@ func resolveAPIKey(token input.APIKeyToken) resolver {
 // exactly as a token that does not exist, 401 unauthenticated. That is the point:
 // if it were resolved and then refused as forbidden, the difference would tell a
 // caller that the token is live. The principal is narrowed at this request to the
-// scopes the Auth resource defines (grantScope).
+// scopes the Auth resource defines (oauthScope).
 //
 // What resolves is a token a token exchange issued: it is for the Auth resource
 // and carries the exchange's scopes, which are the Auth resource's: it is the
@@ -296,13 +296,13 @@ func resolveAPIKey(token input.APIKeyToken) resolver {
 // A deployment whose API_ORIGIN does not parse is the production table, as
 // everywhere (audience.Select), so a mistake only selects the stricter one; a table
 // with no resources resolves nothing, and is a refusal like any inactive token.
-func resolveGrant(token input.AccessToken) resolver {
+func resolveOAuthAccess(token input.AccessToken) resolver {
 	return func(call *Call, r *router) result.Result[Principal] {
 		return authResource(r.resources(call.Getenv(config.VarAPIOrigin))).
 			Then(func(own input.ResourceID) (Principal, error) {
-				active, found, err := r.creds.ResolveGrant(call.Request.Context, token, own, r.now())
+				active, found, err := r.creds.ResolveAPIAccessToken(call.Request.Context, token, own, r.now())
 
-				return resolved(grantPrincipal(active), found, err).Get()
+				return resolved(oauthPrincipal(active), found, err).Get()
 			})
 	}
 }
@@ -419,7 +419,7 @@ func resolveAccessToken(token input.AccessToken) resolver {
 	return func(call *Call, r *router) result.Result[Principal] {
 		active, found, err := r.creds.ResolveAccessToken(call.Request.Context, token, r.now())
 
-		who := grantPrincipal(active)
+		who := oauthPrincipal(active)
 		who.Scope, who.OAuthScope = scope.List{}, active.Scope
 
 		return resolved(who, found, err)
@@ -465,7 +465,7 @@ func keyPrincipal(active store.ActiveAPIKey) Principal {
 	}
 }
 
-// grantPrincipal is who an OAuth access token speaks for at authsu's own API: the
+// oauthPrincipal is who an OAuth access token speaks for at authsu's own API: the
 // user of its grant, and the agent that holds the grant if one does. The token is
 // treated exactly as an API key is, so nothing about it is special in what a
 // request may do (Authority): its own list is the access token's scope (for a token
@@ -474,25 +474,25 @@ func keyPrincipal(active store.ActiveAPIKey) Principal {
 // AgentID is empty, which is "the user acts", and no agent list narrows it.
 //
 // The token's scope is the OAuth scope, space-delimited. Only the names that are
-// authsu's own scopes (grantScope) are the credential's list: openid, profile
+// authsu's own scopes (oauthScope) are the credential's list: openid, profile
 // and email are the OAuth flow's and are dropped. What is kept is exactly the
 // names, in order, never expanded: a bundle is not a scope of the Auth resource,
 // so none is ever the list's.
-func grantPrincipal(active store.ActiveGrant) Principal {
+func oauthPrincipal(active store.ActiveOAuthAccess) Principal {
 	return Principal{
 		UserID:     active.UserID,
 		Role:       active.Role,
 		SecretID:   active.ID,
-		Kind:       KindGrant,
+		Kind:       KindOAuthAccess,
 		OrgID:      active.OrgID,
 		AgentID:    active.AgentID,
 		SandboxID:  active.SandboxID,
-		Scope:      grantScope(active.Scope),
+		Scope:      oauthScope(active.Scope),
 		AgentScope: scope.Read(active.AgentScopes),
 	}
 }
 
-// grantScope is the credential list of an access token's stored scope text: the
+// oauthScope is the credential list of an access token's stored scope text: the
 // names of it that are scopes of the Auth resource's own (audience.OwnOf), in the
 // order written, each once. A token of the Auth resource holds only its names, so
 // the filter keeps them all but what is not authsu's own: openid, profile and
@@ -511,9 +511,9 @@ func grantPrincipal(active store.ActiveGrant) Principal {
 // separator, and is what writes the text), and this is the more lenient reading
 // of a value the parser could never have written; it errs only towards dropping a
 // name, never towards keeping one the Auth resource does not define, so a damaged
-// value fails closed and can only narrow. TestGrantPrincipal pins each of those
+// value fails closed and can only narrow. TestOAuthPrincipal pins each of those
 // outcomes.
-func grantScope(stored string) scope.List {
+func oauthScope(stored string) scope.List {
 	kept := scope.List{}
 
 	for name := range strings.SplitSeq(stored, " ") {

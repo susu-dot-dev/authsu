@@ -50,7 +50,7 @@ func (o outcome) viaKey() outcome {
 // viaGrant is the outcome for a request whose credential is an OAuth access
 // token.
 func (o outcome) viaGrant() outcome {
-	o.kind = auth.KindGrant
+	o.kind = auth.KindOAuthAccess
 
 	return o
 }

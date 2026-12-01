@@ -258,7 +258,8 @@ func TestQueriesAreFound(t *testing.T) {
 		"insertUserGrantQuery", "insertAgentGrantQuery", "grantListQuery", "grantGetQuery",
 		"grantRevokeQuery", "grantRevokeAccessQuery",
 		"rotateCodeQuery", "rotateRefreshQuery", "replaceAccessQuery", "insertAccessSecretQuery",
-		"insertAccessRowQuery", "introspectQuery", "resolveGrantQuery", "resolveAccessTokenQuery", "userProfileQuery",
+		"insertAccessRowQuery", "introspectQuery", "resolveAPIAccessTokenQuery", "resolveAccessTokenQuery",
+		"userProfileQuery",
 		"revokeRefreshTokenQuery", "revokeRefreshAccessQuery",
 		"revokeAccessTokenQuery", "supersedeGrantQuery", "supersedeAccessQuery",
 		"insertSandboxQuery", "insertCreatorAdminQuery", "callerStandingQuery", "getOrgQuery",
@@ -885,8 +886,8 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 		"IntrospectAccessToken": func(s *store.Store) {
 			_, _, _ = s.IntrospectAccessToken(ctx, mustAccessToken(t, 3), mustResourceID(t), farthest)
 		},
-		"ResolveGrant": func(s *store.Store) {
-			_, _, _ = s.ResolveGrant(ctx, mustAccessToken(t, 3), mustAuthResourceID(t), farthest)
+		"ResolveAPIAccessToken": func(s *store.Store) {
+			_, _, _ = s.ResolveAPIAccessToken(ctx, mustAccessToken(t, 3), mustAuthResourceID(t), farthest)
 		},
 		"ResolveAccessToken": func(s *store.Store) {
 			_, _, _ = s.ResolveAccessToken(ctx, mustAccessToken(t, 3), farthest)

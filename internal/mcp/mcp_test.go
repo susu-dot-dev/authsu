@@ -48,8 +48,11 @@ func TestRoutesRefuseAMissingDependency(t *testing.T) {
 
 // TestOnlyAnAPIKeyMayCall: no credential is the boundary's 401; a session is
 // refused here, because the REST routes are reached with the Authorization
-// header alone and a cookie would pass this route and fail inside; and a key is
-// let through whatever scopes it holds, since the route a tool reaches decides.
+// header alone and a cookie would pass this route and fail inside; an OAuth
+// access token is refused whoever holds its grant, by the boundary and before the
+// handler (the route does not say FromOAuth: OAuth at /mcp needs protected
+// resource metadata that is not built); and a key is let through
+// whatever scopes it holds, since the route a tool reaches decides.
 func TestOnlyAnAPIKeyMayCall(t *testing.T) {
 	t.Parallel()
 
@@ -74,6 +77,12 @@ func TestOnlyAnAPIKeyMayCall(t *testing.T) {
 				authorization: "Bearer susu_key_" + strings.Repeat("A", 43),
 			}
 		}, http.StatusUnauthorized, "unauthenticated", false},
+		{"an OAuth token the user holds", func(h *harness) request {
+			return request{method: http.MethodPost, body: ping, contentType: jsonType, authorization: h.oauthToken("")}
+		}, http.StatusForbidden, auth.CodeOAuthNotAccepted, false},
+		{"an OAuth token an agent holds", func(h *harness) request {
+			return request{method: http.MethodPost, body: ping, contentType: jsonType, authorization: h.oauthToken(adminID)}
+		}, http.StatusForbidden, auth.CodeOAuthNotAccepted, false},
 		{"an API key with no scopes", func(h *harness) request {
 			return request{method: http.MethodPost, body: ping, contentType: jsonType, authorization: h.key()}
 		}, http.StatusOK, "", true},

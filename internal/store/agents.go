@@ -111,7 +111,7 @@ func SandboxAgents(owner, sandbox string) AgentReach {
 	return AgentReach{owner: owner, mode: reachConfined, sandbox: sandbox}
 }
 
-// AdministeredSandboxAgents is the reach of an OAuth grant, which manages the
+// AdministeredSandboxAgents is the reach of an OAuth access token, which manages the
 // user's sandboxes and not the user's whole inventory: the owner's agents that
 // are in a sandbox the owner administers (an unexpired one or not, as for the
 // sandbox itself) and nothing else. An ordinary agent, whose list and labels are
@@ -130,7 +130,7 @@ func (r AgentReach) Owner() string { return r.owner }
 // is limited to one sandbox, and not that of the user (OwnAgents).
 func (r AgentReach) Confined() bool { return r.mode == reachConfined }
 
-// Administered reports whether the reach is that of a grant
+// Administered reports whether the reach is that of an OAuth token
 // (AdministeredSandboxAgents): the agents of the sandboxes the owner administers.
 func (r AgentReach) Administered() bool { return r.mode == reachAdministered }
 
@@ -221,7 +221,7 @@ const (
 // sandbox a confined caller is limited to, NULL for none (so an agent reaches
 // nothing outside the sandbox it is in, and an ordinary agent only ordinary
 // ones), and ?8 the kind of a sandbox, for the mode that is limited to the
-// sandboxes the owner administers (an OAuth grant). ?7 is the sandbox to filter
+// sandboxes the owner administers (an OAuth access token). ?7 is the sandbox to filter
 // by, or NULL for no filter; it narrows further and cannot widen what the reach
 // allows.
 //

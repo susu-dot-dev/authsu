@@ -17,9 +17,9 @@ const (
 	// CodeSandboxConfined is an agent of a sandbox calling a route that does not
 	// declare that it confines its queries to the sandbox (Access.InSandbox).
 	CodeSandboxConfined = "sandbox_confined"
-	// CodeGrantNotAccepted is an OAuth grant's access token presented to a
-	// route that does not declare that it accepts one (Access.FromGrants).
-	CodeGrantNotAccepted = "grant_not_accepted"
+	// CodeOAuthNotAccepted is an OAuth access token presented to a route that
+	// does not declare that it accepts one (Access.FromOAuth).
+	CodeOAuthNotAccepted = "oauth_not_accepted"
 )
 
 // Access is what a route requires of an authenticated caller. It is data, so
@@ -42,24 +42,28 @@ const (
 // until someone decides otherwise. The answer does not depend on what the
 // agent's scopes or its user's role are.
 //
-// # Grants are default-deny
+// # OAuth access tokens are default-deny
 //
-// An OAuth grant's access token is a credential at authsu's own API, held by an
-// agent and limited like an API key's (docs/permissions_design.md), but it is
-// handed to an outside service, and the routes were written for sessions and keys.
-// So the boundary refuses it by default: a principal of KindGrant is refused on
-// EVERY authenticated route, Open ones, routes that refuse agents and
-// session-only ones included, unless the route's Access opts in with
-// FromGrants. The refusal is its own check and its own code, not a side effect
-// of another one (NoAgents would refuse a grant today, because a grant has an
-// agent, but a route that allows agents must not thereby allow grants). A new
-// route is therefore unreachable with a grant until someone decides otherwise.
+// An OAuth access token is a credential at authsu's own API, limited like an API
+// key's (docs/permissions_design.md), but it is handed to an outside service,
+// and the routes were written for sessions and keys. So the boundary refuses it
+// by default: a principal of KindOAuthAccess is refused on EVERY authenticated
+// route, Open ones, routes that refuse agents and session-only ones included,
+// unless the route's Access opts in with FromOAuth. The refusal is its own check
+// and its own code, not a side effect of another one (NoAgents would refuse a
+// token held by an agent, but a route that allows agents must not thereby allow
+// OAuth). A new route is therefore unreachable with an OAuth token until someone
+// decides otherwise.
+//
+// Which client the token was issued to, and whether it was trusted, matters only
+// when its grant is created (internal/oauth); nothing here asks. The kind of
+// credential is what a route may judge, and the scopes are the main barrier.
 //
 // The checks, in this order, all 403 and all after the credential is known to
 // be valid (a bad credential is always 401, whatever the route requires):
 //
-//  1. Grant: a principal of KindGrant needs the route to be FromGrants
-//     (CodeGrantNotAccepted).
+//  1. OAuth: a principal of KindOAuthAccess needs the route to be FromOAuth
+//     (CodeOAuthNotAccepted).
 //  2. Sandbox: a principal with a SandboxID needs the route to be InSandbox
 //     (CodeSandboxConfined).
 //  3. Admin scope: when Scope is an admin scope (scope.IsAdmin) the caller's
@@ -69,24 +73,12 @@ const (
 //     acting, must include Scope. Steps 3 and 4 are one call, Authority.Permits,
 //     the only place the role and the lists are combined.
 //  5. SessionOnly: the credential must be a passkey session, so a person was
-//     present.
-//  6. NoAgents: no agent may be acting, whatever its scopes. An OAuth grant
-//     has an agent, so NoAgents refuses it, unless the route also says
-//     GrantsAsUser (below).
-//
-// # A grant on a route that refuses agents
-//
-// NoAgents exists so that software a person pointed at the API cannot do what
-// only the person may (an agent is not the one to reorganise its user's
-// organizations). A first-party grant is the person's own sign-in to a product
-// they opened, and its agent is the stand-in authsu made for it, so a few
-// routes that refuse agents are meant to be reachable by exactly that
-// credential. A route says so with GrantsAsUser, which is separate from
-// FromGrants and from NoAgents: NoAgents alone still refuses every agent, an
-// API key's included, and FromGrants alone still refuses a grant on a route
-// that refuses agents. Only a route that declares both lets a KindGrant
-// principal through the NoAgents check, and it lets nothing else through: an
-// agent's API key is still refused, whatever its scopes.
+//     present at authsu.
+//  6. NoAgents: no agent may be acting, whatever its scopes and whatever kind of
+//     credential it holds. A principal with an AgentID is an agent: an OAuth
+//     token held by an agent is refused exactly as the agent's API key is. An
+//     OAuth token the user holds (a trusted client's grant) has no agent, so it
+//     is the user acting through the app the user signed in to, and passes.
 type Access struct {
 	// Scope is the scope the route needs. The empty Scope is none: the route
 	// needs no scope, only a valid credential.
@@ -104,13 +96,9 @@ type Access struct {
 	// zero value refuses it.
 	SandboxOK bool
 
-	// GrantOK lets an OAuth grant's access token use the route (see
-	// FromGrants). The zero value refuses it.
-	GrantOK bool
-
-	// GrantAsUserOK lets an OAuth grant's access token use a route that refuses
-	// agents (see GrantsAsUser). It changes nothing for any other credential.
-	GrantAsUserOK bool
+	// OAuthOK lets an OAuth access token use the route (see FromOAuth). The
+	// zero value refuses it.
+	OAuthOK bool
 
 	// declared is set by Open and Needs, and only by them, so the zero Access
 	// is not mistaken for a declaration.
@@ -149,29 +137,18 @@ func (a Access) InSandbox() Access {
 	return a
 }
 
-// FromGrants returns a copy of a that an OAuth grant's access token may use. It
-// is the route's promise that it is right for a credential an outside service
-// holds: that what the route does is within what Needs says and the scopes of
-// the Auth resource's scopes (audience.Own) can ask of it, and that it
-// does not rely on the caller being a person, a session or the user themselves.
-// Without it a grant is refused, on an Open route too, and on a route that
-// allows agents.
-func (a Access) FromGrants() Access {
-	a.GrantOK = true
-
-	return a
-}
-
-// GrantsAsUser returns a copy of a for which the NoAgents rule does not apply
-// to an OAuth grant's access token, which always has an agent. It is the
-// route's promise that a first-party grant, limited by the scopes the login
-// resource allows and by its agent's list, is the right caller for something
-// agents are otherwise refused, and it means nothing without both FromGrants
-// (which admits the grant at all) and WithoutAgents (the rule it relaxes): a
-// route declares the three together, or the relaxation is never reached. It does
-// not touch an API key's agent: that stays refused.
-func (a Access) GrantsAsUser() Access {
-	a.GrantAsUserOK = true
+// FromOAuth returns a copy of a that an OAuth access token may use. It is the
+// route's promise that it is right for a credential an outside service holds:
+// that what the route does is within what Needs says and the scopes the Auth
+// resource's scopes (audience.Own) can ask of it, and that it does not rely on
+// the caller being a person at authsu or a session. Without it an OAuth access
+// token is refused, on an Open route too, and on a route that allows agents.
+//
+// It says nothing about agents: a token the user holds has no agent and is the
+// user for WithoutAgents, and one an agent holds is an agent for it, as an API
+// key is.
+func (a Access) FromOAuth() Access {
+	a.OAuthOK = true
 
 	return a
 }
@@ -181,8 +158,8 @@ func (a Access) GrantsAsUser() Access {
 // access declares.
 func (a Access) check(who Principal) error {
 	switch {
-	case who.Kind == KindGrant && !a.GrantOK:
-		return grantRefused()
+	case who.Kind == KindOAuthAccess && !a.OAuthOK:
+		return oauthRefused()
 	case who.SandboxID != "" && !a.SandboxOK:
 		return confined()
 	}
@@ -206,17 +183,17 @@ func (a Access) checkCaller(who Principal) error {
 	switch {
 	case a.SessionOnly && who.Kind != KindSession:
 		return forbidden("a signed-in session is required")
-	case a.NoAgents && who.AgentID != "" && (who.Kind != KindGrant || !a.GrantAsUserOK):
+	case a.NoAgents && who.AgentID != "":
 		return forbidden("an agent may not do this")
 	}
 
 	return nil
 }
 
-// grantRefused is the classified 403 for an OAuth grant's access token on a
-// route that has not opted in to it (Access.FromGrants).
-func grantRefused() *apierr.Error {
-	return apierr.New(apierr.Forbidden, CodeGrantNotAccepted, "an OAuth access token may not be used here")
+// oauthRefused is the classified 403 for an OAuth access token on a route that
+// has not opted in to it (Access.FromOAuth).
+func oauthRefused() *apierr.Error {
+	return apierr.New(apierr.Forbidden, CodeOAuthNotAccepted, "an OAuth access token may not be used here")
 }
 
 // confined is the classified 403 for an agent of a sandbox on a route that has

@@ -276,20 +276,20 @@ func (c noCredentials) ResolveAPIKey(
 	return store.ActiveAPIKey{}, false, nil
 }
 
-func (c noCredentials) ResolveGrant(
+func (c noCredentials) ResolveAPIAccessToken(
 	context.Context, input.AccessToken, input.ResourceID, time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	c.t.Error("an open route resolved an access token")
 
-	return store.ActiveGrant{}, false, nil
+	return store.ActiveOAuthAccess{}, false, nil
 }
 
 func (c noCredentials) ResolveAccessToken(
 	context.Context, input.AccessToken, time.Time,
-) (store.ActiveGrant, bool, error) {
+) (store.ActiveOAuthAccess, bool, error) {
 	c.t.Error("an open route resolved an access token")
 
-	return store.ActiveGrant{}, false, nil
+	return store.ActiveOAuthAccess{}, false, nil
 }
 
 // rig is one deployment under test: the real boundary and routes over a fake
@@ -1088,18 +1088,18 @@ func (c *enrollmentSession) ResolveAPIKey(
 	}, true, nil
 }
 
-func (c *enrollmentSession) ResolveGrant(
+func (c *enrollmentSession) ResolveAPIAccessToken(
 	context.Context, input.AccessToken, input.ResourceID, time.Time,
-) (store.ActiveGrant, bool, error) {
-	return store.ActiveGrant{
+) (store.ActiveOAuthAccess, bool, error) {
+	return store.ActiveOAuthAccess{
 		UserID: c.principal.UserID, Role: c.principal.Role, ExpiresAt: c.principal.ExpiresAt,
 	}, true, nil
 }
 
 func (c *enrollmentSession) ResolveAccessToken(
 	context.Context, input.AccessToken, time.Time,
-) (store.ActiveGrant, bool, error) {
-	return store.ActiveGrant{
+) (store.ActiveOAuthAccess, bool, error) {
+	return store.ActiveOAuthAccess{
 		UserID: c.principal.UserID, Role: c.principal.Role, ExpiresAt: c.principal.ExpiresAt,
 	}, true, nil
 }

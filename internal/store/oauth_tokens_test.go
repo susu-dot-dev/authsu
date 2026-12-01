@@ -796,10 +796,10 @@ func TestResolveGrant(t *testing.T) {
 
 	fake := newFake(returning(resolveGrantRow()))
 
-	got, found, err := fake.store().ResolveGrant(context.Background(), token, login, now)
+	got, found, err := fake.store().ResolveAPIAccessToken(context.Background(), token, login, now)
 	checkErr(t, err, nil)
 
-	want := store.ActiveGrant{
+	want := store.ActiveOAuthAccess{
 		ID: "access-1", UserID: grantOwner, Role: "member", ExpiresAt: time.Unix(1_700_000_900, 0), OrgID: "org-1",
 		AgentID: grantAgent, AgentScopes: `["agent:read"]`, Scope: "openid profile agent:read",
 	}
@@ -890,7 +890,7 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 			"SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.client_id AS client_id, " +
 				"t.resource AS resource, t.scope AS scope, s.created_at AS issued_at, s.expires_at AS expires_at, " +
 				"u.org_id AS org_id", " AND t.resource = ?4"},
-		{"resolution", "resolveGrantQuery",
+		{"resolution", "resolveAPIAccessTokenQuery",
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
 				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id",
 			" AND t.resource = ?4"},
@@ -913,7 +913,7 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 	// grant of the subject, so that a token that is not acceptable issues nothing:
 	// the source names the constant in all four statements, four times.
 	if strings.Count(string(source), "` + liveAccessTokenConditions") != 4 {
-		t.Error("introspectQuery, resolveGrantQuery, resolveAccessTokenQuery and insertExchangedTokenQuery " +
+		t.Error("introspectQuery, resolveAPIAccessTokenQuery, resolveAccessTokenQuery and insertExchangedTokenQuery " +
 			"do not share liveAccessTokenConditions")
 	}
 
@@ -946,15 +946,15 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 func TestResolveGrantOutcomes(t *testing.T) {
 	t.Parallel()
 
-	call := func(fake *fakeExec) (store.ActiveGrant, bool, error) {
-		return fake.store().ResolveGrant(context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), now)
+	call := func(fake *fakeExec) (store.ActiveOAuthAccess, bool, error) {
+		return fake.store().ResolveAPIAccessToken(context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), now)
 	}
 
 	t.Run("no row", func(t *testing.T) {
 		t.Parallel()
 
 		got, found, err := call(newFake(returning()))
-		if err != nil || found || !reflect.DeepEqual(got, store.ActiveGrant{}) {
+		if err != nil || found || !reflect.DeepEqual(got, store.ActiveOAuthAccess{}) {
 			t.Errorf("got %+v, %v, %v; want the zero grant, not found, no error", got, found, err)
 		}
 	})
@@ -994,10 +994,11 @@ func TestResolveGrantOfAGrantTheUserHolds(t *testing.T) {
 	row := with(with(with(resolveGrantRow(), 5, nil), 6, nil), 8, nil)
 	fake := newFake(returning(row))
 
-	got, found, err := fake.store().ResolveGrant(context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), now)
+	token := mustAccessToken(t, 3)
+	got, found, err := fake.store().ResolveAPIAccessToken(context.Background(), token, mustAuthResourceID(t), now)
 	checkErr(t, err, nil)
 
-	want := store.ActiveGrant{
+	want := store.ActiveOAuthAccess{
 		ID: "access-1", UserID: grantOwner, Role: "member", ExpiresAt: time.Unix(1_700_000_900, 0), OrgID: "org-1",
 		AgentID: "", AgentScopes: "", Scope: "openid profile agent:read",
 	}
@@ -1041,7 +1042,7 @@ func TestResolveAccessToken(t *testing.T) {
 	got, found, err := fake.store().ResolveAccessToken(context.Background(), token, now)
 	checkErr(t, err, nil)
 
-	want := store.ActiveGrant{
+	want := store.ActiveOAuthAccess{
 		ID: "access-1", UserID: grantOwner, Role: "member", ExpiresAt: time.Unix(1_700_000_900, 0), OrgID: "org-1",
 		AgentID: grantAgent, AgentScopes: `["agent:read"]`, Scope: "openid profile agent:read",
 	}
@@ -1071,7 +1072,7 @@ func TestResolveAccessToken(t *testing.T) {
 func TestResolveAccessTokenOutcomes(t *testing.T) {
 	t.Parallel()
 
-	call := func(fake *fakeExec) (store.ActiveGrant, bool, error) {
+	call := func(fake *fakeExec) (store.ActiveOAuthAccess, bool, error) {
 		return fake.store().ResolveAccessToken(context.Background(), mustAccessToken(t, 3), now)
 	}
 
@@ -1079,7 +1080,7 @@ func TestResolveAccessTokenOutcomes(t *testing.T) {
 		t.Parallel()
 
 		got, found, err := call(newFake(returning()))
-		if err != nil || found || !reflect.DeepEqual(got, store.ActiveGrant{}) {
+		if err != nil || found || !reflect.DeepEqual(got, store.ActiveOAuthAccess{}) {
 			t.Errorf("got %+v, %v, %v; want the zero grant, not found, no error", got, found, err)
 		}
 	})
@@ -1131,7 +1132,7 @@ func TestResolveGrantFailures(t *testing.T) {
 
 	runFailures(t, 1, store.CodeSessionVerifyFailed, store.CodeSessionVerifyRejected, sessionsDescription,
 		func(s *store.Store) error {
-			return lastErr2(s.ResolveGrant(context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), now))
+			return lastErr2(s.ResolveAPIAccessToken(context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), now))
 		})
 }
 
@@ -1312,7 +1313,7 @@ func TestResolveGrantExpiryBoundary(t *testing.T) {
 	for _, at := range []time.Time{now, now.Add(time.Second), now.Add(500 * time.Millisecond), now.Add(-time.Second)} {
 		fake := newFake(returning())
 
-		_, _, err := fake.store().ResolveGrant(context.Background(), token, login, at)
+		_, _, err := fake.store().ResolveAPIAccessToken(context.Background(), token, login, at)
 		checkErr(t, err, nil)
 
 		args := fake.calls[0][0].Args
@@ -1321,7 +1322,7 @@ func TestResolveGrantExpiryBoundary(t *testing.T) {
 		}
 	}
 
-	text := squash(newFakeQuery(t, "resolveGrantQuery"))
+	text := squash(newFakeQuery(t, "resolveAPIAccessTokenQuery"))
 	for _, want := range []string{
 		"AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3",
 		"AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3",

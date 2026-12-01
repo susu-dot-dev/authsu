@@ -114,6 +114,6 @@ func (d Deps) deleteSandbox(call *auth.Call) result.Result[httpapi.Response] {
 
 // platformRole is the role the store compares the caller's own with to give the
 // platform administrator's override: the caller's principal decides it
-// (auth.Principal.PlatformRole), so an OAuth grant never has the override, and
+// (auth.Principal.PlatformRole), so an OAuth access token never has the override, and
 // every store call of this package takes its role from here.
 func platformRole(call *auth.Call) string { return call.Principal.PlatformRole() }

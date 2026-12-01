@@ -31,7 +31,10 @@
 //
 // Only an API key is accepted. The REST routes are reached with the
 // Authorization header alone, so a browser session (a cookie) would pass this
-// route and fail inside, and a request that carries one is refused up front.
+// route and fail inside, and a request that carries one is refused up front, by
+// the handler (CodeAPIKeyRequired). An OAuth access token is refused earlier, by
+// the boundary, because the route does not opt in with FromOAuth: OAuth for MCP
+// needs protected resource metadata, which is not built.
 //
 // # What it speaks
 //

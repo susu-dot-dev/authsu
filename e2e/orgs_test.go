@@ -1842,8 +1842,6 @@ func TestDirectoryLooksUpActiveColleagues(t *testing.T) {
 //
 //nolint:paralleltest // shares one database
 func TestDirectoryLookupByAScopedLogin(t *testing.T) {
-	t.Skip(grantScopesSkip)
-
 	w := orgNewWorld(t)
 	seed(t, "UPDATE users SET profile = ? WHERE org_id IN (?, ?)", `{"name":"River Park","email":"private@example.test"}`, w.org, w.outsiderOrg)
 
