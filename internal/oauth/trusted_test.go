@@ -687,15 +687,7 @@ func TestTheUserHeldGrantFlow(t *testing.T) {
 				}
 			}
 
-			// Introspection: active, with no act.
-			active := decodeObject(t, r.postForm(oauth.PathIntrospect, introspectForm(tokens.access, target)))
-			if active["active"] != true || active["sub"] != userA || active["aud"] != target {
-				t.Errorf("introspection = %v", active)
-			}
-
-			if _, found := active["act"]; found {
-				t.Errorf("an introspection of a grant with no agent has an actor: %v", active["act"])
-			}
+			wantUserHeldIntrospection(t, r, tokens.access, target)
 
 			// Refresh keeps the resource, issues no ID token, and narrows.
 			refreshed := wantTokens(t, r.postForm(oauth.PathToken, url.Values{
@@ -711,11 +703,37 @@ func TestTheUserHeldGrantFlow(t *testing.T) {
 			assertUserHeldGrantRoutes(t, r, cookie, target)
 
 			// Revoked: the token is inactive.
-			after := decodeObject(t, r.postForm(oauth.PathIntrospect, introspectForm(refreshed.access, target)))
-			if after["active"] != false {
-				t.Errorf("a revoked grant's token is active: %v", after)
+			if r.activeAt(refreshed.access, target) {
+				t.Errorf("a revoked grant's token is active at %s", target)
 			}
 		})
+	}
+}
+
+// wantUserHeldIntrospection holds what introspection says of the access token of a
+// grant the user holds. It answers for the app's tokens only: for one it is active
+// with no act and the token's own scope (no agent narrows a grant the user holds,
+// and openid is not reported); a token for authsu's own API is not the app's to ask
+// about, and is inactive.
+func wantUserHeldIntrospection(t *testing.T, r *rig, token, target string) {
+	t.Helper()
+
+	active := r.introspected(token)
+
+	if target != appResourceURL {
+		if active["active"] != false || len(active) != 1 {
+			t.Errorf("introspection of a token for authsu's own API = %v, want inactive", active)
+		}
+
+		return
+	}
+
+	if active["active"] != true || active["sub"] != userA || active["aud"] != target || active["scope"] != "email profile" {
+		t.Errorf("introspection = %v", active)
+	}
+
+	if _, found := active["act"]; found {
+		t.Errorf("an introspection of a grant with no agent has an actor: %v", active["act"])
 	}
 }
 
@@ -875,11 +893,11 @@ func TestAGrantTheUserHoldsIsNotAnAgentsToRevoke(t *testing.T) {
 	// Revoke the ordinary client's agent.
 	r.store.revokedAgents[r.store.rows[1].grant.AgentID] = true
 
-	if got := decodeObject(t, r.postForm(oauth.PathIntrospect, introspectForm(held.access, appResourceURL))); got["active"] != true {
+	if got := r.introspected(held.access); got["active"] != true {
 		t.Errorf("a grant the user holds died with an agent it never had: %v", got)
 	}
 
-	if got := decodeObject(t, r.postForm(oauth.PathIntrospect, introspectForm(byAgent.access, appResourceURL))); got["active"] != false {
+	if got := r.introspected(byAgent.access); got["active"] != false {
 		t.Errorf("the revoked agent's grant is still active: %v", got)
 	}
 }
@@ -897,9 +915,7 @@ func TestSupersessionOfUserHeldGrants(t *testing.T) {
 	other := loginTokens(t, r, trustedParams(authResourceURL))
 	second := loginTokens(t, r, loginParams())
 
-	active := func(token, target string) bool {
-		return decodeObject(t, r.postForm(oauth.PathIntrospect, introspectForm(token, target)))["active"] == true
-	}
+	active := r.activeAt
 
 	if active(first.access, appResourceURL) {
 		t.Error("the earlier grant at the same resource is still live")

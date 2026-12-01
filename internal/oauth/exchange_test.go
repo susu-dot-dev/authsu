@@ -1040,8 +1040,6 @@ func TestExchangeSubjectAudience(t *testing.T) {
 // introspected token of the app, and it resolves at authsu's own API. It is the
 // same token at every one of those: its own resource decides, whatever its grant
 // is for.
-//
-//nolint:cyclop // the case table is the test; splitting it would only scatter the cases
 func TestExchangeIssuedTokenAudience(t *testing.T) {
 	t.Parallel()
 
@@ -1060,17 +1058,17 @@ func TestExchangeIssuedTokenAudience(t *testing.T) {
 		t.Error("the exchanged token is active for the app resource")
 	}
 
-	asked := decodeObject(t, r.postForm(oauth.PathIntrospect, introspectForm(issued, authResourceURL)))
-	if asked["active"] != true || asked["aud"] != authResourceURL || asked["scope"] != allowedScopes ||
-		asked["sub"] != userA {
-		t.Errorf("introspected for the auth resource = %v", asked)
+	// It is a token of authsu's own API, which introspection (the app's) does not
+	// answer for: it is live at the API, which is where it is good, and no more than
+	// that to the app.
+	if !r.activeAt(issued, authResourceURL) {
+		t.Error("the exchanged token is not live at authsu's own API")
 	}
 
 	// The subject is a token of the app and is not one of authsu's.
-	asSubject := decodeObject(t, r.postForm(oauth.PathIntrospect, introspectForm(r.subject, authResourceURL)))
-	if asSubject["active"] != false || !r.active(r.subject) {
-		t.Errorf("the subject: for the auth resource %v, active for the app resource: %t",
-			asSubject["active"], r.active(r.subject))
+	if !r.active(r.subject) || r.activeAt(r.subject, authResourceURL) {
+		t.Errorf("the subject: active for the app resource: %t, live at authsu's API: %t",
+			r.active(r.subject), r.activeAt(r.subject, authResourceURL))
 	}
 
 	// At authsu's API the token resolves, and carries the scopes of the exchange
@@ -1291,7 +1289,7 @@ func TestExchangedTokenIsBoundedByTheAgent(t *testing.T) {
 				err := json.Unmarshal([]byte(tt.agent), &list)
 				if err != nil {
 					// A damaged list is stored as it is, which the boundary reads as none.
-					r.creds.damaged = map[string]string{agent: tt.agent}
+					r.store.damagedLists = map[string]string{agent: tt.agent}
 				} else {
 					r.store.agentScopes[agent] = list
 				}

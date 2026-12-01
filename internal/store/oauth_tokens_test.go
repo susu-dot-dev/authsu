@@ -653,7 +653,7 @@ func TestRotationQueryGuards(t *testing.T) {
 // introspectRow is the row of a live access token: user_id, agent_id,
 // client_id, resource, scope, issued_at, expires_at, org_id.
 func introspectRow() []any {
-	return row(grantOwner, grantAgent, oauthClient, oauthAppResource, "mcp:read openid",
+	return row(grantOwner, grantAgent, oauthClient, oauthAppResource, "mcp:read openid", `["mcp:read"]`,
 		int64(1_700_000_000), int64(1_700_000_900), grantOrg)
 }
 
@@ -671,7 +671,7 @@ func TestIntrospectAccessToken(t *testing.T) {
 
 	want := store.ActiveAccessToken{
 		UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
-		Resource: oauthAppResource, Scope: "mcp:read openid",
+		Resource: oauthAppResource, Scope: "mcp:read openid", AgentScopes: `["mcp:read"]`,
 		IssuedAt: time.Unix(1_700_000_000, 0), ExpiresAt: time.Unix(1_700_000_900, 0), OrgID: grantOrg,
 	}
 
@@ -698,8 +698,9 @@ func TestIntrospectAccessToken(t *testing.T) {
 			// this resource: its own, never its grant's, which an exchanged token's is not.
 			"AND u.revoked_at IS NULL AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL)) " +
 				"AND t.resource = ?4",
-			// The resource reported is the token's.
-			"t.resource AS resource",
+			// The resource reported is the token's, and the scope list of the agent that
+			// holds the grant is read in the same statement, as stored now.
+			"t.resource AS resource", "t.scope AS scope, a.scopes AS agent_scopes",
 		},
 		args: []any{token.Hash(), store.KindOAuthAccess, now.Unix(), oauthAppResource, store.KindOAuthGrant},
 	})
@@ -731,7 +732,7 @@ func TestIntrospectAccessTokenOutcomes(t *testing.T) {
 		}
 	})
 
-	kinds := []string{"text", "optText", "text", "text", "text", "integer", "integer", "text"}
+	kinds := []string{"text", "optText", "text", "text", "text", "optText", "integer", "integer", "text"}
 
 	for name, rows := range defectResults(introspectRow(), kinds...) {
 		t.Run(name, func(t *testing.T) {
@@ -749,19 +750,19 @@ func TestIntrospectAccessTokenOutcomes(t *testing.T) {
 }
 
 // TestIntrospectAccessTokenOfAGrantTheUserHolds holds that a grant with no agent
-// reads as an active token with no agent id: NULL is the user acting alone, not a
-// defect.
+// reads as an active token with no agent id and no agent scope list: NULL is the
+// user acting alone, not a defect.
 func TestIntrospectAccessTokenOfAGrantTheUserHolds(t *testing.T) {
 	t.Parallel()
 
-	fake := newFake(returning(with(introspectRow(), 1, nil)))
+	fake := newFake(returning(with(with(introspectRow(), 1, nil), 5, nil)))
 
 	token, target := mustAccessToken(t, 3), mustResourceID(t)
 	got, found, err := fake.store().IntrospectAccessToken(context.Background(), token, target, now)
 	checkErr(t, err, nil)
 
-	if !found || got.AgentID != "" || got.UserID != grantOwner {
-		t.Errorf("token = %+v, %v; want no agent id", got, found)
+	if !found || got.AgentID != "" || got.AgentScopes != "" || got.UserID != grantOwner {
+		t.Errorf("token = %+v, %v; want no agent id and no agent scopes", got, found)
 	}
 }
 
@@ -888,8 +889,8 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 	}{
 		{"introspection", "introspectQuery",
 			"SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.client_id AS client_id, " +
-				"t.resource AS resource, t.scope AS scope, s.created_at AS issued_at, s.expires_at AS expires_at, " +
-				"u.org_id AS org_id", " AND t.resource = ?4"},
+				"t.resource AS resource, t.scope AS scope, a.scopes AS agent_scopes, s.created_at AS issued_at, " +
+				"s.expires_at AS expires_at, u.org_id AS org_id", " AND t.resource = ?4"},
 		{"resolution", "resolveAPIAccessTokenQuery",
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
 				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id",

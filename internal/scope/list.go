@@ -145,3 +145,17 @@ func (l List) SubsetOf(of List) bool {
 
 	return true
 }
+
+// Holds reports whether the list grants the scope named, as Expand does for
+// every scope it knows, and in addition for a name Expand cannot know: a scope of
+// an OAuth resource that is not authsu's own (the Pages scopes, which no bundle
+// holds). Such a name is held only by being named, exactly as written, because no
+// bundle contains it and the code that wrote the list never expanded it. A list
+// is read as Read reads it, so a damaged one holds nothing, and the answer can
+// only be false for a name that is not written in it. The empty name is no scope
+// and is never held, whatever the list says. It is the one reading of
+// "does this agent's list allow this scope" for a scope of any resource, which is
+// what introspection asks of a grant whose resource is not authsu's API.
+func (l List) Holds(name Scope) bool {
+	return name != "" && (slices.Contains(l, string(name)) || l.Expand().Has(name))
+}

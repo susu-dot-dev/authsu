@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
@@ -335,8 +336,8 @@ func (d Deps) create(
 		return refused(d.Store.CreateAgentGrant(ctx, store.AgentGrant{
 			GrantRequest: approved, AgentID: d.NewID(),
 			NewAgent: &store.GrantAgent{
-				Name: chosen.newAgent.name, Scopes: chosen.newAgent.scopes, Profile: chosen.newAgent.profile,
-				MaxActive: d.MaxAgents,
+				Name: chosen.newAgent.name, Scopes: agentList(chosen.newAgent.scopes, pending.request.scope),
+				Profile: chosen.newAgent.profile, MaxActive: d.MaxAgents,
 			},
 		}))
 	default:
@@ -344,6 +345,28 @@ func (d Deps) create(
 			GrantRequest: approved, AgentID: chosen.agentID.String(),
 		}))
 	}
+}
+
+// agentList is the scope list of the agent a consent creates: the authsu scopes
+// and bundles the user chose for it, then the names of the resource's own scopes
+// the user approved in this request (profile, email, pages:read, mcp:write, ...),
+// in the order they were asked for, each once (a request's scope has no repeat).
+//
+// The agent's list is its primary permission set and a grant only narrows it, at
+// every resource: introspection reports the grant's scope limited to the agent's
+// list (Deps.effectiveScope), so an agent made for a grant that approved
+// mcp:read must hold mcp:read or the approval would be erased the first time
+// the token is introspected. The names come from the opened request, parsed and
+// sealed by this server, and never from the body, so a client cannot choose
+// them. They are not authsu scopes, so they change nothing at authsu's own API:
+// the list is expanded there (scope.List.Expand), which knows only authsu's own
+// names and bundles, and ignores these. None can repeat a chosen name, because
+// the parser of the user's choice (input.ParseScopeList) refuses every name that
+// is not an authsu scope or bundle. The result is at most 32 chosen names and the
+// 256 bytes of the request's scope, which is far inside the 1024 bytes the
+// column holds (TestAgentListFitsItsColumn).
+func agentList(chosen scope.List, approved input.OAuthScopes) scope.List {
+	return slices.Concat(chosen, scope.List(approved.Resource()))
 }
 
 // approved is what an approved request records however the grant is held: what

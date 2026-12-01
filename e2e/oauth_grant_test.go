@@ -68,11 +68,11 @@ func TestOAuthRefreshScope(t *testing.T) {
 		t.Errorf("a refresh for mcp:read answered with scope %q", narrow.Scope)
 	}
 
-	if got, _ := introspect(t, narrow.AccessToken, oauthResource); !got.Active || got.Scope != "mcp:read" {
+	if got, _ := introspect(t, narrow.AccessToken); !got.Active || got.Scope != "mcp:read" {
 		t.Errorf("the narrowed access token introspects as %+v, want active with mcp:read", got)
 	}
 
-	expectInactive(t, "the access token that was replaced by the narrower one", current.AccessToken, oauthResource)
+	expectInactive(t, "the access token that was replaced by the narrower one", current.AccessToken)
 
 	current = narrow
 
@@ -83,7 +83,7 @@ func TestOAuthRefreshScope(t *testing.T) {
 			"&scope=mcp:write+mcp:read&resource="+url.QueryEscape(oauthResource))
 	widened := mustTokens(t, wide)
 
-	if got, _ := introspect(t, widened.AccessToken, oauthResource); !got.Active || strings.Fields(got.Scope)[0] != "mcp:write" || len(strings.Fields(got.Scope)) != 2 {
+	if got, _ := introspect(t, widened.AccessToken); !got.Active || strings.Fields(got.Scope)[0] != "mcp:write" || len(strings.Fields(got.Scope)) != 2 {
 		t.Errorf("a refresh for both scopes introspects as %+v", got)
 	}
 
@@ -229,7 +229,7 @@ func TestOAuthOrganizationClaimIsTheUsers(t *testing.T) {
 				t.Errorf("ID token sub %v, oid %v, want %s and %q", claims["sub"], claims["oid"], tt.user, want)
 			}
 
-			if live, _ := introspect(t, got.AccessToken, oauthResource); live.Sub != tt.user || live.Oid != want {
+			if live, _ := introspect(t, got.AccessToken); live.Sub != tt.user || live.Oid != want {
 				t.Errorf("introspection sub %q, oid %q, want %s and %q", live.Sub, live.Oid, tt.user, want)
 			}
 		})

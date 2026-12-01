@@ -123,7 +123,11 @@ type approved struct {
 	wantRedir string
 }
 
-// wantNewAgent checks a grant that creates the agent named name.
+// wantNewAgent checks a grant that creates the agent named name, for which the user
+// chose nothing but the name: no authsu scopes and no profile, never a default. Its
+// list is what the request approved at the resource (the resource's own names, in
+// order, which a grant's scope holds beyond openid), so the agent bounds the grant
+// and does not erase it.
 func wantNewAgent(name string) func(*testing.T, grantData) {
 	return func(t *testing.T, g grantData) {
 		t.Helper()
@@ -135,18 +139,21 @@ func wantNewAgent(name string) func(*testing.T, grantData) {
 			return
 		}
 
-		// Nothing chosen but the name: no scopes and no profile, never a default.
-		if len(g.NewAgent.Scopes) != 0 || g.NewAgent.Profile.JSON() != "{}" {
-			t.Errorf("agent = %+v, want no scopes and the empty profile", g.NewAgent)
+		approved := g.Scope.Resource()
+		if !slices.Equal([]string(g.NewAgent.Scopes), approved) || g.NewAgent.Profile.JSON() != "{}" {
+			t.Errorf("agent = %+v, want the approved scopes %v and the empty profile", g.NewAgent, approved)
 		}
 	}
 }
 
 // wantChosenAgent checks a grant that creates the agent named name with the
-// scopes and the profile JSON given.
+// scopes the user chose, followed by the resource's names the request approved, and
+// the profile JSON given.
 func wantChosenAgent(name string, scopes []string, profile string) func(*testing.T, grantData) {
 	return func(t *testing.T, g grantData) {
 		t.Helper()
+
+		scopes = slices.Concat(scopes, g.Scope.Resource())
 
 		if g.AgentID != newAgentID || g.NewAgent == nil || g.NewAgent.Name.String() != name ||
 			!slices.Equal([]string(g.NewAgent.Scopes), scopes) || g.NewAgent.Profile.JSON() != profile {
@@ -677,7 +684,7 @@ func credentialCases(body string) map[string]credentialCase {
 		"a session and a key together": unauthorized(func(r *rig) request {
 			cookie, _ := r.signIn(userA)
 
-			return request{body: body, cookies: []*http.Cookie{cookie}, authorization: r.signInKey(userA, "")}
+			return request{body: body, cookies: []*http.Cookie{cookie}, authorization: r.signInKey("")}
 		}),
 		"an OAuth access token as a bearer": unauthorized(func(*rig) request {
 			return request{body: body, authorization: "Bearer susu_at_" + strings.Repeat("A", 43)}
@@ -685,10 +692,10 @@ func credentialCases(body string) map[string]credentialCase {
 
 		// A key is a valid credential, so the caller is known and may not do this.
 		"a user's API key": forbidden(func(r *rig) request {
-			return request{body: body, authorization: r.signInKey(userA, "")}
+			return request{body: body, authorization: r.signInKey("")}
 		}),
 		"an agent's API key": forbidden(func(r *rig) request {
-			return request{body: body, authorization: r.signInKey(userA, agentA1)}
+			return request{body: body, authorization: r.signInKey(agentA1)}
 		}),
 	}
 }

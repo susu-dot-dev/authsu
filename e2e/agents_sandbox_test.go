@@ -1065,18 +1065,18 @@ func TestSandboxAgentsAreRefusedAnOAuthGrantAfterTheFact(t *testing.T) {
 		issued := oaIssue(t, holder.session, newAgentChoice("refreshed in a sandbox"))
 		agent := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", issued.grant)
 
-		if got, _ := introspect(t, issued.tokens.AccessToken, oauthResource); !got.Active {
+		if got, _ := introspect(t, issued.tokens.AccessToken); !got.Active {
 			t.Fatal("the access token of an ordinary agent is not active")
 		}
 
 		enter(agent)
-		expectInactive(t, "the access token of a sandbox agent", issued.tokens.AccessToken, oauthResource)
+		expectInactive(t, "the access token of a sandbox agent", issued.tokens.AccessToken)
 		issued.a.refresh(t, issued.tokens.RefreshToken).
 			expectOAuth(t, "the refresh of a sandbox agent's grant", http.StatusBadRequest, "invalid_grant")
 
 		leave(agent)
 
-		if got, _ := introspect(t, issued.tokens.AccessToken, oauthResource); !got.Active {
+		if got, _ := introspect(t, issued.tokens.AccessToken); !got.Active {
 			t.Error("the access token is not active again once the agent is out of the sandbox")
 		}
 

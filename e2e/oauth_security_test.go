@@ -10,6 +10,8 @@ package e2e_test
 // unauthenticated stranger gets, never an oracle for what exists.
 
 import (
+	"encoding/base64"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -119,7 +121,7 @@ func TestOAuthTokensAsBearers(t *testing.T) {
 	send(t, request{path: pathUserInfo, bearer: noOpenID.AccessToken}).
 		expectOAuth(t, "the app resource's access token at UserInfo without openid", http.StatusForbidden, "insufficient_scope")
 	// Nothing the failed attempts did changed the grant.
-	if got, _ := introspect(t, issued.tokens.AccessToken, oauthResource); !got.Active {
+	if got, _ := introspect(t, issued.tokens.AccessToken); !got.Active {
 		t.Errorf("the access token stopped working after being refused as a bearer")
 	}
 }
@@ -189,7 +191,7 @@ func TestOAuthGrantRoutesPermissions(t *testing.T) {
 
 	// None of it touched either user's tokens.
 	for name, token := range map[string]string{"mine": mine.tokens.AccessToken, "theirs": theirs.tokens.AccessToken} {
-		if got, _ := introspect(t, token, oauthResource); !got.Active {
+		if got, _ := introspect(t, token); !got.Active {
 			t.Errorf("%s: the access token stopped working", name)
 		}
 	}
@@ -213,7 +215,7 @@ func TestOAuthGrantRoutesPermissions(t *testing.T) {
 		send(t, tt.req).expect(t, tt.name, tt.status, tt.code)
 	}
 
-	if got, _ := introspect(t, mine.tokens.AccessToken, oauthResource); !got.Active {
+	if got, _ := introspect(t, mine.tokens.AccessToken); !got.Active {
 		t.Errorf("a refused revocation revoked the grant")
 	}
 
@@ -221,6 +223,94 @@ func TestOAuthGrantRoutesPermissions(t *testing.T) {
 	_ = other
 
 	expectNoOrphanSecrets(t)
+}
+
+// TestOAuthIntrospectionIsTheAppsAndAuthenticated holds, on the real Worker, what
+// authenticated introspection (RFC 7662) does: the audience is the caller's and not
+// the request's, the client must authenticate as the app and is judged before
+// anything else is read, a hint is ignored, and a token and a once-only parameter
+// are required.
+//
+//nolint:paralleltest // shares one database
+func TestOAuthIntrospectionIsTheAppsAndAuthenticated(t *testing.T) {
+	holder := newOAuthHolder(t)
+	issued := oaIssue(t, holder.session, newAgentChoice("introspected"))
+
+	t.Run("the audience is the caller's: a resource parameter is ignored", func(t *testing.T) {
+		for _, resource := range []string{
+			"https://app.susu.dev", oauthResource + "/", strings.ToUpper(oauthResource), oauthResource + "?x=1",
+			"http://localhost:8788", "http://localhost:8789/mcp", "http://127.0.0.1:9894", target.apiOrigin, "x", "%00",
+			oauthAuthResource,
+		} {
+			form := introspectForm(issued.tokens.AccessToken)
+			form.Set(paramResource, resource)
+
+			if got := postForm(t, pathOAuthIntrospect, form); !strings.Contains(got.body, `"active":true`) {
+				t.Errorf("the access token asked about with resource %q = %s, want it active for the app", resource, got.body)
+			}
+		}
+	})
+
+	t.Run("the client must authenticate, as the app, and nothing else is read before it does", func(t *testing.T) {
+		token := issued.tokens.AccessToken
+		basicOf := func(id, secret string) string {
+			return "Basic " + base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(id)+":"+url.QueryEscape(secret)))
+		}
+
+		for _, tt := range []struct {
+			name   string
+			body   string
+			header map[string]string
+		}{
+			{"no credentials", "token=" + token, nil},
+			{"a wrong secret", url.Values{paramToken: {token}, paramClientID: {appAudience}, paramClientSecret: {strings.Repeat("x", len(appClientSecret))}}.Encode(), nil},
+			{"another client's id", url.Values{paramToken: {token}, paramClientID: {issued.a.client.id}, paramClientSecret: {appClientSecret}}.Encode(), nil},
+			{"the token as a bearer", "token=" + token, map[string]string{"Authorization": "Bearer " + token}},
+			{"basic with a wrong secret", "token=" + token, map[string]string{"Authorization": basicOf(appAudience, "x")}},
+			{"basic and the secret in the body", url.Values{paramToken: {token}, paramClientSecret: {appClientSecret}}.Encode(), map[string]string{"Authorization": basicOf(appAudience, appClientSecret)}},
+		} {
+			headers := map[string]string{hdrContentType: formType}
+			maps.Copy(headers, tt.header)
+
+			send(t, request{method: http.MethodPost, path: pathOAuthIntrospect, body: []byte(tt.body), headers: headers}).
+				expectOAuth(t, tt.name, http.StatusUnauthorized, "invalid_client")
+		}
+	})
+
+	t.Run("a hint of any kind is ignored", func(t *testing.T) {
+		for _, hint := range []string{"access_token", "refresh_token", "id_token", "x"} {
+			form := introspectForm(issued.tokens.AccessToken)
+			form.Set("token_type_hint", hint)
+
+			if got := postForm(t, pathOAuthIntrospect, form); !strings.Contains(got.body, `"active":true`) {
+				t.Errorf("the access token with hint %q = %s, want it active", hint, got.body)
+			}
+
+			form = introspectForm(issued.tokens.RefreshToken)
+			form.Set("token_type_hint", hint)
+
+			if got := postForm(t, pathOAuthIntrospect, form); strings.TrimSpace(got.body) != inactiveAnswer {
+				t.Errorf("the refresh token with hint %q = %s, want it inactive: only access tokens are introspected", hint, got.body)
+			}
+		}
+	})
+
+	t.Run("introspection needs a token and refuses repeats", func(t *testing.T) {
+		form := introspectForm(issued.tokens.AccessToken)
+		form.Del(paramToken)
+
+		for _, tt := range []struct{ name, body string }{
+			{"no token", form.Encode()},
+			{"a repeated token", introspectForm(issued.tokens.AccessToken).Encode() + "&token=" + newToken(tagOAuthAccess)},
+			{"a repeated client_id", introspectForm(issued.tokens.AccessToken).Encode() + "&client_id=x"},
+			{"a repeated client_secret", introspectForm(issued.tokens.AccessToken).Encode() + "&client_secret=x"},
+		} {
+			postRaw(t, pathOAuthIntrospect, tt.body).
+				expectOAuth(t, tt.name, http.StatusBadRequest, "invalid_request")
+		}
+
+		postRaw(t, pathOAuthIntrospect, "").expectOAuth(t, "nothing", http.StatusUnauthorized, "invalid_client")
+	})
 }
 
 // TestOAuthTokenConfusion: every token kind presented at every endpoint that is not
@@ -250,39 +340,17 @@ func TestOAuthTokenConfusion(t *testing.T) {
 
 	t.Run("introspection answers inactive for anything but the access token", func(t *testing.T) {
 		for _, tt := range foreign {
-			expectInactive(t, tt.name, tt.token, oauthResource)
+			expectInactive(t, tt.name, tt.token)
 		}
 	})
 
 	t.Run("text that is not text is a malformed request, not a token", func(t *testing.T) {
 		for _, token := range []string{issued.tokens.AccessToken + "\x00", "\xff"} {
-			got := postForm(t, pathOAuthIntrospect, url.Values{paramToken: {token}, paramResource: {oauthResource}})
+			got := postForm(t, pathOAuthIntrospect, introspectForm(token))
 			got.expectOAuth(t, "introspecting a token that is not text", http.StatusBadRequest, "invalid_request")
 
 			got = postForm(t, pathOAuthRevoke, url.Values{paramToken: {token}, paramClientID: {issued.a.client.id}})
 			got.expectOAuth(t, "revoking a token that is not text", http.StatusBadRequest, "invalid_request")
-		}
-	})
-
-	t.Run("a token is inactive at any other resource", func(t *testing.T) {
-		for _, resource := range []string{
-			"https://app.susu.dev", oauthResource + "/", strings.ToUpper(oauthResource), oauthResource + "?x=1",
-			"http://localhost:8788", "http://localhost:8789/mcp", "http://127.0.0.1:9894", target.apiOrigin, "x", "%00",
-		} {
-			expectInactive(t, "the access token at "+resource, issued.tokens.AccessToken, resource)
-		}
-	})
-
-	t.Run("introspection needs both parameters and refuses repeats", func(t *testing.T) {
-		for _, tt := range []struct{ name, body string }{
-			{"no token", "resource=" + url.QueryEscape(oauthResource)},
-			{"no resource", "token=" + issued.tokens.AccessToken},
-			{"nothing", ""},
-			{"a repeated token", "token=" + issued.tokens.AccessToken + "&token=" + newToken(tagOAuthAccess) + "&resource=" + url.QueryEscape(oauthResource)},
-			{"a repeated resource", "token=" + issued.tokens.AccessToken + "&resource=" + url.QueryEscape(oauthResource) + "&resource=x"},
-		} {
-			postRaw(t, pathOAuthIntrospect, tt.body).
-				expectOAuth(t, tt.name, http.StatusBadRequest, "invalid_request")
 		}
 	})
 
@@ -320,7 +388,7 @@ func TestOAuthTokenConfusion(t *testing.T) {
 			}
 		}
 
-		if got, _ := introspect(t, issued.tokens.AccessToken, oauthResource); !got.Active {
+		if got, _ := introspect(t, issued.tokens.AccessToken); !got.Active {
 			t.Errorf("the access token was revoked by another client")
 		}
 
@@ -338,7 +406,7 @@ func TestOAuthTokenConfusion(t *testing.T) {
 		}
 
 		// ...and none of it was a revocation of anything real.
-		if got, _ := introspect(t, issued.tokens.AccessToken, oauthResource); !got.Active {
+		if got, _ := introspect(t, issued.tokens.AccessToken); !got.Active {
 			t.Errorf("the access token stopped working")
 		}
 
@@ -361,10 +429,10 @@ func TestOAuthTokenConfusion(t *testing.T) {
 			t.Fatalf("revoke = %d %s", got.status, got.body)
 		}
 
-		expectInactive(t, "the revoked access token", issued.tokens.AccessToken, oauthResource)
+		expectInactive(t, "the revoked access token", issued.tokens.AccessToken)
 
 		rotated := mustTokens(t, issued.a.refresh(t, issued.tokens.RefreshToken))
-		if got, _ := introspect(t, rotated.AccessToken, oauthResource); !got.Active {
+		if got, _ := introspect(t, rotated.AccessToken); !got.Active {
 			t.Errorf("a refresh after revoking only the access token gave an inactive token")
 		}
 
@@ -377,7 +445,7 @@ func TestOAuthTokenConfusion(t *testing.T) {
 			t.Fatalf("revoke = %d %s", got.status, got.body)
 		}
 
-		expectInactive(t, "the access token of a revoked grant", issued.tokens.AccessToken, oauthResource)
+		expectInactive(t, "the access token of a revoked grant", issued.tokens.AccessToken)
 		issued.a.refresh(t, issued.tokens.RefreshToken).expectOAuth(t, "the revoked refresh token", http.StatusBadRequest, "invalid_grant")
 
 		// The user sees the grant as revoked.
@@ -405,11 +473,11 @@ func TestOAuthExpiry(t *testing.T) {
 		issued := oaIssue(t, holder.session, newAgentChoice("expiry"))
 
 		seed(t, "UPDATE secrets SET expires_at = strftime('%s','now') - 1 WHERE hash = ?", tokenHash(issued.tokens.AccessToken))
-		expectInactive(t, "an expired access token", issued.tokens.AccessToken, oauthResource)
+		expectInactive(t, "an expired access token", issued.tokens.AccessToken)
 
 		// The refresh token still gives a fresh one.
 		fresh := mustTokens(t, issued.a.refresh(t, issued.tokens.RefreshToken))
-		if got, _ := introspect(t, fresh.AccessToken, oauthResource); !got.Active {
+		if got, _ := introspect(t, fresh.AccessToken); !got.Active {
 			t.Errorf("a refresh after the access token expired gave an inactive token")
 		}
 	})

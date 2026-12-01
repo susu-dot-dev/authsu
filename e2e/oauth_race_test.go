@@ -116,7 +116,7 @@ func TestOAuthRaceSameCode(t *testing.T) {
 
 		won := mustTokens(t, winners[0])
 
-		if got, _ := introspect(t, won.AccessToken, oauthResource); !got.Active {
+		if got, _ := introspect(t, won.AccessToken); !got.Active {
 			t.Errorf("round %d: the winner's access token is not active", round)
 		}
 
@@ -161,9 +161,9 @@ func TestOAuthRaceSameRefreshToken(t *testing.T) {
 
 		won := mustTokens(t, winners[0])
 
-		expectInactive(t, "the replaced access token", current.AccessToken, oauthResource)
+		expectInactive(t, "the replaced access token", current.AccessToken)
 
-		if got, _ := introspect(t, won.AccessToken, oauthResource); !got.Active {
+		if got, _ := introspect(t, won.AccessToken); !got.Active {
 			t.Errorf("round %d: the winner's access token is not active", round)
 		}
 
@@ -378,7 +378,7 @@ func TestOAuthRaceAgentRevoked(t *testing.T) {
 
 			if replies[0].status == http.StatusOK {
 				won := mustTokens(t, replies[0])
-				expectInactive(t, "the access token of a revoked agent's grant", won.AccessToken, oauthResource)
+				expectInactive(t, "the access token of a revoked agent's grant", won.AccessToken)
 				a.refresh(t, won.RefreshToken).expectOAuth(t, "the refresh token of a revoked agent's grant", http.StatusBadRequest, "invalid_grant")
 			} else {
 				replies[0].expectOAuth(t, "the exchange that lost", http.StatusBadRequest, "invalid_grant")
@@ -405,10 +405,10 @@ func TestOAuthRaceAgentRevoked(t *testing.T) {
 
 			for _, r := range oaWinners(replies[:2]) {
 				won := mustTokens(t, r)
-				expectInactive(t, "the access token of a revoked agent's grant", won.AccessToken, oauthResource)
+				expectInactive(t, "the access token of a revoked agent's grant", won.AccessToken)
 			}
 
-			expectInactive(t, "the first access token", issued.tokens.AccessToken, oauthResource)
+			expectInactive(t, "the first access token", issued.tokens.AccessToken)
 		}
 	})
 }
@@ -445,10 +445,10 @@ func TestOAuthRaceUserRevoked(t *testing.T) {
 			replies[2].expect(t, "the user's revocation", http.StatusOK, "")
 
 			for _, r := range oaWinners(replies[:2]) {
-				expectInactive(t, "an access token issued around a revocation", mustTokens(t, r).AccessToken, oauthResource)
+				expectInactive(t, "an access token issued around a revocation", mustTokens(t, r).AccessToken)
 			}
 
-			expectInactive(t, "the first access token", issued.tokens.AccessToken, oauthResource)
+			expectInactive(t, "the first access token", issued.tokens.AccessToken)
 
 			for _, r := range replies[:2] {
 				if r.status != http.StatusOK {
@@ -475,7 +475,7 @@ func TestOAuthRaceUserRevoked(t *testing.T) {
 			oaNo5xx(t, "an exchange or a revocation", replies)
 
 			if replies[0].status == http.StatusOK {
-				expectInactive(t, "the access token of a revoked user", mustTokens(t, replies[0]).AccessToken, oauthResource)
+				expectInactive(t, "the access token of a revoked user", mustTokens(t, replies[0]).AccessToken)
 			} else {
 				replies[0].expectOAuth(t, "the exchange that lost", http.StatusBadRequest, "invalid_grant")
 			}
@@ -529,7 +529,7 @@ func TestOAuthRaceGrantRevokedDuringUse(t *testing.T) {
 					return del(t, pathGrant+"/"+issued.grant, holder.session)
 				}
 
-				return postForm(t, pathOAuthIntrospect, url.Values{"token": {issued.tokens.AccessToken}, "resource": {oauthResource}})
+				return postForm(t, pathOAuthIntrospect, introspectForm(issued.tokens.AccessToken))
 			})
 			oaNo5xx(t, "an introspection or the revocation", replies)
 
@@ -542,7 +542,7 @@ func TestOAuthRaceGrantRevokedDuringUse(t *testing.T) {
 				}
 			}
 
-			expectInactive(t, "the access token after the revocation", issued.tokens.AccessToken, oauthResource)
+			expectInactive(t, "the access token after the revocation", issued.tokens.AccessToken)
 			issued.a.refresh(t, issued.tokens.RefreshToken).expectOAuth(t, "a refresh after the revocation", http.StatusBadRequest, "invalid_grant")
 		}
 	})
@@ -563,7 +563,7 @@ func TestOAuthRaceGrantRevokedDuringUse(t *testing.T) {
 
 			for _, r := range oaWinners(replies[:2]) {
 				won := mustTokens(t, r)
-				expectInactive(t, "an access token issued around the revocation", won.AccessToken, oauthResource)
+				expectInactive(t, "an access token issued around the revocation", won.AccessToken)
 				issued.a.refresh(t, won.RefreshToken).expectOAuth(t, "a refresh token issued around the revocation", http.StatusBadRequest, "invalid_grant")
 			}
 		}
@@ -588,7 +588,7 @@ func TestOAuthRaceGrantRevokedDuringUse(t *testing.T) {
 			}
 
 			if replies[0].status == http.StatusOK {
-				expectInactive(t, "the access token of a grant revoked around its exchange", mustTokens(t, replies[0]).AccessToken, oauthResource)
+				expectInactive(t, "the access token of a grant revoked around its exchange", mustTokens(t, replies[0]).AccessToken)
 			}
 
 			a.exchange(t).expectOAuth(t, "the code after the revocation", http.StatusBadRequest, "invalid_grant")
@@ -610,7 +610,7 @@ func TestOAuthRaceIntrospectionDuringARefresh(t *testing.T) {
 	for round := range oaRaceRounds {
 		issued := oaIssue(t, holder.session, newAgentChoice("introspect "+strconv.Itoa(round)))
 		ask := func(token string) reply {
-			return postForm(t, pathOAuthIntrospect, url.Values{"token": {token}, "resource": {oauthResource}})
+			return postForm(t, pathOAuthIntrospect, introspectForm(token))
 		}
 
 		var refreshed reply
@@ -645,9 +645,9 @@ func TestOAuthRaceIntrospectionDuringARefresh(t *testing.T) {
 			}
 		}
 
-		expectInactive(t, "the replaced access token after the refresh", issued.tokens.AccessToken, oauthResource)
+		expectInactive(t, "the replaced access token after the refresh", issued.tokens.AccessToken)
 
-		if got, _ := introspect(t, won.AccessToken, oauthResource); !got.Active {
+		if got, _ := introspect(t, won.AccessToken); !got.Active {
 			t.Errorf("round %d: the new access token is not active", round)
 		}
 
@@ -701,7 +701,7 @@ func TestOAuthRaceClientRevocationDuringUse(t *testing.T) {
 			// refresh that won, and the access token it was issued with is dead.
 			issued.a.refresh(t, issued.tokens.RefreshToken).
 				expectOAuth(t, "the refresh token that was presented", http.StatusBadRequest, "invalid_grant")
-			expectInactive(t, "the access token that was presented", issued.tokens.AccessToken, oauthResource)
+			expectInactive(t, "the access token that was presented", issued.tokens.AccessToken)
 
 			switch len(winners) {
 			case 0:
@@ -714,13 +714,13 @@ func TestOAuthRaceClientRevocationDuringUse(t *testing.T) {
 				// ends the grant by revoking the token it now holds.
 				won := mustTokens(t, winners[0])
 
-				if got, _ := introspect(t, won.AccessToken, oauthResource); got.Active {
+				if got, _ := introspect(t, won.AccessToken); got.Active {
 					revoke(issued, won.RefreshToken).expect(t, "revoking the new refresh token", http.StatusOK, "")
 				}
 
 				issued.a.refresh(t, won.RefreshToken).
 					expectOAuth(t, "the new refresh token after it was revoked", http.StatusBadRequest, "invalid_grant")
-				expectInactive(t, "the new access token after its refresh token was revoked", won.AccessToken, oauthResource)
+				expectInactive(t, "the new access token after its refresh token was revoked", won.AccessToken)
 			}
 
 			expectNoOrphanSecrets(t)
@@ -747,7 +747,7 @@ func TestOAuthRaceClientRevocationDuringUse(t *testing.T) {
 				t.Errorf("round %d: %d refreshes succeeded, want exactly one", round, len(winners))
 			}
 
-			expectInactive(t, "the access token that was revoked", issued.tokens.AccessToken, oauthResource)
+			expectInactive(t, "the access token that was revoked", issued.tokens.AccessToken)
 			expectCount(t, "oauth_access_tokens_v3 WHERE grant_id = ?", "1", issued.grant)
 			expectNoOrphanSecrets(t)
 		}
@@ -826,7 +826,7 @@ func TestOAuthRaceRefreshesAskingForDifferentScopes(t *testing.T) {
 			t.Errorf("round %d: the winner's scope = %q, want %q", round, won.Scope, narrow)
 		}
 
-		expectInactive(t, "the replaced access token", issued.tokens.AccessToken, oauthResource)
+		expectInactive(t, "the replaced access token", issued.tokens.AccessToken)
 		expectCount(t, "oauth_access_tokens_v3 WHERE grant_id = ?", "1", issued.grant)
 		expectNoOrphanSecrets(t)
 	}

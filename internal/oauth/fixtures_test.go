@@ -281,6 +281,10 @@ type fakeStore struct {
 	// an agent a consent creates, as the user chose. A missing agent holds none.
 	agentScopes map[string][]string
 
+	// damagedLists are agents.scopes values that are not a list of names, by agent
+	// id, which take the place of agentScopes' for that agent.
+	damagedLists map[string]string
+
 	// profiles is users.profile by user id, which an exchange reports.
 	profiles map[string]string
 
@@ -315,9 +319,9 @@ func newFakeStore() *fakeStore {
 		authTimes:     map[string]time.Time{},
 		used:          map[string]bool{},
 
-		agentScopes: map[string][]string{},
-		profiles:    map[string]string{userA: `{"name":"Alice A","email":"alice@example.com"}`},
-		orgs:        map[string]string{userA: orgA, userB: orgB},
+		agentScopes: map[string][]string{}, damagedLists: map[string]string{},
+		profiles: map[string]string{userA: `{"name":"Alice A","email":"alice@example.com"}`},
+		orgs:     map[string]string{userA: orgA, userB: orgB},
 	}
 }
 
@@ -455,8 +459,8 @@ func (f *fakeStore) IntrospectAccessToken(
 		if found && held.resource == target.String() {
 			return store.ActiveAccessToken{
 				UserID: g.grant.Owner, AgentID: g.grant.AgentID, ClientID: g.grant.ClientID.String(),
-				Resource: held.resource, Scope: held.scope, IssuedAt: held.created,
-				ExpiresAt: held.expires, OrgID: f.orgs[g.grant.Owner],
+				Resource: held.resource, Scope: held.scope, AgentScopes: f.agentList(g.grant.AgentID),
+				IssuedAt: held.created, ExpiresAt: held.expires, OrgID: f.orgs[g.grant.Owner],
 			}, true, nil
 		}
 	}
@@ -636,6 +640,26 @@ func (f *fakeStore) RevokeGrant(_ context.Context, owner string, id input.ID, no
 	}
 
 	return store.Grant{}, store.ErrNotFound
+}
+
+// agentList is the stored scope list of the agent as JSON text, read now, and ""
+// (NULL) for a grant the user holds, which has no agent. A list the test damaged
+// (damagedLists) is returned as it is, as the real column could hold it.
+func (f *fakeStore) agentList(agent string) string {
+	if agent == "" {
+		return ""
+	}
+
+	if text, found := f.damagedLists[agent]; found {
+		return text
+	}
+
+	list, err := json.Marshal(f.agentScopes[agent])
+	if err != nil {
+		panic(err)
+	}
+
+	return string(list)
 }
 
 // liveToken finds the access token of the grant that has this hash, the grant's own
@@ -938,10 +962,6 @@ type fakeCredentials struct {
 	// grants is the fake grant store, whose rows and agent lists an access token
 	// resolves against.
 	grants *fakeStore
-
-	// damaged is an agent's stored list that is not valid JSON, by agent id, as the
-	// column would hold it: it is read as written and grants nothing.
-	damaged map[string]string
 }
 
 // ResolveSession answers for an active session.
@@ -995,29 +1015,11 @@ func (f *fakeCredentials) resolve(
 
 		return store.ActiveOAuthAccess{
 			ID: held.id, UserID: g.grant.Owner, Role: roleMember, ExpiresAt: held.expires, OrgID: f.grants.orgs[g.grant.Owner],
-			AgentID: g.grant.AgentID, AgentScopes: f.agentList(g.grant.AgentID), Scope: held.scope,
+			AgentID: g.grant.AgentID, AgentScopes: f.grants.agentList(g.grant.AgentID), Scope: held.scope,
 		}, true, nil
 	}
 
 	return store.ActiveOAuthAccess{}, false, nil
-}
-
-// agentList is the stored scope list of an agent as JSON, empty for no agent.
-func (f *fakeCredentials) agentList(agent string) string {
-	if agent == "" {
-		return ""
-	}
-
-	if text, found := f.damaged[agent]; found {
-		return text
-	}
-
-	list, err := json.Marshal(f.grants.agentScopes[agent])
-	if err != nil {
-		panic(err)
-	}
-
-	return string(list)
 }
 
 // grantProbeRoutes are routes of authsu's own API as a feature declares them,
@@ -1217,9 +1219,9 @@ func (r *rig) signIn(owner string) (*http.Cookie, string) {
 	return &http.Cookie{Name: auth.CookieName, Value: issued.Token}, issued.ID
 }
 
-// signInKey issues an API key for owner (an agent's when agent is set), stores it
+// signInKey issues an API key for userA (an agent's when agent is set), stores it
 // as active, and returns the Authorization header value.
-func (r *rig) signInKey(owner, agent string) string {
+func (r *rig) signInKey(agent string) string {
 	r.t.Helper()
 
 	issued, err := auth.IssueUserAPIKey(r.signer, r.signID, r.now, time.Hour)
@@ -1228,7 +1230,7 @@ func (r *rig) signInKey(owner, agent string) string {
 	}
 
 	r.creds.keys[string(issued.Hash)] = store.ActiveAPIKey{
-		ID: issued.ID, UserID: owner, Role: roleMember, ExpiresAt: issued.ExpiresAt, AgentID: agent,
+		ID: issued.ID, UserID: userA, Role: roleMember, ExpiresAt: issued.ExpiresAt, AgentID: agent,
 		AgentScopes: `["default:agent"]`, Scope: `["default:user"]`,
 	}
 

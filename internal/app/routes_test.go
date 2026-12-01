@@ -110,9 +110,11 @@ func oauthInventory() []inventoryRoute {
 			method: http.MethodPost, path: "/oauth/revoke", public: true, form: true,
 			wantStatus: http.StatusBadRequest, wantBody: `"error":"invalid_request"`,
 		},
+		// Introspection authenticates the app client by its secret: an empty request has
+		// none, which is the 401 invalid_client of RFC 6749 section 5.2, before it is read.
 		{
 			method: http.MethodPost, path: "/oauth/introspect", form: true, noCORS: true,
-			wantStatus: http.StatusBadRequest, wantBody: `"error":"invalid_request"`,
+			wantStatus: http.StatusUnauthorized, wantBody: `"error":"invalid_client"`,
 		},
 		// UserInfo takes a session or an access token, the GET with either and the POST of a
 		// form with a token alone. A request with no credential is the bearer challenge's 401.
@@ -551,7 +553,7 @@ func TestBodyLimits(t *testing.T) {
 		"oauth consent":        {http.MethodPost, "/api/oauth/consent", 12 << 10, unauth, nil},
 		"oauth token":          {http.MethodPost, "/oauth/token", 8 << 10, http.StatusBadRequest, nil},
 		"oauth revoke":         {http.MethodPost, "/oauth/revoke", 4 << 10, http.StatusBadRequest, nil},
-		"oauth introspect":     {http.MethodPost, "/oauth/introspect", 2 << 10, http.StatusBadRequest, nil},
+		"oauth introspect":     {http.MethodPost, "/oauth/introspect", 2 << 10, http.StatusUnauthorized, nil},
 		"userinfo":             {http.MethodGet, "/oauth/userinfo", 1 << 10, unauth, nil},
 		"userinfo form":        {http.MethodPost, "/oauth/userinfo", 1 << 10, unauth, nil},
 		"grant list":           {http.MethodGet, "/api/grant", 1 << 10, unauth, nil},
