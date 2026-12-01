@@ -422,7 +422,7 @@ func TestCORSUserInfoBearer(t *testing.T) {
 				h := newHarness(t, fullEnv())
 				req := request{
 					method: method, path: "/oauth/userinfo", noContentType: true,
-					headers: map[string]string{"Origin": origin, "Authorization": "Bearer not-a-token"},
+					headers: map[string]string{"Origin": origin, authorizationHeader: "Bearer not-a-token"},
 				}
 
 				if method == http.MethodPost {

@@ -63,7 +63,7 @@ func (d Deps) introspect(call *auth.Call) result.Result[httpapi.Response] {
 }
 
 func introspectParams() []string {
-	return []string{"token", "token_type_hint", paramClientID, paramClientSecret}
+	return []string{"token", "token_type_hint", paramClientID}
 }
 
 // answer looks the token up for the App resource, which is the caller's. A token

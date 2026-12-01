@@ -51,13 +51,11 @@ func newExchangeRig(t *testing.T) *exchangeRig {
 	return &exchangeRig{rig: r, subject: loginTokens(t, r, loginParams()).access}
 }
 
-// exchangeForm is a valid exchange request, as the app client sends it with the
-// secret in the body.
+// exchangeForm is a valid exchange request body, as the app client sends it: the
+// client authenticates in the Authorization header (post adds it), not in the body.
 func (r *exchangeRig) exchangeForm() url.Values {
 	return url.Values{
 		"grant_type":         {input.GrantTokenExchange},
-		"client_id":          {audience.AppClientID},
-		"client_secret":      {testAppSecret},
 		"subject_token":      {r.subject},
 		"subject_token_type": {input.TokenTypeAccessToken},
 		"audience":           {authResourceURL},
@@ -69,10 +67,20 @@ func basic(id, secretValue string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(id)+":"+url.QueryEscape(secretValue)))
 }
 
-// post sends values as the token request, with an Authorization header if one is
-// given.
+// noHeader is the authorization argument of post that sends no Authorization header.
+const noHeader = "-"
+
+// post sends values as the token request. An empty authorization is the valid app
+// client header; noHeader sends none; anything else is sent as it is.
 func (r *exchangeRig) post(values url.Values, authorization string) *httptest.ResponseRecorder {
 	r.t.Helper()
+
+	switch authorization {
+	case "":
+		authorization = basic(audience.AppClientID, testAppSecret)
+	case noHeader:
+		authorization = ""
+	}
 
 	return r.serve(request{
 		method: http.MethodPost, target: oauth.PathToken, body: values.Encode(), contentType: formType,
@@ -166,61 +174,6 @@ func (r *exchangeRig) holdsNoKeyWasIssued() {
 	}
 }
 
-// TestExchangeBasicAuthentication: client_secret_basic is the other standard
-// form, and its credentials are form-urlencoded before they are joined.
-func TestExchangeBasicAuthentication(t *testing.T) {
-	t.Parallel()
-
-	r := newExchangeRig(t)
-	form := r.exchangeForm()
-	form.Del("client_secret")
-	form.Del("client_id")
-
-	wantExchange(t, r.post(form, basic(audience.AppClientID, testAppSecret)), allowedScopes)
-
-	// client_id may also be named in the body, if it is the same.
-	form.Set("client_id", audience.AppClientID)
-	wantExchange(t, r.post(form, basic(audience.AppClientID, testAppSecret)), allowedScopes)
-}
-
-// TestExchangeBasicSecretIsDecoded: a Basic secret is form-urlencoded before joining (RFC 6749
-// section 2.3.1), so it is compared after decoding.
-func TestExchangeBasicSecretIsDecoded(t *testing.T) {
-	t.Parallel()
-
-	special := testAppSecret + "+:/"
-
-	r := newExchangeRig(t)
-	r.env["APP_CLIENT_SECRET"] = special
-
-	form := r.exchangeForm()
-	dropAll("client_secret", "client_id")(form)
-
-	wantExchange(t, r.post(form, basic(audience.AppClientID, special)), allowedScopes)
-
-	// The same bytes, sent without the encoding, are another secret.
-	raw := "Basic " + base64.StdEncoding.EncodeToString([]byte(audience.AppClientID+":"+special))
-	wantOAuthError(t, r.post(form, raw), http.StatusUnauthorized, codeInvalidClient)
-}
-
-// TestExchangeBasicIdIsFormDecoded: the Basic id is decoded like the secret, and nothing else
-// decodes into it.
-func TestExchangeBasicIdIsFormDecoded(t *testing.T) {
-	t.Parallel()
-
-	encoded := func(text string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(text)) }
-
-	r := newExchangeRig(t)
-	form := r.exchangeForm()
-	dropAll("client_secret", "client_id")(form)
-
-	wantExchange(t, r.post(form, encoded("app%2Esusu%2Edev:"+testAppSecret)), allowedScopes)
-
-	// An encoding that decodes to another id is another id.
-	another := encoded("app%2Esusu%2Edevx:" + testAppSecret)
-	wantOAuthError(t, r.post(form, another), http.StatusUnauthorized, codeInvalidClient)
-}
-
 // TestAppClientIDIsNotTheCodeFlowClient: the confidential name is no client of the code or refresh
 // grants, so a secret holder cannot use it for them.
 func TestAppClientIDIsNotTheCodeFlowClient(t *testing.T) {
@@ -257,21 +210,20 @@ func TestExchangeRefusesRepeatedParameters(t *testing.T) {
 	}
 
 	runExchangeRefusals(t, map[string]exchangeRefusal{
-		"grant_type":           refuseWith(codeInvalidReq, twice("grant_type")),
-		"client_id":            refuseWith(codeInvalidReq, twice("client_id")),
-		"client_secret":        refuseWith(codeInvalidReq, twice("client_secret")),
+		"grant_type": refuseWith(codeInvalidReq, twice("grant_type")),
+		"client_id": refuseWith(codeInvalidReq, func(v url.Values) {
+			v.Set("client_id", audience.AppClientID)
+			twice("client_id")(v)
+		}),
 		"subject_token":        refuseWith(codeInvalidReq, twice("subject_token")),
 		"subject_token_type":   refuseWith(codeInvalidReq, twice("subject_token_type")),
 		"audience":             refuseWith(codeInvalidReq, twice("audience")),
 		"resource":             refuseWith(codeInvalidReq, both("resource", authResourceURL)),
 		"scope":                refuseWith(codeInvalidReq, both("scope", "org:read")),
 		"requested_token_type": refuseWith(codeInvalidReq, both("requested_token_type", input.TokenTypeAccessToken)),
-		"client_assertion": refuseWith(codeInvalidReq, func(v url.Values) {
-			v.Set("client_assertion_type", input.ClientAssertionTypeAccessToken)
-			both("client_assertion", "x")(v)
-		}),
+		"client_assertion":     refuseWith(codeInvalidReq, both("client_assertion", "x")),
 		"client_assertion_type": refuseWith(codeInvalidReq,
-			both("client_assertion_type", input.ClientAssertionTypeAccessToken)),
+			both("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")),
 	})
 }
 
@@ -293,11 +245,9 @@ func TestExchangeOversizedRequests(t *testing.T) {
 	tests := map[string]exchangeRefusal{
 		"a subject_token over the cap":      tooLarge("subject_token"),
 		"a client_assertion over the cap":   tooLarge("client_assertion"),
-		"a client_secret over the cap":      tooLarge("client_secret"),
 		"a scope over the cap":              tooLarge("scope"),
 		"an unknown parameter over the cap": tooLarge("padding"),
 		"a subject_token that fits the cap": {big("subject_token", limit/2), http.StatusBadRequest, codeInvalidGrant},
-		"a client_secret that fits the cap": {big("client_secret", limit/2), http.StatusUnauthorized, codeInvalidClient},
 		"a scope that fits the cap":         {big("scope", limit/2), http.StatusBadRequest, codeInvalidScope},
 		"a scope of too many known names": {
 			setParam("scope", distinctNames(input.MaxExchangeScopeEntries+1)), http.StatusBadRequest, codeInvalidScope,
@@ -343,62 +293,63 @@ func distinctNames(n int) string {
 // clientFailure is one way the client fails to authenticate: an edit of the valid
 // form, and the Authorization header sent with it.
 type clientFailure struct {
+	// secret, when set, is the secret the deployment holds instead of the default.
+	secret        string
 	edit          func(url.Values)
 	authorization string
 }
 
-// clientAuthenticationFailures are the ways the client fails to authenticate.
+// bodySecret is an edit that puts the app's secret in the body, as client_secret_post does.
+func bodySecret(v url.Values) {
+	v.Set("client_id", audience.AppClientID)
+	v.Set("client_secret", testAppSecret)
+}
+
+// clientAuthenticationFailures are the ways the client fails to authenticate. The
+// edit is of the valid body, and the Authorization header is sent with it
+// (noHeader for none).
 func clientAuthenticationFailures() map[string]clientFailure {
 	wrong := strings.Repeat("x", len(testAppSecret))
-	noIDs := dropAll("client_secret", "client_id")
 	encoded := func(text string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(text)) }
 	valid := basic(audience.AppClientID, testAppSecret)
 
 	return map[string]clientFailure{
-		"no secret at all":      {edit: dropAll("client_secret")},
-		"a wrong secret":        {edit: setParam("client_secret", wrong)},
-		"a secret one short":    {edit: setParam("client_secret", testAppSecret[1:])},
-		"a secret one long":     {edit: setParam("client_secret", testAppSecret+"x")},
-		"an empty secret":       {edit: setParam("client_secret", "")},
-		"a trailing newline":    {edit: setParam("client_secret", testAppSecret+"\n")},
-		"a leading space":       {edit: setParam("client_secret", " "+testAppSecret)},
-		"a lower-case secret":   {edit: setParam("client_secret", strings.ToLower(testAppSecret))},
-		"another client":        {edit: setParam("client_id", clientURL)},
-		"no client_id in body":  {edit: dropAll("client_id")},
-		"the auth audience":     {edit: setParam("client_id", authResourceURL)},
-		"a long secret":         {edit: setParam("client_secret", strings.Repeat("a", 1<<12))},
-		"basic with wrong":      {edit: noIDs, authorization: basic(audience.AppClientID, wrong)},
-		"basic with no colon":   {edit: noIDs, authorization: encoded("x")},
-		"basic not base64":      {edit: noIDs, authorization: "Basic !!!"},
-		"basic of another id":   {edit: noIDs, authorization: basic(clientURL, testAppSecret)},
-		"basic and body secret": {authorization: valid},
+		"no header at all":      {authorization: noHeader},
+		"basic with wrong":      {authorization: basic(audience.AppClientID, wrong)},
+		"a secret one short":    {authorization: basic(audience.AppClientID, testAppSecret[1:])},
+		"a secret one long":     {authorization: basic(audience.AppClientID, testAppSecret+"x")},
+		"an empty secret":       {authorization: basic(audience.AppClientID, "")},
+		"a trailing newline":    {authorization: basic(audience.AppClientID, testAppSecret+"\n")},
+		"a leading space":       {authorization: basic(audience.AppClientID, " "+testAppSecret)},
+		"a lower-case secret":   {authorization: basic(audience.AppClientID, strings.ToLower(testAppSecret))},
+		"a long secret":         {authorization: basic(audience.AppClientID, strings.Repeat("a", 1<<12))},
+		"basic with no colon":   {authorization: encoded("x")},
+		"basic not base64":      {authorization: "Basic !!!"},
+		"basic of another id":   {authorization: basic(clientURL, testAppSecret)},
+		"basic of the auth url": {authorization: basic(authResourceURL, testAppSecret)},
 		"basic and body id differ": {
-			edit:          func(v url.Values) { v.Del("client_secret"); v.Set("client_id", clientURL) },
+			edit:          setParam("client_id", clientURL),
 			authorization: valid,
 		},
-		"a bearer header": {edit: noIDs, authorization: "Bearer " + testAppSecret},
+		"a bearer header": {authorization: "Bearer " + testAppSecret},
 		"basic with two spaces": {
-			edit: noIDs, authorization: "Basic  " + encoded(audience.AppClientID + ":" + testAppSecret)[len("Basic "):],
+			authorization: "Basic  " + encoded(audience.AppClientID + ":" + testAppSecret)[len("Basic "):],
 		},
 		"basic with unpadded base64": {
-			edit:          noIDs,
 			authorization: strings.TrimRight(encoded(audience.AppClientID+":"+testAppSecret), "="),
 		},
-		"basic with a trailing space": {
-			edit: noIDs, authorization: encoded(audience.AppClientID+":"+testAppSecret) + " ",
-		},
-		"basic with an empty credential": {edit: noIDs, authorization: "Basic "},
-		"basic with the scheme alone":    {edit: noIDs, authorization: "Basic"},
-		"basic with an empty secret":     {edit: noIDs, authorization: encoded(audience.AppClientID + ":")},
-		"basic with an upper-case id": {
-			edit: noIDs, authorization: encoded("APP.SUSU.DEV:" + testAppSecret),
-		},
+		"basic with a trailing space":    {authorization: encoded(audience.AppClientID+":"+testAppSecret) + " "},
+		"basic with an empty credential": {authorization: "Basic "},
+		"basic with the scheme alone":    {authorization: "Basic"},
+		"basic with an upper-case id":    {authorization: encoded("APP.SUSU.DEV:" + testAppSecret)},
 		"basic with the secret and more after a colon": {
-			edit: noIDs, authorization: encoded(audience.AppClientID + ":" + testAppSecret + ":x"),
+			authorization: encoded(audience.AppClientID + ":" + testAppSecret + ":x"),
 		},
-		"basic with the id of the auth audience": {edit: noIDs, authorization: basic(authResourceURL, testAppSecret)},
-		"an upper-case id in the body":           {edit: setParam("client_id", "APP.SUSU.DEV")},
-		"the id with a trailing dot":             {edit: setParam("client_id", audience.AppClientID+".")},
+		"basic with an id with a trailing dot": {authorization: encoded(audience.AppClientID + ".:" + testAppSecret)},
+		"the secret only in the body": {
+			edit:          bodySecret,
+			authorization: noHeader,
+		},
 	}
 }
 
@@ -444,15 +395,6 @@ func wantChallenge(t *testing.T, rec *httptest.ResponseRecorder) {
 	}
 }
 
-// dropAll is an edit that deletes every named parameter.
-func dropAll(names ...string) func(url.Values) {
-	return func(v url.Values) {
-		for _, name := range names {
-			v.Del(name)
-		}
-	}
-}
-
 // TestExchangeRefusesTwoAuthorizationHeaders: a credential sent twice cannot be read, and the
 // secret in either is no proof.
 func TestExchangeRefusesTwoAuthorizationHeaders(t *testing.T) {
@@ -460,7 +402,6 @@ func TestExchangeRefusesTwoAuthorizationHeaders(t *testing.T) {
 
 	r := newExchangeRig(t)
 	form := r.exchangeForm()
-	dropAll("client_secret", "client_id")(form)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, oauth.PathToken, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", formType)
@@ -472,22 +413,6 @@ func TestExchangeRefusesTwoAuthorizationHeaders(t *testing.T) {
 
 	wantOAuthError(t, rec, http.StatusUnauthorized, codeInvalidClient)
 	wantChallenge(t, rec)
-}
-
-// TestExchangeBasicCredentialsThatAreNotEncodedAreNotTheApp: parts not validly encoded are read as
-// written, which is not the app's id.
-func TestExchangeBasicCredentialsThatAreNotEncodedAreNotTheApp(t *testing.T) {
-	t.Parallel()
-
-	r := newExchangeRig(t)
-	form := r.exchangeForm()
-	dropAll("client_secret", "client_id")(form)
-
-	bad := "Basic " + base64.StdEncoding.EncodeToString([]byte("%zz:"+testAppSecret))
-	wantOAuthError(t, r.post(form, bad), http.StatusUnauthorized, codeInvalidClient)
-
-	badSecret := "Basic " + base64.StdEncoding.EncodeToString([]byte(audience.AppClientID+":%zz"))
-	wantOAuthError(t, r.post(form, badSecret), http.StatusUnauthorized, codeInvalidClient)
 }
 
 // TestExchangeWithoutAResourceTable: a table with no resources names no audience, so it is
@@ -512,12 +437,12 @@ func TestExchangeClientIsAuthenticatedBeforeTheRequestIsRead(t *testing.T) {
 
 	r := newExchangeRig(t)
 	form := r.exchangeForm()
-	form.Set("client_secret", strings.Repeat("z", 43))
 	form.Set("audience", "evil.example")
 	form.Set("subject_token_type", "x")
 	form.Set("scope", "pages:read")
 
-	wantOAuthError(t, r.post(form, ""), http.StatusUnauthorized, codeInvalidClient)
+	wrong := basic(audience.AppClientID, strings.Repeat("z", 43))
+	wantOAuthError(t, r.post(form, wrong), http.StatusUnauthorized, codeInvalidClient)
 }
 
 // TestExchangeSecretIsComparedInConstantTime: timing cannot be asserted, so secrets sharing every
@@ -530,10 +455,8 @@ func TestExchangeSecretIsComparedInConstantTime(t *testing.T) {
 	for prefix := range len(testAppSecret) {
 		forged := testAppSecret[:prefix] + strings.Repeat("!", len(testAppSecret)-prefix)
 
-		form := r.exchangeForm()
-		form.Set("client_secret", forged)
-
-		wantOAuthError(t, r.post(form, ""), http.StatusUnauthorized, codeInvalidClient)
+		wantOAuthError(t, r.post(r.exchangeForm(), basic(audience.AppClientID, forged)),
+			http.StatusUnauthorized, codeInvalidClient)
 	}
 
 	wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
@@ -553,12 +476,7 @@ func TestExchangeDeploymentWithoutASecret(t *testing.T) {
 			r := newExchangeRig(t)
 			r.env["APP_CLIENT_SECRET"] = configured
 
-			form := r.exchangeForm()
-			if configured == "" {
-				form.Set("client_secret", "")
-			}
-
-			wantOAuthError(t, r.post(form, ""), http.StatusServiceUnavailable, codeUnavailable)
+			wantOAuthError(t, r.post(r.exchangeForm(), ""), http.StatusServiceUnavailable, codeUnavailable)
 
 			// The other grants are not affected.
 			wantTokens(t, r.postForm(oauth.PathToken, codeForm(r.approve(nil))))
@@ -621,7 +539,6 @@ func TestExchangeRefusesTheSubject(t *testing.T) {
 		"an unknown access":     refuseWith(codeInvalidGrant, setParam("subject_token", tokenOf(t, secret.TagOAuthAccess))),
 		"a requested type": refuseWith(codeInvalidReq,
 			setParam("requested_token_type", "urn:ietf:params:oauth:token-type:id_token")),
-		"a repeated secret": refuseWith(codeInvalidReq, twice("client_secret")),
 	})
 }
 
@@ -767,85 +684,47 @@ func TestExchangeAllowList(t *testing.T) {
 	}
 }
 
-// TestExchangeSubjectParameters: the user's token may be sent as subject_token,
-// as client_assertion with its type, or as both when they agree.
-func TestExchangeSubjectParameters(t *testing.T) {
-	t.Parallel()
-
-	assertion := input.ClientAssertionTypeAccessToken
-
-	asAssertion := func(r *exchangeRig, v url.Values) {
-		v.Del("subject_token")
-		v.Set("client_assertion", r.subject)
-		v.Set("client_assertion_type", assertion)
-	}
-
-	t.Run("subject_token alone", func(t *testing.T) {
-		t.Parallel()
-
-		r := newExchangeRig(t)
-		wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
-	})
-
-	t.Run("client_assertion alone", func(t *testing.T) {
-		t.Parallel()
-
-		r := newExchangeRig(t)
-		form := r.exchangeForm()
-		asAssertion(r, form)
-
-		wantExchange(t, r.post(form, ""), allowedScopes)
-	})
-
-	t.Run("both, the same", func(t *testing.T) {
-		t.Parallel()
-
-		r := newExchangeRig(t)
-		form := r.exchangeForm()
-		form.Set("client_assertion", r.subject)
-		form.Set("client_assertion_type", assertion)
-
-		wantExchange(t, r.post(form, ""), allowedScopes)
-	})
-}
-
-// TestExchangeRefusesTheAssertion: client_assertion needs its type and the same token as
-// subject_token, and is an access token.
+// TestExchangeRefusesTheAssertion: the user's token is the subject_token alone. A
+// client_assertion or its type, however well-formed, is an invalid_request, so a
+// client does not believe it authenticated that way.
 func TestExchangeRefusesTheAssertion(t *testing.T) {
 	t.Parallel()
 
-	assertion := input.ClientAssertionTypeAccessToken
-	other := tokenOf(t, secret.TagOAuthAccess)
-
-	moved := func(v url.Values, token, kind string) {
-		v.Del("subject_token")
-
-		if token != "" {
-			v.Set("client_assertion", token)
-		}
-
-		if kind != "" {
-			v.Set("client_assertion_type", kind)
-		}
-	}
+	const jwtBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" //nolint:gosec // a URN, not a credential
 
 	runExchangeRefusals(t, map[string]exchangeRefusal{
-		"both, different": refuseWith(codeInvalidReq, func(v url.Values) {
-			v.Set("client_assertion", other)
-			v.Set("client_assertion_type", assertion)
+		"an assertion": refuseWith(codeInvalidReq, func(v url.Values) { v.Set("client_assertion", "x") }),
+		"an assertion of the subject": refuseWith(codeInvalidReq, func(v url.Values) {
+			v.Set("client_assertion", v.Get("subject_token"))
 		}),
-		"an assertion without its type": refuseWith(codeInvalidReq, func(v url.Values) { moved(v, other, "") }),
-		"a type without an assertion": refuseWith(codeInvalidReq, func(v url.Values) {
-			v.Set("client_assertion_type", assertion)
+		"an assertion instead of the subject": refuseWith(codeInvalidReq, func(v url.Values) {
+			v.Set("client_assertion", v.Get("subject_token"))
+			v.Del("subject_token")
 		}),
-		"a jwt-bearer assertion type": refuseWith(codeInvalidReq, func(v url.Values) {
-			moved(v, other, "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+		"an assertion type": refuseWith(codeInvalidReq, func(v url.Values) { v.Set("client_assertion_type", jwtBearer) }),
+		"an assertion and its type": refuseWith(codeInvalidReq, func(v url.Values) {
+			v.Set("client_assertion", "a.jwt.here")
+			v.Set("client_assertion_type", jwtBearer)
 		}),
-		"an assertion that is not a token": refuseWith(codeInvalidGrant, func(v url.Values) {
-			moved(v, "a.jwt.here", assertion)
-		}),
-		"an assertion that is unknown": refuseWith(codeInvalidGrant, func(v url.Values) { moved(v, other, assertion) }),
 	})
+}
+
+// TestExchangeEmptyAssertionIsOmitted: an empty parameter is an omitted one (RFC 6749
+// section 3.2), so an empty client_assertion or type is not a use of the assertion.
+func TestExchangeEmptyAssertionIsOmitted(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"client_assertion", "client_assertion_type"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newExchangeRig(t)
+			form := r.exchangeForm()
+			form.Set(name, "")
+
+			wantExchange(t, r.post(form, ""), allowedScopes)
+		})
+	}
 }
 
 // subjectEnding is a way a subject stops being exchangeable, and which grant kinds it applies to.
@@ -1098,11 +977,12 @@ func TestExchangeIsNotARefreshOrACode(t *testing.T) {
 	r := newExchangeRig(t)
 
 	// A token exchange form with a code grant type is an invalid_request for the
-	// parameters it lacks, as a code request is.
+	// client_id it lacks, as a code request is: the exchange's Authorization header
+	// names no client of the code grant.
 	form := r.exchangeForm()
 	form.Set("grant_type", "authorization_code")
 
-	wantOAuthError(t, r.post(form, ""), http.StatusBadRequest, codeInvalidClient)
+	wantOAuthError(t, r.post(form, ""), http.StatusBadRequest, codeInvalidReq)
 
 	// And the grant types that stay unsupported do.
 	form.Set("grant_type", "client_credentials")
@@ -1172,10 +1052,7 @@ func TestExchangeLogsHoldNoSecrets(t *testing.T) {
 	t.Parallel()
 
 	r := newExchangeRig(t)
-	form := r.exchangeForm()
-	form.Set("client_secret", strings.Repeat("q", 43))
-
-	r.post(form, "")
+	r.post(r.exchangeForm(), basic(audience.AppClientID, strings.Repeat("q", 43)))
 
 	bad := r.exchangeForm()
 	bad.Set("subject_token", tokenOf(t, secret.TagOAuthAccess))
@@ -1546,78 +1423,85 @@ func basicWith(scheme, text string) string {
 // clientAuthenticationSuccesses are the accepted edge cases, run against exchange and
 // introspection, which share authenticateApp so cannot diverge.
 func clientAuthenticationSuccesses() map[string]clientAccept {
-	noIDs := dropAll("client_secret", "client_id")
 	plain := testAppSecret
 	id := audience.AppClientID
 
-	// with is a secret the deployment holds, sent in basic (form-encoded as a client
-	// does) or in the body.
+	// inBasic is a secret the deployment holds, sent in basic as a client form-encodes it.
 	inBasic := func(secret string) clientAccept {
-		return clientAccept{secret: secret, edit: noIDs, authorization: basic(id, secret)}
+		return clientAccept{secret: secret, authorization: basic(id, secret)}
 	}
-	inBody := func(secret string) clientAccept {
-		return clientAccept{secret: secret, edit: setParam("client_secret", secret)}
-	}
-	// spelled is the plain secret in basic with the scheme or the bytes given.
+	// spelled is the plain secret in basic with the scheme given.
 	spelled := func(scheme string) clientAccept {
-		return clientAccept{edit: noIDs, authorization: basicWith(scheme, id+":"+plain)}
+		return clientAccept{authorization: basicWith(scheme, id+":"+plain)}
 	}
 	// escaped is a secret the deployment holds, sent as the raw bytes of a credential
 	// the client already form-encoded by hand.
 	escaped := func(secret, sent string) clientAccept {
-		return clientAccept{secret: secret, edit: noIDs, authorization: basicRaw(id + ":" + sent)}
+		return clientAccept{secret: secret, authorization: basicRaw(id + ":" + sent)}
 	}
 
 	return map[string]clientAccept{
-		"a secret in the body":               {},
-		"basic":                              {edit: noIDs, authorization: basic(id, plain)},
-		"basic and the same id in the body":  {edit: dropAll("client_secret"), authorization: basic(id, plain)},
-		"a lower-case scheme":                spelled("basic"),
-		"an upper-case scheme":               spelled("BASIC"),
-		"a mixed-case scheme":                spelled("bAsIc"),
-		"a secret with a colon, in basic":    inBasic(plain + ":x:y"),
-		"a secret with a plus, in basic":     inBasic(plain + "+1"),
-		"a secret with a percent, in basic":  inBasic(plain + "%41"),
-		"a secret with a colon, in the body": inBody(plain + ":x"),
-		"a secret with a plus, in the body":  inBody(plain + "+1"),
-		"an escaped plus is a plus":          escaped(plain+"+1", plain+"%2B1"),
-		"an escaped colon is a colon":        escaped(plain+":1", plain+"%3A1"),
-		"an escaped id":                      {edit: noIDs, authorization: basicRaw("app%2Esusu%2Edev:" + plain)},
+		"basic": {authorization: basic(id, plain)},
+		"basic and the same id in the body": {
+			edit: setParam("client_id", id), authorization: basic(id, plain),
+		},
+		// An empty parameter is an omitted one (RFC 6749 section 3.2), and the body's client_id
+		// is optional beside Basic, so an empty one is no claim to disagree with.
+		"basic and an empty id in the body": {
+			edit: setParam("client_id", ""), authorization: basic(id, plain),
+		},
+		"a lower-case scheme":               spelled("basic"),
+		"an upper-case scheme":              spelled("BASIC"),
+		"a mixed-case scheme":               spelled("bAsIc"),
+		"a secret with a colon, in basic":   inBasic(plain + ":x:y"),
+		"a secret with a plus, in basic":    inBasic(plain + "+1"),
+		"a secret with a percent, in basic": inBasic(plain + "%41"),
+		"an escaped plus is a plus":         escaped(plain+"+1", plain+"%2B1"),
+		"an escaped colon is a colon":       escaped(plain+":1", plain+"%3A1"),
+		"an escaped id":                     {authorization: basicRaw("app%2Esusu%2Edev:" + plain)},
 	}
 }
 
 // clientRefusals are the refused edge cases about the Basic credential's form.
 func clientRefusals() map[string]clientFailure {
-	noIDs := dropAll("client_secret", "client_id")
 	plain := testAppSecret
 	id := audience.AppClientID
 
 	// header is a refusal made of the Authorization header alone.
-	header := func(authorization string) clientFailure {
-		return clientFailure{edit: noIDs, authorization: authorization}
-	}
+	header := func(authorization string) clientFailure { return clientFailure{authorization: authorization} }
 	bytesOf := func(parts ...[]byte) string {
 		return "Basic " + base64.StdEncoding.EncodeToString(slices.Concat(parts...))
 	}
 
 	return map[string]clientFailure{
 		// An unescaped "+" is a space once decoded, and a space is not in a secret.
-		"a plus that decodes to a space":  header(basicRaw(id + ":" + plain[:20] + "+" + plain[21:])),
-		"a plus in the id is a space":     header(basicRaw("app.susu+dev:" + plain)),
-		"non-UTF-8 bytes in the secret":   header(bytesOf([]byte(id+":"), []byte{0xff, 0xfe})),
-		"non-UTF-8 bytes in the id":       header(bytesOf([]byte{0xff, 0xfe}, []byte(":"+plain))),
-		"a NUL in the secret":             header(basicRaw(id + ":" + plain + "\x00")),
-		"an invalid escape in the secret": header(basicRaw(id + ":" + plain + "%zz")),
-		"an invalid escape in the id":     header(basicRaw("app%zzsusu.dev:" + plain)),
-		"basic with only a colon":         header(basicRaw(":")),
+		"a plus that decodes to a space":       header(basicRaw(id + ":" + plain[:20] + "+" + plain[21:])),
+		"a plus in the id is a space":          header(basicRaw("app.susu+dev:" + plain)),
+		"non-UTF-8 bytes in the secret":        header(bytesOf([]byte(id+":"), []byte{0xff, 0xfe})),
+		"non-UTF-8 bytes in the id":            header(bytesOf([]byte{0xff, 0xfe}, []byte(":"+plain))),
+		"a NUL in the secret":                  header(basicRaw(id + ":" + plain + "\x00")),
+		"an invalid escape in the secret":      header(basicRaw(id + ":" + plain + "%zz")),
+		"an invalid escape in the id":          header(basicRaw("app%zzsusu.dev:" + plain)),
+		"an unencoded invalid id":              header(basicRaw("%zz:" + plain)),
+		"an escape that decodes to another id": header(basicRaw("app%2Esusu%2Edevx:" + plain)),
+		"basic with only a colon":              header(basicRaw(":")),
+		"an unencoded invalid secret":          header(basicRaw(id + ":%zz")),
+		// The same bytes as a held secret, sent without the encoding, are another secret.
+		"a held secret sent unencoded":    {secret: plain + "+:/", authorization: basicRaw(id + ":" + plain + "+:/")},
 		"basic with an empty id":          header(basicRaw(":" + plain)),
 		"basic with an empty secret":      header(basicRaw(id + ":")),
 		"basic with no colon":             header(basicRaw(id + plain)),
 		"basic with an empty header body": header("Basic "),
-		// A blank header is a header, not an absent one, so a body secret beside it is two ways.
-		"a blank Authorization and a body secret": {authorization: " "},
-		"a scheme of another length":              header(basicWith("Basicx", id+":"+plain)),
-		"a tab after the scheme":                  header("Basic\t" + basicRaw(id + ":" + plain)[len("Basic "):]),
+		"a scheme of another length":      header(basicWith("Basicx", id+":"+plain)),
+		"a tab after the scheme":          header("Basic\t" + basicRaw(id + ":" + plain)[len("Basic "):]),
+		// client_secret_post is not supported: the secret in the body is no credential,
+		// whether or not a header is present (a blank header is a header, not none).
+		"the secret in the body alone": {
+			edit: bodySecret, authorization: noHeader,
+		},
+		"a blank Authorization and a body secret": {
+			edit: bodySecret, authorization: " ",
+		},
 	}
 }
 
@@ -1637,6 +1521,13 @@ func bothEndpoints() map[string]endpoint {
 		},
 		"introspection": {
 			send: func(r *exchangeRig, form url.Values, authorization string) *httptest.ResponseRecorder {
+				switch authorization {
+				case "":
+					authorization = basic(audience.AppClientID, testAppSecret)
+				case noHeader:
+					authorization = ""
+				}
+
 				return r.serve(request{
 					method: http.MethodPost, target: oauth.PathIntrospect, body: form.Encode(), contentType: formType,
 					authorization: authorization,
@@ -1674,6 +1565,10 @@ func TestClientAuthenticationIsTheSameAtBothEndpoints(t *testing.T) {
 				r := newExchangeRig(t)
 				form := ep.form(r)
 
+				if tt.secret != "" {
+					r.env["APP_CLIENT_SECRET"] = tt.secret
+				}
+
 				if tt.edit != nil {
 					tt.edit(form)
 				}
@@ -1696,10 +1591,6 @@ func TestClientAuthenticationIsTheSameAtBothEndpoints(t *testing.T) {
 func (c clientAccept) apply(r *exchangeRig, form url.Values) {
 	if c.secret != "" {
 		r.env["APP_CLIENT_SECRET"] = c.secret
-
-		if c.edit == nil {
-			form.Set("client_secret", c.secret)
-		}
 	}
 
 	if c.edit != nil {
@@ -1724,8 +1615,9 @@ func TestAnEmptyAuthorizationHeaderIsAHeader(t *testing.T) {
 					form = introspectForm(r.subject)
 				}
 
-				if !withBody {
-					dropAll("client_secret", "client_id")(form)
+				if withBody {
+					form.Set("client_id", audience.AppClientID)
+					form.Set("client_secret", testAppSecret)
 				}
 
 				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, endpoint, strings.NewReader(form.Encode()))

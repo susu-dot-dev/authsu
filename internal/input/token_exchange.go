@@ -10,7 +10,7 @@ import (
 
 // The values of the RFC 8693 token exchange request. See docs/oauth_design.md.
 
-//nolint:gosec // URNs that name a token type and an assertion type, not credentials
+//nolint:gosec // URNs that name a grant type and a token type, not credentials
 const (
 	// GrantTokenExchange is the grant_type of a token exchange request.
 	GrantTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
@@ -18,10 +18,6 @@ const (
 	// TokenTypeAccessToken is the one accepted subject_token_type and sent
 	// issued_token_type.
 	TokenTypeAccessToken = "urn:ietf:params:oauth:token-type:access_token"
-
-	// ClientAssertionTypeAccessToken says the client_assertion is the user's
-	// access token, never a JWT.
-	ClientAssertionTypeAccessToken = "urn:authsu:params:oauth:client-assertion-type:access-token"
 )
 
 const (

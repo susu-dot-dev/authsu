@@ -1125,7 +1125,6 @@ const (
 	oauthClientName = "E2E Client"
 
 	paramClientID     = "client_id"
-	paramClientSecret = "client_secret"
 	paramCode         = "code"
 	paramNonce        = "nonce"
 	paramResource     = "resource"
@@ -1392,12 +1391,23 @@ func postForm(t *testing.T, path string, values url.Values) reply {
 	return postRaw(t, path, values.Encode())
 }
 
+// postRaw sends body to path as a form. Introspection, the one endpoint that authenticates
+// its caller, is sent as the app client, in an Authorization header.
 func postRaw(t *testing.T, path, body string) reply {
 	t.Helper()
 
 	headers := map[string]string{hdrContentType: formType}
+	if path == pathOAuthIntrospect {
+		headers["Authorization"] = basicOf(appAudience, appClientSecret)
+	}
 
 	return send(t, request{method: http.MethodPost, path: path, body: []byte(body), headers: headers})
+}
+
+// basicOf is the Authorization header of client_secret_basic for an id and a secret, each
+// form-encoded before they are joined (RFC 6749 section 2.3.1).
+func basicOf(id, secret string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(id)+":"+url.QueryEscape(secret)))
 }
 
 func (a approved) codeForm() url.Values {
@@ -1478,9 +1488,11 @@ type introspection struct {
 
 const inactiveAnswer = `{"active":false}`
 
-// introspectForm authenticates as the app client; the audience is the caller's, so there is no resource.
+// introspectForm is the body of an introspection request; the app authenticates in the
+// Authorization header (postRaw adds it), and the audience is the caller's, so there is no
+// resource.
 func introspectForm(token string) url.Values {
-	return url.Values{paramToken: {token}, paramClientID: {appAudience}, paramClientSecret: {appClientSecret}}
+	return url.Values{paramToken: {token}}
 }
 
 // introspect expects a 200 and returns the decoded answer and the raw body.

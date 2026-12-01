@@ -121,6 +121,9 @@ func fullEnv() map[string]string {
 }
 
 // testAppSecret is the app client's shared secret under test.
+// authorizationHeader is the request header that carries a credential.
+const authorizationHeader = "Authorization"
+
 const testAppSecret = "app-client-secret-0123456789ABCDEFGHIJKLMNOPQ" //nolint:gosec // a throwaway secret of the tests
 
 // getenv reads from env, as the Worker's environment is read: "" for unset.
@@ -333,7 +336,7 @@ func newAPIKey(t *testing.T) apiKey {
 
 // authorization is the headers of a request with that Authorization header.
 func authorization(value string) map[string]string {
-	return map[string]string{"Authorization": value}
+	return map[string]string{authorizationHeader: value}
 }
 
 // bearer is the headers of a request that presents token as an API key.

@@ -1391,11 +1391,20 @@ const formType = "application/x-www-form-urlencoded"
 // otherClientURL is a second client, which has its own document.
 const otherClientURL = "https://other.example.org/client.json"
 
-// postRaw sends body, as it is, to path as a form.
+// postRaw sends body, as it is, to path as a form. Introspection, the one endpoint
+// that authenticates its caller, is sent as the app client, in an Authorization
+// header; use serve to send another credential.
 func (r *rig) postRaw(path, body string) *httptest.ResponseRecorder {
 	r.t.Helper()
 
-	return r.serve(request{method: http.MethodPost, target: path, body: body, contentType: formType})
+	authorization := ""
+	if path == oauth.PathIntrospect {
+		authorization = basic(audience.AppClientID, testAppSecret)
+	}
+
+	return r.serve(request{
+		method: http.MethodPost, target: path, body: body, contentType: formType, authorization: authorization,
+	})
 }
 
 // postForm sends values to path as a form.

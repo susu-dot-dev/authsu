@@ -41,9 +41,9 @@ func authorizationServerMetadata(issuer string, scopes ...string) map[string]any
 		"grant_types_supported": strs(
 			"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:token-exchange"),
 		"code_challenge_methods_supported":              strs("S256"),
-		"token_endpoint_auth_methods_supported":         strs("none", "client_secret_basic", "client_secret_post"),
+		"token_endpoint_auth_methods_supported":         strs("none", "client_secret_basic"),
 		"revocation_endpoint_auth_methods_supported":    strs("none"),
-		"introspection_endpoint_auth_methods_supported": strs("client_secret_basic", "client_secret_post"),
+		"introspection_endpoint_auth_methods_supported": strs("client_secret_basic"),
 
 		"client_id_metadata_document_supported":          true,
 		"authorization_response_iss_parameter_supported": true,

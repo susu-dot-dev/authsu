@@ -7,7 +7,6 @@ package e2e_test
 // real login's access token as the subject. See docs/oauth_design.md.
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -35,12 +34,23 @@ type exchangeTokens struct {
 	RefreshToken    string `json:"refresh_token"`
 }
 
-// exchangeForm is an exchange request from the app client, with the secret in the body.
+// exchangeForm is the body of an exchange request from the app client, which authenticates in
+// the Authorization header (postExchange adds it).
 func exchangeForm(subject string) url.Values {
 	return url.Values{
-		"grant_type": {grantTokenExchange}, "client_id": {appAudience}, "client_secret": {appClientSecret},
+		"grant_type":    {grantTokenExchange},
 		"subject_token": {subject}, "subject_token_type": {tokenTypeAccess}, "audience": {authAudience},
 	}
+}
+
+// postExchange sends an exchange form as the app client, by client_secret_basic.
+func postExchange(t *testing.T, form url.Values) reply {
+	t.Helper()
+
+	return send(t, request{
+		method: http.MethodPost, path: pathOAuthToken, body: []byte(form.Encode()),
+		headers: map[string]string{hdrContentType: formType, "Authorization": basicOf(appAudience, appClientSecret)},
+	})
 }
 
 // loginAccessToken runs the trusted client's login and returns the user's access token.
@@ -91,12 +101,12 @@ func TestTokenExchange(t *testing.T) {
 	expectNoOrphanSecrets(t)
 	mustExchange(t, subject)
 
-	postForm(t, pathOAuthToken, exchangeForm(issued.AccessToken)).
+	postExchange(t, exchangeForm(issued.AccessToken)).
 		expectOAuth(t, "exchange of an exchanged token", http.StatusBadRequest, "invalid_grant")
 
 	del(t, "/api/grant/"+grant, holder.session).expect(t, "revoke the login grant", http.StatusOK, "")
 
-	postForm(t, pathOAuthToken, exchangeForm(subject)).
+	postExchange(t, exchangeForm(subject)).
 		expectOAuth(t, "exchange after the grant was revoked", http.StatusBadRequest, "invalid_grant")
 
 	send(t, request{path: "/api/org", bearer: issued.AccessToken}).
@@ -123,7 +133,7 @@ func expectExchangedAudience(t *testing.T, holder oauthHolder, subject string, i
 func mustExchange(t *testing.T, subject string) exchangeTokens {
 	t.Helper()
 
-	got := postForm(t, pathOAuthToken, exchangeForm(subject))
+	got := postExchange(t, exchangeForm(subject))
 	if got.status != http.StatusOK {
 		t.Fatalf("exchange = %d %s, want 200", got.status, got.body)
 	}
@@ -151,61 +161,117 @@ func useExchangedToken(t *testing.T, token string) {
 		expect(t, "list agents with an org token", http.StatusForbidden, "insufficient_scope")
 }
 
-// TestTokenExchangeAuthentication: the app's secret is checked by either standard form, and
-// every failure is the one invalid_client.
+// exchangeRefusal is a way an exchange fails, and the answer to it. An empty authorization
+// sends no header.
+type exchangeRefusal struct {
+	edit          func(url.Values)
+	authorization string
+	status        int
+	code          string
+}
+
+// exchangeRefusals are the refused requests; subject is the user's token, valid the app's header.
+func exchangeRefusals(subject, valid string) map[string]exchangeRefusal {
+	return map[string]exchangeRefusal{
+		"a bad secret": {
+			authorization: basicOf(appAudience, strings.Repeat("x", len(appClientSecret))),
+			status:        http.StatusUnauthorized, code: "invalid_client",
+		},
+		"no header": {status: http.StatusUnauthorized, code: "invalid_client"},
+		"the secret in the body": {
+			edit: func(v url.Values) {
+				v.Set("client_id", appAudience)
+				v.Set("client_secret", appClientSecret)
+			},
+			status: http.StatusUnauthorized, code: "invalid_client",
+		},
+		"a body client_id that is not the header's": {
+			edit:          func(v url.Values) { v.Set("client_id", "someone.else") },
+			authorization: valid,
+			status:        http.StatusUnauthorized, code: "invalid_client",
+		},
+		"a client_assertion": {
+			edit: func(v url.Values) {
+				v.Set("client_assertion", subject)
+				v.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+			},
+			authorization: valid,
+			status:        http.StatusBadRequest, code: "invalid_request",
+		},
+		"the app's own audience": {
+			edit:          func(v url.Values) { v.Set("audience", appAudience) },
+			authorization: valid,
+			status:        http.StatusBadRequest, code: "invalid_target",
+		},
+		"an app-only scope": {
+			edit:          func(v url.Values) { v.Set("scope", "pages:read") },
+			authorization: valid,
+			status:        http.StatusBadRequest, code: "invalid_scope",
+		},
+	}
+}
+
+// exchangeAcceptances are edits that leave the exchange accepted. An empty parameter is an
+// omitted one, so an empty client_id beside Basic is no claim.
+func exchangeAcceptances() map[string]func(url.Values) {
+	return map[string]func(url.Values){
+		"client_secret_basic":                  func(url.Values) {},
+		"an empty client_id beside the header": func(v url.Values) { v.Set("client_id", "") },
+		"the same client_id beside the header": func(v url.Values) { v.Set("client_id", appAudience) },
+		"an empty client_assertion":            func(v url.Values) { v.Set("client_assertion", "") },
+		"an empty client_assertion_type":       func(v url.Values) { v.Set("client_assertion_type", "") },
+	}
+}
+
+// TestTokenExchangeAuthentication: the app authenticates by client_secret_basic alone, and
+// every failure is the one invalid_client. A secret in the body is no credential, and a
+// client_assertion is refused so it is not mistaken for one.
 //
 //nolint:paralleltest // shares one database
 func TestTokenExchangeAuthentication(t *testing.T) {
 	holder := newOAuthHolder(t)
 	subject := loginAccessToken(t, holder)
 
-	t.Run("a bad secret is a 401", func(t *testing.T) {
-		form := exchangeForm(subject)
-		form.Set("client_secret", strings.Repeat("x", len(appClientSecret)))
-
-		got := postForm(t, pathOAuthToken, form)
-		got.expectOAuth(t, "a wrong secret", http.StatusUnauthorized, "invalid_client")
-
-		if strings.Contains(got.body, "access_token") {
-			t.Errorf("a refused exchange answered with a token: %s", got.body)
-		}
-	})
-
-	t.Run("no secret is a 401", func(t *testing.T) {
-		form := exchangeForm(subject)
-		form.Del("client_secret")
-
-		postForm(t, pathOAuthToken, form).expectOAuth(t, "no secret", http.StatusUnauthorized, "invalid_client")
-	})
-
-	t.Run("client_secret_basic is accepted", func(t *testing.T) {
-		form := exchangeForm(subject)
-		form.Del("client_secret")
-		form.Del("client_id")
-
-		got := send(t, request{
+	exchangeWith := func(form url.Values, authorization string) reply {
+		return send(t, request{
 			method: http.MethodPost, path: pathOAuthToken, body: []byte(form.Encode()),
-			headers: map[string]string{
-				hdrContentType:  formType,
-				"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(appAudience+":"+appClientSecret)),
-			},
+			headers: map[string]string{hdrContentType: formType, "Authorization": authorization},
 		})
-		if got.status != http.StatusOK {
-			t.Errorf("exchange with Basic = %d %s, want 200", got.status, got.body)
-		}
-	})
+	}
 
-	t.Run("a refused request is refused for its audience too", func(t *testing.T) {
-		form := exchangeForm(subject)
-		form.Set("audience", appAudience)
+	valid := basicOf(appAudience, appClientSecret)
 
-		postForm(t, pathOAuthToken, form).expectOAuth(t, "the app's own audience", http.StatusBadRequest, "invalid_target")
+	refusals := exchangeRefusals(subject, valid)
 
-		form = exchangeForm(subject)
-		form.Set("scope", "pages:read")
+	for name, tt := range refusals {
+		t.Run(name, func(t *testing.T) {
+			form := exchangeForm(subject)
+			if tt.edit != nil {
+				tt.edit(form)
+			}
 
-		postForm(t, pathOAuthToken, form).expectOAuth(t, "an app-only scope", http.StatusBadRequest, "invalid_scope")
-	})
+			got := exchangeWith(form, tt.authorization)
+			got.expectOAuth(t, name, tt.status, tt.code)
+
+			if strings.Contains(got.body, "access_token") {
+				t.Errorf("a refused exchange answered with a token: %s", got.body)
+			}
+		})
+	}
+
+	accepts := exchangeAcceptances()
+
+	for name, edit := range accepts {
+		t.Run(name+" is accepted", func(t *testing.T) {
+			form := exchangeForm(subject)
+			edit(form)
+
+			got := exchangeWith(form, valid)
+			if got.status != http.StatusOK {
+				t.Errorf("exchange = %d %s, want 200", got.status, got.body)
+			}
+		})
+	}
 }
 
 // agentSubject is an agent-held access token for the App resource, with its grant and agent.

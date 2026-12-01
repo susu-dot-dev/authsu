@@ -2,6 +2,7 @@
 package app_test
 
 import (
+	"encoding/base64"
 	"maps"
 	"net/http"
 	"slices"
@@ -766,7 +767,7 @@ func TestNoneRoutes(t *testing.T) {
 func TestTokenExchangeReadsTheAppSecretFromTheEnvironment(t *testing.T) {
 	t.Parallel()
 
-	form := "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&client_id=app.susu.dev&client_secret="
+	form := "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange"
 
 	for name, tt := range map[string]struct {
 		env    map[string]string
@@ -789,8 +790,11 @@ func TestTokenExchangeReadsTheAppSecretFromTheEnvironment(t *testing.T) {
 			h := newHarness(t, tt.env)
 
 			rec := h.do(request{
-				method: http.MethodPost, path: "/oauth/token", body: form + tt.secret,
-				headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+				method: http.MethodPost, path: "/oauth/token", body: form,
+				headers: map[string]string{
+					"Content-Type":      "application/x-www-form-urlencoded",
+					authorizationHeader: "Basic " + base64.StdEncoding.EncodeToString([]byte("app.susu.dev:"+tt.secret)),
+				},
 			})
 
 			if rec.Code != tt.status || !strings.Contains(rec.Body.String(), `"error":"`+tt.code+`"`) {
