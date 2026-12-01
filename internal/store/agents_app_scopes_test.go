@@ -9,24 +9,16 @@ import (
 	"testing"
 
 	"github.com/susu-dot-dev/authsu/internal/audience"
+	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file holds the schema of agents.app_scopes (migrations/0006) and what the
-// migration did to the rows that existed: against the migrations' text for the
-// bound and the backfill literal, and against a real SQLite for what the SQL
-// does (the other tests of the package run against a fake).
-
-const (
-	// migration0006 is the file name of the migration that adds app_scopes.
-	migration0006 = "0006_agent_app_scopes.sql"
-
-	// mgAgentA, mgAgentB and mgAgentC are the agents the migration test fills
-	// the old table with: an ordinary one, one with labels, and one that was a
-	// first-party agent (first_party = 1 and a client) before the columns went.
-	mgAgentA = "01900000-0000-7000-8000-000000000d01"
-	mgAgentB = "01900000-0000-7000-8000-000000000d02"
-	mgAgentC = "01900000-0000-7000-8000-000000000d03"
-)
+// This file holds the schema of agents.app_scopes (migrations/0006): against the
+// migrations' text for the bound and the backfill literal, and against a real
+// SQLite for what the SQL does (the other tests of the package run against a
+// fake). The backfill of the agents that existed when 0006 ran is held only by
+// the literal's test: a test that filled the old table and compared every column
+// after the rewrite would have to be kept in step with every later change to the
+// agents table.
 
 // appScopeNamesInOrder are the App resource's own scopes spelled out, in the
 // order of its table, and not derived from the package under test: adding a scope
@@ -203,77 +195,16 @@ func TestMigratedSchemaReadingDropsColumns(t *testing.T) {
 	}
 }
 
-// seedAgentsBeforeApp fills agents the way the service wrote them before 0006,
-// with the first-party columns present (nothing wrote them, so every one is 0 and
-// NULL, and one agent has them set to prove the drop does not need them clean),
-// two labels, and a key, so the foreign keys into agents are all in play.
-func (d testDB) seedAgentsBeforeApp() {
-	d.t.Helper()
-
-	const insert = "INSERT INTO agents (id, user_id, name, scopes, created_at, first_party, first_party_client) " +
-		"VALUES (?, ?, ?, ?, ?, ?, ?)"
-
-	d.must(insert, mgAgentA, sqOwner, "plain", `["default:agent"]`, now.Unix(), 0, nil)
-	d.must(insert, mgAgentB, sqOwner, "labelled", `[]`, now.Unix(), 0, nil)
-	d.must(insert, mgAgentC, sqOwner, "was first-party", `["agent:read"]`, now.Unix(), 1, oauthTrustedClient)
-	d.must("INSERT INTO agent_labels (agent_id, label) VALUES (?, 'prod'), (?, 'dev')", mgAgentB, mgAgentB)
-	d.must("INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, 'api_key', ?, ?, ?)",
-		sqOther, hashOf(90), farFuture.Unix(), now.Unix())
-	d.must("INSERT INTO api_keys (id, kind, user_id, agent_id, name, scope) "+
-		"VALUES (?, 'api_key', ?, ?, 'key', '[]')", sqOther, sqOwner, mgAgentA)
-}
-
-// TestAgentAppScopesMigration applies 0001 to 0005, fills the agents table, applies
-// 0006 and holds what it promises: every agent is kept with its other columns,
-// its labels and its key, every agent gets every app scope, the first-party
-// columns and index are gone (whatever their values were), and the foreign keys
-// are clean.
-func TestAgentAppScopesMigration(t *testing.T) {
+// TestAgentAppScopesSchema applies every migration and holds what 0006 leaves:
+// the first-party columns and index are gone, the columns the table keeps are the
+// ones it should have, and the app_scopes column's own rules hold.
+func TestAgentAppScopesSchema(t *testing.T) {
 	t.Parallel()
 
-	db := openDB(t, "0005_oauth_grants_v3.sql")
+	db := openDB(t, "")
 	db.seedWorld()
-	db.seedAgentsBeforeApp()
-
-	agents, labels, keys := db.count("SELECT count(*) FROM agents"), db.count("SELECT count(*) FROM agent_labels"),
-		db.count("SELECT count(*) FROM api_keys")
-
-	db.apply(migrationPath(t, migration0006))
 
 	db.foreignKeysAreClean()
-
-	for _, kept := range []struct {
-		count  string
-		before int
-	}{
-		{"SELECT count(*) FROM agents", agents},
-		{"SELECT count(*) FROM agent_labels", labels},
-		{"SELECT count(*) FROM api_keys", keys},
-	} {
-		if got := db.count(kept.count); got != kept.before {
-			t.Errorf("%q is %d after the migration, want the %d it began with", kept.count, got, kept.before)
-		}
-	}
-
-	// Every agent has every app scope, and its other columns are as they were.
-	all := audience.AllAppScopes().JSON()
-
-	for id, want := range map[string]string{
-		mgAgentA: "plain|" + `["default:agent"]`, mgAgentB: "labelled|[]", mgAgentC: "was first-party|" + `["agent:read"]`,
-	} {
-		var got string
-
-		err := db.db.QueryRowContext(db.t.Context(),
-			"SELECT name || '|' || scopes FROM agents WHERE id = ? AND app_scopes = ?", id, all).Scan(&got)
-		if err != nil {
-			t.Fatalf("agent %s: %v", id, err)
-		}
-
-		if got != want {
-			t.Errorf("agent %s migrated to %s, want %s", id, got, want)
-		}
-	}
-
 	db.holdsFirstPartyGone()
 	db.holdsAppScopesColumn()
 }
@@ -332,38 +263,145 @@ func (d testDB) holdsAppScopesColumn() {
 	}
 
 	withColumn := strings.Replace(strings.Replace(insert, "%s", ", app_scopes", 1), "%s", ", ?", 1)
-	longest := `["` + strings.Repeat("a", 512-4) + `"]`
 
-	for _, test := range []struct {
-		name   string
-		value  any
-		refuse bool
-	}{
-		{"the empty list", "[]", false},
-		{"every app scope", audience.AllAppScopes().JSON(), false},
-		{"the longest allowed", longest, false},
-		{"one byte too long", longest + " ", true},
-		{"empty text", "", true},
-		{"one byte", "[", true},
-		{"a NUL", "[\x00]", true},
-		{"a NUL after a short list", "[]\x00" + strings.Repeat("x", 600), true},
-		{"NULL", nil, true},
-		// SQLite stores 12 in a TEXT column as the text '12', which is a
-		// well-formed value of the column (the backstop is not a validator).
-		{"an integer is stored as its text", 12, false},
-		{"a blob", []byte("[]"), true},
-	} {
+	for _, test := range appScopesColumnCases() {
 		id := "01900000-0000-7000-8000-00000000ee" + map[bool]string{false: "01", true: "02"}[test.refuse]
 
 		err := d.try(withColumn, id, sqOwner, test.value)
-		if test.refuse && err == nil {
-			d.t.Errorf("%s: accepted", test.name)
+		if test.refuse != (err != nil) {
+			d.t.Errorf("%s: refused = %v (%v), want %v", test.name, err != nil, err, test.refuse)
 		}
 
-		if !test.refuse && err != nil {
-			d.t.Errorf("%s: refused: %v", test.name, err)
+		if err == nil && test.stored != "" {
+			d.holdsStored(id, test.name, test.stored)
 		}
 
 		d.must("DELETE FROM agents WHERE id = ?", id)
+	}
+}
+
+// holdsStored holds that the agent's app_scopes is the text want, typed as text.
+func (d testDB) holdsStored(id, name, want string) {
+	d.t.Helper()
+
+	var kind, got string
+
+	scan := d.db.QueryRowContext(d.t.Context(),
+		"SELECT typeof(app_scopes), app_scopes FROM agents WHERE id = ?", id).Scan(&kind, &got)
+	if scan != nil || kind != "text" || got != want {
+		d.t.Errorf("%s: stored as %s %q (%v), want text %q", name, kind, got, scan, want)
+	}
+}
+
+// appScopesColumnCase is one value offered to agents.app_scopes: whether the
+// CHECK refuses it and, for an accepted one, the text the column then holds ("" to
+// leave that unchecked).
+type appScopesColumnCase struct {
+	name   string
+	value  any
+	refuse bool
+	stored string
+}
+
+// appScopesColumnCases are the values holdsAppScopesColumn offers, the bounds in
+// bytes derived from the constant the bound is held equal to.
+func appScopesColumnCases() []appScopesColumnCase {
+	limit := audience.MaxAppScopeListJSONBytes
+
+	// A list of one name, padded with ASCII to exactly this many bytes.
+	ofBytes := func(n int) string { return `["` + strings.Repeat("a", n-4) + `"]` }
+
+	// "é" is two bytes and one character: a list of it is as many bytes as the
+	// CHECK counts and half as many characters as length() of text would.
+	multibyte := func(pairs int) string { return `["` + strings.Repeat("é", pairs) + `"]` }
+
+	longest := ofBytes(limit)
+	atBound := (limit - 4) / 2
+	every := audience.AllAppScopes().JSON()
+
+	return []appScopesColumnCase{
+		{"the empty list", "[]", false, "[]"},
+		{"every app scope", every, false, every},
+		{"two bytes of text that are not a list", "ab", false, "ab"},
+		{"one byte under the longest", ofBytes(limit - 1), false, ""},
+		{"the longest allowed", longest, false, longest},
+		{"one byte too long", longest + " ", true, ""},
+		{"multibyte text at the bound in bytes", multibyte(atBound), false, ""},
+		{"multibyte text one character over the bound in bytes", multibyte(atBound + 1), true, ""},
+		{"multibyte text under the bound in characters and over it in bytes", multibyte(atBound + 100), true, ""},
+		{"a NUL as the last byte of a full-length value", longest[:len(longest)-1] + "\x00", true, ""},
+		{"empty text", "", true, ""},
+		{"one byte", "[", true, ""},
+		{"a NUL", "[\x00]", true, ""},
+		{"a NUL after a short list", "[]\x00" + strings.Repeat("x", 600), true, ""},
+		{"NULL", nil, true, ""},
+		// SQLite stores 12 in a TEXT column as the text '12', which is a
+		// well-formed value of the column (the backstop is not a validator).
+		{"an integer is stored as its text", 12, false, "12"},
+		{"a blob", []byte("[]"), true, ""},
+	}
+}
+
+// TestCreateAgentWritesNoAppScopes runs both agent creates, a user's and an
+// agent's, against the migrated schema and holds that the row each writes has no
+// app scopes, that the column list and the values line up (name, scopes, profile,
+// sandbox), and that the agent is read back as it was written.
+func TestCreateAgentWritesNoAppScopes(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name      string
+		createdBy string
+	}{
+		{"a user creates it", ""},
+		{"an agent creates it", grantAgent},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			db := openDB(t, "")
+			db.seedWorld()
+
+			const created = "01900000-0000-7000-8000-00000000ab01"
+
+			name := mustAgentName(t, "made by "+test.name)
+
+			profile := mustAgentProfile(t, "pixel-cat_2")
+
+			result, err := db.store().CreateAgent(t.Context(), store.NewAgent{
+				ID: created, Owner: sqOwner, Name: name, Scopes: `["agent:read"]`, KeyScope: `[]`,
+				CreatedBy: test.createdBy, Profile: profile, MaxActive: 25,
+				KeyID: sqOther, KeyHash: hashOf(91), KeyExpiresAt: farFuture, CreatedAt: now,
+			})
+			if err != nil {
+				t.Fatalf("CreateAgent: %v", err)
+			}
+
+			var gotName, gotScopes, gotApp, gotProfile string
+
+			err = db.db.QueryRowContext(t.Context(),
+				"SELECT name, scopes, app_scopes, profile FROM agents WHERE id = ?", created).
+				Scan(&gotName, &gotScopes, &gotApp, &gotProfile)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// An agent's create copies the creating agent's scopes, which seedWorld
+			// gives as the text mcp:read; the create reports what the row holds.
+			if gotApp != "[]" || gotName != name.String() || gotScopes != result.Scopes || gotProfile != profile.JSON() {
+				t.Errorf("row = name %q scopes %q app_scopes %q profile %q; want %q, %q, [], %q",
+					gotName, gotScopes, gotApp, gotProfile, name.String(), result.Scopes, profile.JSON())
+			}
+
+			// The agent the create wrote reads back with no app scopes.
+			read, err := db.store().GetAgent(t.Context(), store.OwnAgents(sqOwner), mustIDOf(t, created))
+			if err != nil {
+				t.Fatalf("GetAgent: %v", err)
+			}
+
+			if got := read.AppScopes.Claim(); len(got) != 0 {
+				t.Errorf("a created agent reads back with app scopes %v, want none", got)
+			}
+		})
 	}
 }

@@ -14,7 +14,7 @@ import (
 // it satisfies the lower bound.
 //
 // The longest list there is names every app scope once, and it is far below the
-// bound (TestAppScopeBoundFitsTheSchema holds it under an eighth), so a scope
+// bound (TestAppScopeBoundFitsTheSchema holds it under a quarter), so a scope
 // added to the App resource is noticed long before it could overflow.
 const MaxAppScopeListJSONBytes = 512
 
@@ -38,18 +38,14 @@ func NoAppScopes() AppScopes { return AppScopes{names: nil} }
 func AllAppScopes() AppScopes { return AppScopes{names: OwnOf(KindApp)} }
 
 // ReadAppScopes reads an AppScopes from its stored JSON. It never fails and
-// never widens: text that is not a JSON array of strings is the empty list, and
-// a name the App resource does not own, or one that repeats, is dropped, so a
-// damaged, hand-edited or out-of-date value grants no more than what it validly
-// names, and a scope removed from the code only ever removes access. The result
-// is in the table's order whatever the stored order was.
+// never widens: it decodes as scope.Read does (text that is not a JSON array of
+// strings is the empty list), and a name the App resource does not own, or one
+// that repeats, is dropped, so a damaged, hand-edited or out-of-date value
+// grants no more than what it validly names, and a scope removed from the code
+// only ever removes access. The result is in the table's order whatever the
+// stored order was.
 func ReadAppScopes(stored string) AppScopes {
-	var written []string
-
-	err := json.Unmarshal([]byte(stored), &written)
-	if err != nil {
-		return NoAppScopes()
-	}
+	written := scope.Read(stored).Claim()
 
 	var kept []scope.Scope
 
@@ -86,11 +82,3 @@ func (a AppScopes) Claim() []string {
 
 	return out
 }
-
-// Scopes returns the scopes of the list. It is a copy, and never nil.
-func (a AppScopes) Scopes() []scope.Scope {
-	return append([]scope.Scope{}, a.names...)
-}
-
-// Has reports whether the list names s.
-func (a AppScopes) Has(s scope.Scope) bool { return slices.Contains(a.names, s) }

@@ -3,10 +3,10 @@ package audience_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/susu-dot-dev/authsu/internal/audience"
-	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
 // TestAppScopeTables pins the three ways of making an AppScopes that need no
@@ -37,10 +37,6 @@ func TestAppScopeTables(t *testing.T) {
 
 			if got := test.got.JSON(); got != test.json {
 				t.Errorf("JSON = %q, want %q", got, test.json)
-			}
-
-			if got := names(test.got.Scopes()); !slices.Equal(got, test.want) || test.got.Scopes() == nil {
-				t.Errorf("Scopes = %v, want %v", got, test.want)
 			}
 		})
 	}
@@ -77,6 +73,20 @@ func TestReadAppScopes(t *testing.T) {
 		{"mixed types", `["pages:read",1]`, []string{}},
 		{"truncated", `["pages:read"`, []string{}},
 		{"bare text", `pages:read`, []string{}},
+		// What encoding/json does with text that is not the plain shape.
+		{"a unicode escape of a name is the name", `["pages\u003aread"]`, []string{"pages:read"}},
+		{"trailing text", `["pages:read"] x`, []string{}},
+		{"a second list after the first", `["pages:read"]["mcp:read"]`, []string{}},
+		{"a byte order mark", "\ufeff" + `["pages:read"]`, []string{}},
+		{"a nested list", `[["pages:read"]]`, []string{}},
+		{"an object with a repeated key", `{"pages:read":1,"pages:read":2}`, []string{}},
+		{"an escaped NUL in a name", `["pages:read\u0000"]`, []string{}},
+		{"a raw NUL in a name", "[\"pages:read\x00\"]", []string{}},
+		{"invalid UTF-8 in a name", "[\"pages:read\xff\"]", []string{}},
+		{"surrounding whitespace is JSON's own", " \n[\"pages:read\"]\t", []string{"pages:read"}},
+		{"a very long list of one name", `["pages:read"` + strings.Repeat(`,"pages:read"`, 200_000) + `]`,
+			[]string{"pages:read"}},
+		{"a very long name", `["` + strings.Repeat("a", 1<<20) + `"]`, []string{}},
 	}
 
 	for _, test := range tests {
@@ -87,12 +97,6 @@ func TestReadAppScopes(t *testing.T) {
 
 			if claim := got.Claim(); claim == nil || !slices.Equal(claim, test.want) {
 				t.Errorf("ReadAppScopes(%q) = %#v, want %#v", test.stored, claim, test.want)
-			}
-
-			for _, s := range scopes(wantAppOwn()...) {
-				if want := slices.Contains(test.want, string(s)); got.Has(s) != want {
-					t.Errorf("Has(%s) = %v, want %v", s, got.Has(s), want)
-				}
 			}
 		})
 	}
@@ -114,7 +118,7 @@ func TestAppScopesNeverNameAnotherResourcesScope(t *testing.T) {
 			owner, owned := audience.Owner(s)
 			want := owned && owner == audience.KindApp
 
-			if got.Has(s) != want || (len(got.Claim()) == 1) != want {
+			if kept := slices.Contains(got.Claim(), string(s)); kept != want || (len(got.Claim()) == 1) != want {
 				t.Errorf("ReadAppScopes(%s) = %v, want it to hold the scope: %v", stored, got.Claim(), want)
 			}
 		})
@@ -142,20 +146,50 @@ func TestAppScopesReturnCopies(t *testing.T) {
 	list := audience.AllAppScopes()
 
 	list.Claim()[0] = "tampered"
-	list.Scopes()[0] = scope.AgentRead
 
 	if got := list.Claim(); got[0] != "pages:read" {
 		t.Errorf("Claim shares storage: %v", got)
 	}
 
-	if got := list.Scopes(); got[0] != scope.PagesRead {
-		t.Errorf("Scopes shares storage: %v", got)
-	}
-
-	all := audience.AllAppScopes().Scopes()
-	all[0] = scope.AgentRead
-
 	if got := audience.AllAppScopes().Claim(); got[0] != "pages:read" {
 		t.Errorf("AllAppScopes shares the table: %v", got)
 	}
+}
+
+// FuzzReadAppScopes holds the properties of ReadAppScopes for every input: it
+// never panics, every name it keeps is one the App resource owns, once each and
+// in the table's order, and what it wrote is read back as the same list.
+func FuzzReadAppScopes(f *testing.F) {
+	for _, stored := range []string{
+		`["pages:read","mcp:write"]`, `[]`, `null`, ``, `{"a":1}`, `["pages\u003aread"]`, `["pages:read"] x`,
+		"\ufeff[\"pages:read\"]", "[\"pages:read\xff\"]", `["agent:read","default:agent","openid"]`,
+	} {
+		f.Add(stored)
+	}
+
+	f.Fuzz(func(t *testing.T, stored string) {
+		got := audience.ReadAppScopes(stored).Claim()
+
+		if got == nil {
+			t.Fatalf("ReadAppScopes(%q).Claim() is nil", stored)
+		}
+
+		// Every kept name is owned by the App resource, once, in the table's order.
+		owned := wantAppOwn()
+		last := -1
+
+		for _, name := range got {
+			at := slices.Index(owned, name)
+			if at <= last {
+				t.Fatalf("ReadAppScopes(%q) = %v: %q is not an app scope after the one before it", stored, got, name)
+			}
+
+			last = at
+		}
+
+		again := audience.ReadAppScopes(audience.ReadAppScopes(stored).JSON()).Claim()
+		if !slices.Equal(again, got) {
+			t.Fatalf("ReadAppScopes(%q) = %v, but its stored form reads back as %v", stored, got, again)
+		}
+	})
 }
