@@ -65,11 +65,6 @@ const (
 	// agents' CodeNotFound.
 	CodeAgentNotFound = "agent_not_found"
 
-	// CodeAgentListTooLong is an approval that would add the approved scopes to an
-	// existing agent's list and overflow what the list may hold. 409, nothing
-	// written: the user may choose another agent or a new one.
-	CodeAgentListTooLong = "agent_scopes_too_long"
-
 	// CodeIssueFailed is an authorization code that could not be issued (the
 	// entropy source failed), before anything was written. 500.
 	CodeIssueFailed = "oauth_code_issue_failed"

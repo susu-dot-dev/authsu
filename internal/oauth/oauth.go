@@ -219,10 +219,9 @@ type Store interface {
 	// nothing was written.
 	CreateUserGrant(ctx context.Context, grant store.UserGrant) error
 	// CreateAgentGrant writes the grant held by an agent, with the agent when the
-	// user chose to create one, as one batch; for an existing agent the batch adds
-	// the App scopes the user approved to the agent's list. It returns one of the
-	// store's refusals (ErrGrantReplayed, ErrAgentLimit, ErrAgentUnavailable,
-	// ErrAgentListTooLong, ErrUserInactive, ErrSessionInactive), in which case
+	// user chose to create one, as one batch; an existing agent is never written.
+	// It returns one of the store's refusals (ErrGrantReplayed, ErrAgentLimit,
+	// ErrAgentUnavailable, ErrUserInactive, ErrSessionInactive), in which case
 	// nothing was written.
 	CreateAgentGrant(ctx context.Context, grant store.AgentGrant) error
 

@@ -23,11 +23,12 @@ import (
 //
 //   - Scope is the token's EFFECTIVE scope, space-delimited, in the token's own
 //     order: the scopes the access token carries (the grant's, or the narrower list
-//     a refresh asked for), limited to those the agent that holds the grant allows
-//     now (when an agent does), limited to those the caller's resource defines
-//     now. See effectiveScope. It is absent when nothing is left: the token is
-//     live and grants nothing at the resource (RFC 7662 makes the member optional).
-//     ClientID is the client the token was issued to.
+//     a refresh asked for), limited to those the caller's resource defines now,
+//     and, for the names that are authsu's own, to those the agent that holds the
+//     grant allows now (when an agent does). See effectiveScope. It is absent when
+//     nothing is left: the token is live and grants nothing at the resource (RFC
+//     7662 makes the member optional). ClientID is the client the token was issued
+//     to.
 //   - Sub is the user's id, who the request speaks for, and Act is the actor
 //     claim of RFC 8693 section 4.1, whose sub is the id of the agent that holds
 //     the grant, who acts for them (a resource server that attributes what it
@@ -190,27 +191,28 @@ func activeIntrospection(cfg config.Config, live store.ActiveAccessToken, resour
 	return out
 }
 
-// effectiveScope is what the token may do at its resource, now: the names of the
-// token's own scope that
+// effectiveScope is what the token may do at its resource, now. It is computed
+// here, at every question, from what is stored, and never stored itself: the names
+// of the token's own scope that
 //
-//   - the agent that holds the grant allows, if one does, for the names that say
-//     what may be done at the resource (the resource's own scopes: audience.Own).
-//     The agent's stored list is read as scope.Read reads it and a name is allowed
-//     if the list holds it (scope.List.Holds, always asked of a name already
-//     known to be the resource's: Holds is true for any name the list spells), so
-//     narrowing an agent shows at the next question and an agent whose list is
-//     empty or damaged allows nothing;
 //   - the resource the caller is defines, now (audience.Allowed), so a scope
 //     removed from the resource cuts the live tokens that hold it, and the
 //     protocol words and any name that is not the resource's (openid, a name no
-//     longer defined, a repeat) are dropped.
+//     longer defined, a repeat) are dropped;
+//   - the agent that holds the grant, if one does, allows, for the names that
+//     are authsu's own (audience.Owner says the authsu resource defines them): the
+//     agent's stored list is read as scope.Read reads it and expanded
+//     (scope.List.Expand), so narrowing an agent shows at the next question and an
+//     agent whose list is empty or damaged allows nothing of authsu's.
 //
-// profile and email are the exception to the agent's term. They are OpenID
-// Connect's: they choose which claims the ID token and UserInfo carry about the
-// person and authorize nothing at the resource, so no agent's list holds them
-// (resourceNames never writes them) and they are limited by the resource alone.
-// Asking the agent for them would drop them from every answer for a grant an agent
-// holds, though the user approved them and the agent has no way to be given them.
+// The agent's list is changed only through the agent routes and, today, holds
+// only authsu's names, so it has nothing to say about the names of another
+// resource: the app's (pages:*, mcp:*) and the OpenID Connect words (profile,
+// email) are limited by the resource alone and are not bounded by the agent. Agents
+// will get a separate dimension for the app's scopes (planned), and this is where
+// it is consulted. At the app, the only caller today, every name that survives
+// the first term is not authsu's, so the agent's term changes nothing there; it is
+// written for any resource so that it holds the moment one asks about authsu's own.
 //
 // The order is the token's, each name once, so what a resource server reads is
 // what the client was told. A grant the user holds has no agent, so the agent's
@@ -223,14 +225,12 @@ func activeIntrospection(cfg config.Config, live store.ActiveAccessToken, resour
 // An empty result is not inactive: the token is live. The member is omitted.
 func effectiveScope(live store.ActiveAccessToken, resource input.ResourceID) string {
 	allowed := audience.Allowed(resource.Resource())
-	own := audience.Own(resource.Resource())
-	agent := scope.Read(live.AgentScopes)
+	agent := scope.Read(live.AgentScopes).Expand()
 	kept := make([]string, 0, len(allowed))
 
 	for name := range strings.SplitSeq(live.Scope, " ") {
 		defined := slices.Contains(allowed, scope.Scope(name))
-		claim := !slices.Contains(own, scope.Scope(name))
-		permitted := live.AgentID == "" || claim || agent.Holds(scope.Scope(name))
+		permitted := live.AgentID == "" || !authsuOwned(scope.Scope(name)) || agent.Has(scope.Scope(name))
 
 		if defined && permitted && !slices.Contains(kept, name) {
 			kept = append(kept, name)
@@ -238,4 +238,13 @@ func effectiveScope(live store.ActiveAccessToken, resource input.ResourceID) str
 	}
 
 	return strings.Join(kept, " ")
+}
+
+// authsuOwned reports whether the authsu resource defines the scope on its own
+// (audience.Owner): the names an agent's list can hold today. The OpenID Connect
+// words, which both resources define, and the app's names are not.
+func authsuOwned(name scope.Scope) bool {
+	owner, owned := audience.Owner(name)
+
+	return owned && owner == audience.KindAuth
 }

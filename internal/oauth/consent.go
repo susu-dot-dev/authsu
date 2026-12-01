@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"slices"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
@@ -321,6 +320,11 @@ func (d Deps) grant(
 // decided by the table of the deployment (audience.Table.Trusted), and the
 // write is given the list of trusted clients from code (audience.TrustedClients)
 // to check again in the write itself.
+//
+// Consent never changes an agent's scope list except by creating a new agent with
+// exactly the list the user chose (agent.new.scopes, or its default). An existing
+// agent is attached as it is: its list is changed only through the agent routes,
+// and several grants may share one agent.
 func (d Deps) create(
 	call *auth.Call, cfg config.Config, pending opened, chosen answer, code auth.Issued, now time.Time,
 ) error {
@@ -336,82 +340,15 @@ func (d Deps) create(
 		return refused(d.Store.CreateAgentGrant(ctx, store.AgentGrant{
 			GrantRequest: approved, AgentID: d.NewID(),
 			NewAgent: &store.GrantAgent{
-				Name: chosen.newAgent.name, Scopes: agentList(chosen.newAgent.scopes, pending.request.scope),
+				Name: chosen.newAgent.name, Scopes: chosen.newAgent.scopes,
 				Profile: chosen.newAgent.profile, MaxActive: d.MaxAgents,
 			},
 		}))
 	default:
 		return refused(d.Store.CreateAgentGrant(ctx, store.AgentGrant{
 			GrantRequest: approved, AgentID: chosen.agentID.String(),
-			Approved: resourceNames(pending.request.scope),
 		}))
 	}
-}
-
-// resourceNames are the scopes of the resource's own that an approval gives the
-// agent that holds its grant: the approved names that only the App resource
-// defines (audience.Owner: pages:read, mcp:write, ...), in the order the request
-// asked for them, each once (a request's scope has no repeat).
-//
-// This is the whole rule for what consent adds to an agent's list:
-//
-//   - A scope that is not authsu's own may be added by consent. The agent's list
-//     is the primary permission set at every resource, and a grant only narrows
-//     it (Deps.effectiveScope), so an agent that holds a grant approved at
-//     mcp:read must hold mcp:read or introspection would erase the approval the
-//     first time it ran. Such a name grants nothing at authsu's own API: the list
-//     is expanded there (scope.List.Expand), which knows only authsu's names and
-//     bundles and ignores these (TestAppNamesInAnAgentListGrantNothingAtAuthsu).
-//   - A scope that is authsu's own is NEVER added by consent. An authsu-resource
-//     grant to an agent is bounded by the list the user chose for the agent
-//     (agent.new.scopes, or the list of the agent they attached), so approving
-//     agent:read at the Auth resource gives an agent that was not given it
-//     nothing. The grant says what the client may ask for; the agent says what
-//     the user lets this software do.
-//   - profile and email are never added either. They are OpenID Connect's: they
-//     choose which claims the ID token and UserInfo carry about the person and
-//     authorize nothing at either resource, so no agent list needs to hold them,
-//     and a list that did would only be a second place to say what the grant
-//     already says. Introspection therefore does not ask the agent for them
-//     (effectiveScope), only the resource.
-//
-// The names come from the opened request, parsed and sealed by this server, and
-// never from the body, so a client cannot choose them. A request for the Auth
-// resource approves no name that is only the App's (the parser refuses it), so
-// its result is empty.
-func resourceNames(approved input.OAuthScopes) scope.List {
-	names := scope.List{}
-
-	for _, name := range approved.Resource() {
-		if owner, owned := audience.Owner(scope.Scope(name)); owned && owner == audience.KindApp {
-			names = append(names, name)
-		}
-	}
-
-	return names
-}
-
-// agentList is the scope list of the agent a consent creates: the authsu scopes
-// and bundles the user chose for it, then the names of the App resource's own
-// scopes the user approved in this request (resourceNames), each once. A name
-// the user chose is always authsu's (input.ParseScopeList refuses any other), so
-// the two parts are disjoint and the union is a concatenation; the dedupe is
-// what makes that a property of this function and not of its caller.
-//
-// The result is at most the 28 authsu names and bundles there are (the parser
-// admits at most 32, and no repeat) and the 5 names of the App resource, which is
-// 491 bytes of JSON at most, far inside the 1024 the column holds
-// (TestAgentListFitsItsColumn).
-func agentList(chosen scope.List, approved input.OAuthScopes) scope.List {
-	list := slices.Clone(chosen)
-
-	for _, name := range resourceNames(approved) {
-		if !slices.Contains(list, name) {
-			list = append(list, name)
-		}
-	}
-
-	return list
 }
 
 // approved is what an approved request records however the grant is held: what
@@ -454,8 +391,6 @@ func refused(err error) error {
 		return atAgentLimit(err)
 	case errors.Is(err, store.ErrAgentUnavailable):
 		return noSuchAgent(err)
-	case errors.Is(err, store.ErrAgentListTooLong):
-		return agentListTooLong(err)
 	case errors.Is(err, store.ErrUserInactive), errors.Is(err, store.ErrSessionInactive):
 		//nolint:wrapcheck // auth classifies it: it is the 401 every request without a session gets
 		return auth.Unauthenticated(err)
@@ -474,14 +409,6 @@ func replayed(cause error) *apierr.Error {
 // atAgentLimit is the client's 409 for a user who has the most agents they may.
 func atAgentLimit(cause error) *apierr.Error {
 	return apierr.New(apierr.Conflict, CodeAgentLimit, "the account has the most active agents it may have").
-		WithCause(cause)
-}
-
-// agentListTooLong is the client's 409 for an approval that would add more names to
-// an existing agent's scope list than the list may hold. The user can choose
-// another agent, or a new one.
-func agentListTooLong(cause error) *apierr.Error {
-	return apierr.New(apierr.Conflict, CodeAgentListTooLong, "the agent's scope list cannot hold the approved scopes").
 		WithCause(cause)
 }
 

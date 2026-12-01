@@ -185,10 +185,6 @@ type grantData struct {
 	AgentID  string
 	NewAgent *store.GrantAgent
 
-	// Approved is the App scope names the write was asked to add to an existing
-	// agent's list (store.AgentGrant.Approved).
-	Approved scope.List
-
 	// UserHeld is true for a UserGrant, and Trusted is the list it carried.
 	UserHeld bool
 	Trusted  []string
@@ -353,9 +349,7 @@ func (f *fakeStore) CreateUserGrant(_ context.Context, grant store.UserGrant) er
 
 // CreateAgentGrant is the contract of store.CreateAgentGrant.
 func (f *fakeStore) CreateAgentGrant(_ context.Context, grant store.AgentGrant) error {
-	data := grantData{
-		GrantRequest: grant.GrantRequest, AgentID: grant.AgentID, NewAgent: grant.NewAgent, Approved: grant.Approved,
-	}
+	data := grantData{GrantRequest: grant.GrantRequest, AgentID: grant.AgentID, NewAgent: grant.NewAgent}
 	f.calls = append(f.calls, storeCall{op: opCreateGrant, grant: data, now: grant.CreatedAt})
 
 	err := f.refuseAgentGrant(grant)
@@ -370,18 +364,10 @@ func (f *fakeStore) CreateAgentGrant(_ context.Context, grant store.AgentGrant) 
 		f.agentNames[grant.AgentID] = grant.NewAgent.Name.String()
 		f.activeAgents[grant.Owner]++
 		f.agentScopes[grant.AgentID] = slices.Clone([]string(grant.NewAgent.Scopes))
-
-		return nil
 	}
 
-	// An existing agent's list gains the approved names it does not hold, after
-	// the ones it has, as agentAddScopesQuery does.
-	for _, name := range grant.Approved {
-		if !slices.Contains(f.agentScopes[grant.AgentID], name) {
-			f.agentScopes[grant.AgentID] = append(f.agentScopes[grant.AgentID], name)
-		}
-	}
-
+	// An existing agent is never written: its list is changed only through the
+	// agent routes.
 	return nil
 }
 
@@ -888,26 +874,9 @@ func (f *fakeStore) refuseAgent(grant store.AgentGrant) error {
 	case grant.NewAgent == nil && (f.agents[grant.AgentID] != grant.Owner || f.revokedAgents[grant.AgentID] ||
 		f.sandboxed[grant.AgentID]):
 		return store.ErrAgentUnavailable
-	case grant.NewAgent == nil && f.overflows(grant):
-		return store.ErrAgentListTooLong
 	default:
 		return nil
 	}
-}
-
-// overflows reports whether adding the approved names to the existing agent's list
-// would make it longer than the column holds (input.MaxScopeListJSONBytes), as the
-// write's own check does.
-func (f *fakeStore) overflows(grant store.AgentGrant) bool {
-	list := slices.Clone(f.agentScopes[grant.AgentID])
-
-	for _, name := range grant.Approved {
-		if !slices.Contains(list, name) {
-			list = append(list, name)
-		}
-	}
-
-	return len(scope.List(list).JSON()) > input.MaxScopeListJSONBytes
 }
 
 // fetchAnswer is what the fake network answers for a URL.
