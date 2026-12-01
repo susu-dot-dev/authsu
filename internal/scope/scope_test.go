@@ -993,3 +993,21 @@ func TestOutsideNamesGrantNothing(t *testing.T) {
 		}
 	}
 }
+
+// TestDefaultAgentList pins the default an agent is given when its creator names
+// no list: the default agent bundle, written out in full, and a list of its own
+// on every call.
+func TestDefaultAgentList(t *testing.T) {
+	t.Parallel()
+
+	got := scope.DefaultAgentList()
+	if !slices.Equal(got, scope.List{scope.DefaultAgent}) {
+		t.Fatalf("DefaultAgentList = %v, want [%s]", got, scope.DefaultAgent)
+	}
+
+	got[0] = "tampered:read"
+
+	if again := scope.DefaultAgentList(); again[0] != scope.DefaultAgent {
+		t.Error("DefaultAgentList returned a shared slice")
+	}
+}

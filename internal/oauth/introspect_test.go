@@ -864,23 +864,26 @@ func consentAgentCases() map[string]struct {
 	existing := map[string]any{"id": agentA1}
 
 	return map[string]c{
-		"a new agent, nothing chosen, at the app":      {ask: "pages:read mcp:write", agent: fresh(nil), want: []string{}},
-		"a new agent, the claims, at the app":          {ask: "openid profile email mcp:read", agent: fresh(nil), want: []string{}},
-		"a new agent, authsu names chosen, at the app": {ask: "mcp:write mcp:read", agent: fresh([]string{"agent:read", "default:agent"}), want: []string{"agent:read", "default:agent"}},
-		"a new agent, nothing chosen, at authsu":       {resource: authResourceURL, ask: "agent:read org:read", agent: fresh(nil), want: []string{}},
-		"a new agent, a list chosen, at authsu":        {resource: authResourceURL, ask: "agent:read agent:create", agent: fresh([]string{"agent:read", "key:read"}), want: []string{"agent:read", "key:read"}},
-		"an existing agent, an empty list, at the app": {ask: bothMCP, agent: existing, want: []string{}},
-		"an existing agent, a bundle held, at the app": {ask: bothMCP, agent: existing, held: []string{"default:agent"}, want: []string{"default:agent"}},
-		"an existing agent, a name held, at the app":   {ask: bothMCP, agent: existing, held: []string{"mcp:read", "agent:read"}, want: []string{"mcp:read", "agent:read"}},
-		"an existing agent, only claims, at the app":   {ask: "openid profile", agent: existing, held: []string{"agent:read"}, want: []string{"agent:read"}},
-		"an existing agent at authsu":                  {resource: authResourceURL, ask: "agent:read agent:create", agent: existing, held: []string{"agent:read"}, want: []string{"agent:read"}},
-		"an existing agent, an empty list, at authsu":  {resource: authResourceURL, ask: "agent:read", agent: existing, want: []string{}},
+		"a new agent, nothing chosen, at the app":         {ask: "pages:read mcp:write", agent: fresh(nil), want: []string{"default:agent"}},
+		"a new agent, the claims, at the app":             {ask: "openid profile email mcp:read", agent: fresh(nil), want: []string{"default:agent"}},
+		"a new agent, an explicit empty list, at the app": {ask: "pages:read mcp:write", agent: fresh([]string{}), want: []string{}},
+		"a new agent, an explicit empty list, at authsu":  {resource: authResourceURL, ask: "agent:read", agent: fresh([]string{}), want: []string{}},
+		"a new agent, authsu names chosen, at the app":    {ask: "mcp:write mcp:read", agent: fresh([]string{"agent:read", "default:agent"}), want: []string{"agent:read", "default:agent"}},
+		"a new agent, nothing chosen, at authsu":          {resource: authResourceURL, ask: "agent:read org:read", agent: fresh(nil), want: []string{"default:agent"}},
+		"a new agent, a list chosen, at authsu":           {resource: authResourceURL, ask: "agent:read agent:create", agent: fresh([]string{"agent:read", "key:read"}), want: []string{"agent:read", "key:read"}},
+		"an existing agent, an empty list, at the app":    {ask: bothMCP, agent: existing, want: []string{}},
+		"an existing agent, a bundle held, at the app":    {ask: bothMCP, agent: existing, held: []string{"default:agent"}, want: []string{"default:agent"}},
+		"an existing agent, a name held, at the app":      {ask: bothMCP, agent: existing, held: []string{"mcp:read", "agent:read"}, want: []string{"mcp:read", "agent:read"}},
+		"an existing agent, only claims, at the app":      {ask: "openid profile", agent: existing, held: []string{"agent:read"}, want: []string{"agent:read"}},
+		"an existing agent at authsu":                     {resource: authResourceURL, ask: "agent:read agent:create", agent: existing, held: []string{"agent:read"}, want: []string{"agent:read"}},
+		"an existing agent, an empty list, at authsu":     {resource: authResourceURL, ask: "agent:read", agent: existing, want: []string{}},
 	}
 }
 
 // TestConsentNeverWritesAnAgentsList: an agent's list is changed only through the
 // agent routes. Through the real consent route, a new agent is created with exactly
-// the list the user chose (nothing, if they chose nothing), and an existing agent is
+// the list the user chose (the default agent list if they named none, and nothing if
+// they named an empty one), and an existing agent is
 // attached with its list as it was, whatever the request approved, at either
 // resource.
 func TestConsentNeverWritesAnAgentsList(t *testing.T) {

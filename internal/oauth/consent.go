@@ -40,7 +40,8 @@ type agentChoice struct {
 
 // newAgentBody is the agent to create with the grant, as the user chose it. Only
 // the name is required: an absent profile is the empty one, and absent scopes
-// are none, so what the agent may do is never more than the user named.
+// are the default agent list (scope.DefaultAgentList), as for an agent a user
+// creates. An explicit empty list is a list of nothing.
 type newAgentBody struct {
 	Name *string `json:"name"`
 
@@ -171,7 +172,7 @@ func parseAgent(choice agentChoice) result.Result[answer] {
 }
 
 // parseNewAgent parses the agent an approval creates. The name is required; an
-// absent profile is the empty one and absent scopes are the empty list.
+// absent profile is the empty one and absent scopes are the default agent list.
 func parseNewAgent(body newAgentBody) result.Result[chosenAgent] {
 	if body.Name == nil {
 		return result.Fail[chosenAgent](invalidConsent(errNoAgentName))
@@ -204,15 +205,15 @@ func parseProfile(body *profileBody) (input.AgentProfile, error) {
 	return input.ParseAgentProfile(sprite)
 }
 
-// parseAgentScopes parses scopes that may be absent, which are none: a new agent is
-// never given a default list.
+// parseAgentScopes parses scopes that may be absent, which are the default agent
+// list, as when a user creates an agent. Present, even empty, is as written: an
+// explicit [] is an agent with no scopes.
 func parseAgentScopes(raw *[]string) (scope.List, error) {
-	var names []string
-	if raw != nil {
-		names = *raw
+	if raw == nil {
+		return scope.DefaultAgentList(), nil
 	}
 
-	parsed, err := input.ParseScopeList(names)
+	parsed, err := input.ParseScopeList(*raw)
 
 	return parsed.List(), err
 }
@@ -322,9 +323,9 @@ func (d Deps) grant(
 // to check again in the write itself.
 //
 // Consent never changes an agent's scope list except by creating a new agent with
-// exactly the list the user chose (agent.new.scopes, or its default). An existing
-// agent is attached as it is: its list is changed only through the agent routes,
-// and several grants may share one agent.
+// exactly the list the user chose (agent.new.scopes, or scope.DefaultAgentList
+// when absent). An existing agent is attached as it is: its list is changed only
+// through the agent routes, and several grants may share one agent.
 func (d Deps) create(
 	call *auth.Call, cfg config.Config, pending opened, chosen answer, code auth.Issued, now time.Time,
 ) error {

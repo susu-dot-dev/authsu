@@ -314,8 +314,8 @@ func TestOAuthFullFlow(t *testing.T) {
 
 			if !existing {
 				agentID = scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", grantID)
-				if got := scalar(t, "SELECT scopes || '|' || name FROM agents WHERE id = ?", agentID); got != "[]|E2E flow agent" {
-					t.Errorf("the new agent is %q, want no scopes and the chosen name", got)
+				if got := scalar(t, "SELECT scopes || '|' || name FROM agents WHERE id = ?", agentID); got != `["default:agent"]|E2E flow agent` {
+					t.Errorf("the new agent is %q, want the default agent list and the chosen name", got)
 				}
 			} else {
 				if got := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", grantID); got != agentID {
@@ -412,8 +412,8 @@ func TestOAuthFullFlow(t *testing.T) {
 			// The scope introspection reports is what the token may do at the resource: the
 			// token's own, without openid (the flow's, no scope of the resource), limited to
 			// what the resource defines. The agent's list is not consulted for the app's
-			// names, so it is what it was (empty for a new agent, the seeded bundle for the
-			// existing one) and the scope is the same for both.
+			// names, so it is what it was (the default agent bundle for a new agent, the seeded
+			// bundle for the existing one) and the scope is the same for both.
 			if !live.Active || live.Scope != "mcp:read mcp:write" || live.ClientID != client.id || live.TokenType != "Bearer" ||
 				live.Sub != holder.userID || live.Act.Sub != agentID || live.Aud != oauthResource || live.Iss != target.apiOrigin ||
 				live.Oid != orgID || orgID == "" {

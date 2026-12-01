@@ -97,9 +97,10 @@ var errProfile = errors.New("profile is not a JSON object")
 const MaxAgentsPerUser = 25
 
 // DefaultScopes is the scope list a user's create gives an agent and its key
-// when the request names none: the default agent bundle. It is written out in
-// full, and never read as "none means default" (docs/permissions_design.md).
-func DefaultScopes() scope.List { return scope.List{scope.DefaultAgent} }
+// when the request names none: the default agent bundle (scope.DefaultAgentList,
+// shared with OAuth consent's new agents). It is written out in full, and never
+// read as "none means default" (docs/permissions_design.md).
+func DefaultScopes() scope.List { return scope.DefaultAgentList() }
 
 // Store is the part of the database the agent routes use. Every method is
 // scoped to one owner, the signed-in user: an agent of another user is not
