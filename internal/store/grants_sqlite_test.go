@@ -1995,3 +1995,108 @@ func TestIntrospectedAgentAndItsListAreNullTogether(t *testing.T) {
 		})
 	}
 }
+
+// TestIntrospectedAppScopesAreTheAgentsRowNow holds, on the real schema, what the
+// effective scope's app term reads: the app_scopes of the agent that holds the
+// grant, as the row holds them in the statement that finds the token, however the
+// text came to be (a list, the empty one, a damaged one, one of names the app does
+// not own), and none for a grant the user holds, whose agent is NULL on the left
+// join. The lenient reading is the store's (audience.ReadAppScopes), so a damaged
+// value is the empty list and a foreign name is dropped, in the table's order.
+func TestIntrospectedAppScopesAreTheAgentsRowNow(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		list  string // the stored text; ignored for a user's grant
+		user  bool
+		want  []string
+		agent bool
+	}{
+		{name: "every app scope", list: `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`,
+			want: []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}, agent: true},
+		{name: "some", list: `["mcp:write","pages:read"]`, want: []string{"pages:read", "mcp:write"}, agent: true},
+		{name: "none", list: `[]`, want: nil, agent: true},
+		{name: "damaged text", list: `not json`, want: nil, agent: true},
+		{name: "not an array", list: `{"pages:read":true}`, want: nil, agent: true},
+		{name: "a JSON null", list: `null`, want: nil, agent: true},
+		{name: "names the app does not own", list: `["agent:read","nope","pages:read"]`,
+			want: []string{"pages:read"}, agent: true},
+		{name: "a repeated name", list: `["pages:read","pages:read"]`, want: []string{"pages:read"}, agent: true},
+		{name: "a grant the user holds", user: true, want: nil, agent: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			world := newExchangeWorld(t)
+			if !test.user {
+				world.must("UPDATE agents SET app_scopes = ? WHERE id = ?", test.list, grantAgent)
+			}
+
+			token := world.agentToken
+			if test.user {
+				token = world.userToken
+			}
+
+			got, found, err := world.store().IntrospectAccessToken(t.Context(), token, mustResourceID(t), now)
+			if err != nil || !found {
+				t.Fatalf("introspect = %v, %v, want a live token", found, err)
+			}
+
+			if (got.AgentID != "") != test.agent || !slices.Equal(got.AgentAppScopes.Claim(), orEmpty(test.want)) {
+				t.Errorf("agent %q, app scopes %v; want an agent: %t and app scopes %v",
+					got.AgentID, got.AgentAppScopes.Claim(), test.agent, test.want)
+			}
+		})
+	}
+}
+
+// orEmpty is names, or the empty non-nil list for nil, as AppScopes.Claim is.
+func orEmpty(names []string) []string {
+	if names == nil {
+		return []string{}
+	}
+
+	return names
+}
+
+// TestIntrospectedAppScopesAreReadLive holds that a PATCH of the agent's appScopes
+// is what the next introspection of a token issued before it reads: the same token,
+// asked about again after each write of the row, reports the list the row holds at
+// that question, narrowing and widening alike, with nothing written to the token.
+func TestIntrospectedAppScopesAreReadLive(t *testing.T) {
+	t.Parallel()
+
+	world := newExchangeWorld(t)
+	owner := mustIDOf(t, grantAgent)
+
+	steps := []struct {
+		patch []string
+		want  []string
+	}{
+		{[]string{"pages:read", "pages:write", "mcp:read"}, []string{"pages:read", "pages:write", "mcp:read"}},
+		{[]string{"mcp:read"}, []string{"mcp:read"}},
+		{[]string{}, []string{}},
+		{[]string{"pages:share", "mcp:write"}, []string{"pages:share", "mcp:write"}},
+	}
+
+	for i, step := range steps {
+		list := appScopesNamed(step.patch...)
+
+		_, err := world.store().PatchAgent(t.Context(), sqOwner, owner, store.AgentPatch{AppScopes: &list, MaxLabels: 20})
+		if err != nil {
+			t.Fatalf("step %d: PatchAgent: %v", i, err)
+		}
+
+		got, found, err := world.store().IntrospectAccessToken(t.Context(), world.agentToken, mustResourceID(t), now)
+		if err != nil || !found {
+			t.Fatalf("step %d: introspect = %v, %v, want a live token", i, found, err)
+		}
+
+		if !slices.Equal(got.AgentAppScopes.Claim(), step.want) {
+			t.Errorf("step %d: app scopes %v after the patch, want %v", i, got.AgentAppScopes.Claim(), step.want)
+		}
+	}
+}

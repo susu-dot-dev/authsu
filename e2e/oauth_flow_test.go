@@ -411,9 +411,9 @@ func TestOAuthFullFlow(t *testing.T) {
 
 			// The scope introspection reports is what the token may do at the resource: the
 			// token's own, without openid (the flow's, no scope of the resource), limited to
-			// what the resource defines. The agent's list is not consulted for the app's
-			// names, so it is what it was (the default agent bundle for a new agent, the seeded
-			// bundle for the existing one) and the scope is the same for both.
+			// what the resource defines and to the app scopes the agent holds. The new agent
+			// was given every app scope at consent (newAgentChoice) and the existing one was
+			// seeded with them, so the scope is the same for both.
 			if !live.Active || live.Scope != "mcp:read mcp:write" || live.ClientID != client.id || live.TokenType != "Bearer" ||
 				live.Sub != holder.userID || live.Act.Sub != agentID || live.Aud != oauthResource || live.Iss != target.apiOrigin ||
 				live.Oid != orgID || orgID == "" {

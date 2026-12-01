@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -195,12 +194,15 @@ func TestAgentCreateAppScopesAreTheRowsNotTheCallers(t *testing.T) {
 			db.setCreatorAppScopes(`["pages:write"]`)
 		}, store.ErrAppScopesExceeded},
 		{"narrowed to none", func(db testDB) { db.setCreatorAppScopes(`[]`) }, store.ErrAppScopesExceeded},
-		{"revoked: the guard and the insert both refuse", func(db testDB) {
+		// The creating agent is joined in the insert's WHERE, so a creator that is
+		// revoked or is not the owner's matches no row and is the limit's kind of
+		// refusal (the key insert's conflict), not the app scopes' column.
+		{"revoked: the insert matches no row", func(db testDB) {
 			db.must("UPDATE agents SET revoked_at = ? WHERE id = ?", now.Unix(), appCreator)
-		}, store.ErrAppScopesExceeded},
+		}, store.ErrConflict},
 		{"the agent is not the owner's", func(db testDB) {
 			db.must("UPDATE agents SET user_id = ? WHERE id = ?", sqOther, appCreator)
-		}, store.ErrAppScopesExceeded},
+		}, store.ErrConflict},
 	}
 
 	for _, test := range tests {
@@ -313,78 +315,13 @@ func TestAgentCreateAppScopesNarrowedBetweenRequestAndWrite(t *testing.T) {
 	}
 }
 
-// TestAgentCreateAppScopesInsertIsBoundedWithoutTheGuard holds the insert's own
-// condition to the rule on its own, which the guard before it would otherwise
-// hide: the batch is run through a port that removes the guard (and the guard's
-// result, so the positions still match). A list that is not within the creating
-// agent's writes no row, and the key insert after it, which reads the agent's
-// row, fails the batch as the conflict every missing agent is. So even if the
-// guard were lost, an agent could not create a wider one.
-func TestAgentCreateAppScopesInsertIsBoundedWithoutTheGuard(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		creator string
-		asked   []string
-		allowed bool
-	}{
-		{"within", `["pages:read","mcp:read"]`, []string{"mcp:read"}, true},
-		{"none asked", `[]`, nil, true},
-		{"outside", `["pages:read"]`, []string{"pages:write"}, false},
-		{"one outside among those inside", `["pages:read"]`, []string{"pages:read", "mcp:read"}, false},
-		{"asked of an agent with none", `[]`, []string{"pages:read"}, false},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			db := openDB(t, "")
-			db.seedWorld()
-			db.setCreatorAppScopes(test.creator)
-
-			unguarded := store.New(func(ctx context.Context, statements ...store.Statement) ([]store.Result, error) {
-				kept := slices.DeleteFunc(slices.Clone(statements), func(s store.Statement) bool {
-					return strings.Contains(s.Query, "SELECT ?1, ?2, NULL")
-				})
-
-				if len(kept) != len(statements)-1 {
-					t.Fatalf("the batch has %d statements without the guard, want %d", len(kept), len(statements)-1)
-				}
-
-				results, err := db.exec(ctx, kept...)
-				if err != nil {
-					return nil, err
-				}
-
-				return append([]store.Result{{}}, results...), nil
-			})
-
-			stored, err := unguarded.CreateAgent(t.Context(), db.byAgent(t, test.asked...))
-			agents, keys, secrets := db.childRows()
-
-			if test.allowed {
-				if err != nil || stored.AppScopes.JSON() != appScopesNamed(test.asked...).JSON() || agents != 1 {
-					t.Fatalf("CreateAgent = %+v, %v, %d agents; want the child", stored, err, agents)
-				}
-
-				return
-			}
-
-			if !errors.Is(err, store.ErrConflict) || agents+keys+secrets != 0 {
-				t.Errorf("error %v, %d agents, %d keys, %d secrets; want a conflict and nothing written",
-					err, agents, keys, secrets)
-			}
-		})
-	}
-}
-
-// TestAgentCreateAppScopesGuardAndInsertAgree holds the two statements that judge
-// the bound to the same answer for every pair of lists there is: the guard
-// refuses exactly when the insert would not have written the row. It runs the
-// insert on its own, without the guard, as the contract of the condition.
-func TestAgentCreateAppScopesGuardAndInsertAgree(t *testing.T) {
+// TestAgentCreateAppScopesMatchSubsetOf holds the bound the write judges to the
+// answer Go gives for every pair of lists there is (audience.AppScopes.SubsetOf):
+// the create is refused exactly when the asked list is not a subset of the held
+// one, for both statements that carry the bound, the agent's own create and a
+// create through a grant an agent holds. They share one text
+// (TestAppScopesBoundIsOneRule), and this holds that text to the contract.
+func TestAgentCreateAppScopesMatchSubsetOf(t *testing.T) {
 	t.Parallel()
 
 	names := audience.AllAppScopes().Claim()
@@ -393,31 +330,40 @@ func TestAgentCreateAppScopesGuardAndInsertAgree(t *testing.T) {
 	// subsets of the five app scopes.
 	subsets := appScopeSubsets(names)
 
-	db := openDB(t, "")
-	db.seedWorld()
+	for _, kind := range []string{"an agent's create", "a create bounded by a grant's agent"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 
-	for _, held := range subsets {
-		db.setCreatorAppScopes(appScopesNamed(held...).JSON())
+			db := openDB(t, "")
+			db.seedWorld()
 
-		for _, asked := range subsets {
-			within := appScopesNamed(asked...).SubsetOf(appScopesNamed(held...))
+			for _, held := range subsets {
+				db.setCreatorAppScopes(appScopesNamed(held...).JSON())
 
-			// The agent inserts of the two creates are made directly, as their text
-			// is, with the same bound, to see whether each would write the row.
-			_, err := db.store().CreateAgent(t.Context(), db.byAgent(t, asked...))
-			refused := errors.Is(err, store.ErrAppScopesExceeded)
+				for _, asked := range subsets {
+					within := appScopesNamed(asked...).SubsetOf(appScopesNamed(held...))
 
-			if refused == within {
-				t.Fatalf("held %v, asked %v: within = %v but refused = %v (%v)", held, asked, within, refused, err)
+					agent := db.byAgent(t, asked...)
+					if kind != "an agent's create" {
+						agent.CreatedBy, agent.Scopes = "", `["agent:read"]`
+					}
+
+					_, err := db.store().CreateAgent(t.Context(), agent)
+					refused := errors.Is(err, store.ErrAppScopesExceeded)
+
+					if refused == within {
+						t.Fatalf("held %v, asked %v: within = %v but refused = %v (%v)", held, asked, within, refused, err)
+					}
+
+					if err == nil {
+						// Put the world back for the next pair.
+						db.must("DELETE FROM api_keys WHERE id = ?", appChildKey)
+						db.must("DELETE FROM secrets WHERE id = ?", appChildKey)
+						db.must("DELETE FROM agents WHERE id = ?", appChild)
+					}
+				}
 			}
-
-			if err == nil {
-				// Put the world back for the next pair.
-				db.must("DELETE FROM api_keys WHERE id = ?", appChildKey)
-				db.must("DELETE FROM secrets WHERE id = ?", appChildKey)
-				db.must("DELETE FROM agents WHERE id = ?", appChild)
-			}
-		}
+		})
 	}
 }
 
@@ -630,41 +576,58 @@ func TestConsentCreatesAgentWithTheChosenAppScopes(t *testing.T) {
 	}
 }
 
-// TestAppScopesBoundIsOneRule holds the guard's condition and the insert's to
-// the same text with their placeholder numbers taken out, so the two statements
-// cannot come to disagree about what "within" is, and holds that neither writes
-// the bound anywhere but where the rule says (the bound is the row's, never an
-// argument).
+// TestAppScopesBoundIsOneRule holds that the two agent inserts that carry the app
+// scopes bound carry the same text of it, and that nothing else does: the bound
+// is the value of the app_scopes column (a CASE that is NULL when the list is not
+// within the bound), it reads the bounding agent from its row, and an insert of
+// neither kind has any other condition on the list. A change to the rule is a
+// change to one constant, appScopesWithinBound, and cannot reach one statement
+// without the other.
+//
+//nolint:cyclop // one check per property of the shared text; splitting it would only scatter them
 func TestAppScopesBoundIsOneRule(t *testing.T) {
 	t.Parallel()
 
 	queries := packageQueries(t)
-	numbered := regexp.MustCompile(`\?\d`)
-	within := regexp.MustCompile(
-		`NOT EXISTS \(SELECT 1 FROM json_each\(\?\d\) n WHERE NOT EXISTS .*?h\.value = n\.value\)\)`)
+	within := regexp.MustCompile(`CASE WHEN \?9 IS NULL OR NOT EXISTS .*?THEN \?8 END`)
 
-	rules := map[string]string{}
+	var rule string
 
-	for _, name := range []string{"insertAgentByAgentQuery", "agentAppScopesGuardQuery"} {
+	for _, name := range []string{"insertAgentQuery", "insertAgentByAgentQuery"} {
 		found := within.FindAllString(squash(queries[name]), -1)
 		if len(found) != 1 {
 			t.Fatalf("%s holds %d app scope bounds, want one:\n%s", name, len(found), squash(queries[name]))
 		}
 
-		rules[name] = numbered.ReplaceAllString(found[0], "?")
+		if rule != "" && found[0] != rule {
+			t.Errorf("the bound differs:\n%s\n%s", rule, found[0])
+		}
+
+		rule = found[0]
 	}
 
-	if rules["insertAgentByAgentQuery"] != rules["agentAppScopesGuardQuery"] {
-		t.Errorf("the bound differs:\n%s\n%s", rules["insertAgentByAgentQuery"], rules["agentAppScopesGuardQuery"])
+	// The creating agent's own list is read from its row, the owner's and active,
+	// and it is the value of the column, not a condition of the WHERE.
+	for _, want := range []string{
+		"json_each(c.app_scopes)", "c.id = ?9", "c.user_id = ?5", "c.revoked_at IS NULL", "h.value = n.value",
+	} {
+		if !strings.Contains(rule, want) {
+			t.Errorf("the bound lacks %q: %s", want, rule)
+		}
 	}
 
-	// The creating agent's own list is read from its row, c.app_scopes, and a
-	// user's insert holds no such bound.
-	if !strings.Contains(rules["insertAgentByAgentQuery"], "json_each(c.app_scopes)") {
-		t.Errorf("the bound does not read the creating agent's row: %s", rules["insertAgentByAgentQuery"])
-	}
+	for _, name := range []string{"insertAgentQuery", "insertAgentByAgentQuery"} {
+		text := squash(queries[name])
 
-	if within.MatchString(squash(queries["insertAgentQuery"])) {
-		t.Error("a user's insert is bounded by an agent's list, which no user's create has")
+		if !strings.Contains(text, ", ?7, "+rule+" FROM users u") {
+			t.Errorf("%s does not write the bound as the value of app_scopes, the last column:\n%s", name, text)
+		}
+
+		// Nothing of the bound is left in the WHERE: the WHERE is what follows the
+		// FROM, and it holds no condition on the list.
+		where := text[strings.Index(text, " FROM users u")+len(" FROM users u"):]
+		if strings.Contains(where, "json_each") || strings.Contains(where, "c.app_scopes") {
+			t.Errorf("%s still judges the app scopes in its WHERE:\n%s", name, where)
+		}
 	}
 }

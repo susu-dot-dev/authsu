@@ -61,8 +61,9 @@ type Agent struct {
 	// AppScopes is the agent's app scope list (agents.app_scopes): what it may do
 	// at the Pages application. It is read as scope.Read reads a list, leniently
 	// and failing closed: a stored value that is damaged is the empty list, and a
-	// name the App resource does not own is dropped. It is kept for the app and is
-	// not yet read by any authorization decision here.
+	// name the App resource does not own is dropped. It bounds the app's names an
+	// OAuth access token of the agent's grant is reported with (introspection), and
+	// the app scopes of an agent it creates.
 	AppScopes audience.AppScopes
 
 	// Profile is agents.profile as stored: JSON text of an object, such as the
@@ -358,30 +359,72 @@ const ownerHasRoomForAgent = `(SELECT count(*) FROM agents a WHERE a.user_id = u
          AND (a.sandbox_id IS NULL
               OR EXISTS (SELECT 1 FROM orgs g WHERE g.id = a.sandbox_id AND g.expires_at > ?4))) < ?6`
 
-// appScopesWithinCreator holds when every name of the JSON array ?8 is a name of
-// the app_scopes of the row aliased c, the agent that bounds the new agent's app
-// scopes. It is part of the write (insertAgentByAgentQuery), so it reads c as the
-// insert reads it: there is no earlier read for another request to make stale. An
-// empty array is within every list, so an agent with no app scopes may still
-// create an agent that has none. A stored list that is not a JSON array makes
+// appScopesWithinBound is the app scopes rule of both agent inserts, written once
+// and shared so that they cannot disagree about it. It is the whole expression of
+// the new row's app_scopes column:
+//
+//	CASE WHEN <within> THEN ?8 END
+//
+// Both statements number the parameters it reads the same way: ?8 is the list (the
+// JSON text of an audience.AppScopes), ?9 the agent that bounds it, NULL for no
+// bound, and ?5 the owner (which each statement also joins users on, so it is the
+// owner the row is written for). <within> holds when there is no bound, or every
+// name of the list is a name of the app_scopes of the bounding agent's row, read
+// here as the insert reads it, in the same statement and the same instant, so there
+// is no earlier read for another request to make stale. The agent must also be the
+// owner's and not revoked, so a bound by an agent that was revoked, or is not the
+// owner's, or does not exist, is not within: nothing is within a row that is not
+// there. An empty list is within every list, so an agent with no app scopes may
+// still create an agent that has none. A stored list that is not a JSON array makes
 // json_each fail, which fails the batch as a defect and creates nothing, the safe
 // way to fail; the column's CHECK keeps it text, and every write of it is Go's.
 // json_each is part of the JSON functions D1 supports (see scopeWithinGrant).
 //
-// appScopesWithinGuard is the same rule for the guard statement that precedes
-// it (agentAppScopesGuardQuery), which numbers the list ?3. A test holds the two
-// to the same text with the number taken out (TestAppScopesBoundIsOneRule), so the
-// guard and the insert cannot disagree about what "within" is.
-const (
-	appScopesWithinCreator = `NOT EXISTS (SELECT 1 FROM json_each(?8) n
-         WHERE NOT EXISTS (SELECT 1 FROM json_each(c.app_scopes) h WHERE h.value = n.value))`
-	appScopesWithinGuard = `NOT EXISTS (SELECT 1 FROM json_each(?3) n
-         WHERE NOT EXISTS (SELECT 1 FROM json_each(c.app_scopes) h WHERE h.value = n.value))`
-)
+// A CASE without an ELSE is NULL, and app_scopes is NOT NULL, so a list that is not
+// within the bound fails the INSERT on agents.app_scopes, which the batch reports
+// as a conflict that names that column: the refusal says why it is one (see
+// agentInsertShape). Only an agent insert writes that column in a create, and a
+// NULL is refused as NOT NULL before the column's CHECK is looked at, so the name
+// cannot be anyone else's.
+const appScopesWithinBound = `CASE WHEN ?9 IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(?8) n
+         WHERE NOT EXISTS (SELECT 1 FROM agents c, json_each(c.app_scopes) h
+                           WHERE c.id = ?9 AND c.user_id = ?5 AND c.revoked_at IS NULL AND h.value = n.value))
+       THEN ?8 END`
+
+// agentSandboxKind is the value of the new row's sandbox_kind column in a create
+// by a user, as the whole column expression. A sandbox_kind is fixed to 'sandbox'
+// by the schema (its CHECK) and is the second half of the foreign key to the
+// sandbox, so the only value a create ever writes is the kind of a sandbox
+// (?11, OrgKindSandbox, bound and not written as a literal). The condition on the
+// sandbox is its value:
+//
+//   - no sandbox asked for (?10 is NULL): ?11, which is the kind of a sandbox and so
+//     what the column is fixed to; the key does not look at it, because sandbox_id
+//     is NULL (an ordinary agent);
+//   - a sandbox asked for: the kind of the row of orgs that is that sandbox, of the
+//     kind ?11, not expired as of ?4, and administered by the owner ?5 (an
+//     org_admins row), read here, in the write. A sandbox that is not one the
+//     owner administers, is a standard organization, has run out, or does not
+//     exist selects no row: the value is NULL, and sandbox_kind is NOT NULL, so
+//     the INSERT fails on agents.sandbox_kind, which the batch reports as a
+//     conflict that names that column (see agentInsertShape).
+//
+// A user's sandbox is the one they created, so this is also what stops an agent
+// being put in someone else's sandbox, or in a standard organization, or one that
+// has run out. The kind it selects is the same one the column is fixed to, so
+// the composite foreign key (sandbox_id, sandbox_kind) to orgs (id, kind) is
+// satisfied by the very row the condition found, and by no other.
+//
+// An agent's create (insertAgentByAgentQuery) does not use it: its sandbox is the
+// creating agent's own, read from that agent's row, and judged in its WHERE.
+const agentSandboxKind = `CASE WHEN ?10 IS NULL THEN ?11
+         ELSE (SELECT g.kind FROM orgs g JOIN org_admins m ON m.org_id = g.id
+               WHERE g.id = ?10 AND g.kind = ?11 AND g.expires_at > ?4 AND m.user_id = ?5) END`
 
 // insertAgentQuery creates an agent for a user, if the user may have another.
 // The conditions are part of the write, because D1 has no interactive
-// transaction and a count read before it would race with another create:
+// transaction and a count read before it would race with another create. Two of
+// them are in the WHERE, and fail as no row:
 //
 //   - the owner must be an active account. The owner is read from users here,
 //     not trusted from the request, so an account revoked after the request was
@@ -390,104 +433,56 @@ const (
 //     the write, so two creates at the limit cannot both succeed. An agent of a
 //     sandbox that has expired as of ?4 is not counted: the sandbox is inert
 //     and may not have been deleted yet, so its agents must not hold the
-//     user at the limit;
-//   - when a sandbox is asked for (?7 is not NULL) it must be a sandbox
-//     (?8 is its kind), not expired as of ?4, and the owner must be its
-//     administrator, an org_admins row read here. A user's sandbox is the one
-//     they created, so this is also what stops an agent being put in someone
-//     else's sandbox, or in a standard organization, or one that has run out.
+//     user at the limit.
 //
 // A conditional INSERT ... SELECT that matches nothing is not an error, so the
 // key insert that follows in the same batch depends on this row existing (see
-// insertAgentKeyQuery), which turns "no agent was created" into a failed batch.
-// A refused sandbox is told apart from the other refusals by the statement
-// before this one (agentSandboxGuardQuery).
+// insertAgentKeyQuery), which turns "no agent was created" into a failed batch
+// that names agent... api_keys.user_id: a conflict the feature answers as the
+// limit.
+//
+// The other two conditions are the VALUE of a column that is NOT NULL, and that no
+// statement but an agent insert writes, so a condition that fails is a constraint
+// failure on that column, and the column's name is what says which condition it was
+// (agentInsertShape), with nothing else in the batch to be taken for it:
+//
+//   - the sandbox (agentSandboxKind) is the value of sandbox_kind: when one is
+//     asked for (?10 is not NULL) it must be a sandbox (?11 is its kind), not
+//     expired as of ?4, and the owner must be its administrator, an org_admins row
+//     read here;
+//   - the app scopes (appScopesWithinBound) are the value of app_scopes: when an
+//     agent bounds them (?9 is not NULL) every name must be one of that agent's
+//     own, read here.
+//
+// NOT NULL is checked in column order, so when both fail the earlier column is the
+// one that is named: sandbox_kind comes before app_scopes in the table, so a create
+// that is refused for both is told its sandbox is unavailable. It is the order
+// agentInsertShape documents and a test pins. A WHERE that matches nothing never
+// reaches the columns, so a revoked owner or the limit is reported by the key insert
+// whatever the sandbox and the list were.
 //
 // RETURNING gives the scopes and the sandbox the row was written with, so a
 // caller reports what is stored and not what it offered.
 //
-// The agent's app scopes are the list the create names (?10, the JSON text of an
+// The agent's app scopes are the list the create names (?8, the JSON text of an
 // audience.AppScopes, '[]' for none), written out in full and not left to the
 // column's default. They are the request's, never copied from anywhere; whether
-// they may be what the request names is the caller's rule, which an agent's create
-// (insertAgentByAgentQuery) and a create through an OAuth access token whose grant
-// an agent holds (agentAppScopesGuardQuery) enforce in the same batch.
+// they may be what the request names is the bound's rule (?9), which an agent's
+// create and a create through an OAuth access token whose grant an agent holds
+// both state, in the same text as insertAgentByAgentQuery.
 //
 // Arguments, by number: ?1 id, ?2 name, ?3 scopes, ?4 created_at, ?5 user id,
-// ?6 the maximum active agents a user may have, ?7 the sandbox or NULL for an
-// ordinary agent, ?8 the kind of a sandbox, ?9 the profile (JSON text), ?10 the
-// app scopes (JSON text).
+// ?6 the maximum active agents a user may have, ?7 the profile (JSON text), ?8 the
+// app scopes (JSON text), ?9 the agent that bounds the app scopes, or NULL, ?10 the
+// sandbox or NULL for an ordinary agent, ?11 the kind of a sandbox.
 const insertAgentQuery = `
-INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)
-SELECT ?1, u.id, ?2, ?3, ?4, ?7, ?9, ?10
+INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, sandbox_kind, profile, app_scopes)
+SELECT ?1, u.id, ?2, ?3, ?4, ?10, ` + agentSandboxKind + `, ?7, ` + appScopesWithinBound + `
 FROM users u
 WHERE u.id = ?5
   AND u.revoked_at IS NULL
   AND ` + ownerHasRoomForAgent + `
-  AND (?7 IS NULL OR EXISTS (SELECT 1 FROM orgs g JOIN org_admins m ON m.org_id = g.id
-                             WHERE g.id = ?7 AND g.kind = ?8 AND g.expires_at > ?4 AND m.user_id = u.id))
 RETURNING scopes, sandbox_id, app_scopes`
-
-// agentSandboxGuardQuery is the first statement of a create that names a
-// sandbox. It writes nothing when the sandbox is usable: it selects a row only
-// when the sandbox is NOT one the user administers that is a sandbox and has
-// not expired, and that row has a NULL org_id, which the NOT NULL of
-// org_admins.org_id refuses. The batch then fails as a conflict, which rolls
-// everything back, and which column failed says why: the name is org_admins'
-// and no other statement of the batch writes that table, so it cannot be taken
-// for the limit or a revoked account, which the key insert reports as
-// api_keys.user_id. It repeats the condition of insertAgentQuery, and is
-// evaluated in the same batch and the same instant, so the two cannot disagree.
-//
-// Arguments, by number: ?1 the sandbox, ?2 user id, ?3 now (unix seconds), ?4
-// the kind of a sandbox.
-const agentSandboxGuardQuery = `
-INSERT INTO org_admins (org_id, user_id, created_at)
-SELECT NULL, ?2, ?3
-WHERE NOT EXISTS (SELECT 1 FROM orgs g JOIN org_admins m ON m.org_id = g.id
-                  WHERE g.id = ?1 AND g.kind = ?4 AND g.expires_at > ?3 AND m.user_id = ?2)`
-
-// agentSandboxGuardColumn is the column agentSandboxGuardQuery fails on, as
-// SQLite names it in "NOT NULL constraint failed: org_admins.org_id".
-const agentSandboxGuardColumn = "org_admins.org_id"
-
-// agentAppScopesGuardQuery is the statement that comes before an agent insert
-// whose app scopes are bounded by an agent's (an agent's own create, and a create
-// through an OAuth access token whose grant an agent holds). It writes nothing
-// when the list is within the agent's: it selects a row only when it is NOT, and
-// that row has a NULL created_at, which the NOT NULL of org_admins.created_at
-// refuses. The batch then fails as a conflict, which rolls everything back, and
-// which column failed says why: it is the sandbox guard's own device
-// (agentSandboxGuardQuery, which NULLs org_id), and the two are told apart by the
-// column's name (agentAppScopesGuardColumn), which no other statement of a create
-// leaves NULL.
-//
-// The agent is read here as the insert reads it, in the same transaction and the
-// same instant, and the condition is the same text (appScopesWithinGuard against
-// appScopesWithinCreator), so the two cannot disagree. It also refuses when the
-// agent is not the owner's, is revoked or does not exist, as the insert itself
-// does (the agent's create joins the creating agent active), and that refusal is
-// the same conflict, which is why the key insert's own failure is not what a
-// narrowed creator is told: every refusal of a create with a bound is a conflict
-// the feature cannot tell from the limit, except this column's.
-//
-// org_id and user_id are non-NULL, so the only NULL is created_at, and NOT NULL
-// is checked before anything that could name org_id (its foreign key): the row is
-// refused before it exists. The agent's id stands in for the org id, which is
-// never written.
-//
-// Arguments, by number: ?1 the bounding agent's id, ?2 user id, ?3 the app scopes
-// (JSON text).
-const agentAppScopesGuardQuery = `
-INSERT INTO org_admins (org_id, user_id, created_at)
-SELECT ?1, ?2, NULL
-WHERE NOT EXISTS (SELECT 1 FROM agents c
-                  WHERE c.id = ?1 AND c.user_id = ?2 AND c.revoked_at IS NULL
-                    AND ` + appScopesWithinGuard + `)`
-
-// agentAppScopesGuardColumn is the column agentAppScopesGuardQuery fails on, as
-// SQLite names it in "NOT NULL constraint failed: org_admins.created_at".
-const agentAppScopesGuardColumn = "org_admins.created_at"
 
 // insertAgentByAgentQuery creates an agent on behalf of another agent of the
 // same user. It is insertAgentQuery with three differences, all part of the
@@ -505,6 +500,11 @@ const agentAppScopesGuardColumn = "org_admins.created_at"
 //   - the creating agent must belong to the owner and still be active, so an
 //     agent revoked after the request was authenticated creates nothing.
 //
+// All three are conditions of the WHERE and the join, and fail as no row, which
+// the key insert after it turns into the conflict the feature answers as the
+// limit. There is no sandbox condition on a column here: the sandbox is the
+// creating agent's own and its standing is the limit's kind of refusal.
+//
 // RETURNING gives the scopes and sandbox the row was written with, which here
 // are the creating agent's as the write read them: the only place they are
 // known, since they are not arguments.
@@ -513,21 +513,26 @@ const agentAppScopesGuardColumn = "org_admins.created_at"
 // creating agent: like labels it is presentation and carries no authority.
 //
 // The app scopes are the request's (?8), unlike the authsu scopes, which are
-// copied, and bounded by the creating agent's: every name of ?8 must be a name of
-// the creating agent's own app_scopes, read from its row in this statement
-// (appScopesWithin). The rule is the write's own condition, so it is judged on
-// the row the insert reads, in the same instant as the agent's being active, and
-// an agent that was narrowed between the request being verified and this write
-// cannot create a wider one. A list that is not within it matches no row, which
-// agentAppScopesGuardQuery, the statement before this one, turns into a failed
-// batch that names it.
+// copied, and bounded by the creating agent's, which is ?9 (the creating agent
+// itself, here), by the same text as insertAgentQuery's: appScopesWithinBound, the
+// value of the app_scopes column. The rule is the write's own condition, so it is
+// judged on the row the insert reads, in the same instant as the agent's being
+// active, and an agent that was narrowed between the request being verified and
+// this write cannot create a wider one: the list is not within it, the column is
+// NULL, and the batch fails on agents.app_scopes, which is how the refusal names
+// itself.
+//
+// The creating agent is ?3 and ?9 both, and the statement reads it twice, once
+// through the join and once in the bound, which is harmless: they are the same row
+// of the same transaction.
 //
 // Arguments, by number: ?1 id, ?2 name, ?3 the creating agent's id, ?4
 // created_at, ?5 user id, ?6 the maximum active agents a user may have, ?7 the
-// profile (JSON text), ?8 the app scopes (JSON text).
+// profile (JSON text), ?8 the app scopes (JSON text), ?9 the agent that bounds
+// them (the creating agent's id again).
 const insertAgentByAgentQuery = `
 INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)
-SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7, ?8
+SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7, ` + appScopesWithinBound + `
 FROM users u
 JOIN agents c ON c.user_id = u.id AND c.id = ?3 AND c.revoked_at IS NULL
 WHERE u.id = ?5
@@ -535,7 +540,6 @@ WHERE u.id = ?5
   AND ` + ownerHasRoomForAgent + `
   AND (c.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g
                                        WHERE g.id = c.sandbox_id AND g.kind = c.sandbox_kind AND g.expires_at > ?4))
-  AND ` + appScopesWithinCreator + `
 RETURNING scopes, sandbox_id, app_scopes`
 
 // insertAgentKeyQuery writes an agent's API key's own row, after its secret
@@ -632,7 +636,7 @@ type NewAgent struct {
 	// (CreatedBy), and the agent that holds the grant for a create through an
 	// OAuth access token whose grant an agent holds (where CreatedBy is empty,
 	// because the new agent is not a copy of it). The bound is part of the write,
-	// read from that agent's row there (appScopesWithinCreator), not compared by
+	// read from that agent's row there (appScopesWithinBound), not compared by
 	// the caller beforehand: a create whose list is not within the list the row
 	// holds when the write runs creates nothing and is ErrAppScopesExceeded, so
 	// an agent narrowed after the request was verified cannot create a wider one.
@@ -685,57 +689,59 @@ type CreatedAgent struct {
 //
 // It returns ErrAppScopesExceeded when the create is bounded by an agent's app
 // scopes (AppScopesBoundBy) and the list asked for is not within the app_scopes
-// the agent's row holds in the write. The agent's create has no other app scope
-// condition to read first, so a creator narrowed between the request being
-// verified and the write cannot make a wider agent: the bound is judged on the row
-// the write reads, in the batch that writes.
+// the agent's row holds in the write. There is no earlier read, so a creator
+// narrowed between the request being verified and the write cannot make a wider
+// agent: the bound is judged on the row the write reads, in the batch that writes.
 //
 // It returns ErrSandboxUnavailable when a user asked for a sandbox that is not
 // an unexpired sandbox they administer: it does not exist, is someone else's,
-// is a standard organization, or has expired. It returns ErrConflict in that
-// case: the owner already has MaxActive active agents, the account was revoked
-// after the request was authenticated, or the creating agent's sandbox expired.
-// The write cannot tell which, and a revoked account has no session to be told on.
-// A creating agent that was revoked, or is not the owner's, is ErrAppScopesExceeded
-// whatever list was asked for, because the app scopes guard refuses it.
+// is a standard organization, or has expired. Both refusals are conflicts that
+// name the column the agent insert failed on (agentInsertShape), and keep
+// ErrConflict in their chain.
+//
+// When more than one condition fails at once, the refusal is the one whose column
+// comes first in the agents table, because SQLite checks NOT NULL in column order:
+// sandbox_kind is before app_scopes, so a create that names an unavailable sandbox
+// AND an app scope list outside its bound is ErrSandboxUnavailable. A create the
+// WHERE refuses (the owner revoked, or at the limit) never reaches the columns:
+// it is a plain ErrConflict, whatever else was wrong with it, and so is an agent's
+// create whose creating agent is revoked, is not the owner's or has no standing
+// sandbox (insertAgentByAgentQuery joins it in the WHERE). The key insert's own
+// failure is what names those, as api_keys.user_id, and they are the limit's kind
+// of refusal.
+//
 // The id and the key's id are fresh UUIDv7s and the key's hash that of 256
 // random bits, so no other constraint can conflict.
 func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, error) {
 	o := op{failed: CodeAgentCreateFailed, rejected: CodeAgentCreateRejected, description: agentsDescription}
 
 	created := agent.CreatedAt.Unix()
-
-	var guard []Statement
-
 	profile := agent.Profile.JSON()
 	appScopes := agent.AppScopes.JSON()
 
-	insert := agentInsert(agent.ID, agent.Name.String(), agent.Scopes, created, agent.Owner, agent.MaxActive, "", profile,
-		appScopes)
-
-	switch {
-	case agent.CreatedBy != "":
-		insert = Statement{Query: insertAgentByAgentQuery, Args: []any{
-			agent.ID, agent.Name.String(), agent.CreatedBy, created, agent.Owner, int64(agent.MaxActive), profile, appScopes,
-		}}
-	case agent.Sandbox.String() != "":
-		insert = agentInsert(
-			agent.ID, agent.Name.String(), agent.Scopes, created, agent.Owner, agent.MaxActive, agent.Sandbox.String(),
-			profile, appScopes)
-		guard = []Statement{{Query: agentSandboxGuardQuery, Args: []any{
-			agent.Sandbox.String(), agent.Owner, created, OrgKindSandbox,
-		}}}
+	// The agent's own create is bounded by itself, and a create through a grant an
+	// agent holds by that agent: both state it in AppScopesBoundBy, and NULL is no
+	// bound.
+	var bound any
+	if agent.AppScopesBoundBy != "" {
+		bound = agent.AppScopesBoundBy
 	}
 
-	// A bound by an agent's app scopes is a guard of its own, first, so that a
-	// list outside it fails the batch under a name that says so, and not as the
-	// limit or a revoked owner. An agent's create is bounded by itself, and a
-	// create through a grant an agent holds by that agent; the guard is the same
-	// rule as the insert's own condition when the agent's create has one.
-	if agent.AppScopesBoundBy != "" {
-		guard = slices.Concat([]Statement{{Query: agentAppScopesGuardQuery, Args: []any{
-			agent.AppScopesBoundBy, agent.Owner, appScopes,
-		}}}, guard)
+	insert := Statement{Query: insertAgentByAgentQuery, Args: []any{
+		agent.ID, agent.Name.String(), agent.CreatedBy, created, agent.Owner, int64(agent.MaxActive), profile, appScopes,
+		bound,
+	}}
+
+	if agent.CreatedBy == "" {
+		var sandbox any
+		if agent.Sandbox.String() != "" {
+			sandbox = agent.Sandbox.String()
+		}
+
+		insert = Statement{Query: insertAgentQuery, Args: []any{
+			agent.ID, agent.Name.String(), agent.Scopes, created, agent.Owner, int64(agent.MaxActive), profile, appScopes,
+			bound, sandbox, OrgKindSandbox,
+		}}
 	}
 
 	secret := insertSecret(agent.KeyID, KindAPIKey, agent.KeyHash, agent.KeyExpiresAt.Unix(), created)
@@ -749,14 +755,13 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 		labelInserts[i] = Statement{Query: insertAgentLabelQuery, Args: []any{agent.ID, label.String()}}
 	}
 
-	// The sandbox guard when there is one, the agent, its key's secret, its key,
-	// then each label: the key and every label read the agent's row, so none of
-	// them can be written for an agent that was not, and the key's failure rolls
-	// back the secret before it.
-	statements := slices.Concat(guard, []Statement{insert, secret, key}, labelInserts)
+	// The agent, its key's secret, its key, then each label: the key and every
+	// label read the agent's row, so none of them can be written for an agent that
+	// was not, and the key's failure rolls back the secret before it.
+	statements := slices.Concat([]Statement{insert, secret, key}, labelInserts)
 
 	stored, err := result.Of(s.run(ctx, o, statements...)).
-		Then(func(results []Result) (CreatedAgent, error) { return one(results[len(guard)].Rows, o, readCreated) }).
+		Then(func(results []Result) (CreatedAgent, error) { return one(results[0].Rows, o, readCreated) }).
 		MapErr(func(err error) error { return agentInsertShape(o, err) }).
 		Get()
 
@@ -769,18 +774,15 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 // sandboxes.
 var ErrSandboxUnavailable = errors.New("the sandbox is not an unexpired sandbox of the user")
 
-// agentInsert is the insert of an agent a user creates, with the sandbox it is to
-// be in, or "" for none, its profile as JSON text and its app scopes as JSON text.
+// agentInsert is the insert of an agent a user creates in no sandbox and with no
+// bound on its app scopes, as a consent creates one: its scopes, its profile as
+// JSON text and its app scopes as JSON text are the user's choice, and whether
+// the user may give them is not a question here.
 func agentInsert(
-	id, name, scopes string, created int64, owner string, maxActive int, sandbox, profile, appScopes string,
+	id, name, scopes string, created int64, owner string, maxActive int, profile, appScopes string,
 ) Statement {
-	var inSandbox any
-	if sandbox != "" {
-		inSandbox = sandbox
-	}
-
 	return Statement{Query: insertAgentQuery, Args: []any{
-		id, name, scopes, created, owner, int64(maxActive), inSandbox, OrgKindSandbox, profile, appScopes,
+		id, name, scopes, created, owner, int64(maxActive), profile, appScopes, nil, nil, OrgKindSandbox,
 	}}
 }
 
@@ -792,22 +794,34 @@ func agentInsert(
 // need not: either way the new agent would hold more than its creator does.
 var ErrAppScopesExceeded = errors.New("the app scopes are not within the creating agent's")
 
+// The columns an agent insert fails on, as SQLite names them in "NOT NULL
+// constraint failed: agents.app_scopes". Each is the value of a condition of the
+// insert (appScopesWithinBound, agentSandboxKind), and no other statement of a
+// create writes either, so the name says which condition failed.
+const (
+	agentAppScopesColumn = "agents.app_scopes"
+	agentSandboxColumn   = "agents.sandbox_kind"
+)
+
 // agentInsertShape classifies a failure of an agent create. The key insert
 // names the agent's row, so a batch that succeeded without it is not a conflict
 // or a missing agent: the database did not do what the statements say, which is
-// a defect. A conflict that names org_admins.created_at is the app scopes
-// guard's, and is ErrAppScopesExceeded; one that names org_admins.org_id is the
-// sandbox guard's, and is ErrSandboxUnavailable. The guards are told apart by the
-// column and are each the first statement to fail, in the order they run (the app
-// scopes first). Any other error is returned as it is.
+// a defect. A conflict that names agents.sandbox_kind is the sandbox condition's,
+// and is ErrSandboxUnavailable; one that names agents.app_scopes is the app scopes
+// bound's, and is ErrAppScopesExceeded. SQLite checks NOT NULL in column order,
+// and sandbox_kind is declared before app_scopes, so a create that fails both is
+// reported as the sandbox (the one the user has to fix first, and the one that
+// reveals no more than the sandbox's own refusal). Any other error, including
+// the conflict the key insert reports for the limit or a revoked owner, is
+// returned as it is.
 func agentInsertShape(o op, err error) error {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		return o.defect(fmt.Errorf("%w: the insert returned no row", errRowCount))
-	case errors.Is(err, ErrConflict) && failedOn(err, agentAppScopesGuardColumn):
-		return fmt.Errorf("%w: %w", ErrAppScopesExceeded, err)
-	case errors.Is(err, ErrConflict) && failedOn(err, agentSandboxGuardColumn):
+	case errors.Is(err, ErrConflict) && failedOn(err, agentSandboxColumn):
 		return fmt.Errorf("%w: %w", ErrSandboxUnavailable, err)
+	case errors.Is(err, ErrConflict) && failedOn(err, agentAppScopesColumn):
+		return fmt.Errorf("%w: %w", ErrAppScopesExceeded, err)
 	default:
 		return err
 	}

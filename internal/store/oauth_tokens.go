@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/input"
 )
 
@@ -819,9 +820,11 @@ const tokenForResource = `
 // What is read beyond liveness is what the effective scope needs, read in the same
 // statement so a narrowing of the agent shows at the next question: the access
 // token's own scope (a refresh may have narrowed it from the grant's, and it is
-// never wider; an exchanged token's is the exchange's) and the scope list of the
-// agent that holds the grant, as stored now (agents.scopes), NULL for a grant the
-// user holds, which no agent narrows. The account's organization is reported
+// never wider; an exchanged token's is the exchange's) and the two lists of the
+// agent that holds the grant, as stored now: agents.scopes (the authsu scopes it
+// allows) and agents.app_scopes (the app's scopes it allows). Both are NULL for a
+// grant the user holds, which no agent narrows (the agent is joined on the left).
+// The account's organization is reported
 // (users.org_id, which is fixed when the account is created). The token's hash is
 // not selected.
 //
@@ -830,6 +833,7 @@ const tokenForResource = `
 const introspectQuery = `
 SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.client_id AS client_id,
        t.resource AS resource, t.scope AS scope, a.scopes AS agent_scopes,
+       a.app_scopes AS agent_app_scopes,
        s.created_at AS issued_at, s.expires_at AS expires_at, u.org_id AS org_id
 ` + liveAccessTokenConditions + tokenForResource
 
@@ -854,6 +858,14 @@ type ActiveAccessToken struct {
 	// empty list: the caller reads it as "no agent narrows", and a damaged or
 	// empty stored list as one that allows nothing, so AgentID says which.
 	AgentScopes string
+
+	// AgentAppScopes is the app scope list of the agent that holds the grant
+	// (agents.app_scopes), as stored and read now, read as any stored list is
+	// (audience.ReadAppScopes: damaged text is the empty list, and a name the App
+	// resource does not own is dropped). For a grant the user holds there is no
+	// agent and the column is NULL, which is also the empty list here: AgentID
+	// says which, and the caller does not consult the list without an agent.
+	AgentAppScopes audience.AppScopes
 
 	// IssuedAt is when this token was issued (it is replaced at each exchange
 	// and refresh) and ExpiresAt when it stops being active.
@@ -884,8 +896,8 @@ func (s *Store) IntrospectAccessToken(
 			// Struct fields are evaluated in order, which is the column order.
 			return ActiveAccessToken{
 				UserID: r.text(), AgentID: r.optString(), ClientID: r.text(), Resource: r.text(),
-				Scope: r.text(), AgentScopes: r.optString(), IssuedAt: r.timestamp(), ExpiresAt: r.timestamp(),
-				OrgID: r.text(),
+				Scope: r.text(), AgentScopes: r.optString(), AgentAppScopes: audience.ReadAppScopes(r.optString()),
+				IssuedAt: r.timestamp(), ExpiresAt: r.timestamp(), OrgID: r.text(),
 			}
 		})
 }

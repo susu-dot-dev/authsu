@@ -642,8 +642,13 @@ type effectiveCase struct {
 	// ask is the scope of the authorization request, for the app resource.
 	ask string
 
-	// agent is the agent's list as JSON text and replaces whatever consent wrote, or ""
-	// for the list consent wrote; narrow, when set, is the scope a refresh asks for.
+	// chosen is the agent.new.appScopes the user chose at consent: the app scopes the
+	// agent consent created is written with (nil is none, which is also what an
+	// approval that does not say gets).
+	chosen []string
+
+	// agent, when set, replaces the app scope list consent wrote with this stored
+	// text, which may be damaged; narrow, when set, is the scope a refresh asks for.
 	agent  string
 	narrow string
 
@@ -654,37 +659,70 @@ type effectiveCase struct {
 }
 
 // effectiveCases are the scopes a token reports through the route: the token's
-// scope limited to what the app resource defines, in the token's order. The caller
-// is the app, so no name the agent's term applies to (authsu's own) is ever asked
-// about, and the agent's list, whatever it holds or however it is damaged, changes
-// nothing: app scopes are not bounded by agents yet (planned). The authsu-owned
-// term is tested at the function (TestEffectiveScopeBoundsAuthsuNamesByTheAgent).
+// scope limited to what the app resource defines, in the token's order, and, for the
+// app's own names (pages:*, mcp:*), to the app scopes the agent that holds the grant
+// has now. The OpenID Connect words are never bounded by the agent, nor is a grant
+// the user holds. The authsu-owned term is tested at the function
+// (TestEffectiveScopeBoundsAuthsuNamesByTheAgent).
 func effectiveCases() map[string]effectiveCase {
-	const all = "openid profile email pages:read pages:write pages:share mcp:read mcp:write"
+	const (
+		all     = "openid profile email pages:read pages:write pages:share mcp:read mcp:write"
+		allApp  = "pages:read pages:write pages:share mcp:read mcp:write"
+		allList = `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`
+	)
+
+	wholeList := strings.Fields(allApp)
 
 	return map[string]effectiveCase{
-		// A new agent's list is what the user chose (nothing, here), and the token's scope is
-		// still what was approved.
-		"the agent consent created, of no list":   {ask: "openid mcp:write mcp:read", want: "mcp:write mcp:read"},
-		"every name of the resource, as approved": {ask: all, want: "profile email pages:read pages:write pages:share mcp:read mcp:write"},
-		"openid alone with a scope":               {ask: "openid pages:read", want: "pages:read"},
-		"the claims scopes are the resource's":    {ask: "profile pages:read", want: "profile pages:read"},
+		// An agent that holds all of the app scopes bounds nothing.
+		"an agent of every app scope, every name approved": {
+			ask: all, chosen: wholeList, want: "profile email " + allApp,
+		},
+		"an agent of every app scope, in the token's order": {
+			ask: "openid mcp:write pages:read mcp:read", chosen: wholeList, want: "mcp:write pages:read mcp:read",
+		},
 
-		// The agent's list does not bound the app's names or the claims, whatever it holds.
-		"the claims with an agent of nothing": {ask: "profile email pages:read", agent: `[]`, want: "profile email pages:read"},
-		"an agent of one name":                {ask: "pages:read pages:write", agent: `["pages:read"]`, want: "pages:read pages:write"},
-		"an agent of authsu's scopes only":    {ask: "pages:read", agent: `["agent:read","org:read"]`, want: "pages:read"},
-		"an agent of authsu's bundle only":    {ask: "pages:read mcp:read", agent: `["default:agent"]`, want: "pages:read mcp:read"},
-		"an agent of nothing":                 {ask: "pages:read", agent: `[]`, want: "pages:read"},
-		"a damaged list":                      {ask: "pages:read email", agent: `not json`, want: "pages:read email"},
-		"a list that is not an array":         {ask: "pages:read", agent: `{"pages:read":true}`, want: "pages:read"},
-		"a null list":                         {ask: "pages:read", agent: `null`, want: "pages:read"},
-		"an agent of names that do not exist": {ask: "pages:read", agent: `["pages:reed","*","all"]`, want: "pages:read"},
+		// A new agent's app scopes are what the user chose, and none if they chose none:
+		// the token is live and grants nothing of the app, with no scope member.
+		"the agent consent created, of no app scopes": {ask: "openid mcp:write mcp:read", want: ""},
+		"no app scopes, claims alone survive":         {ask: "openid profile email pages:read", want: "profile email"},
+		"an explicit empty list":                      {ask: "pages:read mcp:read", chosen: []string{}, want: ""},
 
-		// A refresh may narrow the token's scope, and nothing else does.
-		"a refresh narrows the token":                     {ask: "pages:read pages:write", narrow: "pages:write", want: "pages:write"},
-		"a refresh and an agent of one name":              {ask: "pages:read pages:write mcp:read", narrow: "pages:read mcp:read", agent: `["mcp:read"]`, want: "pages:read mcp:read"},
-		"a refresh keeps openid, which is never reported": {ask: "openid pages:read", narrow: "openid pages:read", want: "pages:read"},
+		// Partial lists keep the names they hold, in the token's order.
+		"one of two names": {ask: "mcp:read mcp:write", chosen: []string{"mcp:read"}, want: "mcp:read"},
+		"the other of two": {ask: "mcp:read mcp:write", chosen: []string{"mcp:write"}, want: "mcp:write"},
+		"order is the token's, not the list's": {
+			ask: "mcp:write pages:read mcp:read", chosen: []string{"mcp:read", "mcp:write"}, want: "mcp:write mcp:read",
+		},
+		"a name the agent does not hold among those it does": {
+			ask: "pages:read pages:write pages:share", chosen: []string{"pages:read", "pages:share"}, want: "pages:read pages:share",
+		},
+		"mixed claims and names": {
+			ask: "openid profile pages:read mcp:write email", chosen: []string{"mcp:write"}, want: "profile mcp:write email",
+		},
+
+		// A damaged or odd stored list fails closed: it can only narrow.
+		"a damaged list":                       {ask: "pages:read email", agent: `not json`, want: "email"},
+		"a list that is not an array":          {ask: "pages:read", agent: `{"pages:read":true}`, want: ""},
+		"a null list":                          {ask: "pages:read profile", agent: `null`, want: "profile"},
+		"a list of names that do not exist":    {ask: "pages:read", agent: `["pages:reed","*","all"]`, want: ""},
+		"a list of authsu's names":             {ask: "pages:read", agent: `["agent:read","org:read","default:agent"]`, want: ""},
+		"a list that repeats a name":           {ask: "pages:read pages:write", agent: `["pages:read","pages:read"]`, want: "pages:read"},
+		"a list with a name of another case":   {ask: "pages:read", agent: `["Pages:Read"]`, want: ""},
+		"a list with a name and a stray space": {ask: "pages:read", agent: `["pages:read "]`, want: ""},
+		"a list with a bad name beside a good": {ask: "pages:read mcp:read", agent: `["nope","mcp:read"]`, want: "mcp:read"},
+		"the complete list as text":            {ask: "pages:read mcp:write", agent: allList, want: "pages:read mcp:write"},
+
+		// A refresh may narrow the token's scope, and the agent's list still bounds it.
+		"a refresh narrows the token": {
+			ask: "pages:read pages:write", chosen: wholeList, narrow: "pages:write", want: "pages:write",
+		},
+		"a refresh and an agent of one name": {
+			ask: "pages:read pages:write mcp:read", chosen: []string{"mcp:read"}, narrow: "pages:read mcp:read", want: "mcp:read",
+		},
+		"a refresh keeps openid, which is never reported": {
+			ask: "openid pages:read", chosen: wholeList, narrow: "openid pages:read", want: "pages:read",
+		},
 
 		// A grant the user holds has no agent, so only the resource limits the token.
 		"a user-held grant is limited by the token alone": {ask: "pages:read mcp:write", userHeld: true, want: "pages:read mcp:write"},
@@ -692,9 +730,40 @@ func effectiveCases() map[string]effectiveCase {
 	}
 }
 
+// consentFor is the consent body that approves text for a new agent named name
+// whose app scopes are the list chosen (agent.new.appScopes), none when it is nil.
+func consentFor(t *testing.T, text, name string, chosen []string) string {
+	t.Helper()
+
+	agent := map[string]any{"name": name}
+	if chosen != nil {
+		agent["appScopes"] = chosen
+	}
+
+	return consentJSON(t, map[string]any{"request": text, "approve": true, "agent": map[string]any{"new": agent}})
+}
+
+// exchangedWithApp is exchanged for a consent that gives the new agent the app
+// scopes chosen.
+func (r *rig) exchangedWithApp(edit func(url.Values), chosen []string) tokenBody {
+	r.t.Helper()
+
+	params := authorizeParams()
+	if edit != nil {
+		edit(params)
+	}
+
+	text := r.pending(edit)
+	cookie, _ := r.signIn(userA)
+	rec := r.consent(cookie, consentFor(r.t, text, "Claude Code", chosen))
+	code := redirectOf(r.t, rec, params.Get("redirect_uri")).Get("code")
+
+	return wantTokens(r.t, r.postForm(oauth.PathToken, codeForm(code)))
+}
+
 // TestIntrospectEffectiveScope: the scope reported is the token's scope limited to
-// what the app resource defines, in the token's order, whatever the agent's list
-// holds; empty is still active, with no scope member.
+// what the app resource defines and to the app scopes the agent that holds the
+// grant has, in the token's order; empty is still active, with no scope member.
 func TestIntrospectEffectiveScope(t *testing.T) {
 	t.Parallel()
 
@@ -714,10 +783,10 @@ func TestIntrospectEffectiveScope(t *testing.T) {
 				tokens = loginTokens(t, r, params)
 			} else {
 				r = newRig(t)
-				tokens = r.exchanged(setParam("scope", tt.ask))
+				tokens = r.exchangedWithApp(setParam("scope", tt.ask), tt.chosen)
 
 				if tt.agent != "" {
-					r.store.damagedLists = map[string]string{newAgentID: tt.agent}
+					r.store.damagedAppLists = map[string]string{newAgentID: tt.agent}
 				}
 			}
 
@@ -743,74 +812,122 @@ func TestIntrospectEffectiveScope(t *testing.T) {
 	}
 }
 
-// TestIntrospectEffectiveScopeIsReadLive: a scope the resource stopped defining is
-// cut from the token's answer, and a change of the agent's list is never what
-// changes it (the list does not bound the app's names), with no write to the token.
+// TestIntrospectEffectiveScopeIsReadLive: the agent's app scopes are read at every
+// question, so narrowing (or widening) them, as PATCH /api/agent/{id} does, shows
+// at the very next introspection of a token that was issued before, with no write
+// to the token; the agent's authsu scopes are not the app's list and change nothing.
 func TestIntrospectEffectiveScopeIsReadLive(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
-	tokens := r.exchanged(setParam("scope", "pages:read pages:write mcp:read"))
+	tokens := r.exchangedWithApp(setParam("scope", "pages:read pages:write mcp:read"),
+		[]string{"pages:read", "pages:write", "mcp:read"})
 
 	steps := []struct {
-		agent []string
-		want  string
+		name string
+		do   func()
+		want string
 	}{
-		{nil, "pages:read pages:write mcp:read"},
-		{[]string{"pages:read", "mcp:read"}, "pages:read pages:write mcp:read"},
-		{[]string{}, "pages:read pages:write mcp:read"},
-		{[]string{"agent:read"}, "pages:read pages:write mcp:read"},
+		{"as consent left it", func() {}, "pages:read pages:write mcp:read"},
+		{"narrowed to two", func() { r.store.agentAppScopes[newAgentID] = []string{"pages:read", "mcp:read"} }, "pages:read mcp:read"},
+		{"the agent's authsu scopes change nothing", func() { r.store.agentScopes[newAgentID] = []string{"agent:read"} }, "pages:read mcp:read"},
+		{"narrowed to none", func() { r.store.agentAppScopes[newAgentID] = []string{} }, ""},
+		{"widened again", func() { r.store.agentAppScopes[newAgentID] = []string{"pages:write"} }, "pages:write"},
+		{"damaged", func() { r.store.damagedAppLists[newAgentID] = "not json" }, ""},
 	}
 
-	for i, step := range steps {
-		if step.agent != nil {
-			r.store.agentScopes[newAgentID] = step.agent
-		}
+	for _, step := range steps {
+		step.do()
 
-		if got, _ := r.introspected(tokens.access)["scope"].(string); got != step.want {
-			t.Errorf("step %d: scope = %q, want %q", i, got, step.want)
+		answer := r.introspected(tokens.access)
+
+		if got, _ := answer["scope"].(string); got != step.want || answer["active"] != true {
+			t.Errorf("%s: answer = %v, want active with scope %q", step.name, answer, step.want)
 		}
 	}
 }
 
-// TestEffectiveScopeBoundsAuthsuNamesByTheAgent is the agent's term of the effective
-// scope, called directly because the only caller of introspection today is the app,
-// at whose resource no name is authsu's own. At a resource that asks about authsu's
-// names, a name the authsu resource defines on its own is kept only if the agent
-// that holds the grant allows it, read now from its stored list (a bundle grants its
-// members) and a damaged or empty list allows none; the names of another resource
-// and the OpenID Connect words are not bounded by the agent, and a grant with no
+// TestEffectiveScopeBoundsNamesByTheAgentsLists is the agent's term of the effective
+// scope, called directly so that it is exercised at both resources and for every
+// owner of a name. A name the authsu resource defines on its own is kept only if the
+// agent that holds the grant has it in its scopes (read now from its stored list, a
+// bundle granting its members), and a name the App resource defines on its own only
+// if the agent has it in its app scopes (read leniently, so a damaged list holds
+// none); the OpenID Connect words are the agent's neither way, and a grant with no
 // agent is bounded by the resource alone. The order is the token's, each name once.
-func TestEffectiveScopeBoundsAuthsuNamesByTheAgent(t *testing.T) {
+//
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
+func TestEffectiveScopeBoundsNamesByTheAgentsLists(t *testing.T) {
 	t.Parallel()
 
 	table := audience.Select(apiOrigin)
 
-	const token = "openid profile agent:read agent:create org:read pages:read key:read agent:read"
+	const (
+		token    = "openid profile agent:read agent:create org:read pages:read key:read agent:read"
+		appToken = "openid profile email mcp:write pages:read agent:read pages:share mcp:read pages:read"
+	)
 
-	tests := map[string]struct {
+	type agentCase struct {
 		resource audience.Resource
 		scope    string
-		agent    string // "" with agentID "" is a grant the user holds
-		agentID  string
+		agentID  string // "" is a grant the user holds
+		agent    string // agents.scopes text
+		app      string // agents.app_scopes text
 		want     string
-	}{
-		"an agent of two names":        {resource: table.Auth(), scope: token, agentID: agentA1, agent: `["agent:read","org:read"]`, want: "profile agent:read org:read"},
-		"an agent of a bundle":         {resource: table.Auth(), scope: token, agentID: agentA1, agent: `["default:agent"]`, want: "profile agent:read"},
-		"a bundle beside a name":       {resource: table.Auth(), scope: token, agentID: agentA1, agent: `["default:agent","org:read"]`, want: "profile agent:read org:read"},
-		"an agent in another order":    {resource: table.Auth(), scope: token, agentID: agentA1, agent: `["org:read","agent:read"]`, want: "profile agent:read org:read"},
-		"an agent of nothing":          {resource: table.Auth(), scope: token, agentID: agentA1, agent: `[]`, want: "profile"},
-		"an agent of the app's names":  {resource: table.Auth(), scope: token, agentID: agentA1, agent: `["pages:read","mcp:read"]`, want: "profile"},
-		"a damaged list":               {resource: table.Auth(), scope: token, agentID: agentA1, agent: `not json`, want: "profile"},
-		"a list that is not an array":  {resource: table.Auth(), scope: token, agentID: agentA1, agent: `{"agent:read":true}`, want: "profile"},
-		"a null list":                  {resource: table.Auth(), scope: token, agentID: agentA1, agent: `null`, want: "profile"},
-		"a name in another case":       {resource: table.Auth(), scope: "agent:read", agentID: agentA1, agent: `["Agent:Read"]`, want: ""},
-		"a name with a space":          {resource: table.Auth(), scope: "agent:read", agentID: agentA1, agent: `["agent:read "]`, want: ""},
-		"a grant the user holds":       {resource: table.Auth(), scope: token, want: "profile agent:read agent:create org:read key:read"},
-		"the app, an agent of nothing": {resource: table.App(), scope: "openid profile pages:read mcp:write agent:read", agentID: agentA1, agent: `[]`, want: "profile pages:read mcp:write"},
-		"the app, authsu's own name":   {resource: table.App(), scope: "agent:read pages:read", agentID: agentA1, agent: `["agent:read"]`, want: "pages:read"},
-		"nothing is left":              {resource: table.Auth(), scope: "openid agent:read", agentID: agentA1, agent: `[]`, want: ""},
-		"a repeat is kept once":        {resource: table.Auth(), scope: "agent:read org:read agent:read", agentID: agentA1, agent: `["agent:read"]`, want: "agent:read"},
+	}
+
+	// authsu is a case at the Auth resource, where only authsu's names (and the
+	// words) are defined; app is one at the App resource, where only the app's are.
+	authsu := func(scopes, agent, want string) agentCase {
+		return agentCase{resource: table.Auth(), scope: scopes, agentID: agentA1, agent: agent, app: `[]`, want: want}
+	}
+	app := func(scopes, list, want string) agentCase {
+		return agentCase{resource: table.App(), scope: scopes, agentID: agentA1, agent: `[]`, app: list, want: want}
+	}
+
+	tests := map[string]agentCase{
+		// The authsu names are bounded by the agent's scopes, as before.
+		"authsu: an agent of two names":       authsu(token, `["agent:read","org:read"]`, "profile agent:read org:read"),
+		"authsu: an agent of a bundle":        authsu(token, `["default:agent"]`, "profile agent:read"),
+		"authsu: a bundle beside a name":      authsu(token, `["default:agent","org:read"]`, "profile agent:read org:read"),
+		"authsu: an agent in another order":   authsu(token, `["org:read","agent:read"]`, "profile agent:read org:read"),
+		"authsu: an agent of nothing":         authsu(token, `[]`, "profile"),
+		"authsu: an agent of the app's names": authsu(token, `["pages:read","mcp:read"]`, "profile"),
+		"authsu: a damaged list":              authsu(token, `not json`, "profile"),
+		"authsu: not an array":                authsu(token, `{"agent:read":true}`, "profile"),
+		"authsu: a null list":                 authsu(token, `null`, "profile"),
+		"authsu: a name in another case":      authsu("agent:read", `["Agent:Read"]`, ""),
+		"authsu: a name with a space":         authsu("agent:read", `["agent:read "]`, ""),
+		"authsu: nothing is left":             authsu("openid agent:read", `[]`, ""),
+		"authsu: a repeat is kept once":       authsu("agent:read org:read agent:read", `["agent:read"]`, "agent:read"),
+		"authsu: the app list is not the authsu list": {
+			resource: table.Auth(), scope: "agent:read", agentID: agentA1, agent: `[]`, app: `["agent:read"]`, want: "",
+		},
+		"authsu: a grant the user holds": {resource: table.Auth(), scope: token, want: "profile agent:read agent:create org:read key:read"},
+
+		// The app's names are bounded by the agent's app scopes.
+		"app: every name held":                 app(appToken, `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`, "profile email mcp:write pages:read pages:share mcp:read"),
+		"app: some held, in the token's order": app(appToken, `["mcp:read","pages:read"]`, "profile email pages:read mcp:read"),
+		"app: one held":                        app(appToken, `["mcp:write"]`, "profile email mcp:write"),
+		"app: none held":                       app(appToken, `[]`, "profile email"),
+		"app: a damaged list":                  app(appToken, `not json`, "profile email"),
+		"app: not an array":                    app(appToken, `{"pages:read":true}`, "profile email"),
+		"app: a null list":                     app(appToken, `null`, "profile email"),
+		"app: names that do not exist":         app(appToken, `["pages:reed","*"]`, "profile email"),
+		"app: a name in another case":          app("pages:read", `["Pages:Read"]`, ""),
+		"app: a name with a space":             app("pages:read", `["pages:read "]`, ""),
+		"app: a repeated name in the list":     app("pages:read", `["pages:read","pages:read"]`, "pages:read"),
+		"app: authsu's names in the list":      app("pages:read agent:read", `["agent:read","pages:read"]`, "pages:read"),
+		"app: nothing is left":                 app("openid pages:read", `[]`, ""),
+		"app: a repeat is kept once":           app("pages:read mcp:read pages:read", `["pages:read","mcp:read"]`, "pages:read mcp:read"),
+		"app: the authsu list is not the app's list": {
+			resource: table.App(), scope: "pages:read mcp:read", agentID: agentA1, agent: `["pages:read","mcp:read"]`,
+			app: `["mcp:read"]`, want: "mcp:read",
+		},
+		"app: a grant the user holds": {resource: table.App(), scope: appToken, want: "profile email mcp:write pages:read pages:share mcp:read"},
+		"app: the words need no agent": {
+			resource: table.App(), scope: "openid profile email", agentID: agentA1, agent: `[]`, app: `[]`, want: "profile email",
+		},
 	}
 
 	for name, tt := range tests {
@@ -822,13 +939,13 @@ func TestEffectiveScopeBoundsAuthsuNamesByTheAgent(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			live := store.ActiveAccessToken{Scope: tt.scope, AgentID: tt.agentID, AgentScopes: tt.agent}
-			if tt.agentID == "" {
-				live.AgentScopes = ""
+			live := store.ActiveAccessToken{
+				Scope: tt.scope, AgentID: tt.agentID, AgentScopes: tt.agent, AgentAppScopes: audience.ReadAppScopes(tt.app),
 			}
 
 			if got := oauth.EffectiveScope(live, target); got != tt.want {
-				t.Errorf("EffectiveScope(%q, agent %q %s) = %q, want %q", tt.scope, tt.agentID, tt.agent, got, tt.want)
+				t.Errorf("EffectiveScope(%q, agent %q scopes %s app %s) = %q, want %q",
+					tt.scope, tt.agentID, tt.agent, tt.app, got, tt.want)
 			}
 		})
 	}

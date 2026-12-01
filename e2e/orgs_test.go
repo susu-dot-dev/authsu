@@ -1421,7 +1421,9 @@ func orgRaceSandboxAgainstAgentCreates() orgRace {
 
 					// A create that was refused is told the key is dead (401), the
 					// write found no sandbox to create in (404 or 409), or the creating
-					// agent was gone with its sandbox (403, app_scopes_exceeded).
+					// agent was gone with its sandbox (409: the create asks for no app
+					// scopes, which are within any bound, so the write's refusal is the
+					// creating agent's join in its WHERE, the limit's kind).
 					for i, created := range replies[1:] {
 						orgOneOf(t, "create "+strconv.Itoa(i+1), created,
 							http.StatusCreated, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,

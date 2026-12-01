@@ -434,10 +434,13 @@ func TestSandboxAgentsCountAgainstTheLimit(t *testing.T) {
 	got := post(t, pathAgent, []byte(`{"name":"over"}`), world.tokenB)
 	got.expect(t, "ordinary create over the limit", http.StatusConflict, agCodeLimit)
 
-	// A sandbox that is not usable is still the sandbox's answer at the limit:
-	// the guard is first, and it does not depend on the count.
+	// The limit is a condition of the insert's WHERE, which matches no row and is
+	// the key insert's conflict, and the sandbox is the value of a column that is
+	// only reached for a row the WHERE let through: so at the limit a sandbox that
+	// is not usable is the limit's answer too, and it is the sandbox's only under
+	// the limit.
 	got = sbCreate(t, func(b []byte) reply { return post(t, pathAgent, b, world.tokenB) }, "over", sbQuoted(world.others))
-	got.expect(t, "create in someone else's sandbox at the limit", http.StatusNotFound, sbCodeNotFound)
+	got.expect(t, "create in someone else's sandbox at the limit", http.StatusConflict, agCodeLimit)
 
 	// Revoking the sandbox agent frees its place.
 	del(t, agItem(first.Agent.ID), world.tokenB).expect(t, "revoke", http.StatusOK, "")

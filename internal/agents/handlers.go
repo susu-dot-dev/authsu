@@ -651,16 +651,18 @@ func userScopes(req request) request {
 }
 
 // createRefused is the client's answer to a create the store refused. App scopes
-// the bounding agent does not hold, which includes that agent having been revoked
-// or not being the owner's, are a 403. A sandbox the user does not administer, or
-// that has expired, is a 404. Otherwise a conflict is the user already having
-// MaxAgentsPerUser active agents, their account having been revoked after the
-// request was authenticated, or the creating agent's sandbox having expired (the
-// write cannot tell which, and a revoked account has no session to be told on).
-// The id and the key id are fresh UUIDv7s, so no other constraint can conflict.
-// The app scopes and the sandbox are judged before the conflict, in the order
-// their guards run, because the store's refusals for them also carry it. Any
-// other failure is returned as it is.
+// the bounding agent does not hold are a 403; a bounding agent that is revoked or
+// not the owner's holds none, so for a non-empty list that is a 403 too, but an
+// agent's own create by a revoked agent matches no row and is a conflict. A sandbox
+// the user does not administer, or that has expired, is a 404. Otherwise a conflict
+// is the user already having MaxAgentsPerUser active agents, their account having
+// been revoked after the request was authenticated, the creating agent having been
+// revoked, or the creating agent's sandbox having expired (the write cannot tell
+// which, and a revoked account has no session to be told on). The id and the key id
+// are fresh UUIDv7s, so no other constraint can conflict. The app scopes and the
+// sandbox are judged before the conflict because the store's refusals for them
+// also wrap it (the store reports the one whose column comes first in agents, the
+// sandbox). Any other failure is returned as it is.
 func createRefused(err error) error {
 	switch {
 	case errors.Is(err, store.ErrAppScopesExceeded):
