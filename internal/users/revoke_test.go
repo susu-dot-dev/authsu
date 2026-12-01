@@ -51,6 +51,21 @@ func TestRevoke(t *testing.T) {
 			status:  http.StatusConflict, body: bodyLastAdmin, logged: "user_last_admin", calls: calls,
 		},
 		{
+			name:    "a platform administrator is protected from a caller who is not one",
+			program: func(f *fakeStore) { f.revokeErr = store.ErrPlatformAdminTarget },
+			status:  http.StatusForbidden, body: bodyPlatformAdminProtected, logged: "platform_admin_protected", calls: calls,
+		},
+		{
+			name:    "a caller who does not administer the organization",
+			program: func(f *fakeStore) { f.revokeErr = fmt.Errorf("revoke: %w", store.ErrNotAdmin) },
+			status:  http.StatusForbidden, body: bodyNotOrgAdmin, logged: "org_admin_required", calls: calls,
+		},
+		{
+			name:    "an organization administrator revoking themself",
+			program: func(f *fakeStore) { f.revokeErr = store.ErrSelfRevoke },
+			status:  http.StatusForbidden, body: bodySelfRevoke, logged: "self_revoke_refused", calls: calls,
+		},
+		{
 			name:    "no such account",
 			program: func(f *fakeStore) { f.revokeErr = store.ErrNotFound },
 			status:  http.StatusNotFound, body: bodyNotFound, logged: "user_not_found", calls: calls,
@@ -147,8 +162,8 @@ func TestRevokeReadsTheClockOncePerRequest(t *testing.T) {
 	rg.as(cookie, http.MethodGet, itemPrefix+targetID)
 
 	want := []storeCall{
-		{op: opRevoke, id: targetID, caller: adminID, role: roleAdmin, now: first},
-		{op: opRevoke, id: targetID, caller: adminID, role: roleAdmin, now: second},
+		{op: opRevoke, id: targetID, caller: adminID, override: true, now: first},
+		{op: opRevoke, id: targetID, caller: adminID, override: true, now: second},
 		getCall(targetID),
 	}
 

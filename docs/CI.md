@@ -10,7 +10,7 @@ How code is linted, budgeted, gated and shipped. Generic scaffolding. Which `mak
 
 ## Continuous integration and supply chain
 
-GitHub Actions, Linux only. CI runs the same `make` targets as local use, split into parallel jobs (lint, test, build, then size and e2e from the one build) so wall time is the slowest job, not the sum.
+GitHub Actions, Linux only. CI runs the same `make` targets as local use, split into parallel jobs (lint, test, the exhaustive policy matrix, build, then size and e2e from the one build) so wall time is the slowest job, not the sum.
 
 - **One required check.** An aggregate `CI` job depends on every other job and fails unless all succeeded, with cancelled and skipped counting as failures. Branch protection requires only that, so adding a job means adding it to the aggregate's `needs`, which is not gated otherwise. A target added to `make ci` or `make check` must also be added to the matching job.
 - **Least privilege.** Read-only permissions, no persisted credentials, no secrets and no deploy step. Deploying is done by Cloudflare Workers Builds, not by CI.

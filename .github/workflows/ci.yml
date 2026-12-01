@@ -39,6 +39,18 @@ jobs:
       - uses: ./.github/actions/setup
       - run: make test coverage
 
+  # The policy matrix over every combination; `test` already runs it over every distinct situation.
+  policy:
+    name: Policy matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: make test-policy
+
   # The only job with TinyGo; size and e2e consume its `worker-build` artifact.
   build:
     name: Build Worker
@@ -107,7 +119,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [lint, test, build, size, e2e]
+    needs: [lint, test, policy, build, size, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

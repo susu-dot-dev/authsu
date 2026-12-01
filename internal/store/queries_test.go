@@ -758,7 +758,7 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 		},
 		"GetUser": func(s *store.Store) { _, _ = s.GetUser(ctx, mustUserID(t, userID1)) },
 		"RevokeUser": func(s *store.Store) {
-			_, _ = s.RevokeUser(ctx, mustUserID(t, userID1), userID2, userAdminRole, farthest)
+			_, _ = s.RevokeUser(ctx, mustUserID(t, userID1), store.ActorFor(userID2, true), farthest)
 		},
 		"ListAgents": func(s *store.Store) {
 			filter := mustAgentFilter(t, strings.Repeat("z", input.MaxLabelBytes))
@@ -849,26 +849,29 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 				ExpiresAt: farthest, Limit: 1 << 30, CreatedAt: farthest,
 			})
 		},
-		"GetOrg": func(s *store.Store) { _, _ = s.GetOrg(ctx, agentID, "owner", "role") },
+		"GetOrg": func(s *store.Store) { _, _ = s.GetOrg(ctx, agentID, store.ActorFor("owner", true)) },
 		"ListOrgs": func(s *store.Store) {
-			_, _ = s.ListOrgs(ctx, "owner", "role", orgCursorOf(t, agentIDAt(1)), orgLimitOf(t, "100"))
+			_, _ = s.ListOrgs(ctx, store.ActorFor("owner", true), orgCursorOf(t, agentIDAt(1)), orgLimitOf(t, "100"))
 		},
 		"RenameOrg": func(s *store.Store) {
-			_, _ = s.RenameOrg(ctx, agentID, orgWorstName(t), "owner", "role", farthest)
+			_, _ = s.RenameOrg(ctx, agentID, orgWorstName(t), store.ActorFor("owner", true), farthest)
 		},
-		"DeleteSandbox": func(s *store.Store) { _, _ = s.DeleteSandbox(ctx, agentID, "owner", "role") },
+		"DeleteSandbox": func(s *store.Store) { _, _ = s.DeleteSandbox(ctx, agentID, store.ActorFor("owner", true)) },
 		"Directory": func(s *store.Store) {
 			pick, err := input.ParseDirectoryLookup(strings.Repeat("x", input.MaxAccountNameBytes), "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _ = s.Directory(ctx, agentID, "owner", pick)
+			_, _ = s.Directory(ctx, agentID, store.ActorFor("owner", true), pick)
 		},
 		"ListMembers": func(s *store.Store) {
-			_, _ = s.ListMembers(ctx, agentID, "owner", "role", orgCursorOf(t, agentIDAt(1)), orgLimitOf(t, "100"), false)
+			_, _ = s.ListMembers(
+				ctx, agentID, store.ActorFor("owner", true), orgCursorOf(t, agentIDAt(1)), orgLimitOf(t, "100"), false)
 		},
-		"SetMemberAdmin": func(s *store.Store) { _, _ = s.SetMemberAdmin(ctx, agentID, true, "owner", "role", farthest) },
-		"RevokeMember":   func(s *store.Store) { _, _ = s.RevokeMember(ctx, agentID, "owner", "role", farthest) },
+		"SetMemberAdmin": func(s *store.Store) {
+			_, _ = s.SetMemberAdmin(ctx, agentID, true, store.ActorFor("owner", true), farthest)
+		},
+		"RevokeMember": func(s *store.Store) { _, _ = s.RevokeMember(ctx, agentID, store.ActorFor("owner", true), farthest) },
 	}
 }
 

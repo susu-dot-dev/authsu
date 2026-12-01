@@ -18,7 +18,7 @@ import (
 // an access token's secret is removed by its grant's trigger.
 func kindTables() []struct{ table, kind, trigger string } {
 	return []struct{ table, kind, trigger string }{
-		{table: "invitations", kind: store.KindInvitation, trigger: "invitations"},
+		{table: tableInvitations, kind: store.KindInvitation, trigger: tableInvitations},
 		{table: "sessions", kind: store.KindSession, trigger: "sessions"},
 		{table: "api_keys", kind: store.KindAPIKey, trigger: "api_keys"},
 		{table: tableOAuthGrants, kind: store.KindOAuthGrant, trigger: tableOAuthGrants},
@@ -53,6 +53,7 @@ func deleteTrigger(table string) string {
 // 0004_oauth_v2.sql; a table a later migration drops is not one (see
 // schemaAfterDrops).
 const (
+	tableInvitations = "invitations"
 	tableOAuthGrants = "oauth_grants_v3"
 	tableOAuthAccess = "oauth_access_tokens_v3"
 )

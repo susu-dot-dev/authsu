@@ -40,21 +40,21 @@ func TestOrgsActForTheCaller(t *testing.T) {
 	}{
 		{name: "a member lists organizations", role: roleMember, method: http.MethodGet, path: "/api/org?limit=5",
 			results: []store.Result{{}}, status: http.StatusOK, statements: 1,
-			args: []any{memberID, "g", int64(6), admin}},
+			args: []any{memberID, "g", int64(6), int64(1), admin}},
 		{name: "a platform administrator lists with the same arguments", role: roleAdmin, method: http.MethodGet,
 			path: "/api/org?limit=5&caller=" + adminID, results: []store.Result{{}}, status: http.StatusOK,
-			statements: 1, args: []any{memberID, "g", int64(6), admin}},
+			statements: 1, args: []any{memberID, "g", int64(6), int64(1), admin}},
 		{name: "reading one organization", role: roleMember, method: http.MethodGet, path: "/api/org/" + someID,
 			results: []store.Result{{}}, status: http.StatusNotFound, statements: 1,
-			args: []any{someID, memberID, admin}},
+			args: []any{someID, memberID, int64(1), admin}},
 		{name: "revoking a member is one batch of five statements", role: roleMember, method: http.MethodDelete,
 			path:    "/api/member/" + someID,
 			results: []store.Result{{}, {}, {}, {}, {}}, status: http.StatusNotFound, statements: 5,
-			args: []any{someID, memberID, admin}},
+			args: []any{someID, memberID, int64(1), admin}},
 		{name: "deleting a sandbox is one batch of three", role: roleMember, method: http.MethodDelete,
 			path:    "/api/org/" + someID,
 			results: []store.Result{{}, {}, {}}, status: http.StatusNotFound, statements: 3,
-			args: []any{someID, memberID, admin}},
+			args: []any{someID, memberID, int64(1), admin}},
 	}
 
 	for _, tt := range tests {

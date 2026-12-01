@@ -109,23 +109,26 @@ func (s *Store) UserProfile(ctx context.Context, id string) (string, bool, error
 		func(r *row) string { return r.text() })
 }
 
-// The conditions of revoking an account, over tu (the account's row) with ?1 its id,
-// ?2 the caller's id and ?3 the platform administrator role. They stay in the
-// write: D1 has no interactive transaction, so a prior read could be stale.
+// The conditions of revoking an account, over tu (the account's row) with ?1 its id, ?2 the
+// caller's id, ?3 whether the caller overrides and ?4 the protected role (Actor.actorArgs), and
+// ?5 the time of the write. Who is protected is the role in ?4 whoever calls; what an override
+// adds is only ?3. They stay in the write: D1 has no interactive transaction, so a prior read
+// could be stale.
 const (
-	callerIsPlatformAdmin = `EXISTS (SELECT 1 FROM users pa WHERE pa.id = ?2 AND pa.revoked_at IS NULL AND pa.role = ?3)`
+	callerIsPlatformAdmin = `EXISTS (SELECT 1 FROM users pa
+    WHERE pa.id = ?2 AND pa.revoked_at IS NULL AND ?3 = 1 AND pa.role = ?4)`
 
 	// callerMayRevokeTarget is also the guard that an organization keeps an
 	// administrator: a non-platform caller revokes only as another unrevoked
 	// administrator. See docs/orgs_design.md.
-	callerMayRevokeTarget = callerAdministersTargetOrg + ` AND ((tu.role <> ?3 AND tu.id <> ?2) OR ` +
+	callerMayRevokeTarget = callerAdministersTargetOrg + ` AND ((tu.role <> ?4 AND tu.id <> ?2) OR ` +
 		callerIsPlatformAdmin + `)`
 
 	// platformAdminRemains must stay in the write: two administrators revoking
 	// each other would otherwise each see the other still active and leave none.
-	platformAdminRemains = `(tu.revoked_at IS NOT NULL OR tu.role <> ?3
+	platformAdminRemains = `(tu.revoked_at IS NOT NULL OR tu.role <> ?4
     OR EXISTS (SELECT 1 FROM users other
-               WHERE other.id <> tu.id AND other.role = ?3 AND other.revoked_at IS NULL))`
+               WHERE other.id <> tu.id AND other.role = ?4 AND other.revoked_at IS NULL))`
 
 	// revokeAllowed is carried by every statement of the revocation, so a refused
 	// one changes nothing.
@@ -138,7 +141,7 @@ const revokeStandingQuery = `
 SELECT tu.id AS id, tu.org_id AS org_id,
        EXISTS (SELECT 1 FROM org_admins ta WHERE ta.org_id = tu.org_id AND ta.user_id = tu.id) AS is_admin,
        tu.revoked_at AS revoked_at, tu.created_at AS created_at,
-       tu.role = ?3 AS platform_admin,
+       tu.role = ?4 AS platform_admin,
        ` + callerAdministersTargetOrg + ` AS administers,
        ` + callerMayRevokeTarget + ` AS may_revoke
 FROM users tu
@@ -148,7 +151,7 @@ WHERE tu.id = ?1 AND ` + callerSeesTargetOrg
 // nothing matched; revokeStandingQuery says why.
 const revokeUserQuery = `
 UPDATE users AS tu
-SET revoked_at = COALESCE(tu.revoked_at, ?4)
+SET revoked_at = COALESCE(tu.revoked_at, ?5)
 WHERE tu.id = ?1 AND ` + revokeAllowed + `
 RETURNING id, role, invitation_id, profile, revoked_at, created_at`
 
@@ -157,7 +160,7 @@ RETURNING id, role, invitation_id, profile, revoked_at, created_at`
 // self-revoking administrator would no longer pass revokeAllowed.
 const revokeUserSecretsQuery = `
 UPDATE secrets
-SET revoked_at = ?4
+SET revoked_at = ?5
 WHERE id IN (SELECT id FROM sessions WHERE user_id = ?1
              UNION ALL
              SELECT id FROM api_keys WHERE user_id = ?1
@@ -165,14 +168,14 @@ WHERE id IN (SELECT id FROM sessions WHERE user_id = ?1
              SELECT id FROM oauth_grants_v3 WHERE user_id = ?1
              UNION ALL
              SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id WHERE g.user_id = ?1)
-  AND (revoked_at IS NULL OR revoked_at > ?4)
+  AND (revoked_at IS NULL OR revoked_at > ?5)
   AND EXISTS (SELECT 1 FROM users tu WHERE tu.id = ?1 AND ` + revokeAllowed + `)`
 
 // revokeUserAgentsQuery revokes the account's agents, whose authority is borrowed
 // from it, and must run before revokeUserQuery for the same reason. See docs/agents_design.md.
 const revokeUserAgentsQuery = `
 UPDATE agents
-SET revoked_at = ?4
+SET revoked_at = ?5
 WHERE user_id = ?1
   AND revoked_at IS NULL
   AND EXISTS (SELECT 1 FROM users tu WHERE tu.id = ?1 AND ` + revokeAllowed + `)`
@@ -198,16 +201,16 @@ type revocation struct {
 // revoke revokes the account, its secrets and its agents as one batch. A conflict
 // is a defect here (runChecked), since no write can collide with data.
 func (s *Store) revoke(
-	ctx context.Context, o op, id input.ID, caller, adminRole string, now time.Time,
+	ctx context.Context, o op, id input.ID, by Actor, now time.Time,
 ) (revocation, error) {
-	args := []any{id.String(), caller, adminRole, now.Unix()}
+	args := append(by.actorArgs(id.String()), now.Unix())
 
 	return outcome(s.runChecked(ctx, o,
-		Statement{Query: revokeStandingQuery, Args: args[:3]},
+		Statement{Query: revokeStandingQuery, Args: args[:4]},
 		Statement{Query: revokeUserSecretsQuery, Args: args},
 		Statement{Query: revokeUserAgentsQuery, Args: args},
 		Statement{Query: revokeUserQuery, Args: args},
-		Statement{Query: callerStandingQuery, Args: []any{caller}},
+		Statement{Query: callerStandingQuery, Args: []any{by.id}},
 	).
 		Then(func(results []Result) (revocation, error) {
 			return lookup(results[0].Rows, o, readRevokeStanding).
@@ -220,7 +223,7 @@ func (s *Store) revoke(
 				}).
 				Then(func(standing revokeStanding) (revocation, error) {
 					user, err := wroteOr(o, results[3].Rows, readUser, func() (User, error) {
-						return User{}, refusedRevoke(o, standing, id.String() == caller)
+						return User{}, refusedRevoke(o, standing, id.String() == by.id)
 					})
 
 					return revocation{user: user, member: standing.member}, err
@@ -246,16 +249,14 @@ func refusedRevoke(o op, standing revokeStanding, self bool) error {
 	}
 }
 
-// RevokeUser revokes the account on behalf of the caller, with its secrets and
-// agents, as one batch and returns it as left. adminRole is the platform
-// administrator role. It is idempotent, and a refused call changes nothing; it
-// returns ErrNotFound, ErrAccountRevoked, ErrNotAdmin, ErrPlatformAdminTarget,
-// ErrSelfRevoke or ErrLastAdmin.
-func (s *Store) RevokeUser(
-	ctx context.Context, id input.ID, caller, adminRole string, now time.Time,
-) (User, error) {
+// RevokeUser revokes the account on behalf of the actor, with its secrets and agents, as one
+// batch and returns it as left. Platform administrators are protected whoever acts, and an
+// actor with the override may revoke any account but the last of them. It is idempotent, and a
+// refused call changes nothing; it returns ErrNotFound, ErrAccountRevoked, ErrNotAdmin,
+// ErrPlatformAdminTarget, ErrSelfRevoke or ErrLastAdmin.
+func (s *Store) RevokeUser(ctx context.Context, id input.ID, by Actor, now time.Time) (User, error) {
 	o := op{failed: CodeUserRevokeFailed, rejected: CodeUserRevokeRejected, description: usersDescription}
 
-	return outcome(result.Of(s.revoke(ctx, o, id, caller, adminRole, now)).
+	return outcome(result.Of(s.revoke(ctx, o, id, by, now)).
 		Map(func(done revocation) User { return done.user }))
 }

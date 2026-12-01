@@ -32,8 +32,9 @@ type Store interface {
 	// GetUser returns the account id, or store.ErrNotFound.
 	GetUser(ctx context.Context, id input.ID) (store.User, error)
 	// RevokeUser revokes the account on behalf of the caller and returns it as the
-	// write left it. It reports store.ErrNotFound and store.ErrLastAdmin.
-	RevokeUser(ctx context.Context, id input.ID, caller, adminRole string, now time.Time) (store.User, error)
+	// write left it. It reports store.ErrNotFound, store.ErrNotAdmin,
+	// store.ErrPlatformAdminTarget, store.ErrSelfRevoke and store.ErrLastAdmin.
+	RevokeUser(ctx context.Context, id input.ID, by store.Actor, now time.Time) (store.User, error)
 }
 
 // Deps are the collaborators of Routes. All are required.

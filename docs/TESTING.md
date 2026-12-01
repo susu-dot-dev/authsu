@@ -14,6 +14,7 @@ How tests are written and what gates them. Generic scaffolding: how a specific t
   - *data access*: per operation, the SQL fragments that carry the guards, the exact argument order, decoding of every column type including the defect cases, the mapping of every outcome and error class, and a test that reads `migrations/` and asserts each parser bound fits inside its schema constraint (the real SQL runs only in e2e);
   - *route boundary*: a matrix of credential (session, user key, agent key), role, route and outcome, asserting that the handler is never called and nothing is written when any check fails;
   - *features*: a table per handler (request to status, code, body and store calls), and a route-declaration table asserting each route's method, path, credential and exact access, which is the permission-confusion test.
+- **A policy is stated twice, and the database must agree with both.** Who may see, look after or revoke what is written in plain Go, apart from the SQL, and a test runs every combination of the situations that decide it through the real store on a real SQLite. A check of which arguments were bound cannot see what the SQL decided. The default run covers every distinct situation, which is quick enough for the dev loop; `make test-policy` runs every combination and is its own CI job, so it adds no wall time.
 - **Time, randomness and I/O are injected**, so every branch is reachable from a test.
 
 ## Coverage

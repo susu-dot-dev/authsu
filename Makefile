@@ -70,6 +70,10 @@ COVER_OUT := coverage.out
 test: ## Unit tests (race detector on)
 	go test -race ./...
 
+.PHONY: test-policy
+test-policy: ## Policy matrix over every combination, not just every distinct situation (what CI's policy job runs)
+	POLICY_MATRIX=all go test -count=1 -run 'AgreeWithThePolicyModel' ./internal/store/
+
 .PHONY: coverage
 coverage: ## Unit tests + 100% coverage gate (honours // coverage:ignore: <reason>)
 	go test -covermode=atomic -coverprofile=$(COVER_OUT) ./...
@@ -178,4 +182,4 @@ clean: ## Remove build outputs
 check: check-tools fmt-check tidy-check vet lint test coverage ## Fast pre-commit gate (no wasm build, no e2e)
 
 .PHONY: ci
-ci: check size test-e2e ## Everything CI runs
+ci: check test-policy size test-e2e ## Everything CI runs

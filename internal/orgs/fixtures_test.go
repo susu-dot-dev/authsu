@@ -135,65 +135,70 @@ func (f *fakeStore) CreateSandbox(_ context.Context, sandbox store.NewSandbox) (
 	return f.create.value, f.create.err
 }
 
-func (f *fakeStore) GetOrg(_ context.Context, id input.ID, caller, adminRole string) (store.Org, error) {
-	f.recordf("GetOrg id=%s caller=%s role=%s", id, caller, adminRole)
+func (f *fakeStore) GetOrg(_ context.Context, id input.ID, by store.Actor) (store.Org, error) {
+	f.recordf("GetOrg id=%s %s", id, actorText(by))
 
 	return f.get.value, f.get.err
 }
 
 func (f *fakeStore) ListOrgs(
-	_ context.Context, caller, adminRole string, cursor input.Cursor, limit input.PageLimit,
+	_ context.Context, by store.Actor, cursor input.Cursor, limit input.PageLimit,
 ) (store.OrgPage, error) {
-	f.recordf("ListOrgs caller=%s role=%s cursor=%s limit=%d", caller, adminRole, cursorText(cursor), limit.Int())
+	f.recordf("ListOrgs %s cursor=%s limit=%d", actorText(by), cursorText(cursor), limit.Int())
 
 	return f.list.value, f.list.err
 }
 
 func (f *fakeStore) RenameOrg(
-	_ context.Context, id input.ID, name input.OrgName, caller, adminRole string, now time.Time,
+	_ context.Context, id input.ID, name input.OrgName, by store.Actor, now time.Time,
 ) (store.Org, error) {
-	f.recordf("RenameOrg id=%s name=%s caller=%s role=%s at=%d", id, name, caller, adminRole, now.Unix())
+	f.recordf("RenameOrg id=%s name=%s %s at=%d", id, name, actorText(by), now.Unix())
 
 	return f.rename.value, f.rename.err
 }
 
-func (f *fakeStore) DeleteSandbox(_ context.Context, id input.ID, caller, adminRole string) (store.Org, error) {
-	f.recordf("DeleteSandbox id=%s caller=%s role=%s", id, caller, adminRole)
+func (f *fakeStore) DeleteSandbox(_ context.Context, id input.ID, by store.Actor) (store.Org, error) {
+	f.recordf("DeleteSandbox id=%s %s", id, actorText(by))
 
 	return f.remove.value, f.remove.err
 }
 
 func (f *fakeStore) Directory(
-	_ context.Context, org input.ID, caller string, pick input.DirectoryLookup,
+	_ context.Context, org input.ID, by store.Actor, pick input.DirectoryLookup,
 ) ([]store.DirectoryMember, error) {
-	f.recordf("Directory org=%s caller=%s query=%s member=%s", org, caller, pick.Query(), pick.MemberID())
+	f.recordf("Directory org=%s caller=%s query=%s member=%s", org, by.ID(), pick.Query(), pick.MemberID())
 	return []store.DirectoryMember{{ID: otherID, Name: "Person"}}, nil
 }
 
 func (f *fakeStore) ListMembers(
-	_ context.Context, id input.ID, caller, adminRole string, cursor input.Cursor, limit input.PageLimit,
+	_ context.Context, id input.ID, by store.Actor, cursor input.Cursor, limit input.PageLimit,
 	directoryNames bool,
 ) (store.MemberPage, error) {
-	f.recordf("ListMembers id=%s caller=%s role=%s cursor=%s limit=%d names=%t",
-		id, caller, adminRole, cursorText(cursor), limit.Int(), directoryNames)
+	f.recordf("ListMembers id=%s %s cursor=%s limit=%d names=%t",
+		id, actorText(by), cursorText(cursor), limit.Int(), directoryNames)
 
 	return f.members.value, f.members.err
 }
 
 func (f *fakeStore) SetMemberAdmin(
-	_ context.Context, id input.ID, admin bool, caller, adminRole string, now time.Time,
+	_ context.Context, id input.ID, admin bool, by store.Actor, now time.Time,
 ) (store.Member, error) {
-	f.recordf("SetMemberAdmin id=%s admin=%t caller=%s role=%s at=%d", id, admin, caller, adminRole, now.Unix())
+	f.recordf("SetMemberAdmin id=%s admin=%t %s at=%d", id, admin, actorText(by), now.Unix())
 
 	return f.setAdmin.value, f.setAdmin.err
 }
 
 func (f *fakeStore) RevokeMember(
-	_ context.Context, id input.ID, caller, adminRole string, now time.Time,
+	_ context.Context, id input.ID, by store.Actor, now time.Time,
 ) (store.Member, error) {
-	f.recordf("RevokeMember id=%s caller=%s role=%s at=%d", id, caller, adminRole, now.Unix())
+	f.recordf("RevokeMember id=%s %s at=%d", id, actorText(by), now.Unix())
 
 	return f.revokeMember.value, f.revokeMember.err
+}
+
+// actorText is how the fake notes who a call acts for: the account and whether it overrides.
+func actorText(by store.Actor) string {
+	return fmt.Sprintf("caller=%s override=%t", by.ID(), by.Overrides())
 }
 
 // recordf notes a call.
