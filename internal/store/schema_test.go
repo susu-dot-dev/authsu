@@ -52,9 +52,11 @@ var comment = regexp.MustCompile(`--[^\n]*`)
 
 // migrations returns the schema the migrations leave, as text, with comments
 // removed and whitespace collapsed, so a pattern reads the declarations and never
-// prose. A table that a later migration drops (DROP TABLE) is no part of it: its
-// CREATE TABLE, and the indexes and triggers made on it, are removed, because a
-// test of the schema must not be satisfied by a declaration that no longer holds.
+// prose. What a later migration drops is no part of it, because a test of the
+// schema must not be satisfied by a declaration that no longer holds: a table
+// (DROP TABLE) loses its CREATE TABLE and the indexes and triggers made on it, an
+// index (DROP INDEX) its CREATE INDEX, and a column (ALTER TABLE ... DROP COLUMN)
+// its declaration in the CREATE TABLE of its table.
 func migrations(t *testing.T) string {
 	t.Helper()
 
@@ -77,7 +79,7 @@ func migrations(t *testing.T) string {
 		text.WriteString("\n")
 	}
 
-	return withoutDropped(squash(text.String()))
+	return withoutDroppedColumns(withoutDroppedIndexes(withoutDropped(squash(text.String()))))
 }
 
 // dropTable matches a DROP TABLE statement and captures the table.
@@ -101,6 +103,79 @@ func withoutDropped(text string) string {
 	}
 
 	return text
+}
+
+// dropIndex matches a DROP INDEX statement and captures the index.
+var dropIndex = regexp.MustCompile(`DROP INDEX (\w+);`)
+
+// withoutDroppedIndexes removes the CREATE INDEX of every index the text drops.
+func withoutDroppedIndexes(text string) string {
+	for _, drop := range dropIndex.FindAllStringSubmatch(text, -1) {
+		// An index is one statement, so its declaration ends at the first ";" (a
+		// partial index ends in a WHERE clause, not a parenthesis).
+		text = regexp.MustCompile(`CREATE (?:UNIQUE )?INDEX `+regexp.QuoteMeta(drop[1])+` ON [^;]*;`).
+			ReplaceAllString(text, "")
+	}
+
+	return text
+}
+
+// dropColumn matches an ALTER TABLE ... DROP COLUMN statement and captures the
+// table and the column.
+var dropColumn = regexp.MustCompile(`ALTER TABLE (\w+) DROP COLUMN (\w+);`)
+
+// withoutDroppedColumns removes, from the CREATE TABLE of each table the text
+// drops a column of, that column's declaration: its name through the comma that
+// ends it (or the closing parenthesis, for the last), a CHECK's own parentheses
+// included. A column added later by ALTER TABLE ... ADD COLUMN is not touched
+// unless it has the dropped column's name.
+func withoutDroppedColumns(text string) string {
+	for _, drop := range dropColumn.FindAllStringSubmatch(text, -1) {
+		table, column := regexp.QuoteMeta(drop[1]), regexp.QuoteMeta(drop[2])
+
+		// A column's declaration runs from its name to the next comma at the
+		// table's own nesting depth, which no regular expression can find, so the
+		// nesting is counted by hand.
+		start := regexp.MustCompile(`CREATE TABLE ` + table + ` \(`).FindStringIndex(text)
+		if start == nil {
+			continue
+		}
+
+		text = text[:start[1]] + withoutColumn(text[start[1]:], column)
+	}
+
+	return text
+}
+
+// withoutColumn cuts the declaration of column out of the body of a CREATE TABLE
+// that begins after its opening parenthesis, and leaves everything after the
+// table alone.
+func withoutColumn(body, column string) string {
+	declaration := regexp.MustCompile(` ?` + column + ` [A-Z]`).FindStringIndex(body)
+	if declaration == nil {
+		return body
+	}
+
+	depth := 0
+
+	for i := declaration[0]; i < len(body); i++ {
+		switch body[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth == 0 {
+				return body[:declaration[0]] + body[i:]
+			}
+
+			depth--
+		case ',':
+			if depth == 0 {
+				return body[:declaration[0]] + body[i+1:]
+			}
+		}
+	}
+
+	return body
 }
 
 // worstAccountName is the longest AccountName whose JSON encoding is longest:

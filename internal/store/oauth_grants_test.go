@@ -718,7 +718,7 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 	if grant.NewAgent != nil {
 		want = append(want, wantStatement{
 			fragments: []string{
-				"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile)",
+				"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)",
 				// The owner is read from users and must be active, and the limit
 				// counts the owner's active agents in the write.
 				"WHERE u.id = ?5 AND u.revoked_at IS NULL",

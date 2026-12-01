@@ -841,6 +841,21 @@ func (d testDB) readGrantRow(id string) migratedGrant {
 	return grant
 }
 
+// migrationPath is the path of the migration with this file name.
+func migrationPath(t *testing.T, name string) string {
+	t.Helper()
+
+	for _, path := range migrationPaths(t) {
+		if filepath.Base(path) == name {
+			return path
+		}
+	}
+
+	t.Fatalf("no migration named %s", name)
+
+	return ""
+}
+
 // TestOAuthMigrationKeepsItsData applies 0001 to 0004, fills the OAuth tables the
 // way the service wrote them, applies 0005 and holds what the rebuild promises:
 // every row is kept with its secret and its key, held_by says what agent_id said,
@@ -855,8 +870,7 @@ func TestOAuthMigrationKeepsItsData(t *testing.T) {
 
 	secrets := db.count("SELECT count(*) FROM secrets")
 
-	paths := migrationPaths(t)
-	db.apply(paths[len(paths)-1])
+	db.apply(migrationPath(t, "0005_oauth_grants_v3.sql"))
 
 	if got := db.count("SELECT count(*) FROM secrets"); got != secrets {
 		t.Errorf("%d secrets after the migration, want the %d it began with", got, secrets)

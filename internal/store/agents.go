@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/result"
 )
@@ -57,11 +58,12 @@ type Agent struct {
 	// agent.
 	SandboxID *string
 
-	// FirstParty is the stored first_party column: a remnant of an earlier design
-	// in which authsu created an agent for a trusted app's sign-in. Nothing
-	// writes it any more, so it is false for every agent, and it says nothing
-	// about what the agent may do.
-	FirstParty bool
+	// AppScopes is the agent's app scope list (agents.app_scopes): what it may do
+	// at the Pages application. It is read as scope.Read reads a list, leniently
+	// and failing closed: a stored value that is damaged is the empty list, and a
+	// name the App resource does not own is dropped. It is kept for the app and is
+	// not yet read by any authorization decision here.
+	AppScopes audience.AppScopes
 
 	// Profile is agents.profile as stored: JSON text of an object, such as the
 	// sprite its user chose. The database only checks that it is valid JSON of
@@ -153,7 +155,7 @@ func (r AgentReach) args() (string, int64, any) {
 
 // readAgent reads one agent row, in the column order every agent statement
 // selects or returns: id, name, scopes, revoked_at, created_at, labels,
-// sandbox_id, first_party, profile.
+// sandbox_id, profile, app_scopes.
 //
 // labels is the agent's labels as the text of a JSON array, sorted, and "[]" for
 // none. Every statement computes it with a subselect over agent_labels, and not
@@ -166,13 +168,14 @@ func readAgent(r *row) Agent {
 	// Struct fields are evaluated in order, which is the column order.
 	agent := Agent{
 		ID: r.text(), Name: r.text(), Scopes: r.text(),
-		RevokedAt: r.optInteger(), CreatedAt: r.integer(), Labels: nil, SandboxID: nil, FirstParty: false, Profile: "",
+		RevokedAt: r.optInteger(), CreatedAt: r.integer(), Labels: nil, SandboxID: nil, Profile: "",
+		AppScopes: audience.NoAppScopes(),
 	}
 
 	agent.Labels = r.labels()
 	agent.SandboxID = r.optText()
-	agent.FirstParty = r.boolean()
 	agent.Profile = r.text()
+	agent.AppScopes = audience.ReadAppScopes(r.text())
 
 	return agent
 }
@@ -235,7 +238,7 @@ const agentListQuery = `
 SELECT id, name, scopes, revoked_at, created_at,
   (SELECT json_group_array(label)
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, first_party, profile
+  sandbox_id, profile, app_scopes
 FROM agents
 WHERE user_id = ?1 AND id < ?2
   AND (?4 IS NULL OR EXISTS (SELECT 1 FROM agent_labels f WHERE f.agent_id = agents.id AND f.label = ?4))
@@ -329,7 +332,7 @@ const agentGetQuery = `
 SELECT id, name, scopes, revoked_at, created_at,
   (SELECT json_group_array(label)
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, first_party, profile
+  sandbox_id, profile, app_scopes
 FROM agents
 WHERE id = ?1 AND user_id = ?2 AND ` + agentGetReach
 
@@ -382,12 +385,15 @@ const ownerHasRoomForAgent = `(SELECT count(*) FROM agents a WHERE a.user_id = u
 // RETURNING gives the scopes and the sandbox the row was written with, so a
 // caller reports what is stored and not what it offered.
 //
+// The agent's app scopes are written as '[]', the empty list, out in full and not
+// left to the column's default: no create can name them yet.
+//
 // Arguments, by number: ?1 id, ?2 name, ?3 scopes, ?4 created_at, ?5 user id,
 // ?6 the maximum active agents a user may have, ?7 the sandbox or NULL for an
 // ordinary agent, ?8 the kind of a sandbox, ?9 the profile (JSON text).
 const insertAgentQuery = `
-INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile)
-SELECT ?1, u.id, ?2, ?3, ?4, ?7, ?9
+INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)
+SELECT ?1, u.id, ?2, ?3, ?4, ?7, ?9, '[]'
 FROM users u
 WHERE u.id = ?5
   AND u.revoked_at IS NULL
@@ -440,14 +446,15 @@ const agentSandboxGuardColumn = "org_admins.org_id"
 // known, since they are not arguments.
 //
 // The profile is the request's (?7), as the name is, and is not copied from the
-// creating agent: like labels it is presentation and carries no authority.
+// creating agent: like labels it is presentation and carries no authority. The
+// app scopes are written '[]', the empty list, as insertAgentQuery writes them.
 //
 // Arguments, by number: ?1 id, ?2 name, ?3 the creating agent's id, ?4
 // created_at, ?5 user id, ?6 the maximum active agents a user may have, ?7 the
 // profile (JSON text).
 const insertAgentByAgentQuery = `
-INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile)
-SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7
+INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)
+SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7, '[]'
 FROM users u
 JOIN agents c ON c.user_id = u.id AND c.id = ?3 AND c.revoked_at IS NULL
 WHERE u.id = ?5
@@ -706,7 +713,7 @@ const agentPatchReadQuery = `
 SELECT id, name, scopes, revoked_at, created_at,
   (SELECT json_group_array(label)
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, first_party, profile
+  sandbox_id, profile, app_scopes
 FROM agents
 WHERE id = ?1 AND user_id = ?2`
 
@@ -877,7 +884,7 @@ WHERE id = ?2 AND user_id = ?3
 RETURNING id, name, scopes, revoked_at, created_at,
   (SELECT json_group_array(label)
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, first_party, profile`
+  sandbox_id, profile, app_scopes`
 
 // agentRevokeKeysQuery revokes the secret of every key of an agent, and of every
 // OAuth grant it holds with the grant's access token, in the same batch as

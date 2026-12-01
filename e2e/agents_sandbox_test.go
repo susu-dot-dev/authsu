@@ -81,8 +81,6 @@ type sbView struct {
 	SandboxID *string  `json:"sandboxId"`
 	// Profile is always present: `{}` for an agent with none.
 	Profile json.RawMessage `json:"profile"`
-	// FirstParty is set, and only then present, on a first-party app's agent.
-	FirstParty bool `json:"firstParty"`
 }
 
 // sbCreated is the body of a successful create.

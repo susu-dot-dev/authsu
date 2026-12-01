@@ -204,14 +204,6 @@ type Agent struct {
 	// whose stored profile is not an object is served `{}`. It carries no
 	// authority.
 	Profile json.RawMessage `json:"profile"`
-
-	// FirstParty is the stored first_party flag of the agent. It is a remnant of
-	// an earlier design, in which authsu created an agent for a trusted app's
-	// sign-in: nothing writes it any more (the trusted client's grant is held by
-	// the user, docs/oauth_design.md), so it is false for every agent. It is
-	// absent from the body when false, grants and limits nothing, and is kept
-	// only because the column and its reader still exist.
-	FirstParty bool `json:"firstParty,omitempty"`
 }
 
 // present is the client's view of a stored agent. Any revoked_at at all
@@ -239,7 +231,7 @@ func (d Deps) present(req httpapi.Request, stored store.Agent) Agent {
 	return Agent{
 		ID: stored.ID, Name: stored.Name, Scopes: scope.Read(stored.Scopes).Claim(), Status: status,
 		RevokedAt: stored.RevokedAt, CreatedAt: stored.CreatedAt, Labels: stored.Labels, SandboxID: stored.SandboxID,
-		Profile: profile, FirstParty: stored.FirstParty,
+		Profile: profile,
 	}
 }
 
