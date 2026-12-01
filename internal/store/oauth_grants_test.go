@@ -717,21 +717,16 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 
 	if grant.NewAgent != nil {
 		want = append(want, wantStatement{
-			fragments: []string{
-				"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)",
-				// The owner is read from users and must be active, and the limit
-				// counts the owner's active agents in the write.
-				"WHERE u.id = ?5 AND u.revoked_at IS NULL",
-				"AND (SELECT count(*) FROM agents a WHERE a.user_id = u.id AND a.revoked_at IS NULL",
-				"AND (a.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g WHERE g.id = a.sandbox_id AND g.expires_at > ?4))) < ?6",
-			},
-			// A consent never puts the agent it creates in a sandbox: ?7 is NULL. The
-			// scopes (?3), profile (?9) and app scopes (?10) are the ones the user
-			// chose.
+			// The same insert a user's create is: the owner is read from users and
+			// must be active, the limit counts the owner's active agents in the write.
+			fragments: agentInsertFragments(),
+			// A consent never puts the agent it creates in a sandbox (?10 is NULL) and
+			// never bounds its app scopes (?9 is NULL). The scopes (?3), profile (?7)
+			// and app scopes (?8) are the ones the user chose.
 			args: []any{
 				grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(),
-				grant.CreatedAt.Unix(), grant.Owner, int64(grant.NewAgent.MaxActive), nil, store.OrgKindSandbox,
-				grant.NewAgent.Profile.JSON(), grant.NewAgent.AppScopes.JSON(),
+				grant.CreatedAt.Unix(), grant.Owner, int64(grant.NewAgent.MaxActive),
+				grant.NewAgent.Profile.JSON(), grant.NewAgent.AppScopes.JSON(), nil, nil, store.OrgKindSandbox,
 			},
 		})
 	}

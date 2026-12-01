@@ -100,17 +100,17 @@ func TestSchemaAgentAppScopes(t *testing.T) {
 	seedInvitation(t, idInvitationA, 1)
 	seedUser(t, idUserB, roleMember)
 
-	seedAgent(t, idN(famAppScopes, 1), idUserB, "defaulted")
-
-	if got := scalar(t, "SELECT app_scopes FROM agents WHERE id = ?", idN(famAppScopes, 1)); got != "[]" {
-		t.Errorf("an agent created without app_scopes has %q, want []", got)
-	}
-
+	// seedAgent gives every app scope, so the column's own default is seen on an
+	// insert that does not name it.
 	const insertWithout = "INSERT INTO agents (id, user_id, name, scopes, created_at) " +
 		"VALUES (?, ?, 'bot', '[]', strftime('%s','now'))"
 
-	if refused(t, insertWithout, idN(famAppScopes, 2), idUserB) {
+	if refused(t, insertWithout, idN(famAppScopes, 1), idUserB) {
 		t.Error("an agent created without app_scopes was refused")
+	}
+
+	if got := scalar(t, "SELECT app_scopes FROM agents WHERE id = ?", idN(famAppScopes, 1)); got != "[]" {
+		t.Errorf("an agent created without app_scopes has %q, want []", got)
 	}
 
 	const insertWith = "INSERT INTO agents (id, user_id, name, scopes, created_at, app_scopes) " +

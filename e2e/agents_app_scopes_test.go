@@ -14,8 +14,8 @@ package e2e_test
 //
 // The unit tests fake the store and the host's SQLite tests run the SQL on a
 // database of their own: what only the real build and D1's driver can show is
-// here, in particular the NOT NULL guard that names the app scopes under
-// D1's own wording, and the interleaving of a narrowing with a create.
+// here, in particular the NOT NULL failure of agents.app_scopes that names the app
+// scopes under D1's own wording, and the interleaving of a narrowing with a create.
 
 import (
 	"encoding/json"
@@ -465,4 +465,62 @@ func TestAgentAppScopesConsent(t *testing.T) {
 	_, bad := oaPending(t)
 	post(t, pathOAuthConsent, []byte(`{"request":"`+bad+`","approve":true,"agent":{"new":{"name":"x","appScopes":["agent:read"]}}}`), holder.session).
 		expect(t, "an authsu scope as an app scope", http.StatusBadRequest, asCodeInvalid)
+}
+
+// TestAgentAppScopesBoundIntrospection: what a resource server is told a token may
+// do at the app is the token's scope limited to the app scopes the agent that holds
+// the grant has now. The grant is approved for both MCP scopes and the agent is
+// given one of them at consent, so introspection reports that one; the user's
+// PATCH of the agent's appScopes, through the real route, is seen by the very next
+// introspection of the same token, narrowing and widening alike, and an agent with
+// none leaves the token active with no scope member. The token itself is never
+// rewritten.
+//
+//nolint:paralleltest // shares one database
+func TestAgentAppScopesBoundIntrospection(t *testing.T) {
+	holder := newOAuthHolder(t)
+
+	// Approved for mcp:read and mcp:write, by an agent that holds mcp:read alone.
+	issued := oaIssue(t, holder.session, newAgentChoiceWithApp("bounded", []string{"mcp:read"}))
+	agent := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", issued.grant)
+
+	if issued.tokens.Scope != oauthScopes {
+		t.Fatalf("the token carries %q, want the grant's %q", issued.tokens.Scope, oauthScopes)
+	}
+
+	stored := scalar(t, "SELECT scope FROM oauth_access_tokens_v3 WHERE grant_id = ?", issued.grant)
+
+	steps := []struct {
+		name  string
+		patch string // the PATCH body, "" for none
+		want  string // the introspected scope, "" for none
+	}{
+		{"as consent left it", "", "mcp:read"},
+		{"widened to both", `{"appScopes":["mcp:read","mcp:write"]}`, "mcp:read mcp:write"},
+		{"narrowed to the other", `{"appScopes":["mcp:write"]}`, "mcp:write"},
+		{"scopes that the grant did not approve add nothing", `{"appScopes":["pages:read","mcp:write"]}`, "mcp:write"},
+		{"the authsu scopes are not the app's", `{"scopes":["agent:read"]}`, "mcp:write"},
+		{"narrowed to none", `{"appScopes":[]}`, ""},
+		{"widened again", `{"appScopes":["mcp:read"]}`, "mcp:read"},
+	}
+
+	for _, step := range steps {
+		if step.patch != "" {
+			patch(t, agItem(agent), []byte(step.patch), holder.session).expect(t, step.name, http.StatusOK, "")
+		}
+
+		got, body := introspect(t, issued.tokens.AccessToken)
+
+		if !got.Active || got.Scope != step.want || got.Act.Sub != agent {
+			t.Errorf("%s: introspection = %s, want active with scope %q for agent %s", step.name, body, step.want, agent)
+		}
+
+		if step.want == "" && strings.Contains(body, `"scope"`) {
+			t.Errorf("%s: an empty effective scope is reported as %s, want the member omitted", step.name, body)
+		}
+	}
+
+	if after := scalar(t, "SELECT scope FROM oauth_access_tokens_v3 WHERE grant_id = ?", issued.grant); after != stored {
+		t.Errorf("the token's stored scope changed from %q to %q: the bound is read, never written", stored, after)
+	}
 }

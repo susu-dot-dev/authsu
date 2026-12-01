@@ -369,7 +369,7 @@ func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 	if grant.NewAgent != nil {
 		statements = append(statements,
 			agentInsert(grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(), created, grant.Owner,
-				grant.NewAgent.MaxActive, "", grant.NewAgent.Profile.JSON(), grant.NewAgent.AppScopes.JSON()))
+				grant.NewAgent.MaxActive, grant.NewAgent.Profile.JSON(), grant.NewAgent.AppScopes.JSON()))
 	}
 
 	statements = append(statements,

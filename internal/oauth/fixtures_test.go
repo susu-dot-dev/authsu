@@ -285,6 +285,15 @@ type fakeStore struct {
 	// id, which take the place of agentScopes' for that agent.
 	damagedLists map[string]string
 
+	// agentAppScopes is agents.app_scopes by agent id, as a list: what the write
+	// sets for an agent a consent creates (the agent.new.appScopes the user chose),
+	// and what an introspection reads live. A missing agent holds none.
+	agentAppScopes map[string][]string
+
+	// damagedAppLists are agents.app_scopes values that are not a list of names, by
+	// agent id, which take the place of agentAppScopes' for that agent.
+	damagedAppLists map[string]string
+
 	// sandboxed are the agents confined to a sandbox, which a grant cannot be
 	// attached to (the write reads them as unavailable).
 	sandboxed map[string]bool
@@ -324,6 +333,7 @@ func newFakeStore() *fakeStore {
 		used:          map[string]bool{},
 
 		agentScopes: map[string][]string{}, damagedLists: map[string]string{}, sandboxed: map[string]bool{},
+		agentAppScopes: map[string][]string{}, damagedAppLists: map[string]string{},
 		profiles: map[string]string{userA: `{"name":"Alice A","email":"alice@example.com"}`},
 		orgs:     map[string]string{userA: orgA, userB: orgB},
 	}
@@ -364,6 +374,7 @@ func (f *fakeStore) CreateAgentGrant(_ context.Context, grant store.AgentGrant) 
 		f.agentNames[grant.AgentID] = grant.NewAgent.Name.String()
 		f.activeAgents[grant.Owner]++
 		f.agentScopes[grant.AgentID] = slices.Clone([]string(grant.NewAgent.Scopes))
+		f.agentAppScopes[grant.AgentID] = grant.NewAgent.AppScopes.Claim()
 	}
 
 	// An existing agent is never written: its list is changed only through the
@@ -466,7 +477,8 @@ func (f *fakeStore) IntrospectAccessToken(
 			return store.ActiveAccessToken{
 				UserID: g.grant.Owner, AgentID: g.grant.AgentID, ClientID: g.grant.ClientID.String(),
 				Resource: held.resource, Scope: held.scope, AgentScopes: f.agentList(g.grant.AgentID),
-				IssuedAt: held.created, ExpiresAt: held.expires, OrgID: f.orgs[g.grant.Owner],
+				AgentAppScopes: audience.ReadAppScopes(f.agentAppList(g.grant.AgentID)),
+				IssuedAt:       held.created, ExpiresAt: held.expires, OrgID: f.orgs[g.grant.Owner],
 			}, true, nil
 		}
 	}
@@ -661,6 +673,25 @@ func (f *fakeStore) agentList(agent string) string {
 	}
 
 	list, err := json.Marshal(f.agentScopes[agent])
+	if err != nil {
+		panic(err)
+	}
+
+	return string(list)
+}
+
+// agentAppList is agentList for agents.app_scopes: the stored app scope list of
+// the agent as JSON text, read now, and "" (NULL) for a grant the user holds.
+func (f *fakeStore) agentAppList(agent string) string {
+	if agent == "" {
+		return ""
+	}
+
+	if text, found := f.damagedAppLists[agent]; found {
+		return text
+	}
+
+	list, err := json.Marshal(f.agentAppScopes[agent])
 	if err != nil {
 		panic(err)
 	}

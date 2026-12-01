@@ -87,6 +87,7 @@ const (
 	memberProfile        = "profile"
 	memberNew            = "new"
 	memberScopes         = "scopes"
+	memberAppScopes      = "appScopes"
 	memberEmail          = "email"
 	memberOrgName        = "orgName"
 	memberCredential     = "credential"
@@ -1155,12 +1156,19 @@ func seedUserWithOrg(t *testing.T, id, role, org, name string) {
 			org, name, id))
 }
 
-// seedAgent inserts an agent for owner with no key.
+// allAppScopes is the app scope list of seeded agents, and of the agents the
+// helpers below make at a consent: every scope the App resource owns. An OAuth
+// access token of the app reports only the app scopes its agent holds
+// (introspection), so an agent that is to stand for "the app lets it do what the
+// grant says" holds them all, and a test of the bound itself says what it holds.
+const allAppScopes = `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`
+
+// seedAgent inserts an agent for owner with no key, holding every app scope.
 func seedAgent(t *testing.T, id, owner, name string) {
 	t.Helper()
 
-	seed(t, "INSERT INTO agents (id, user_id, name, scopes, created_at) "+
-		"VALUES (?, ?, ?, '[\"default:agent\"]', strftime('%s','now'))", id, owner, name)
+	seed(t, "INSERT INTO agents (id, user_id, name, scopes, app_scopes, created_at) "+
+		"VALUES (?, ?, ?, '[\"default:agent\"]', ?, strftime('%s','now'))", id, owner, name, allAppScopes)
 }
 
 // agentScope is the scope list of seeded agents and of their seeded keys.
@@ -1450,14 +1458,34 @@ func consent(t *testing.T, token, pending string, approve bool, agent map[string
 }
 
 // newAgentChoice and agentChoiceID are the two ways an approval chooses its agent.
+// A new agent is given every app scope (memberAppScopes), so that what an access
+// token of the app reports is what the grant says; newAgentChoiceWithApp chooses
+// the list.
 func newAgentChoice(name string) map[string]any {
-	return map[string]any{memberNew: map[string]any{memberName: name}}
+	return newAgentChoiceWithApp(name, appScopeNames())
+}
+
+// newAgentChoiceWithApp is newAgentChoice with the app scopes the user chose: nil
+// sends none, which is the empty list.
+func newAgentChoiceWithApp(name string, appScopes []string) map[string]any {
+	agent := map[string]any{memberName: name}
+	if appScopes != nil {
+		agent[memberAppScopes] = appScopes
+	}
+
+	return map[string]any{memberNew: agent}
+}
+
+// appScopeNames is every scope the App resource owns, as allAppScopes lists them.
+func appScopeNames() []string {
+	return strings.Split(strings.Trim(strings.ReplaceAll(allAppScopes, `"`, ""), "[]"), ",")
 }
 
 // newAgentChoiceWith is newAgentChoice with a profile and scopes chosen too.
 func newAgentChoiceWith(name, sprite string, scopes []string) map[string]any {
 	return map[string]any{memberNew: map[string]any{
 		memberName: name, memberProfile: map[string]any{"sprite": sprite}, memberScopes: scopes,
+		memberAppScopes: appScopeNames(),
 	}}
 }
 

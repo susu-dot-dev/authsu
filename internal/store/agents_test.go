@@ -952,52 +952,49 @@ func createLabelStatement(agent, label string) wantStatement {
 	}
 }
 
+// appScopesBoundFragment is the app scopes bound as the value of app_scopes,
+// the text both agent inserts share: it is NULL unless there is no bound (?9) or
+// every name of the list (?8) is a name of the bounding agent's own row, which is
+// the owner's and not revoked.
+const appScopesBoundFragment = "CASE WHEN ?9 IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(?8) n " +
+	"WHERE NOT EXISTS (SELECT 1 FROM agents c, json_each(c.app_scopes) h " +
+	"WHERE c.id = ?9 AND c.user_id = ?5 AND c.revoked_at IS NULL AND h.value = n.value)) THEN ?8 END"
+
 // agentInsertFragments are the guards of the insert of a user's agent, which is
 // the same text for an ordinary create, a create in a sandbox and the consent
 // that creates an agent.
 func agentInsertFragments() []string {
 	return []string{
-		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)",
-		// The app scopes are the create's own, ?10, out in full.
-		"SELECT ?1, u.id, ?2, ?3, ?4, ?7, ?9, ?10 FROM users u",
+		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, sandbox_kind, profile, app_scopes)",
+		// The sandbox's condition is the value of sandbox_kind, and the app
+		// scopes' is the value of app_scopes: each is NULL, and so a NOT NULL
+		// failure naming its own column, when its condition does not hold.
+		"SELECT ?1, u.id, ?2, ?3, ?4, ?10, CASE WHEN ?10 IS NULL THEN ?11 ELSE " +
+			"(SELECT g.kind FROM orgs g JOIN org_admins m ON m.org_id = g.id " +
+			"WHERE g.id = ?10 AND g.kind = ?11 AND g.expires_at > ?4 AND m.user_id = ?5) END, ?7, " +
+			appScopesBoundFragment + " FROM users u",
 		// The owner must be active, read from users, and under the limit:
 		// the count is part of the write.
 		"WHERE u.id = ?5 AND u.revoked_at IS NULL",
 		// Agents of a sandbox that has expired as of the write do not count.
 		"AND (SELECT count(*) FROM agents a WHERE a.user_id = u.id AND a.revoked_at IS NULL",
 		"AND (a.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g WHERE g.id = a.sandbox_id AND g.expires_at > ?4))) < ?6",
-		// A sandbox must be a sandbox, unexpired as of the create, and the
-		// owner's to administer: all in the write.
-		"AND (?7 IS NULL OR EXISTS (SELECT 1 FROM orgs g JOIN org_admins m ON m.org_id = g.id",
-		"WHERE g.id = ?7 AND g.kind = ?8 AND g.expires_at > ?4 AND m.user_id = u.id))",
 		// The stored lists and sandbox come back from the write itself.
 		"RETURNING scopes, sandbox_id, app_scopes",
 	}
 }
 
-// createAgentWant is the batch a create must write: the sandbox guard when there
-// is a sandbox, the agent, its key's secret, its key, then each label in order.
-// The agent is before the key and the labels because they read its row, and the
-// key follows its secret.
+// createAgentWant is the batch a create must write: the agent, its key's secret,
+// its key, then each label in order. The agent is before the key and the labels
+// because they read its row, and the key follows its secret. There is no guard
+// statement before the agent: its conditions are the values of its own columns.
 func createAgentWant(test createAgentCase) []wantStatement {
 	agent := test.agent
-
-	var guard []wantStatement
 
 	var sandbox any
 
 	if agent.Sandbox.String() != "" {
 		sandbox = agent.Sandbox.String()
-		guard = []wantStatement{{
-			fragments: []string{
-				"INSERT INTO org_admins (org_id, user_id, created_at)",
-				// A NULL org_id is the NOT NULL failure that names the sandbox,
-				// and only when the sandbox is not the owner's.
-				"SELECT NULL, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM orgs g JOIN org_admins m ON m.org_id = g.id",
-				"WHERE g.id = ?1 AND g.kind = ?4 AND g.expires_at > ?3 AND m.user_id = ?2)",
-			},
-			args: []any{agent.Sandbox.String(), agent.Owner, agent.CreatedAt.Unix(), store.OrgKindSandbox},
-		}}
 	}
 
 	fixed := []wantStatement{
@@ -1005,8 +1002,8 @@ func createAgentWant(test createAgentCase) []wantStatement {
 			fragments: agentInsertFragments(),
 			args: []any{
 				agent.ID, agent.Name.String(), agent.Scopes, agent.CreatedAt.Unix(),
-				agent.Owner, int64(agent.MaxActive), sandbox, store.OrgKindSandbox, agent.Profile.JSON(),
-				agent.AppScopes.JSON(),
+				agent.Owner, int64(agent.MaxActive), agent.Profile.JSON(), agent.AppScopes.JSON(), nil,
+				sandbox, store.OrgKindSandbox,
 			},
 		},
 		{
@@ -1029,13 +1026,13 @@ func createAgentWant(test createAgentCase) []wantStatement {
 		},
 	}
 
-	return slices.Concat(guard, fixed, labelStatements(agent.ID, test.labels))
+	return slices.Concat(fixed, labelStatements(agent.ID, test.labels))
 }
 
-// TestCreateAgentStatements pins the batch a create writes: the guards that make
-// the agent conditional on its owner, and the key whose owner is read from the
-// agent's row so that no agent means a failed batch. A create in a sandbox is
-// preceded by the guard that says the sandbox is why it failed.
+// TestCreateAgentStatements pins the batch a create writes: the agent, conditional
+// on its owner and carrying the sandbox's and the app scopes' conditions as the
+// values of its own columns, and the key whose owner is read from the agent's row
+// so that no agent means a failed batch.
 func TestCreateAgentStatements(t *testing.T) {
 	t.Parallel()
 
@@ -1053,7 +1050,7 @@ func TestCreateAgentStatements(t *testing.T) {
 				sandbox = agent.Sandbox.String()
 			}
 
-			fake := newFake(createdAgent(inSandbox, row(agent.Scopes, sandbox, agent.AppScopes.JSON()), test.labels...))
+			fake := newFake(createdAgent(row(agent.Scopes, sandbox, agent.AppScopes.JSON()), test.labels...))
 
 			stored, err := fake.store().CreateAgent(context.Background(), agent)
 			checkErr(t, err, nil)
@@ -1098,16 +1095,17 @@ func TestSandboxExpiryIsExclusiveAtTheRequestSecond(t *testing.T) {
 		sandbox string
 		by      string // the creating agent, "" for the user's own create
 		// judged is how many comparisons with an expiry the batch holds: the
-		// agent count and the sandbox clause of the insert (every create; the
-		// clause reads the creating agent's sandbox for a create by an agent),
-		// and, for a user's create in a sandbox, the guard before it.
+		// agent count of the insert (every create), and its sandbox condition (a
+		// user's create has it in the text of the value of sandbox_kind whether or
+		// not a sandbox is named; a create by an agent reads the creating agent's
+		// sandbox in its WHERE).
 		judged int
 	}{
 		{name: "an ordinary create", at: second, judged: 2},
 		{name: "an ordinary create a moment into the second", at: second.Add(999 * time.Millisecond), judged: 2},
-		{name: "a create in a sandbox", at: second, sandbox: agentSandbox, judged: 3},
+		{name: "a create in a sandbox", at: second, sandbox: agentSandbox, judged: 2},
 		{name: "a create in a sandbox a moment into the second", at: second.Add(999 * time.Millisecond),
-			sandbox: agentSandbox, judged: 3},
+			sandbox: agentSandbox, judged: 2},
 		{name: "a create by an agent", at: second, by: "agent-1", judged: 2},
 		{name: "a create by an agent a moment into the second", at: second.Add(999 * time.Millisecond),
 			by: "agent-1", judged: 2},
@@ -1131,7 +1129,7 @@ func TestSandboxExpiryIsExclusiveAtTheRequestSecond(t *testing.T) {
 				sandbox = test.sandbox
 			}
 
-			fake := newFake(createdAgent(test.sandbox != "", row("[]", sandbox, "[]")))
+			fake := newFake(createdAgent(row("[]", sandbox, "[]")))
 
 			_, err := fake.store().CreateAgent(context.Background(), agent)
 			checkErr(t, err, nil)
@@ -1206,21 +1204,6 @@ func TestCreateAgentWithLabelsFailures(t *testing.T) {
 		})
 }
 
-// agentAppScopesGuardFragments are the text of the statement that precedes a
-// create bounded by an agent's app scopes: a row with a NULL created_at, which the
-// NOT NULL of org_admins.created_at refuses, selected only when the list is NOT
-// within the bounding agent's own list as the batch reads it.
-func agentAppScopesGuardFragments() []string {
-	return []string{
-		"INSERT INTO org_admins (org_id, user_id, created_at)",
-		"SELECT ?1, ?2, NULL WHERE NOT EXISTS (SELECT 1 FROM agents c",
-		// It is the owner's agent and active, as the insert's own join is.
-		"WHERE c.id = ?1 AND c.user_id = ?2 AND c.revoked_at IS NULL",
-		"AND NOT EXISTS (SELECT 1 FROM json_each(?3) n WHERE NOT EXISTS " +
-			"(SELECT 1 FROM json_each(c.app_scopes) h WHERE h.value = n.value))",
-	}
-}
-
 // agentByAgentInsertFragments are the guards of the insert of an agent that
 // another agent creates.
 func agentByAgentInsertFragments() []string {
@@ -1228,7 +1211,7 @@ func agentByAgentInsertFragments() []string {
 		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)",
 		// Scopes and sandbox come from the creating agent's row, and the profile
 		// and the app scopes from the request.
-		"SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7, ?8 FROM users u",
+		"SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7, " + appScopesBoundFragment + " FROM users u",
 		// It must be the owner's and not revoked.
 		"JOIN agents c ON c.user_id = u.id AND c.id = ?3 AND c.revoked_at IS NULL",
 		"WHERE u.id = ?5 AND u.revoked_at IS NULL",
@@ -1238,10 +1221,6 @@ func agentByAgentInsertFragments() []string {
 		// Its sandbox must still stand, when it has one.
 		"AND (c.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g",
 		"WHERE g.id = c.sandbox_id AND g.kind = c.sandbox_kind AND g.expires_at > ?4))",
-		// The request's app scopes must be within the creating agent's own, read
-		// from its row in this statement.
-		"AND NOT EXISTS (SELECT 1 FROM json_each(?8) n WHERE NOT EXISTS " +
-			"(SELECT 1 FROM json_each(c.app_scopes) h WHERE h.value = n.value))",
 		// The creating agent's list and sandbox, as the write read them, come back.
 		"RETURNING scopes, sandbox_id, app_scopes",
 	}
@@ -1252,8 +1231,6 @@ func agentByAgentInsertFragments() []string {
 // not an argument at all, the creating agent must be the owner's and active, and
 // the key's scope is still the one the caller chose (it is checked against the
 // creating key by the feature, which holds the key's list).
-//
-//nolint:funlen // the batch is the test: splitting it would only scatter the statements it pins
 func TestCreateAgentByAgentStatements(t *testing.T) {
 	t.Parallel()
 
@@ -1264,7 +1241,8 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 		// write.
 		Scopes: `["user:read"]`, KeyScope: `["default:agent"]`, CreatedBy: agentCursorID,
 		Sandbox: mustAgentSandboxID(t, agentOtherSandbox),
-		// The profile is the request's, as the name is, and so are the app scopes.
+		// The profile is the request's, as the name is, and so are the app scopes,
+		// bounded by the creating agent's own in the value of the app_scopes column.
 		Profile:   mustAgentProfile(t, "pixel-cat"),
 		AppScopes: appScopesNamed("pages:read"), AppScopesBoundBy: agentCursorID,
 		MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1), KeyExpiresAt: expires, CreatedAt: now,
@@ -1274,7 +1252,7 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 	// the write returns the row's: that is what the caller must report.
 	const creatorScopes = `["default:agent","agent:create"]`
 
-	fake := newFake(createdAgentGuards(1, row(creatorScopes, agentSandbox, `["pages:read"]`)))
+	fake := newFake(createdAgent(row(creatorScopes, agentSandbox, `["pages:read"]`)))
 
 	stored, err := fake.store().CreateAgent(context.Background(), agent)
 	checkErr(t, err, nil)
@@ -1286,17 +1264,11 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 	}
 
 	checkBatch(t, fake,
-		// The app scopes are bounded by the creating agent in a guard that comes
-		// first, so that a list outside the bound is told apart from the limit.
-		wantStatement{
-			fragments: agentAppScopesGuardFragments(),
-			args:      []any{agent.AppScopesBoundBy, agent.Owner, agent.AppScopes.JSON()},
-		},
 		wantStatement{
 			fragments: agentByAgentInsertFragments(),
 			args: []any{
 				agent.ID, agent.Name.String(), agent.CreatedBy, agent.CreatedAt.Unix(), agent.Owner, int64(agent.MaxActive),
-				agent.Profile.JSON(), agent.AppScopes.JSON(),
+				agent.Profile.JSON(), agent.AppScopes.JSON(), agent.AppScopesBoundBy,
 			},
 		},
 		wantStatement{
@@ -1321,9 +1293,9 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 		}
 	}
 
-	if len(fake.calls[0]) != 4 {
-		t.Errorf("an agent's create ran %d statements, want 4: the app scopes guard, the agent, its secret and its key "+
-			"(and no sandbox guard)", len(fake.calls[0]))
+	if len(fake.calls[0]) != 3 {
+		t.Errorf("an agent's create ran %d statements, want 3: the agent, its secret and its key (and no guard)",
+			len(fake.calls[0]))
 	}
 }
 
@@ -1332,7 +1304,7 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 func TestCreateAgentByAgentFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 4, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
+	runFailures(t, 3, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
 				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: "[]", KeyScope: "[]",
@@ -1344,33 +1316,11 @@ func TestCreateAgentByAgentFailures(t *testing.T) {
 
 // createdAgent is the outcome of a create batch whose agent insert returned the
 // row it stored (first: its scopes and its sandbox) and whose key insert
-// returned nothing, followed by one result for each label the batch wrote. A
-// create in a sandbox starts with the result of the sandbox guard, which
-// changes nothing when the sandbox is usable.
-func createdAgent(guarded bool, first []any, labels ...string) outcome {
-	return createdAgentGuards(boolGuards(guarded), first, labels...)
-}
-
-// boolGuards is how many guard statements a create has when it has the sandbox
-// guard or none.
-func boolGuards(guarded bool) int {
-	if guarded {
-		return 1
-	}
-
-	return 0
-}
-
-// createdAgentGuards is createdAgent for a batch with any number of guard
-// statements before the agent insert (the app scopes guard, the sandbox guard).
-func createdAgentGuards(guards int, first []any, labels ...string) outcome {
+// returned nothing, followed by one result for each label the batch wrote.
+func createdAgent(first []any, labels ...string) outcome {
 	// The agent insert returns its row; every later statement (the key's
 	// secret, the key, then each label) changes one row and returns none.
-	results := make([]store.Result, 0, 1+1+2+len(labels))
-
-	for range guards {
-		results = append(results, store.Result{Changes: 0, Rows: nil})
-	}
+	results := make([]store.Result, 0, 1+2+len(labels))
 
 	results = append(results, store.Result{Changes: 1, Rows: [][]any{first}})
 
@@ -1434,11 +1384,11 @@ func TestCreateAgentResultShape(t *testing.T) {
 }
 
 // TestCreateAgentInASandboxFailures: the same failures for a create that names a
-// sandbox, which has the guard as a fourth statement and so the results to match.
+// sandbox, which has no statement of its own and so the same results to match.
 func TestCreateAgentInASandboxFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 4, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
+	runFailures(t, 3, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
 				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: "[]", KeyScope: "[]",
@@ -1478,12 +1428,16 @@ func conflictCauses() []conflictCause {
 	}
 
 	return []conflictCause{
-		{"the sandbox guard's column", notNull("org_admins.org_id"), true, false},
-		{"the app scopes guard's column", notNull("org_admins.created_at"), false, true},
+		{"the sandbox condition's column", notNull("agents.sandbox_kind"), true, false},
+		{"the app scopes bound's column", notNull("agents.app_scopes"), false, true},
+		{"the agent's other NOT NULL columns", notNull("agents.profile"), false, false},
+		{"the agent's owner column", notNull("agents.user_id"), false, false},
+		{"another table's column of the same name", notNull("other.app_scopes"), false, false},
+		{"the old guards' columns are no longer anyone's", notNull("org_admins.org_id"), false, false},
+		{"the old guards' other column", notNull("org_admins.created_at"), false, false},
 		{"the key's owner: the limit or a revoked owner", notNull("api_keys.user_id"), false, false},
 		{"a label's agent", notNull("agent_labels.agent_id"), false, false},
 		{"no column named", notNull(""), false, false},
-		{"the guards' table but the user column", notNull("org_admins.user_id"), false, false},
 		{"the column of another table", notNull("secrets.created_at"), false, false},
 		{"a unique value", store.Classify(dbError(
 			"D1_ERROR: UNIQUE constraint failed: secrets.hash: SQLITE_CONSTRAINT_UNIQUE")), false, false},
@@ -1492,9 +1446,10 @@ func conflictCauses() []conflictCause {
 
 // TestCreateAgentClassifiesItsConflicts: a create fails as a conflict when the
 // owner is at the limit or revoked, or the creating agent is gone, and is told
-// apart from that only by the column the database names: the sandbox guard's
-// column is ErrSandboxUnavailable and the app scopes guard's is
-// ErrAppScopesExceeded, each keeping the conflict in its chain. A conflict that
+// apart from that only by the column the database names: agents.sandbox_kind,
+// the value of the sandbox's condition, is ErrSandboxUnavailable, and
+// agents.app_scopes, the value of the app scopes' bound, is ErrAppScopesExceeded,
+// each keeping the conflict in its chain. A conflict that
 // names another column, or none, is neither, however the create is bounded, and
 // the classification is the store's: the feature decides what the client is told.
 func TestCreateAgentClassifiesItsConflicts(t *testing.T) {
@@ -1532,24 +1487,30 @@ func TestCreateAgentClassifiesItsConflicts(t *testing.T) {
 	}
 }
 
-// TestCreateAgentGuardOrder: a create that has no bounding agent has no
-// guard, and one that does has it first, before a sandbox's guard, whatever kind
-// of create it is.
-func TestCreateAgentGuardOrder(t *testing.T) {
+// TestCreateAgentHasNoGuards: whatever a create names (a sandbox, a bound on its
+// app scopes, both, neither, an agent as the creator), its batch is the agent
+// insert, the key's secret, the key and the labels, in that order: the
+// conditions on the sandbox and on the app scopes are the values of the insert's
+// own columns, not statements of their own, and the statement that writes the
+// agent is the first.
+func TestCreateAgentHasNoGuards(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name    string
 		agent   store.NewAgent
-		guards  []string
 		sandbox bool
+		insert  string
 	}{
-		{"no bound, no sandbox", store.NewAgent{}, nil, false},
-		{"a bound, no sandbox", store.NewAgent{AppScopesBoundBy: agentCursorID}, []string{"SELECT ?1, ?2, NULL"}, false},
-		{"a sandbox, no bound", store.NewAgent{}, []string{"SELECT NULL, ?2, ?3"}, true},
-		{"a bound and a sandbox: the app scopes first",
-			store.NewAgent{AppScopesBoundBy: agentCursorID}, []string{"SELECT ?1, ?2, NULL", "SELECT NULL, ?2, ?3"}, true},
+		{"no bound, no sandbox", store.NewAgent{}, false, "insertAgentQuery"},
+		{"a bound, no sandbox", store.NewAgent{AppScopesBoundBy: agentCursorID}, false, "insertAgentQuery"},
+		{"a sandbox, no bound", store.NewAgent{}, true, "insertAgentQuery"},
+		{"a bound and a sandbox", store.NewAgent{AppScopesBoundBy: agentCursorID}, true, "insertAgentQuery"},
+		{"an agent creates", store.NewAgent{CreatedBy: agentCursorID, AppScopesBoundBy: agentCursorID}, false,
+			"insertAgentByAgentQuery"},
 	}
+
+	queries := packageQueries(t)
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -1560,33 +1521,31 @@ func TestCreateAgentGuardOrder(t *testing.T) {
 				mustAgentName(t, "bot"), "[]", "[]"
 			agent.MaxActive, agent.KeyID, agent.KeyHash, agent.KeyExpiresAt, agent.CreatedAt = 25, "key-1", hashOf(3), now, now
 
+			var sandbox any
+
 			if test.sandbox {
 				agent.Sandbox = mustAgentSandboxID(t, agentSandbox)
-			}
-
-			var sandbox any
-			if test.sandbox {
 				sandbox = agentSandbox
 			}
 
-			fake := newFake(createdAgentGuards(len(test.guards), row("[]", sandbox, "[]")))
+			fake := newFake(createdAgent(row("[]", sandbox, "[]")))
 
 			_, err := fake.store().CreateAgent(context.Background(), agent)
 			checkErr(t, err, nil)
 
 			statements := fake.calls[0]
-			if len(statements) != len(test.guards)+3 {
-				t.Fatalf("the batch has %d statements, want %d", len(statements), len(test.guards)+3)
+			if len(statements) != 3 {
+				t.Fatalf("the batch has %d statements, want the agent, its secret and its key", len(statements))
 			}
 
-			for i, guard := range test.guards {
-				if !strings.Contains(squash(statements[i].Query), guard) {
-					t.Errorf("statement %d is %s, want the guard %q", i, squash(statements[i].Query), guard)
+			if statements[0].Query != queries[test.insert] {
+				t.Errorf("the first statement is not %s:\n%s", test.insert, statements[0].Query)
+			}
+
+			for i, statement := range statements {
+				if strings.Contains(statement.Query, "INSERT INTO org_admins") {
+					t.Errorf("statement %d writes org_admins, which no create does any more", i)
 				}
-			}
-
-			if !strings.HasPrefix(squash(statements[len(test.guards)].Query), "INSERT INTO agents") {
-				t.Errorf("the statement after the guards is not the agent insert: %s", statements[len(test.guards)].Query)
 			}
 		})
 	}
@@ -2058,7 +2017,7 @@ func TestAgentQueriesAreChecked(t *testing.T) {
 		"agentListQuery", "agentGetQuery", "insertAgentQuery", "insertAgentKeyQuery", "insertAgentLabelQuery",
 		"insertSecretQuery",
 		"agentPatchRenameQuery", "agentPatchReadQuery", "agentLabelAddQuery", "agentLabelRemoveQuery",
-		"agentRevokeQuery", "agentRevokeKeysQuery", "agentPatchAppScopesQuery", "agentAppScopesGuardQuery",
+		"agentRevokeQuery", "agentRevokeKeysQuery", "agentPatchAppScopesQuery",
 		"insertAgentByAgentQuery",
 	} {
 		if _, ok := queries[name]; !ok {
@@ -2079,7 +2038,7 @@ func TestAgentQueriesScopeToTheOwner(t *testing.T) {
 	for _, name := range []string{
 		"agentListQuery", "agentGetQuery", "agentPatchRenameQuery", "agentPatchReadQuery",
 		"agentLabelAddQuery", "agentLabelRemoveQuery", "agentRevokeQuery", "agentRevokeKeysQuery",
-		"agentPatchAppScopesQuery", "agentAppScopesGuardQuery",
+		"agentPatchAppScopesQuery",
 	} {
 		if !strings.Contains(squash(queries[name]), "user_id = ?") {
 			t.Errorf("%s does not match on the owner:\n%s", name, queries[name])

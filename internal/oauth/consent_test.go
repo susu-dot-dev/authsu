@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/challenge"
 	"github.com/susu-dot-dev/authsu/internal/input"
@@ -39,11 +40,17 @@ func consentJSON(t *testing.T, members map[string]any) string {
 	return string(body)
 }
 
-// approval is the body of an approval that creates an agent named name.
+// approval is the body of an approval that creates an agent named name, which
+// the user gives every app scope: the flows that use it go on to introspect
+// tokens of the app, and an agent with no app scopes holds nothing at the app.
+// The approvals whose point is the agent's contents say it themselves (newAgent).
 func approval(t *testing.T, text, name string) string {
 	t.Helper()
 
-	return consentJSON(t, map[string]any{"request": text, "approve": true, "agent": newAgent(name)})
+	return consentJSON(t, map[string]any{
+		"request": text, "approve": true,
+		"agent": newAgentWith(name, map[string]any{"appScopes": audience.AllAppScopes().Claim()}),
+	})
 }
 
 // newAgent is the agent member of an approval that creates an agent with only
