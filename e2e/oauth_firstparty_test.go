@@ -3,16 +3,9 @@
 //nolint:goconst,funlen,cyclop,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// oauth_firstparty_test.go drives the trusted client's login of docs/oauth_design.md
-// through the real Worker: the trusted client (http://localhost:9894, the
-// development table's entry, because the Worker's API_ORIGIN is localhost), either
-// resource, consent with no agent (the grant is held by the user), and the ID token
-// verified against the key set with the standard library.
-//
-// The trusted client's id is fixed by the Worker's code, so the document is served
-// from this process on that port, and the tests that use it cannot run beside
-// another that does: they take the port in firstPartyClient and skip when it is
-// taken, which would be a developer's own Pages on the same machine.
+// oauth_firstparty_test.go drives the trusted client's login through the real Worker
+// (docs/oauth_design.md). Its id is fixed by the Worker, so the metadata document is served
+// from this process on that port: tests take it in firstPartyClient and skip when it is taken.
 
 import (
 	"encoding/json"
@@ -28,9 +21,7 @@ import (
 )
 
 const (
-	// The development table's trusted client and its App resource, which are
-	// audience.DevelopmentClientID and audience.DevelopmentApp, restated so a
-	// change to either is a visible test change.
+	// Restates audience.DevelopmentClientID and audience.DevelopmentApp so a change is a visible test change.
 	trustedClientID = "http://localhost:9894/oauth/client.json"
 	loginResource   = "http://localhost:9894"
 	trustedRedirect = "http://localhost:9894/oidc"
@@ -38,16 +29,14 @@ const (
 
 	loginScopes = "openid email profile offline_access pages:read"
 
-	// pkceMethod is the one code_challenge_method the server supports.
 	pkceMethod = "S256"
 )
 
 // firstPartyMu serialises the tests that take the trusted client's port.
 var firstPartyMu sync.Mutex //nolint:gochecknoglobals // one port, so one holder at a time
 
-// firstPartyClient serves the trusted client's metadata document on its fixed
-// port until the test ends, and returns an oauthClient for it. Its redirect is
-// the one the document lists.
+// firstPartyClient serves the trusted client's metadata document on its fixed port until the
+// test ends.
 func firstPartyClient(t *testing.T) *oauthClient {
 	t.Helper()
 
@@ -71,8 +60,7 @@ func firstPartyClient(t *testing.T) *oauthClient {
 	return client
 }
 
-// loginQuery is the authorization request the Pages app sends: the App resource,
-// with the scopes of a standard OpenID Connect client.
+// loginQuery is the authorization request the Pages app sends.
 func loginQuery(c *oauthClient, p pkce) url.Values {
 	query := c.authorizeQuery(p)
 	query.Set(paramResource, loginResource)
@@ -81,8 +69,7 @@ func loginQuery(c *oauthClient, p pkce) url.Values {
 	return query
 }
 
-// authLoginQuery is the same request for the Auth resource (authsu's own API),
-// asking for the authsu scopes given.
+// authLoginQuery is loginQuery for the Auth resource, asking for scopes.
 func authLoginQuery(c *oauthClient, p pkce, scopes string) url.Values {
 	query := c.authorizeQuery(p)
 	query.Set(paramResource, oauthAuthResource)
@@ -102,9 +89,8 @@ func loginPage(t *testing.T, got reply) string {
 	return got.locationURL(t).Query().Get("request")
 }
 
-// TestFirstPartyLogin is the whole login through the real Worker: authorize, to the
-// page that only signs in, consent with no agent, the client's token exchange, the
-// ID token verified with the key set and its profile claims, and what the grant is.
+// TestFirstPartyLogin is the whole login: authorize, consent with no agent, token exchange, and
+// the ID token verified with the key set.
 //
 //nolint:paralleltest // shares one database
 func TestFirstPartyLogin(t *testing.T) {
@@ -116,15 +102,12 @@ func TestFirstPartyLogin(t *testing.T) {
 
 	text := loginPage(t, authorize(t, query))
 
-	// The UI reads what was asked: the claims and the Pages scope of the App
-	// resource, with openid read.
 	view := get(t, pathOAuthRequest+"?request="+url.QueryEscape(text), "")
 	if view.status != http.StatusOK || !strings.Contains(view.body, `"resource":"`+loginResource+`"`) ||
 		!strings.Contains(view.body, `"scopes":["email","profile","pages:read"]`) || !strings.Contains(view.body, `"openid":true`) {
 		t.Errorf("request view = %d %s", view.status, view.body)
 	}
 
-	// No agent is named, and none is made: the user holds the grant.
 	expectCount(t, tableAgents+" WHERE user_id = ?", "0", holder.userID)
 
 	approval := consent(t, holder.session, text, true, nil)
@@ -175,8 +158,6 @@ func TestFirstPartyLogin(t *testing.T) {
 		t.Errorf("the ID token has claims %v, want %d members and iat, exp, auth_time", claims, len(want))
 	}
 
-	// The access token is the App resource's: live there, and inactive at the Auth
-	// resource.
 	live, _ := introspect(t, issued.AccessToken)
 	if !live.Active || live.Aud != loginResource || live.Sub != holder.userID || live.Act.Sub != "" ||
 		live.Oid != want["oid"] {
@@ -186,18 +167,14 @@ func TestFirstPartyLogin(t *testing.T) {
 	send(t, request{path: pathOrg, bearer: issued.AccessToken}).
 		expect(t, "the login token at authsu's API", http.StatusUnauthorized, codeUnauthenticated)
 
-	// The refresh token works and the grant keeps its resource.
 	refreshed := mustTokens(t, (approved{client: client}).refresh(t, issued.RefreshToken))
 	if refreshed.IDToken != "" || refreshed.Scope != "openid email profile pages:read" {
 		t.Errorf("refresh = %+v", refreshed)
 	}
 }
 
-// TestFirstPartyRefusals: what authorize and consent refuse around client trust
-// and the two resources. A resource that is neither is invalid_target; a client
-// that is not trusted may name the app resource but is sent to consent, where it
-// must choose an agent; the trusted client is sent to the login and may choose
-// none; a scope of the other resource, or of none, is invalid_scope.
+// TestFirstPartyRefusals: what authorize and consent refuse around client trust and the two
+// resources.
 //
 //nolint:paralleltest // shares one database
 func TestFirstPartyRefusals(t *testing.T) {
@@ -293,9 +270,7 @@ func TestFirstPartyRefusals(t *testing.T) {
 	})
 }
 
-// TestFirstPartyDiscovery: the OpenID Connect discovery document says what the
-// Pages app's client needs: the code flow with S256, no client authentication,
-// RS256, the profile claims, and a key set whose key a verifier can use.
+// TestFirstPartyDiscovery: the discovery document says what the Pages app's client needs.
 //
 //nolint:paralleltest // shares one database
 func TestFirstPartyDiscovery(t *testing.T) {
@@ -352,15 +327,11 @@ func TestFirstPartyDiscovery(t *testing.T) {
 		t.Errorf("issuer %v, jwks_uri %v, token_endpoint %v", doc["issuer"], doc["jwks_uri"], doc["token_endpoint"])
 	}
 
-	// oaPublicKey checks kid, use sig, alg RS256 and the exponent.
 	oaPublicKey(t)
 }
 
-// TestTrustedLoginMakesNoAgent: logging in as the trusted client any number of
-// times, for either resource and by several users, creates no agent, is not
-// counted against the agent limit and is not stopped by it, and each grant is held
-// by its user alone: its agent_id is NULL. Signing in again ends the earlier grant
-// for the same resource only.
+// TestTrustedLoginMakesNoAgent: trusted logins create no agent and are neither counted against
+// nor stopped by the agent limit. Signing in again ends the earlier grant for the same resource only.
 //
 //nolint:paralleltest // shares one database
 func TestTrustedLoginMakesNoAgent(t *testing.T) {
@@ -394,10 +365,8 @@ func TestTrustedLoginMakesNoAgent(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestUserGrantIsRefusedForAnUntrustedClient: through the real write, a user's
-// grant (no agent) is written for a trusted client only. The consent of any other
-// client must name an agent, and one that names none is refused before anything is
-// written, so no grant of an untrusted client ever has a NULL agent.
+// TestUserGrantIsRefusedForAnUntrustedClient: only a trusted client's grant may have no agent;
+// any other consent that names none is refused before anything is written.
 //
 //nolint:paralleltest // shares one database
 func TestUserGrantIsRefusedForAnUntrustedClient(t *testing.T) {
@@ -412,9 +381,8 @@ func TestUserGrantIsRefusedForAnUntrustedClient(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestAgentGrantMissingAgentIsRefused: every way the consent of an ordinary client
-// can find no agent is refused with the reason, and writes nothing: an agent grant's
-// agent is read in the write, and a missing one fails the batch.
+// TestAgentGrantMissingAgentIsRefused: every way an ordinary client's consent can find no agent
+// is refused with the reason and writes nothing.
 //
 //nolint:paralleltest // shares one database
 func TestAgentGrantMissingAgentIsRefused(t *testing.T) {
@@ -485,9 +453,8 @@ func TestAgentGrantMissingAgentIsRefused(t *testing.T) {
 	}
 }
 
-// TestThirdPartyCeilingAtTheWorker: an ordinary client is refused every admin, key
-// and grant scope of authsu's own API at the authorization endpoint, as
-// invalid_scope, and the trusted client is not.
+// TestThirdPartyCeilingAtTheWorker: an ordinary client is refused every admin, key and grant
+// scope at the authorization endpoint; the trusted client is not.
 //
 //nolint:paralleltest // shares one database
 func TestThirdPartyCeilingAtTheWorker(t *testing.T) {
@@ -508,13 +475,9 @@ func TestThirdPartyCeilingAtTheWorker(t *testing.T) {
 	}
 }
 
-// TestAgentGrantRefusalPrecedenceAndFalseAlarms: the grant_held_by CHECK that
-// turns a missing agent into a failed batch (insertAgentGrantQuery) is read
-// against the real SQLite. A revoked account that names an agent that is not there
-// is the account's refusal and not the agent's (NOT NULL is checked before CHECK);
-// a valid agent does not trip the CHECK when something else is wrong with the
-// approval (a session that ended is the session's); and a valid agent is attached,
-// with exactly one grant that names it.
+// TestAgentGrantRefusalPrecedenceAndFalseAlarms: the grant_held_by CHECK is read against the
+// real SQLite. NOT NULL is checked before CHECK, so a revoked account naming a missing agent is
+// the account's refusal; a valid agent never trips the CHECK when something else is wrong.
 //
 //nolint:paralleltest // shares one database
 func TestAgentGrantRefusalPrecedenceAndFalseAlarms(t *testing.T) {
@@ -562,11 +525,8 @@ func TestAgentGrantRefusalPrecedenceAndFalseAlarms(t *testing.T) {
 	}
 }
 
-// TestTrustedConsentRefusals: the trusted client's consent is refused for the
-// reasons any consent is, against the real write (insertUserGrantQuery), and
-// writes nothing: a session that ended, an account that was revoked, and a
-// request already used. The grant has no agent, so none of the agent refusals
-// exist for it, and one that names an agent is refused before the write.
+// TestTrustedConsentRefusals: the trusted client's consent is refused for the reasons any
+// consent is, writes nothing, and one that names an agent is refused before the write.
 //
 //nolint:paralleltest // shares one database
 func TestTrustedConsentRefusals(t *testing.T) {
@@ -614,11 +574,8 @@ func TestTrustedConsentRefusals(t *testing.T) {
 	}
 }
 
-// TestTrustedConsentRaces: concurrent approvals of the trusted client's one
-// request create one grant, which no agent holds, and a consent racing the
-// revocation of its user either creates a grant that is dead afterwards or is
-// refused as unauthenticated. Neither ever answers with a server error or leaves
-// an orphan secret behind.
+// TestTrustedConsentRaces: concurrent approvals of one request create one grant, and a consent
+// racing its user's revocation is either dead afterwards or refused as unauthenticated.
 //
 //nolint:paralleltest // shares one database
 func TestTrustedConsentRaces(t *testing.T) {

@@ -1,36 +1,14 @@
-// Package webauthn verifies the browser's response to a passkey registration
-// ceremony (WebAuthn level 3, section 7.1) for exactly the configuration authsu
-// asks for, and nothing else.
-//
-// It is deliberately narrow and fails closed. Anything outside the one shape
-// authsu requests is rejected rather than interpreted:
-//
-//   - attestation format "none" with an empty statement (we request no
-//     attestation, so there is no signature or certificate chain to parse);
-//   - one algorithm, ES256 (COSE -7) over P-256;
-//   - user presence and user verification both set;
-//   - no extensions, and no cross-origin or top-origin use;
-//   - every binary value in its one base64url spelling, and all CBOR in CTAP2
-//     canonical form.
-//
-// Registration with attestation "none" verifies no signature: the response
-// carries no attestation signature to check. What is verified is that the
-// ceremony was for this relying party and origin, answers our challenge, and
-// that the credential public key is a well-formed point on the curve.
-// Signatures matter at login, which is a separate feature.
-//
-// The package does no I/O and reads no clock, so it is deterministic. The
-// challenge is checked by the caller (see internal/registration): this package
-// reports the challenge the browser echoed, and checks it equals the one the
-// caller expects.
+// Package webauthn verifies passkey registration and login responses for exactly
+// the configuration authsu asks for (attestation "none", ES256 over P-256, user
+// presence and verification, no extensions) and fails closed on anything else.
+// It does no I/O and reads no clock; the caller checks the challenge.
 package webauthn
 
 import (
 	"errors"
 )
 
-// Sentinel failures. Callers classify them; the text is for logs only and may
-// describe client input, so it must never be sent to a client.
+// Sentinel failures. The text is for logs only and must never be sent to a client.
 var (
 	// ErrClientData means clientDataJSON was malformed or did not describe a
 	// registration for this relying party.
@@ -48,31 +26,27 @@ var (
 	ErrTransports = errors.New("invalid transports")
 )
 
-// RelyingParty is the relying party configuration. These values come from
-// deployment config and are fixed for a deployment: changing the ID
-// invalidates every passkey.
+// RelyingParty is the relying party configuration. Changing the ID invalidates
+// every passkey.
 type RelyingParty struct {
-	// ID is the RP ID, a registrable domain suffix such as "example.com".
+	// ID is the RP ID, such as "example.com".
 	ID string
 	// Origin is the one origin ceremonies may come from, such as
-	// "https://auth.example.com" (scheme, host and optional port; no path).
+	// "https://auth.example.com" (no path).
 	Origin string
 }
 
-// Credential is a verified registration: what must be stored to authenticate
-// the passkey later.
+// Credential is a verified registration.
 type Credential struct {
 	// ID is the credential id, chosen by the authenticator.
 	ID []byte
-	// PublicKey is the credential public key as a canonical COSE_Key (CBOR).
+	// PublicKey is a canonical COSE_Key (CBOR).
 	PublicKey []byte
-	// Flags are the authenticator data flags (UP, UV, BE, BS).
+	// Flags are the authenticator data flags.
 	Flags Flags
-	// AAGUID identifies the authenticator model. All zero when the
-	// authenticator does not reveal it.
+	// AAGUID is all zero when the authenticator does not reveal it.
 	AAGUID [16]byte
-	// Transports are the transport hints the client reported, sorted and
-	// without duplicates. They are unverified and informational only.
+	// Transports are unverified hints, sorted and without duplicates.
 	Transports []string
 }
 

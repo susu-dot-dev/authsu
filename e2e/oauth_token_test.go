@@ -1,14 +1,11 @@
 //go:build e2e
 
-//nolint:goconst,funlen,cyclop,gocognit,maintidx,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
+//nolint:goconst,funlen,cyclop,gocognit,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// oauth_token_test.go: the form routes of the OAuth server (token, revocation,
-// introspection) against the real TinyGo build: how a form body is read, which
-// media types and sizes the boundary lets through, and what a token request that
-// is wrong in each way is told. A request refused before it is parsed writes
-// nothing and spends nothing, which each case proves by spending the code
-// afterwards.
+// oauth_token_test.go: the OAuth form routes (token, revocation, introspection) against the
+// real TinyGo build: how a form body is read and which media types and sizes get through.
+// A request refused before it is parsed spends nothing, proved by spending the code afterwards.
 
 import (
 	"fmt"
@@ -18,30 +15,22 @@ import (
 	"testing"
 )
 
-// oaFormRoute is a form route with its body cap (oauth.MaxTokenBody,
-// MaxRevokeBody and MaxIntrospectBody) and what it makes of a form with nothing
-// in it.
+// oaFormRoute is a form route with its body cap and its answer to an empty form.
 type oaFormRoute struct {
 	path string
 	cap  int
 
-	// credentials is the form of the client's own credentials, which a route that
-	// authenticates its caller (introspection) needs before it reads anything else
-	// of the form, and "" for a route that does not. It is prefixed to every body
-	// the boundary tests send, so the form's reading is still what they exercise.
+	// credentials is prefixed to every body the boundary tests send, for a route that
+	// authenticates its caller before reading the form; "" for one that does not.
 	credentials string
 
-	// bare is the answer to a form with nothing in it: the route's own refusal. A
-	// route that authenticates the client before it needs the token is 401
-	// invalid_client; the others are 400 invalid_request.
+	// bareStatus and bareCode are the route's own refusal of an empty form.
 	bareStatus int
 	bareCode   string
 }
 
-// oaFormRoutes are the form routes. Introspection requires the client's
-// authentication (RFC 7662 section 2.1), so its bare form is a 401; each test that
-// is about the form and the boundary, and not about the client, sends the client's
-// credentials first.
+// oaFormRoutes are the form routes. Introspection authenticates the client first, so its bare
+// form is a 401.
 func oaFormRoutes() []oaFormRoute {
 	creds := url.Values{paramClientID: {appAudience}, paramClientSecret: {appClientSecret}}.Encode()
 
@@ -55,10 +44,8 @@ func oaFormRoutes() []oaFormRoute {
 	}
 }
 
-// TestOAuthFormRoutesBoundary: the boundary's checks on the three form routes, in
-// the order they apply: the method (405 with Allow), the media type (415), the
-// size (413), and then the form itself. Every refusal is in the RFC 6749 error
-// format, and none is cacheable.
+// TestOAuthFormRoutesBoundary: the boundary checks the method, media type and size, in that
+// order, before the form itself. Every refusal is in the RFC 6749 error format and uncacheable.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthFormRoutesBoundary(t *testing.T) {
@@ -73,10 +60,6 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 				})
 			}
 
-			// The form with nothing in it: past the boundary, refused by the route. A route
-			// that authenticates its caller refuses it as an unauthenticated client; the
-			// same form with the client's credentials and no token is the route's own
-			// invalid_request, which shows the form was read.
 			t.Run("a form is read", func(t *testing.T) {
 				for _, contentType := range []string{
 					formType, formType + "; charset=utf-8", formType + ";charset=UTF-8", "Application/X-WWW-Form-Urlencoded",
@@ -112,9 +95,7 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 			})
 
 			t.Run("the body cap is exact", func(t *testing.T) {
-				// The padding is empty pairs, which no route reads. A route that needs the
-				// client's credentials has them first, inside the cap, and the padding fills
-				// the rest, so the form is exactly the size under test and is still read.
+				// Padding is empty pairs, which no route reads; credentials come first, inside the cap.
 				padded := func(size int) string {
 					if route.credentials == "" {
 						return strings.Repeat("&", size)
@@ -131,7 +112,6 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 				got := typed(formType, padded(route.cap+1))
 				got.expectOAuth(t, "a form one byte over its cap", http.StatusRequestEntityTooLarge, "invalid_request")
 
-				// The media type is judged before the size (a 415, not a 413).
 				typed(jsonType, strings.Repeat("&", route.cap+1)).
 					expectOAuth(t, "JSON over the cap", http.StatusUnsupportedMediaType, "invalid_request")
 			})
@@ -150,16 +130,12 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 			t.Run("a credential does not turn a form into a request of the user's", func(t *testing.T) {
 				holder := newOAuthHolder(t)
 
-				// A cookie or a key on a form route is ignored: the route has no
-				// credential, so what the form says is all there is.
 				got := send(t, request{
 					method: http.MethodPost, path: route.path, token: holder.session, body: []byte(""),
 					headers: map[string]string{"Content-Type": formType},
 				})
 				got.expectOAuth(t, "an empty form with a session cookie", route.bareStatus, route.bareCode)
 
-				// With the client's credentials, where the route needs them, the session
-				// still changes nothing: the form is read as it was without it.
 				if route.credentials != "" {
 					got = send(t, request{
 						method: http.MethodPost, path: route.path, token: holder.session, body: []byte(route.credentials),
@@ -189,7 +165,6 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 			})
 			got.expect(t, "a form to "+route.path, http.StatusUnsupportedMediaType, codeUnsupportedType)
 
-			// The refusal is the API's own format, not RFC 6749's.
 			if got.oauthError() != "" {
 				t.Errorf("%s answered a wrong media type in the OAuth format: %s", route.path, got.body)
 			}
@@ -204,20 +179,16 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 	})
 }
 
-// TestOAuthTokenRequests: the token endpoint's reading of a form, one request per
-// row against a fresh authorization code. A request refused for the form it sent
-// (a repeated or malformed parameter) must leave the code unspent, and one that
-// succeeds must spend it.
+// TestOAuthTokenRequests: one request per row against a fresh code. A request refused for its
+// form must leave the code unspent, and one that succeeds must spend it.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthTokenRequests(t *testing.T) {
 	holder := newOAuthHolder(t)
 	seedAgent(t, idAgentA, holder.userID, "form agent")
 
-	// pair is the one pair name=value of a form, percent-encoded as a client does.
 	pair := func(name, value string) string { return name + "=" + url.QueryEscape(value) }
 
-	// form is the correct form for an approval, as a list of pairs in order.
 	form := func(a approved) []string {
 		return []string{
 			pair("grant_type", "authorization_code"), pair("client_id", a.client.id), pair("code", a.code),
@@ -225,7 +196,6 @@ func TestOAuthTokenRequests(t *testing.T) {
 		}
 	}
 
-	// without removes the pairs named name, and with replaces them.
 	without := func(pairs []string, name string) []string {
 		var out []string
 
@@ -247,15 +217,12 @@ func TestOAuthTokenRequests(t *testing.T) {
 
 	cases := []struct {
 		name string
-		// body builds the raw body from the correct pairs.
 		body func(a approved, pairs []string) string
-		// status and code are the answer; code "" is a success.
+		// code "" is a success.
 		status int
 		code   string
-		// spent is whether the code is spent after the request: only a success
-		// spends it. A request that was refused for its form must not have.
-		spent bool
-		// unspent holds the code was not spent by a request refused for its form.
+		// spent: only a success spends the code. unspent holds a refused request did not.
+		spent   bool
 		unspent bool
 	}{
 		{name: "the correct form", status: 200, spent: true},
@@ -375,8 +342,6 @@ func TestOAuthTokenRequests(t *testing.T) {
 				}
 			}
 
-			// The code, afterwards: spent by a success, and by nothing else that
-			// was refused for the form it came in.
 			retry := a.exchange(t)
 
 			switch {

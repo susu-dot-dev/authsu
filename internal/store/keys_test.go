@@ -16,9 +16,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// Everything this file defines at package level is prefixed "key" so that it
-// cannot collide with the helpers of another area's test file.
-
 const (
 	keysUnavailable = "keys are temporarily unavailable"
 	keyOwner        = "user-1"
@@ -26,22 +23,16 @@ const (
 	keyPresented    = "01900000-0000-7000-8000-000000000099"
 )
 
-// keyIDAt returns the canonical id of the n-th key. A larger n is a later key
-// and sorts higher.
 func keyIDAt(n int) string { return fmt.Sprintf("01900000-0000-7000-8000-%012d", n) }
 
-// keyRowAt is a returned key row: id, name, scope, expires_at, revoked_at,
-// created_at.
 func keyRowAt(n int) []any {
 	return row(keyIDAt(n), "key "+strconv.Itoa(n), `["agent:read"]`, int64(1_800_000_000+n), nil, int64(1_700_000_000+n))
 }
 
-// keyRow is the row of the key keyTarget.
 func keyRow() []any {
 	return row(keyTarget, "ci", `["agent:read"]`, int64(1_800_000_000), nil, int64(1_700_000_000))
 }
 
-// keyRevokedRow is keyRow once it is revoked.
 func keyRevokedRow() []any { return with(keyRow(), 4, int64(1_700_000_100)) }
 
 func mustKeyName(tb testing.TB, raw string) input.KeyName {
@@ -66,29 +57,21 @@ func mustKeyID(tb testing.TB) input.ID {
 	return id
 }
 
-// keyRead is one operation that reads a key row, for the tables that hold for
-// all of them.
 type keyRead struct {
 	name     string
 	rejected string
 
-	// one is true when the operation reads exactly one row, false for a page.
 	one bool
 
-	// outcome is the batch the operation gets for the rows its read returned.
 	outcome func(rows ...[]any) outcome
 
-	// call runs the operation and returns the keys it read.
 	call func(*store.Store) ([]store.Key, error)
 }
 
-// afterWrite is the batch of a write followed by the read of the key: the write
-// changed n rows, and the read returned rows.
 func afterWrite(n int64, rows ...[]any) outcome {
 	return outcome{results: []store.Result{{Changes: n, Rows: nil}, {Changes: 0, Rows: rows}}, err: nil}
 }
 
-// keyReadOps are the operations that decode key rows.
 func keyReadOps(t *testing.T) []keyRead {
 	t.Helper()
 
@@ -128,8 +111,6 @@ func keyReadOps(t *testing.T) []keyRead {
 	}
 }
 
-// TestKeyDecoding holds how a returned row becomes a Key, for every operation
-// that reads one: they share a reader.
 func TestKeyDecoding(t *testing.T) {
 	t.Parallel()
 
@@ -175,15 +156,12 @@ func TestKeyDecoding(t *testing.T) {
 	}
 }
 
-// TestKeyDefects holds that a row that is not the key the statement promises is
-// a defect and not a missing key or a wrong one.
 func TestKeyDefects(t *testing.T) {
 	t.Parallel()
 
 	for _, op := range keyReadOps(t) {
 		for name, rows := range defectResults(keyRow(), "text", "text", "text", "integer", "optInteger", "integer") {
-			// Two rows is a defect only where one row is promised; a page may hold
-			// several.
+			// A page may hold several rows.
 			if name == "two rows" && !op.one {
 				continue
 			}
@@ -205,8 +183,6 @@ func TestKeyDefects(t *testing.T) {
 	}
 }
 
-// TestKeyNoRowIsNotFound holds that no row from a statement aimed at one key is
-// the key not being there, an unclassified sentinel for the feature to name.
 func TestKeyNoRowIsNotFound(t *testing.T) {
 	t.Parallel()
 
@@ -232,15 +208,11 @@ func TestKeyNoRowIsNotFound(t *testing.T) {
 	}
 }
 
-// keyPaging is how many rows the database gave back for a page of size, and the
-// page that makes: how many keys it holds and whether it names a next one.
 type keyPaging struct {
 	size, returned, keys int
 	next                 bool
 }
 
-// keyPagingCases are the pages TestListKeysPaging reads. The limit is the one the
-// size stands for; a zero PageLimit is read as 1.
 func keyPagingCases() map[string]keyPaging {
 	return map[string]keyPaging{
 		"no keys":                              {size: 3, returned: 0, keys: 0, next: false},
@@ -254,8 +226,6 @@ func keyPagingCases() map[string]keyPaging {
 	}
 }
 
-// pageLimitOf is the PageLimit that stands for size: the default for 25, and
-// otherwise one that parses as exactly size.
 func pageLimitOf(t *testing.T, size int) input.PageLimit {
 	t.Helper()
 
@@ -266,10 +236,6 @@ func pageLimitOf(t *testing.T, size int) input.PageLimit {
 	return mustAgentLimit(t, strconv.Itoa(size))
 }
 
-// pageResult is a page a read produced, as far as every list's paging is checked:
-// the ids on it in order, its cursor, the statement's arguments (argc of them,
-// the third being the number of rows asked for) and the id the n-th row of a
-// database has.
 type pageResult struct {
 	ids  []string
 	next string
@@ -278,17 +244,11 @@ type pageResult struct {
 	idAt func(int) string
 }
 
-// pageWant is the page a read must have produced: how many ids it holds, whether
-// it names a next page, and the page size the statement must have asked one
-// more row than.
 type pageWant struct {
 	size, ids int
 	next      bool
 }
 
-// checkPage asserts the page a read produced: the first ids of the rows, in the
-// database's order, a cursor that is the id of the last of them, and a statement
-// that asked for the page size plus one.
 func checkPage(t *testing.T, got pageResult, want pageWant) {
 	t.Helper()
 
@@ -316,7 +276,6 @@ func checkPage(t *testing.T, got pageResult, want pageWant) {
 	}
 }
 
-// checkKeyPage asserts the page a keys read produced.
 func checkKeyPage(t *testing.T, page store.KeyPage, fake *fakeExec, test keyPaging) {
 	t.Helper()
 
@@ -333,9 +292,6 @@ func checkKeyPage(t *testing.T, page store.KeyPage, fake *fakeExec, test keyPagi
 		pageWant{size: test.size, ids: test.keys, next: test.next})
 }
 
-// TestListKeysPaging holds how the rows of a page become the page: the query
-// asks for one row more than the page holds, and that extra row only says there
-// is a next page, whose cursor is the last key that is returned.
 func TestListKeysPaging(t *testing.T) {
 	t.Parallel()
 
@@ -343,7 +299,6 @@ func TestListKeysPaging(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			// Newest first: ids fall down the page.
 			rows := make([][]any, test.returned)
 			for i := range rows {
 				rows[i] = keyRowAt(1000 - i)
@@ -371,8 +326,6 @@ func TestListKeysPaging(t *testing.T) {
 	})
 }
 
-// TestListKeysMoreRowsThanAsked holds that a database that returns more rows
-// than the LIMIT it was given is a defect.
 func TestListKeysMoreRowsThanAsked(t *testing.T) {
 	t.Parallel()
 
@@ -387,10 +340,6 @@ func TestListKeysMoreRowsThanAsked(t *testing.T) {
 	}
 }
 
-// TestListKeysStatement pins the query's guards and its arguments in placeholder
-// order: the owner scopes the page, only keys with no agent are listed, the
-// cursor is an exclusive upper bound on the id, and the first page has a bound
-// above every id.
 func TestListKeysStatement(t *testing.T) {
 	t.Parallel()
 
@@ -423,10 +372,9 @@ func TestListKeysStatement(t *testing.T) {
 			checkBatch(t, fake, wantStatement{
 				fragments: []string{
 					"FROM api_keys k",
-					// The expiry and revocation are the secret's, joined on the id and
-					// the kind together.
+
 					"JOIN secrets s ON s.id = k.id AND s.kind = k.kind",
-					// The owner, and no agent: an agent's keys are not listed here.
+
 					"WHERE k.user_id = ?1 AND k.agent_id IS NULL AND k.id < ?2",
 					"ORDER BY k.id DESC",
 					"LIMIT ?3",
@@ -437,7 +385,6 @@ func TestListKeysStatement(t *testing.T) {
 	}
 }
 
-// TestListKeysFailures holds how a failed or malformed batch is reported.
 func TestListKeysFailures(t *testing.T) {
 	t.Parallel()
 
@@ -447,9 +394,6 @@ func TestListKeysFailures(t *testing.T) {
 		})
 }
 
-// TestGetKeyStatement pins that the owner and "no agent" are part of the match,
-// so another user's key and an agent's key are not found, and the arguments in
-// order.
 func TestGetKeyStatement(t *testing.T) {
 	t.Parallel()
 
@@ -468,7 +412,6 @@ func TestGetKeyStatement(t *testing.T) {
 	})
 }
 
-// TestGetKeyFailures holds how a failed or malformed batch is reported.
 func TestGetKeyFailures(t *testing.T) {
 	t.Parallel()
 
@@ -478,7 +421,6 @@ func TestGetKeyFailures(t *testing.T) {
 		})
 }
 
-// createKeyCase is a user's create and the batch it writes.
 type createKeyCase struct {
 	name string
 	key  store.NewKey
@@ -501,10 +443,8 @@ func createKeyCases(t *testing.T) []createKeyCase {
 	}
 }
 
-// TestCreateKeyStatements pins the batch a create writes: the secret first, then
-// the key's own row, whose owner is a subselect that is NULL when the owner is
-// revoked or at the limit, so that no key means a failed batch and the secret is
-// rolled back.
+// The owner is a subselect that is NULL when the owner is revoked or at the limit, so no key
+// means a failed batch and the secret rolls back.
 func TestCreateKeyStatements(t *testing.T) {
 	t.Parallel()
 
@@ -527,14 +467,13 @@ func TestCreateKeyStatements(t *testing.T) {
 				wantStatement{
 					fragments: []string{
 						"INSERT INTO api_keys (id, kind, user_id, agent_id, name, scope)",
-						// The owner is read from users, and must be active.
+
 						"(SELECT u.id FROM users u WHERE u.id = ?7 AND u.revoked_at IS NULL",
-						// The limit counts the owner's own keys that are active now, in
-						// the write: revoked and expired ones do not count.
+
 						"AND (SELECT count(*) FROM api_keys a JOIN secrets s ON s.id = a.id AND s.kind = a.kind " +
 							"WHERE a.user_id = u.id AND a.agent_id IS NULL " +
 							"AND (s.revoked_at IS NULL OR s.revoked_at > ?6) AND s.expires_at > ?6) < ?5)",
-						// A user's own key has no agent.
+
 						"NULL, ?3, ?4)",
 					},
 					args: []any{
@@ -553,8 +492,6 @@ func TestCreateKeyStatements(t *testing.T) {
 	}
 }
 
-// TestCreateKeyFailures holds that a limit or a revoked owner (conflicts, which
-// the feature names) and every other failure come back as classified.
 func TestCreateKeyFailures(t *testing.T) {
 	t.Parallel()
 
@@ -564,22 +501,18 @@ func TestCreateKeyFailures(t *testing.T) {
 		func(s *store.Store) error { return passErr(s.CreateKey(context.Background(), key)) })
 }
 
-// keyWriteFailures is infraFailures for an operation that writes nothing a
-// constraint of the data could refuse (rename and revoke): a conflict is a
-// defect there, and not something for the feature to map.
 func keyWriteFailures(statements int, failed, rejected string) []failure {
 	return defectConflicts(infraFailures(statements, failed, rejected, keysUnavailable), rejected)
 }
 
-// renameStatements are the two statements a rename runs, in order.
 func renameStatements() []wantStatement {
 	return []wantStatement{
 		{
 			fragments: []string{
 				"UPDATE api_keys SET name = ?1",
-				// The owner, and no agent, are in the write.
+
 				"WHERE id = ?2 AND user_id = ?3 AND agent_id IS NULL",
-				// Only a key that is active now: a revoked or expired one is final.
+
 				"AND id IN (SELECT s.id FROM secrets s WHERE s.id = ?2 " +
 					"AND (s.revoked_at IS NULL OR s.revoked_at > ?4) AND s.expires_at > ?4)",
 			},
@@ -592,9 +525,7 @@ func renameStatements() []wantStatement {
 	}
 }
 
-// TestRenameKey holds the outcomes of a rename: the row is whatever the closing
-// read returns, whether or not the write changed it, so a key that is no longer
-// active comes back unchanged for the feature to refuse.
+// A key that is no longer active comes back unchanged for the feature to refuse.
 func TestRenameKey(t *testing.T) {
 	t.Parallel()
 
@@ -641,8 +572,6 @@ func TestRenameKey(t *testing.T) {
 	}
 }
 
-// TestRenameKeyFailures holds that a conflict is as much a defect as a schema
-// rule: a rename writes nothing the data could collide with.
 func TestRenameKeyFailures(t *testing.T) {
 	t.Parallel()
 
@@ -664,17 +593,16 @@ func TestRenameKeyFailures(t *testing.T) {
 	}
 }
 
-// revokeKeyStatements are the two statements a revoke runs, in order.
 func revokeKeyStatements() []wantStatement {
 	return []wantStatement{
 		{
 			fragments: []string{
 				"UPDATE secrets SET revoked_at = ?1",
-				// Never the credential the request presented.
+
 				"WHERE id = ?2 AND id <> ?4",
-				// A due revocation keeps its time; a later one is brought forward.
+
 				"AND (revoked_at IS NULL OR revoked_at > ?1)",
-				// Only the user's own key, with no agent.
+
 				"AND id IN (SELECT id FROM api_keys WHERE id = ?2 AND user_id = ?3 AND agent_id IS NULL)",
 			},
 			args: []any{now.Unix(), keyTarget, keyOwner, keyPresented},
@@ -682,8 +610,7 @@ func revokeKeyStatements() []wantStatement {
 		{
 			fragments: []string{
 				"FROM api_keys k",
-				// The closing read matches no row for the presented credential, as the
-				// write does not.
+
 				"WHERE k.id = ?1 AND k.user_id = ?2 AND k.agent_id IS NULL AND k.id <> ?3",
 			},
 			args: []any{keyTarget, keyOwner, keyPresented},
@@ -691,9 +618,6 @@ func revokeKeyStatements() []wantStatement {
 	}
 }
 
-// TestRevokeKey holds the outcomes of a revoke: the row is whatever the closing
-// read returns, so a key revoked earlier is returned with its earlier time, and
-// revoking twice succeeds.
 func TestRevokeKey(t *testing.T) {
 	t.Parallel()
 
@@ -735,8 +659,6 @@ func TestRevokeKey(t *testing.T) {
 	}
 }
 
-// TestRevokeKeyFailures holds that a conflict is as much a defect as a schema
-// rule: a revoke sets nothing the data could collide with.
 func TestRevokeKeyFailures(t *testing.T) {
 	t.Parallel()
 
@@ -757,8 +679,6 @@ func TestRevokeKeyFailures(t *testing.T) {
 	}
 }
 
-// TestKeyQueriesAreChecked guards the package-wide query checks against passing
-// because they never saw the key queries.
 func TestKeyQueriesAreChecked(t *testing.T) {
 	t.Parallel()
 
@@ -774,11 +694,7 @@ func TestKeyQueriesAreChecked(t *testing.T) {
 	}
 }
 
-// TestKeyQueriesScopeToTheOwnersOwnKeys holds that every statement that reads or
-// changes a user's own key names the owner and "no agent" in its match, so a key
-// of another user, or of an agent, can be neither seen nor changed. The create
-// is the exception: its owner is read from users, and it writes a key with no
-// agent.
+// A key of another user, or of an agent, must be neither seen nor changed.
 func TestKeyQueriesScopeToTheOwnersOwnKeys(t *testing.T) {
 	t.Parallel()
 
@@ -795,8 +711,6 @@ func TestKeyQueriesScopeToTheOwnersOwnKeys(t *testing.T) {
 	}
 }
 
-// TestKeyCodes pins the wire codes the operations report. Clients and
-// dashboards match on them, so they change only deliberately.
 func TestKeyCodes(t *testing.T) {
 	t.Parallel()
 
@@ -820,10 +734,6 @@ func TestKeyCodes(t *testing.T) {
 	}
 }
 
-// TestKeysFirstPageSortsAboveEveryID holds the property the first page relies on:
-// its bound is not an id and sorts above every character an id holds, so
-// `id < bound` is true for every key and the first page needs no query of its
-// own. (TestAgentsFirstPageSortsAboveEveryID holds the same for agents, in full.)
 func TestKeysFirstPageSortsAboveEveryID(t *testing.T) {
 	t.Parallel()
 

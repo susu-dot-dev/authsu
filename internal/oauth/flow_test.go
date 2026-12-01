@@ -100,14 +100,8 @@ func (f *flow) introspects(token string) map[string]any {
 	return f.r.introspected(token)
 }
 
-// TestTheWholeFlow: a client takes the flow from end to end through the real
-// boundary and routes, over a store that models the writes: it is sent to the UI,
-// the UI reads the request and the user approves, the code is exchanged for tokens
-// and an ID token that verifies against the published key, a resource server asks
-// what the access token is, the client refreshes and the replaced tokens stop, the
-// access token is revoked and refreshed into another, and the user revokes the grant
-// from their list, after which nothing of it works and every endpoint still answers
-// as it should.
+// TestTheWholeFlow takes a client end to end through the real boundary and routes: authorize,
+// consent, tokens, introspection, refresh, revocation, and the user revoking the grant.
 func TestTheWholeFlow(t *testing.T) {
 	t.Parallel()
 

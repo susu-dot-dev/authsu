@@ -10,8 +10,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
-// permitCase is the inputs of one request and what each question about them
-// must answer.
+// permitCase is the inputs of one request and what each question about them must answer.
 type permitCase struct {
 	name string
 	// who is the Authority: a credential's list, the agent's, and the role.
@@ -31,14 +30,12 @@ func asKey(role string, held ...string) auth.Authority {
 	return auth.Authority{Credential: list(held...), Agent: nil, AgentActing: false, Role: role}
 }
 
-// agentAuthority is an agent's API key: the key's list, narrowed by the
-// agent's.
+// asAgent is an agent's API key: the key's list, narrowed by the agent's.
 func asAgent(role string, key, agent scope.List) auth.Authority {
 	return auth.Authority{Credential: key, Agent: agent, AgentActing: true, Role: role}
 }
 
 // permitCases is the table behind Permits, Effective and Principal.Authority.
-// Each case names the layers that decide it.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func permitCases() []permitCase {
@@ -99,9 +96,8 @@ func permitCases() []permitCase {
 			asKey(member, scope.DefaultSession), scope.SandboxRevoke, auth.Permitted,
 		},
 
-		// The role is judged before the list: a member is told about the role
-		// whether or not the key names the admin scope, and an admin is told
-		// about the scope.
+		// The role is judged before the list: a member is told about the role,
+		// an admin about the scope.
 		{"admin scope: a member whose key names it", asKey(member, "user:read"), scope.UserRead, auth.NeedsAdmin},
 		{
 			"admin scope: a member whose key names every scope",
@@ -190,8 +186,7 @@ func permitCases() []permitCase {
 			asAgent(admin, list(scope.DefaultSession), list(scope.DefaultUser)), scope.UserRead, auth.LacksScope,
 		},
 
-		// Names the code does not know grant nothing, and never turn into
-		// access by being in both lists.
+		// Names the code does not know grant nothing, even in both lists.
 		{
 			"unknown names: only unknown names",
 			asKey(member, "nope:read", "default:nothing"), scope.AgentRead, auth.LacksScope,
@@ -222,8 +217,7 @@ func permitCases() []permitCase {
 	}
 }
 
-// TestPermits is the one function that combines the role, the credential's
-// list and the agent's.
+// TestPermits is the one function that combines the role, the credential's list and the agent's.
 func TestPermits(t *testing.T) {
 	t.Parallel()
 
@@ -239,8 +233,7 @@ func TestPermits(t *testing.T) {
 }
 
 // TestPermitsAgreesWithEffective: outside the role gate, Permits is exactly
-// membership in Effective, so the two cannot drift apart. The role never
-// appears in Effective: it is the same set for a member and an admin.
+// membership in Effective, so the two cannot drift apart.
 func TestPermitsAgreesWithEffective(t *testing.T) {
 	t.Parallel()
 
@@ -261,8 +254,7 @@ func TestPermitsAgreesWithEffective(t *testing.T) {
 				return
 			}
 
-			// As an administrator no role gate remains, so the verdict is
-			// exactly whether the lists hold the scope.
+			// As an administrator no role gate remains.
 			wantAdmin := auth.LacksScope
 			if effective.Has(test.needed) {
 				wantAdmin = auth.Permitted
@@ -273,8 +265,7 @@ func TestPermitsAgreesWithEffective(t *testing.T) {
 					test.needed, got, wantAdmin, effective.Sorted())
 			}
 
-			// A member never gets more than an administrator with the same
-			// lists: the verdict is the same or the role gate's.
+			// A member never gets more than an administrator with the same lists.
 			if member := test.who.Permits(test.needed); member == auth.Permitted && wantAdmin != auth.Permitted {
 				t.Errorf("Permits(%q) = Permitted for a role that is not weaker than an admin", test.needed)
 			}
@@ -282,9 +273,8 @@ func TestPermitsAgreesWithEffective(t *testing.T) {
 	}
 }
 
-// TestPrincipalAuthority: a Principal carries the inputs, and Authority reads
-// them as they are, so the one function is fed the stored lists, the role, and
-// whether an agent is acting, and nothing else.
+// TestPrincipalAuthority: Authority reads the Principal's stored lists, role and
+// agent flag as they are, and nothing else.
 func TestPrincipalAuthority(t *testing.T) {
 	t.Parallel()
 
@@ -334,8 +324,7 @@ func TestPrincipalAuthority(t *testing.T) {
 }
 
 // refusalOf is the code and description Access answers for each verdict, which
-// clients match on. Permitted has none: the scope step passes, and only the
-// later requirements (session, agents) can still refuse.
+// clients match on. Permitted has none.
 func refusalOf(v auth.Verdict, needed scope.Scope) (string, string) {
 	switch v {
 	case auth.NeedsAdmin:
@@ -349,11 +338,8 @@ func refusalOf(v auth.Verdict, needed scope.Scope) (string, string) {
 	return "", ""
 }
 
-// TestAccessUsesPermits drives the verdict into the refusal a caller sees, for
-// the whole table: NeedsAdmin is the role's 403 and LacksScope the scope's,
-// with the codes and messages the clients match on. The route also requires a
-// session, which the key presented is not, so a Permitted scope is refused by
-// that requirement and by nothing earlier.
+// TestAccessUsesPermits drives each verdict into the refusal a caller sees. The
+// route also requires a session, so a Permitted scope is refused by that alone.
 func TestAccessUsesPermits(t *testing.T) {
 	t.Parallel()
 
@@ -382,9 +368,8 @@ func TestAccessUsesPermits(t *testing.T) {
 	}
 }
 
-// TestMayIssue is the rule that a credential an agent issues may not exceed the
-// issuing credential's list: a literal comparison of what was written, so a
-// bundle is passed on whole or not at all.
+// TestMayIssue: a credential an agent issues may not exceed the issuing
+// credential's list, compared as written, so a bundle is passed on whole or not at all.
 func TestMayIssue(t *testing.T) {
 	t.Parallel()
 
@@ -437,8 +422,7 @@ func TestMayIssue(t *testing.T) {
 	}
 }
 
-// TestMayIssueNeverExceedsTheIssuer is the property the rule exists for: a list
-// that may be issued never expands to more than the issuer's own list does.
+// TestMayIssueNeverExceedsTheIssuer: a list that may be issued never expands to more than the issuer's own.
 func TestMayIssueNeverExceedsTheIssuer(t *testing.T) {
 	t.Parallel()
 
@@ -461,8 +445,7 @@ func TestMayIssueNeverExceedsTheIssuer(t *testing.T) {
 		lists = append(lists, held)
 	}
 
-	// Sampling every pair of 512 lists would be 262144 cases; every issuer
-	// against a spread of wanted lists covers each name in each position.
+	// Every issuer against a spread of wanted lists covers each name in each position.
 	for _, issuer := range lists {
 		who := auth.Principal{Scope: issuer}
 		held := issuer.Expand()
@@ -482,11 +465,8 @@ func TestMayIssueNeverExceedsTheIssuer(t *testing.T) {
 	}
 }
 
-// TestMayIssueWithAgent is the rule for a credential that issues a list of the
-// request's choosing: the entries must be in the credential's list AND in the
-// acting agent's, as written. The agent's list is the primary one, so a token
-// wider than its agent is cut to the agent, and an agent wider than its token to
-// the token.
+// TestMayIssueWithAgent: entries must be in both the credential's list and the
+// acting agent's, as written.
 func TestMayIssueWithAgent(t *testing.T) {
 	t.Parallel()
 
@@ -542,9 +522,8 @@ func TestMayIssueWithAgent(t *testing.T) {
 	}
 }
 
-// TestMayIssueWithAgentNeverExceedsTheEffectiveScopes is the property the rule
-// exists for: a list that may be issued, put through the credential and the agent
-// as the request will, expands to nothing that Effective does not allow the issuer.
+// TestMayIssueWithAgentNeverExceedsTheEffectiveScopes: an issuable list expands
+// to nothing that Effective does not allow the issuer.
 func TestMayIssueWithAgentNeverExceedsTheEffectiveScopes(t *testing.T) {
 	t.Parallel()
 

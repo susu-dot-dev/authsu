@@ -19,25 +19,12 @@ var (
 	errTooManyItems    = errors.New("array has too many items")
 )
 
-// checkStrict reads one JSON value from dec and checks it against t, the Go
-// type it will be decoded into. encoding/json matches member names
-// case-insensitively, keeps the last of a repeated name, and replaces invalid
-// UTF-8 with U+FFFD, so one body could mean one thing to another parser (a
-// proxy, a log pipeline) and another to us. checkStrict refuses all three:
-//
-//   - a member of a struct must be named exactly as its json tag (or field
-//     name) says;
-//   - a name may appear once per object;
-//   - no name or string may contain U+FFFD. Invalid UTF-8 and lone surrogate
-//     escapes both decode to it, and no honest client sends it;
-//   - an array member whose field has a `maxitems:"N"` tag may hold at most N
-//     items. The walk stops at item N+1, so an oversized array is refused
-//     (never truncated) before the decoder allocates it.
-//
-// Where t gives no structure (an interface, json.RawMessage, a scalar given an
-// object) only the last two rules apply, and decoding reports any type error.
-// Embedded structs are not promoted: a type decoded here must name its members
-// directly.
+// checkStrict reads one JSON value from dec and checks it against t, the Go type
+// it will be decoded into. encoding/json matches names case-insensitively, keeps
+// the last of a repeated name and replaces invalid UTF-8 with U+FFFD, so a body
+// could mean different things to another parser. checkStrict refuses all three,
+// and enforces a `maxitems:"N"` tag on arrays before they are allocated.
+// Embedded structs are not promoted.
 func checkStrict(dec *json.Decoder, t reflect.Type) error {
 	token, err := dec.Token()
 	if err != nil {
@@ -48,8 +35,7 @@ func checkStrict(dec *json.Decoder, t reflect.Type) error {
 	return truncated(checkToken(dec, token, t, noLimit))
 }
 
-// truncated reports input that ends after the first token as a truncated
-// body (io.ErrUnexpectedEOF, as encoding/json does), not an empty one.
+// truncated reports input that ends after the first token as a truncated body, not an empty one.
 func truncated(err error) error {
 	if errors.Is(err, io.EOF) {
 		return io.ErrUnexpectedEOF
@@ -58,9 +44,7 @@ func truncated(err error) error {
 	return err
 }
 
-// checkValue reads and checks the next value.
-//
-// limit is the most items an array value may hold, or noLimit.
+// checkValue reads and checks the next value; limit is the most items an array may hold, or noLimit.
 func checkValue(dec *json.Decoder, t reflect.Type, limit int) error {
 	token, err := dec.Token()
 	if err != nil {
@@ -70,12 +54,10 @@ func checkValue(dec *json.Decoder, t reflect.Type, limit int) error {
 	return checkToken(dec, token, t, limit)
 }
 
-// noLimit means an array may hold any number of items (the body cap still
-// bounds it).
+// noLimit means an array may hold any number of items.
 const noLimit = -1
 
-// checkToken checks the value that starts with token. limit applies only if
-// the value is an array.
+// checkToken checks the value that starts with token; limit applies only to an array.
 func checkToken(dec *json.Decoder, token json.Token, t reflect.Type, limit int) error {
 	t = indirect(t)
 
@@ -166,8 +148,7 @@ func checkText(s string) error {
 }
 
 // memberType is the type of member name of an object decoded into t, the most
-// items it may hold if it is an array (noLimit if none is set), and whether t
-// has such a member. A nil type means no structure is known.
+// items it may hold if it is an array, and whether t has such a member.
 func memberType(t reflect.Type, name string) (reflect.Type, int, bool) {
 	if t == nil {
 		return nil, noLimit, true
@@ -189,10 +170,8 @@ func memberType(t reflect.Type, name string) (reflect.Type, int, bool) {
 	}
 }
 
-// maxItems is the limit a field's `maxitems:"N"` tag sets, or noLimit. A tag
-// that is not a non-negative integer is a programming error, so it panics: the
-// handler's recover turns that into an Internal error rather than silently
-// leaving the array unbounded.
+// maxItems is the limit a field's `maxitems:"N"` tag sets, or noLimit. A bad tag
+// panics, so the array is never silently left unbounded.
 func maxItems(field reflect.StructField) int {
 	tag, ok := field.Tag.Lookup("maxitems")
 	if !ok {

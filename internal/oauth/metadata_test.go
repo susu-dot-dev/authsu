@@ -80,17 +80,12 @@ func decodeObject(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 	return doc
 }
 
-// TestDiscoveryDocuments: both documents say exactly what the deployment does,
-// derived from its configuration: the endpoints are under API_ORIGIN, the issuer
-// is API_ORIGIN, the scopes are openid and every scope of the selected table. A
-// member that is added, dropped or changed fails here, and a document in the
-// development deployment has the same scopes and its own origin.
+// TestDiscoveryDocuments: both documents are derived from configuration, so any added, dropped or
+// changed member fails here.
 func TestDiscoveryDocuments(t *testing.T) {
 	t.Parallel()
 
-	// openid, then the OpenID Connect scopes both resources define, then the app
-	// resource's own scopes and the Auth resource's, and offline_access, which
-	// every resource tolerates.
+	// openid, claims, app scopes, Auth scopes, then offline_access.
 	scopes := []string{
 		"openid", "profile", "email",
 		"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write",
@@ -151,10 +146,8 @@ func TestDiscoveryDocuments(t *testing.T) {
 	}
 }
 
-// TestDiscoveryNeedsConfiguration: a deployment without its configuration cannot
-// say who it is, so it answers 503 not_configured and never a document with
-// empty endpoints. The key set is separate: it needs the signing key and nothing
-// else.
+// TestDiscoveryNeedsConfiguration: without configuration it is 503, never a document with empty
+// endpoints; the key set needs only the signing key.
 func TestDiscoveryNeedsConfiguration(t *testing.T) {
 	t.Parallel()
 
@@ -261,9 +254,8 @@ func TestKeySet(t *testing.T) {
 	}
 }
 
-// TestKeySetWithAnInvalidKey: a key that is not a key is 503 not_configured,
-// not an empty set, and the key itself is nowhere in the response or the log's
-// description.
+// TestKeySetWithAnInvalidKey: an invalid key is 503, not an empty set, and never appears in the
+// response or log.
 func TestKeySetWithAnInvalidKey(t *testing.T) {
 	t.Parallel()
 

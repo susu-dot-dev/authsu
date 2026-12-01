@@ -3,11 +3,8 @@
 //nolint:goconst,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// agents_profile_test.go drives the profile of /api/agent against the real
-// Worker: that a PATCH of the profile is an RFC 7396 merge patch done by the
-// real SQLite's json_patch inside the UPDATE (a member sent sets, null removes,
-// absent is kept), that the merged text passes the real CHECK at its largest,
-// and that a refused patch, or one for a revoked agent, writes nothing.
+// Drives the profile of /api/agent against the real Worker: a PATCH is an RFC 7396
+// merge patch done by the real SQLite's json_patch inside the UPDATE.
 
 import (
 	"encoding/json"
@@ -17,8 +14,6 @@ import (
 )
 
 const (
-	// agCodeBadProfile and agCodeUnknownMember are input.CodeInvalidAgentProfile
-	// and input.CodeUnknownAgentProfileMember.
 	agCodeBadProfile    = "invalid_agent_profile"
 	agCodeUnknownMember = "unknown_agent_profile_member"
 
@@ -42,10 +37,8 @@ func agShownProfile(t *testing.T, r reply) string {
 	}](t, r).Profile)
 }
 
-// TestAgentProfileMergePatch: each step patches the agent and checks the
-// response and the stored text, so an overwrite, a removal, a removal of what is
-// not there, an empty patch and a rename that leaves the profile alone are
-// exercised in order against the real json_patch. The steps share one agent.
+// TestAgentProfileMergePatch: the steps share one agent and run in order against the
+// real json_patch.
 //
 //nolint:paralleltest // shares one database
 func TestAgentProfileMergePatch(t *testing.T) {
@@ -93,17 +86,14 @@ func TestAgentProfileMergePatch(t *testing.T) {
 			t.Errorf("%s: stored profile = %s, want %s", step.name, stored, step.want)
 		}
 
-		// A read shows what the write left.
 		if shown := agShownProfile(t, get(t, item, world.tokenB)); shown != step.want {
 			t.Errorf("%s: a read shows %s, want %s", step.name, shown, step.want)
 		}
 	}
 }
 
-// TestAgentProfileMergeIsDoneByTheDatabase: json_patch merges into what is
-// stored, not into what a request could have read first, so a member the patch
-// does not name survives, a stored profile that is not an object is replaced
-// (RFC 7396), and the merged text is compact whatever the stored one looked like.
+// TestAgentProfileMergeIsDoneByTheDatabase: json_patch merges into what is stored,
+// not into what a request could have read first.
 //
 //nolint:paralleltest // shares one database
 func TestAgentProfileMergeIsDoneByTheDatabase(t *testing.T) {
@@ -143,9 +133,8 @@ func TestAgentProfileMergeIsDoneByTheDatabase(t *testing.T) {
 	}
 }
 
-// TestAgentProfilePatchRefusals: a refused patch is a 400 whose code is the
-// parser's, and nothing is written, not even a rename beside it. A revoked agent
-// keeps its profile, and one that is not the caller's is not found.
+// TestAgentProfilePatchRefusals: a refused patch writes nothing, not even a rename
+// beside it.
 //
 //nolint:paralleltest // shares one database
 func TestAgentProfilePatchRefusals(t *testing.T) {
@@ -181,7 +170,6 @@ func TestAgentProfilePatchRefusals(t *testing.T) {
 		})
 	}
 
-	// Another user's agent is not found, and is not changed.
 	patch(t, item, []byte(`{"profile":{"sprite":null}}`), world.tokenA).
 		expect(t, "another user's agent", http.StatusNotFound, agCodeMissing)
 
@@ -189,7 +177,6 @@ func TestAgentProfilePatchRefusals(t *testing.T) {
 		t.Errorf("another user changed the profile: %s", got)
 	}
 
-	// A revoked agent is final.
 	del(t, item, world.tokenB).expect(t, "revoke", http.StatusOK, "")
 
 	patch(t, item, []byte(`{"profile":{"sprite":null}}`), world.tokenB).
@@ -200,8 +187,7 @@ func TestAgentProfilePatchRefusals(t *testing.T) {
 	}
 }
 
-// TestAgentProfileCreate: a create stores the whole profile it is given, the
-// longest included, and a profile that is null, empty or absent is `{}`.
+// TestAgentProfileCreate: a create stores the whole profile it is given.
 //
 //nolint:paralleltest // shares one database
 func TestAgentProfileCreate(t *testing.T) {
@@ -241,8 +227,7 @@ func TestAgentProfileCreate(t *testing.T) {
 		})
 	}
 
-	// A create takes a full profile, not a patch: an unknown member is refused by
-	// the body decoder.
+	// A create takes a full profile, not a patch.
 	post(t, pathAgent, []byte(`{"name":"a","profile":{"colour":"red"}}`), world.tokenB).
 		expect(t, "unknown member", http.StatusBadRequest, "unknown_field")
 }

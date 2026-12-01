@@ -3,10 +3,8 @@
 //nolint:goconst,funlen,cyclop,gocognit,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// oauth_public_test.go: the OAuth routes that need no credential, as a browser or
-// a stranger sees them: the discovery documents and the key set (readable from any
-// origin, never with credentials), the endpoints that get no CORS at all, and the
-// boundary's own answers (method, media type, size) on the OAuth routes.
+// The OAuth routes that need no credential, as a browser or a stranger sees them:
+// discovery and the key set, which any origin may read but never with credentials.
 
 import (
 	"encoding/json"
@@ -25,10 +23,8 @@ const (
 	strangerOrigin = "https://stranger.example"
 )
 
-// TestOAuthDiscovery: the two discovery documents say what this server does,
-// with the endpoints under the Worker's own origin, and the key set holds exactly
-// the configured public key. All three are open to any origin without
-// credentials, whoever asks.
+// TestOAuthDiscovery: the endpoints sit under the Worker's own origin and the key set holds
+// exactly the configured public key.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthDiscovery(t *testing.T) {
@@ -92,9 +88,7 @@ func TestOAuthDiscovery(t *testing.T) {
 			"token_endpoint_auth_methods_supported":         {"none", "client_secret_basic", "client_secret_post"},
 			"revocation_endpoint_auth_methods_supported":    {"none"},
 			"introspection_endpoint_auth_methods_supported": {"client_secret_basic", "client_secret_post"},
-			// The claims once, the Pages app's own scopes, authsu's own scopes (both
-			// from internal/audience, which e2e does not import: it is HTTP only),
-			// and offline_access last.
+			// Spelled out: e2e is HTTP only and does not import internal/audience.
 			"scopes_supported": {
 				"openid", "profile", "email",
 				"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write",
@@ -161,11 +155,8 @@ func oaStrings(value any) []string {
 	return out
 }
 
-// TestOAuthCORS: which OAuth routes a page on another origin may call. The
-// discovery documents, the key set and the token and revocation endpoints allow
-// any origin and never credentials, including their preflight and their errors.
-// The authorization endpoint (a navigation) and introspection (called by servers)
-// allow no stranger, and a preflight to either is not answered with an allowance.
+// TestOAuthCORS: discovery, the key set, token and revocation allow any origin and never
+// credentials; authorization (a navigation) and introspection (called by servers) allow none.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthCORS(t *testing.T) {
@@ -224,8 +215,7 @@ func TestOAuthCORS(t *testing.T) {
 		client := newOAuthClient(t)
 		query := client.authorizeQuery(newPKCE())
 
-		// No origin gets an allowance, the UI's own included: neither is a call a
-		// page makes.
+		// Neither is a call a page makes, so not even the UI's origin gets an allowance.
 		for _, from := range []string{"", strangerOrigin, target.origin} {
 			label := "from " + from
 			if from == "" {
@@ -242,8 +232,6 @@ func TestOAuthCORS(t *testing.T) {
 			})
 
 			t.Run("introspect "+label, func(t *testing.T) {
-				// The request is authenticated, as the app's is, so it is answered (200): the
-				// answer carries no CORS header whoever asks, the UI's origin included.
 				got := send(t, request{method: http.MethodPost, path: pathOAuthIntrospect,
 					body:    []byte(introspectForm("x").Encode()),
 					headers: map[string]string{"Origin": from, "Content-Type": formType}})

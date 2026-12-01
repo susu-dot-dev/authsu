@@ -8,31 +8,24 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/result"
 )
 
-// Bounds of ClientMetadata.
 const (
-	// MaxClientMetadataBytes bounds the document, in bytes: the 5 KiB the fetch
-	// reads at most. The fetch refuses a longer body without truncating it; the
-	// parser holds the same line so it does not depend on the caller.
+	// MaxClientMetadataBytes bounds the document: the most the fetch reads.
 	MaxClientMetadataBytes = 5 * 1024
 
-	// MaxClientNameBytes bounds client_name, in bytes. It is the schema CHECK
+	// MaxClientNameBytes bounds client_name. Must match
 	// `length(cast(client_name AS BLOB)) BETWEEN 1 AND 128` on
-	// oauth_grants_v3.client_name that the migration must carry, and its share of
-	// the sealed pending request. Bytes, not characters, like AccountName: 128
-	// bytes is 42 characters of the widest script.
+	// oauth_grants_v3.client_name.
 	MaxClientNameBytes = 128
 
-	// MaxRedirectURIs bounds the redirect_uris of a document. They are not
-	// stored: only the one a request used is.
+	// MaxRedirectURIs bounds a document's redirect_uris; they are not stored.
 	MaxRedirectURIs = 10
 )
 
-// Error codes of the client's metadata and its name.
+// Error codes, stable for clients.
 const (
 	// CodeInvalidClientMetadata is the error code of ParseClientMetadata.
 	CodeInvalidClientMetadata = "invalid_client_metadata"
 
-	// CodeInvalidClientName is the error code of ParseClientName.
 	CodeInvalidClientName = "invalid_client_name"
 )
 
@@ -44,20 +37,13 @@ const descInvalidClientMetadata = "the client metadata document must be a JSON o
 	"and 1 to 10 redirect_uris of at most 512 bytes each, at least one of them valid, and whose " +
 	"token_endpoint_auth_method is none if present"
 
-// authNone is the one token_endpoint_auth_method of a public client.
 const authNone = "none"
 
-// ClientName is the name a client's metadata document gave itself, as it is
-// shown to the person approving the client. It is what identifies the client to
-// them, so it is held to the strictest display rule: it admits no formatting
-// character at all, joiners included.
+// ClientName is the name a client's metadata document gave itself, shown to the
+// person approving it. It identifies the client, so it takes the AccountName rule.
 type ClientName struct{ v string }
 
-// ParseClientName accepts display text of 1 to MaxClientNameBytes bytes, with
-// the rule of AccountName: valid, normalised, with no control, bidi or other
-// format character, and not blank. It is the one rule for a client_name: a
-// document's is parsed with it (ParseClientMetadata), and so is the name a
-// sealed authorization request carries back.
+// ParseClientName accepts display text of 1 to MaxClientNameBytes bytes.
 func ParseClientName(raw string) (ClientName, error) {
 	if !displayText(raw, textRule{unit: unitBytes, max: MaxClientNameBytes, allowEmpty: false, identifying: true}) {
 		return ClientName{}, refuse(CodeInvalidClientName, descInvalidClientName)
@@ -77,40 +63,11 @@ type ClientMetadata struct {
 	redirects []RedirectURI
 }
 
-// ParseClientMetadata reads the body fetched from clientID, and refuses it, with
-// CodeInvalidClientMetadata, unless it is a JSON object that:
-//   - is at most MaxClientMetadataBytes long, valid UTF-8 with no U+FFFD, a single
-//     value with nothing after it, and has no member repeated at any depth
-//     (httpapi.Decode's rules). Member names are matched exactly, so "Client_ID"
-//     is not "client_id";
-//   - has a client_id string equal to clientID by exact string comparison: the
-//     document says it is the client the URL names;
-//   - has a client_name that ParseClientName accepts: display text of at most
-//     MaxClientNameBytes bytes, held to the rule for text that identifies
-//     someone, joiners refused too, because it is shown to the person approving
-//     the client;
-//   - has 1 to MaxRedirectURIs redirect_uris, each a string of at most
-//     MaxRedirectURIBytes bytes, and at least one a RedirectURI that
-//     ParseRedirectURI accepts. An entry that is not one is skipped (see
-//     parseRedirects), so one custom-scheme or localhost entry does not refuse a
-//     client that lists others;
-//   - has no token_endpoint_auth_method, or has "none", and has no client_secret
-//     or client_secret_expires_at (a client of this server is public);
-//   - has the members it reads (client_id, client_name, redirect_uris,
-//     token_endpoint_auth_method) of the JSON type they have, so a number
-//     where a string belongs is refused, and "null" is no better than absent.
-//
-// Unknown members are ignored. This is a deliberate exception to the strict
-// decoding of JSON bodies (httpapi.Decode refuses them), for the same reason
-// as for unknown request parameters: the document is written by the client's
-// operator, not by us, and the registered metadata of RFC 7591 and the CIMD
-// draft (logo_uri, client_uri, policy_uri, tos_uri, grant_types,
-// response_types, scope, contacts, jwks, software_id, application_type, ...) is
-// the normal content of a real one. Refusing them would refuse real clients,
-// and ignoring them costs nothing: this server reads only the members above,
-// and what a client says about its own grant types or scopes limits nothing
-// that the request does not. A member this server does act on, and whose
-// presence would change the answer, is named above and checked.
+// ParseClientMetadata reads the body fetched from clientID, refusing it with
+// CodeInvalidClientMetadata unless it is a strictly decoded JSON object (as
+// httpapi.Decode reads one) whose client_id equals clientID, with an acceptable
+// client_name, redirect_uris of which at least one is valid, no client secret and
+// no auth method but "none". Unknown members are ignored. See docs/oauth_design.md.
 func ParseClientMetadata(clientID ClientID, body []byte) (ClientMetadata, error) {
 	parsed := result.Ok(body).
 		Check(func(body []byte) error {
@@ -129,25 +86,19 @@ func ParseClientMetadata(clientID ClientID, body []byte) (ClientMetadata, error)
 	return parsed.Get() //nolint:wrapcheck // every error in the chain is already the classified client error
 }
 
-// decodeMembers reads the body as one JSON object, with the strictness of
-// httpapi.Decode (no repeated member at any depth, valid text, nothing after the
-// value) and no opinion on which members there are: the map type has no
-// structure, so no member is unknown to it.
 func decodeMembers(body []byte) (map[string]json.RawMessage, error) {
 	members := httpapi.Decode[map[string]json.RawMessage](httpapi.Request{Body: body})
 
 	return members.Get() //nolint:wrapcheck // ParseClientMetadata replaces the error
 }
 
-// reader decodes members of a document, keeping the first failure.
 type reader struct {
 	members map[string]json.RawMessage
 	err     error
 }
 
-// read decodes members[key] into a T, and reports whether it was present. A
-// member of another JSON type is the reader's failure. A "null" decodes to T's
-// zero value, present.
+// read decodes members[key] into a T and reports whether it was present. A
+// member of another JSON type is the reader's failure.
 func read[T any](r *reader, key string) (T, bool) {
 	var value T
 
@@ -164,10 +115,8 @@ func read[T any](r *reader, key string) (T, bool) {
 	return value, true
 }
 
-// readMetadata applies the rules of ParseClientMetadata to the members.
 func readMetadata(clientID ClientID, members map[string]json.RawMessage) (ClientMetadata, error) {
-	// A client of this server is public, and a document is public too, so a
-	// secret in it is a mistake or an attempt (the CIMD draft forbids both).
+	// A client of this server is public, so a secret in its document is refused.
 	_, hasSecret := members["client_secret"]
 	_, hasSecretExpiry := members["client_secret_expires_at"]
 
@@ -195,23 +144,12 @@ func readMetadata(clientID ClientID, members map[string]json.RawMessage) (Client
 	return ClientMetadata{clientID: clientID, name: parsedName, redirects: redirects}, nil
 }
 
-// parseRedirects reads the redirect_uris: 1 to MaxRedirectURIs entries, each a
-// string (a null is not one) of at most MaxRedirectURIBytes bytes, of which at
-// least one is a RedirectURI. The
-// bounds are checked on every entry before any is parsed, and a document that
-// breaks one is refused whole, so a document cannot hide work from them behind
-// entries that are skipped.
-//
-// An entry that is not a RedirectURI is skipped and not an error. A real
-// client lists the redirects of every platform it runs on, among them ones this
-// server never accepts (a custom scheme for a native app, which RFC 8252 section
-// 7.1 allows and this server does not, a localhost address, a URI of another
-// shape), and refusing the document for one of them would refuse a client that
-// has a usable redirect. Registers matches only against the entries that parsed,
-// and exactly, so a skipped entry registers nothing.
+// parseRedirects reads 1 to MaxRedirectURIs strings of at most
+// MaxRedirectURIBytes bytes, bounds checked before any is parsed. An entry that
+// is not a RedirectURI is skipped, because real clients list redirects for
+// platforms this server never accepts; at least one must parse.
 func parseRedirects(uris []*string) ([]RedirectURI, error) {
-	// A JSON null decodes into a nil element, where a string would decode to ""
-	// without an error: it is not a string, so it is not skipped but refused.
+	// A JSON null decodes to a nil element, which is refused, not skipped.
 	if len(uris) == 0 || len(uris) > MaxRedirectURIs || slices.Contains(uris, nil) {
 		return nil, refuse(CodeInvalidClientMetadata, descInvalidClientMetadata)
 	}
@@ -242,15 +180,14 @@ func (m ClientMetadata) ClientID() ClientID { return m.clientID }
 // Name returns the client_name, exactly as the document spells it.
 func (m ClientMetadata) Name() string { return m.name.v }
 
-// ClientName returns the client_name as the parsed value.
+// ClientName is the name the document gave itself.
 func (m ClientMetadata) ClientName() ClientName { return m.name }
 
-// RedirectURIs returns the registered redirect URIs in the document's order. It
-// is a copy.
+// RedirectURIs returns a copy of the registered redirect URIs in document order.
 func (m ClientMetadata) RedirectURIs() []RedirectURI { return slices.Clone(m.redirects) }
 
-// Registers reports whether the document allows a request for uri: some
-// registered URI Matches it. The zero ClientMetadata registers nothing.
+// Registers reports whether some registered URI Matches uri. The zero
+// ClientMetadata registers nothing.
 func (m ClientMetadata) Registers(uri RedirectURI) bool {
 	return slices.ContainsFunc(m.redirects, uri.Matches)
 }

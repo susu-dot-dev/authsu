@@ -9,16 +9,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file extends the seam of schema_test.go to the organization tables, with
-// that file's bound table and checks. orgs.name bounds BYTES and refuses NUL
-// like agents.name; orgs.kind and invitation_orgs.role are open-ended text that Go
-// owns (docs/DATABASE.md), so only their size is checked, against the longest
-// value the parsers accept. Like the other schema tests it reads the
-// migration's text and cannot run SQL: what the constraints do when executed is
-// checked by the e2e tests against the real database.
+// orgs.name bounds BYTES and refuses NUL; orgs.kind and invitation_orgs.role are open-ended
+// text Go owns (docs/DATABASE.md), so only their size is checked.
 
-// orgWorstName is the longest OrgName by bytes: the most runes the parser
-// allows, each of the longest UTF-8 form.
 func orgWorstName(t *testing.T) input.OrgName {
 	t.Helper()
 
@@ -30,7 +23,6 @@ func orgWorstName(t *testing.T) input.OrgName {
 	return name
 }
 
-// longestAndShortest returns the lengths of the shortest and longest of values.
 func longestAndShortest(values []string) (int, int) {
 	lowest, highest := len(values[0]), len(values[0])
 
@@ -41,9 +33,6 @@ func longestAndShortest(values []string) (int, int) {
 	return lowest, highest
 }
 
-// orgSchemaBounds lists the organization columns' Go values with the CHECK each
-// must fit inside. Each pattern starts at its table, so it matches only that
-// column.
 func orgSchemaBounds(t *testing.T) []bound {
 	t.Helper()
 
@@ -66,8 +55,6 @@ func orgSchemaBounds(t *testing.T) []bound {
 	}
 }
 
-// TestOrgBoundsFitTheSchema holds that every value Go can send for an
-// organization fits its CHECK.
 func TestOrgBoundsFitTheSchema(t *testing.T) {
 	t.Parallel()
 
@@ -87,9 +74,6 @@ func TestOrgBoundsFitTheSchema(t *testing.T) {
 	}
 }
 
-// TestOrgBoundsAreMeaningful guards the table above against a pattern that
-// matches but proves nothing: the worst name must really be the largest the
-// parser accepts, and the parser must refuse the NUL the CHECK refuses.
 func TestOrgBoundsAreMeaningful(t *testing.T) {
 	t.Parallel()
 
@@ -110,10 +94,6 @@ func TestOrgBoundsAreMeaningful(t *testing.T) {
 	}
 }
 
-// TestOrgKindsMatchTheMigration holds that each Go constant is exactly the
-// literal the schema writes where the value is an invariant: the kind a user
-// may belong to, the kind an agent may be confined to, the kind an invitation may
-// name, and the two kinds' own rules.
 func TestOrgKindsMatchTheMigration(t *testing.T) {
 	t.Parallel()
 
@@ -148,20 +128,14 @@ func TestOrgKindsMatchTheMigration(t *testing.T) {
 		})
 	}
 
-	// The constants are the parsers' values, so a client's spelling and the
-	// store's binding cannot differ.
 	if store.OrgKindStandard != input.OrgKindStandard || store.OrgKindSandbox != input.OrgKindSandbox ||
 		store.OrgRoleMember != input.OrgRoleMember || store.OrgRoleAdmin != input.OrgRoleAdmin {
 		t.Error("a store constant differs from the value the input parser accepts")
 	}
 }
 
-// TestOrgSchemaShape holds the parts of the schema that the store's SQL depends
-// on and that no Go value can show: the keys that keep a user in a standard
-// organization and an agent in a sandbox, the cascade that deletes a sandbox's
-// agents, the absence of one on everything a standard organization holds, the
-// primary key that stops a second organization on an invitation, and the NOT NULL columns that turn a
-// conditional insert that matched nothing into a failed batch.
+// TestOrgSchemaShape holds the schema parts the store's SQL depends on that no Go value shows:
+// the keys, the cascades, and the NOT NULL columns that fail a matchless conditional insert.
 func TestOrgSchemaShape(t *testing.T) {
 	t.Parallel()
 
@@ -186,7 +160,7 @@ func TestOrgSchemaShape(t *testing.T) {
 			`CREATE TABLE org_admins \( org_id TEXT NOT NULL REFERENCES orgs \(id\) ON DELETE CASCADE,`},
 		{"an administrator row dies with its user",
 			`user_id TEXT NOT NULL REFERENCES users \(id\) ON DELETE CASCADE, created_at`},
-		// NOT NULL is spelled out: SQLite lets a bare TEXT PRIMARY KEY hold NULL.
+		// SQLite lets a bare TEXT PRIMARY KEY hold NULL, so NOT NULL is spelled out.
 		{"an invitation names at most one organization, which goes with the invitation",
 			`CREATE TABLE invitation_orgs \( invitation_id TEXT NOT NULL PRIMARY KEY ` +
 				`REFERENCES invitations \(id\) ON DELETE CASCADE,`},
@@ -194,8 +168,7 @@ func TestOrgSchemaShape(t *testing.T) {
 			`CREATE TABLE invitation_orgs \(.*? FOREIGN KEY \(org_id, kind\) REFERENCES orgs \(id, kind\) \);`},
 		{"the organization an invitation names is required",
 			`CREATE TABLE invitation_orgs \(.*? org_id TEXT NOT NULL, kind TEXT`},
-		// Ending in id, the members' sort key and cursor, so a page of them is read
-		// in order without sorting the whole organization.
+
 		{"the members of an organization are indexed in the order they are listed",
 			`CREATE INDEX users_org_id ON users \(org_id, id\);`},
 		{"the agents of a sandbox are indexed",

@@ -15,16 +15,12 @@ import (
 )
 
 const (
-	// namedOrg is an organization id as a client spells it.
 	namedOrg = "00000000-0000-7000-8000-0000000000f1"
 
 	codeInvalidID      = "invalid_id"
 	codeInvalidOrgRole = "invalid_org_role"
 )
 
-// orgBody is a create body of one account with the organization fields as given. A
-// part that is empty is left out, and one that is given is JSON written
-// verbatim, so a field can be missing, null or of any type.
 func orgBody(orgID, orgRole string) string {
 	body := `{"type":"member","numInvites":1`
 
@@ -39,9 +35,8 @@ func orgBody(orgID, orgRole string) string {
 	return body + "}"
 }
 
-// TestCreateRefusesInvalidOrgs: every refusal of the organization is a 400 that comes
-// before anything is generated or stored, with the code of the value at fault.
-// Both fields are needed together, and nothing is assumed for a missing one.
+// TestCreateRefusesInvalidOrgs: both fields are needed together; nothing is assumed for a missing
+// one.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestCreateRefusesInvalidOrgs(t *testing.T) {
@@ -54,7 +49,7 @@ func TestCreateRefusesInvalidOrgs(t *testing.T) {
 		{"an organization with no role", orgBody(text(namedOrg), ""), input.CodeMissingOrgRole},
 		{"an organization with a null role", orgBody(text(namedOrg), "null"), input.CodeMissingOrgRole},
 
-		// The organization: a canonical id, exactly as the parser says.
+		// The organization: a canonical id.
 		{"an empty organization", orgBody(`""`, text("member")), codeInvalidID},
 		{"an organization that is not an id", orgBody(text("acme"), text("member")), codeInvalidID},
 		{"an organization id in upper case", orgBody(text(strings.ToUpper(namedOrg)), text("member")), codeInvalidID},
@@ -79,8 +74,7 @@ func TestCreateRefusesInvalidOrgs(t *testing.T) {
 		{"a role that is a number", orgBody(text(namedOrg), "1"), codeInvalidFieldType},
 		{"a role that is a boolean", orgBody(text(namedOrg), "true"), codeInvalidFieldType},
 
-		// Which is reported first: the id before the role, and every value of
-		// the invitation before the organization.
+		// The id is reported before the role, and the invitation's values before the organization.
 		{"the organization before the role", orgBody(text("acme"), text("owner")), codeInvalidID},
 		{"the invitation's expiry before the organization",
 			`{"type":"member","numInvites":1,"expiresAt":0,"orgId":"acme","orgRole":"owner"}`, input.CodeInvalidExpiresAt},
@@ -119,10 +113,7 @@ func TestCreateRefusesInvalidOrgs(t *testing.T) {
 	}
 }
 
-// TestCreateRefusesAnOversizedOrg: an organization or a role too large for the
-// route's body limit is refused by the boundary before it is read, so a value
-// that could only be an attempt to make the route read more never reaches a
-// parser, an id or the store.
+// TestCreateRefusesAnOversizedOrg: refused by the boundary before any parser, id or store call.
 func TestCreateRefusesAnOversizedOrg(t *testing.T) {
 	t.Parallel()
 
@@ -148,9 +139,6 @@ func TestCreateRefusesAnOversizedOrg(t *testing.T) {
 	}
 }
 
-// TestCreateNamesAnOrganization: each role reaches the store with the
-// organization, written with the invitation (one create call, one id issued);
-// the response says what the database stored.
 func TestCreateNamesAnOrganization(t *testing.T) {
 	t.Parallel()
 
@@ -183,8 +171,6 @@ func TestCreateNamesAnOrganization(t *testing.T) {
 	}
 }
 
-// expectOrgWritten checks what the one create the store received carries: the
-// organization namedOrg as role, and the invitation's creator and time.
 func expectOrgWritten(t *testing.T, harn *harness, role string) {
 	t.Helper()
 
@@ -204,8 +190,6 @@ func expectOrgWritten(t *testing.T, harn *harness, role string) {
 	}
 }
 
-// wantOrg is the organization namedOrg as role that a create must hand the
-// store, made by the same parsers the package uses.
 func wantOrg(t *testing.T, role string) *store.NewInvitationOrg {
 	t.Helper()
 
@@ -222,9 +206,6 @@ func wantOrg(t *testing.T, role string) *store.NewInvitationOrg {
 	return &store.NewInvitationOrg{OrgID: orgID, Role: parsedRole}
 }
 
-// TestCreateWithoutAnOrgSendsNone: a create that names no organization (or
-// nulls) hands the store no organization, issues one id, and its response has neither
-// field.
 func TestCreateWithoutAnOrgSendsNone(t *testing.T) {
 	t.Parallel()
 
@@ -253,8 +234,6 @@ func TestCreateWithoutAnOrgSendsNone(t *testing.T) {
 	}
 }
 
-// TestCreateResponseShowsTheOrg pins the whole body of a create that carries
-// an organization, as a client reads it: the two fields follow createdAt.
 func TestCreateResponseShowsTheOrg(t *testing.T) {
 	t.Parallel()
 
@@ -274,8 +253,6 @@ func TestCreateResponseShowsTheOrg(t *testing.T) {
 	}
 }
 
-// TestCreateResponseIsTheStoredOrg: the organization in the response is what the
-// database returned and not what was asked for.
 func TestCreateResponseIsTheStoredOrg(t *testing.T) {
 	t.Parallel()
 
@@ -292,10 +269,8 @@ func TestCreateResponseIsTheStoredOrg(t *testing.T) {
 	}
 }
 
-// TestCreateRefusesAnOrganizationThatCannotBeNamed: the store's refusal (the
-// organization does not exist, is a sandbox, or is revoked at the write) is a
-// 404 org_not_found with the cause only in the log, whatever the way, and no
-// token is shown for the invitation that was not created.
+// TestCreateRefusesAnOrganizationThatCannotBeNamed: the cause is only in the log, and no token is
+// shown.
 func TestCreateRefusesAnOrganizationThatCannotBeNamed(t *testing.T) {
 	t.Parallel()
 
@@ -327,11 +302,7 @@ func TestCreateRefusesAnOrganizationThatCannotBeNamed(t *testing.T) {
 	}
 }
 
-// TestCreateMapsTheStoresRefusals: the two ways the store refuses a create that
-// the client can cause, each its own answer, with or without an organization and
-// however the store wraps it: a creator who is revoked at the write is a 401 (the
-// caller is no longer anyone), and an organization that cannot be named is a 404
-// org_not_found. Neither returns a token or echoes anything the database said.
+// TestCreateMapsTheStoresRefusals: a revoked creator is a 401; an unnameable organization is a 404.
 func TestCreateMapsTheStoresRefusals(t *testing.T) {
 	t.Parallel()
 
@@ -381,14 +352,10 @@ func TestCreateMapsTheStoresRefusals(t *testing.T) {
 	}
 }
 
-// wrapped is err wrapped by a caller that says what it was doing.
 func wrapped(err error) error { return errors.Join(errWrapper, err) }
 
-// errWrapper is the context a caller adds around a store error.
 var errWrapper = errors.New("create invitation")
 
-// TestCreateWithAnOrgFailsWhenTheStoreDoes: the other failures of the write are
-// the same as without an organization, and a bare conflict is still not a 409.
 func TestCreateWithAnOrgFailsWhenTheStoreDoes(t *testing.T) {
 	t.Parallel()
 
@@ -411,13 +378,10 @@ func TestCreateWithAnOrgFailsWhenTheStoreDoes(t *testing.T) {
 	}
 }
 
-// namedRow is a stored invitation that carries an organization of namedOrg as an
-// administrator.
 func namedRow() store.Invitation {
 	return storedRow(func(r *store.Invitation) { r.OrgID, r.OrgRole = new(namedOrg), new("admin") })
 }
 
-// expectOrg fails the test unless the invitation shows the organization of namedOrg.
 func expectOrg(t *testing.T, what string, got wireInvitation) {
 	t.Helper()
 
@@ -426,8 +390,6 @@ func expectOrg(t *testing.T, what string, got wireInvitation) {
 	}
 }
 
-// TestListShowsTheOrgs: the list shows the organization of an invitation that has one,
-// and neither field of one that has none.
 func TestListShowsTheOrgs(t *testing.T) {
 	t.Parallel()
 
@@ -453,8 +415,6 @@ func TestListShowsTheOrgs(t *testing.T) {
 	}
 }
 
-// TestUpdateAndRevokeShowTheOrg: an update and a revoke show the organization of the
-// row the store returned, and a refused update shows no invitation at all.
 func TestUpdateAndRevokeShowTheOrg(t *testing.T) {
 	t.Parallel()
 

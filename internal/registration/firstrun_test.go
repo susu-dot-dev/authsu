@@ -12,23 +12,10 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file holds what registration does with the configured first-run secret
-// (docs/first_run_design.md). Registration only passes it on: whether a token
-// that equals it is redeemable, and the creation of the first-run invitation,
-// are decisions of the store's SQL, which e2e proves against the real database.
-// What is decided here, and held below, is which configured values count as a
-// first-run token at all, that begin and finish offer exactly that to the store
-// and that nothing is offered that is not a token.
-
-// firstRunSecretOf is a canonical invitation token other than the test codes,
-// used as the configured secret.
-//
 //nolint:gosec // a throwaway token that only the tests know
 const firstRunSecretOf = "susu_inv_k3Jx9Qp-Zr2_LmN8vB5tYcD1fGhWaXeUoIiS7dTqA0E"
 
-// TestFirstRunSecretIsOfferedToTheStoreOnlyAsAToken: begin and finish read
-// FIRST_RUN_SECRET on the request and hand it to the store as an invitation
-// token when it is exactly one, and as nothing otherwise. Nothing is trimmed or
+// TestFirstRunSecretIsOfferedToTheStoreOnlyAsAToken: nothing is trimmed or
 // corrected, so a value that merely resembles a token is never offered.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
@@ -66,7 +53,6 @@ func TestFirstRunSecretIsOfferedToTheStoreOnlyAsAToken(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			// Begin offers it with the lookup.
 			r := newRig(t).with(map[string]string{config.SecretFirstRun: tc.secret})
 
 			rec := r.begin(testName)
@@ -78,7 +64,6 @@ func TestFirstRunSecretIsOfferedToTheStoreOnlyAsAToken(t *testing.T) {
 				t.Errorf("begin's invitation lookups = %v, want %v", r.store.redeemed, want)
 			}
 
-			// Finish offers it with the lookup and with the write.
 			r = newRig(t).with(map[string]string{config.SecretFirstRun: tc.secret})
 			options := r.beginOK()
 			before := len(r.store.redeemed)
@@ -108,12 +93,8 @@ func TestFirstRunSecretIsOfferedToTheStoreOnlyAsAToken(t *testing.T) {
 	}
 }
 
-// TestFirstRunInvitationIsDescribedToTheWrite: whatever the registration, the
-// write is given everything it would need to create the first-run invitation:
-// a fresh id of its own (distinct from the account's and the passkey's), the
-// admin-facing label and an expiry exactly input.ExpiryHorizon after the clock.
-// The write creates it only when its conditions hold, so offering it costs
-// nothing, and Go never decides it.
+// TestFirstRunInvitationIsDescribedToTheWrite: the write is always offered what it needs to create the first-run
+// invitation; offering costs nothing because the write decides.
 func TestFirstRunInvitationIsDescribedToTheWrite(t *testing.T) {
 	t.Parallel()
 
@@ -149,17 +130,13 @@ func TestFirstRunInvitationIsDescribedToTheWrite(t *testing.T) {
 	}
 }
 
-// TestFirstRunSecretIsNotInAnyResponse: the secret is an admin credential until
-// the owner registers. Registration reads it only to hand it to the store, so it
-// is in no body and no header, on success and on every failure, and not in
-// anything logged.
+// TestFirstRunSecretIsNotInAnyResponse: the secret is an admin credential until the owner registers, so it is in no
+// body, header or log.
 func TestFirstRunSecretIsNotInAnyResponse(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t).with(map[string]string{config.SecretFirstRun: firstRunSecretOf})
 
-	// A begin and a finish that succeed, and ones that are refused: a token that
-	// is not redeemable, and a store that fails.
 	options := r.beginOK()
 	responses := make([]string, 0, 4)
 	responses = append(responses,
@@ -180,11 +157,8 @@ func TestFirstRunSecretIsNotInAnyResponse(t *testing.T) {
 	}
 }
 
-// TestFirstRunLabelIsOneTheSchemaAndTheParserAccept: the first-run label is
-// written straight to invitations.label and shown in the admin's list, so it
-// must fit the column's CHECK in bytes (read from the migrations' text) and be a
-// label the invitation parser would accept from a person, which is what the rest
-// of the system assumes every label is.
+// TestFirstRunLabelIsOneTheSchemaAndTheParserAccept: the label is written straight to the column, so it must fit the
+// CHECK and be one the parser accepts.
 func TestFirstRunLabelIsOneTheSchemaAndTheParserAccept(t *testing.T) {
 	t.Parallel()
 
@@ -200,10 +174,7 @@ func TestFirstRunLabelIsOneTheSchemaAndTheParserAccept(t *testing.T) {
 	}
 }
 
-// TestFirstRunTypeHasTheAdminRole: the first-run invitation's type is what makes
-// its holder the administrator, and the store reports that type for the
-// configured secret. Registration trusts the type the store read and maps it to
-// a role, so this ties the two together from the outside.
+// TestFirstRunTypeHasTheAdminRole ties the store's first-run type to the admin role from the outside.
 func TestFirstRunTypeHasTheAdminRole(t *testing.T) {
 	t.Parallel()
 

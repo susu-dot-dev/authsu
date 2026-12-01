@@ -14,34 +14,23 @@ import (
 )
 
 // inventoryRoute is one route the Worker serves. The inventory is the complete
-// public surface of the API: a route added without being listed here is caught
-// by TestOnlyTheInventoryIsRouted, and one that is dropped by
-// TestEveryRouteIsRouted.
-//
-// Each carries what a request with no credential gets: a route that needs a
-// session is a 401 and never touches the database, and for a route that needs
-// none it is the answer to a request that is refused or answered before any
-// database work (or with the scripted one).
+// public surface of the API: a route added without being listed is caught by
+// TestOnlyTheInventoryIsRouted, one that is dropped by TestEveryRouteIsRouted.
+// Each carries what a request with no credential gets.
 type inventoryRoute struct {
 	method string
 	path   string
 	// session is true when the route requires a session cookie.
 	session bool
-	// public is true when the route is in the credential-less CORS policy:
-	// any origin may call it, and none gets credentials.
+	// public is true when the route is in the credential-less CORS policy.
 	public bool
-	// split is true when the route's CORS policy depends on the credential: UserInfo,
-	// which any origin may call with a bearer token and only the UI with the cookie.
+	// split is true when the route's CORS policy depends on the credential (UserInfo).
 	split bool
-	// noCORS is true when the route has no CORS policy at all: it is navigated
-	// to or called by servers, and no origin, the UI's included, is answered
-	// with a CORS header.
+	// noCORS is true when the route has no CORS policy at all.
 	noCORS bool
-	// form is true when the route takes application/x-www-form-urlencoded and
-	// answers in the RFC 6749 error format: the token endpoints.
+	// form is true when the route takes a form and answers in the RFC 6749 error format.
 	form bool
-	// body is a request body that a route needing no credential refuses (or
-	// answers) without touching the database.
+	// body is a request body that a route needing no credential refuses without touching the database.
 	body string
 	// script is the database's answers, for the routes that do read it.
 	script []step
@@ -100,8 +89,7 @@ func oauthInventory() []inventoryRoute {
 			method: http.MethodPost, path: "/api/oauth/consent", session: true,
 			wantStatus: http.StatusUnauthorized, wantBody: bodyUnauthenticated,
 		},
-		// The token endpoints take a form and no credential: an empty one is the
-		// client's mistake, answered in the RFC 6749 format.
+		// The token endpoints take a form and no credential: an empty one is the client's mistake.
 		{
 			method: http.MethodPost, path: "/oauth/token", public: true, form: true,
 			wantStatus: http.StatusBadRequest, wantBody: `"error":"invalid_request"`,
@@ -110,14 +98,12 @@ func oauthInventory() []inventoryRoute {
 			method: http.MethodPost, path: "/oauth/revoke", public: true, form: true,
 			wantStatus: http.StatusBadRequest, wantBody: `"error":"invalid_request"`,
 		},
-		// Introspection authenticates the app client by its secret: an empty request has
-		// none, which is the 401 invalid_client of RFC 6749 section 5.2, before it is read.
+		// Introspection authenticates the app client by its secret: an empty request is a 401 invalid_client.
 		{
 			method: http.MethodPost, path: "/oauth/introspect", form: true, noCORS: true,
 			wantStatus: http.StatusUnauthorized, wantBody: `"error":"invalid_client"`,
 		},
-		// UserInfo takes a session or an access token, the GET with either and the POST of a
-		// form with a token alone. A request with no credential is the bearer challenge's 401.
+		// UserInfo takes a session or an access token; no credential is the bearer challenge's 401.
 		{
 			method: http.MethodGet, path: "/oauth/userinfo", session: true, split: true,
 			wantStatus: http.StatusUnauthorized, wantBody: bodyInvalidToken,
@@ -216,23 +202,20 @@ func coreInventory() []inventoryRoute {
 		sessionRoute(http.MethodGet, "/api/org/"+someID+"/member"),
 		sessionRoute(http.MethodPatch, "/api/member/"+someID),
 		sessionRoute(http.MethodDelete, "/api/member/"+someID),
-		// The MCP endpoint is called with an API key, not a session, but it
-		// answers a request with no credential as every Authenticated route does.
+		// The MCP endpoint answers a request with no credential as every Authenticated route does.
 		sessionRoute(http.MethodPost, "/mcp"),
 	}
 }
 
-// pathPattern is a route path with its id wildcard, which is how routes are
-// grouped by path.
+// pathPattern is a route path with its id wildcard, which is how routes are grouped by path.
 func pathPattern(path string) string {
 	return strings.Replace(path, someID, "{id}", 1)
 }
 
-// TestEveryRouteIsRouted: every route of the inventory answers, as the feature
-// that owns it decides, and a request to a route that needs a session and has
-// none is a 401 that never reaches the database. That is the permission seam
-// at the app level: if a feature declared a route without a credential, or
-// the app left a feature out, it shows here.
+// TestEveryRouteIsRouted: every route of the inventory answers, and a route that
+// needs a session and has none is a 401 that never reaches the database. A
+// feature that declared a route without a credential, or an app that left a
+// feature out, shows here.
 func TestEveryRouteIsRouted(t *testing.T) {
 	t.Parallel()
 
@@ -262,12 +245,9 @@ func TestEveryRouteIsRouted(t *testing.T) {
 	}
 }
 
-// TestSessionRoutesNeedNoConfiguration: a token carries nothing that has to be
-// checked against the deployment's configuration, so who is calling is decided
-// by the database alone. With the deployment unconfigured, a session route
-// without a credential is the 401 it always is and never touches the database,
-// and a valid session is recognised (a route that needs configuration of its
-// own, such as login, still says so).
+// TestSessionRoutesNeedNoConfiguration: who is calling is decided by the
+// database alone, so with the deployment unconfigured a session route without a
+// credential is still the 401 and a valid session is recognised.
 func TestSessionRoutesNeedNoConfiguration(t *testing.T) {
 	t.Parallel()
 
@@ -306,9 +286,8 @@ func TestSessionRoutesNeedNoConfiguration(t *testing.T) {
 	})
 }
 
-// TestOnlyTheInventoryIsRouted: a path answers exactly the methods the
-// inventory lists for it, and any other is 405 with the Allow header of those.
-// HEAD is not implied by GET.
+// TestOnlyTheInventoryIsRouted: a path answers exactly the methods the inventory
+// lists, and any other is 405 with Allow. HEAD is not implied by GET.
 func TestOnlyTheInventoryIsRouted(t *testing.T) {
 	t.Parallel()
 
@@ -352,9 +331,7 @@ func TestOnlyTheInventoryIsRouted(t *testing.T) {
 	}
 }
 
-// TestUnknownPathsAreNotFound: every path no route claims, near-misses
-// included, is the JSON 404, whatever the method, without touching the
-// database.
+// TestUnknownPathsAreNotFound: every path no route claims is the JSON 404 without touching the database.
 func TestUnknownPathsAreNotFound(t *testing.T) {
 	t.Parallel()
 
@@ -386,11 +363,8 @@ func TestUnknownPathsAreNotFound(t *testing.T) {
 	}
 }
 
-// TestCredentialIsJudgedBeforeAPathID: on every route that has an id, for every
-// method it takes, a request that does not present a credential is refused as
-// such whatever the id is: a malformed id is never answered before the caller
-// is known, so it is the 401 any request without a credential gets, and the
-// database is not read.
+// TestCredentialIsJudgedBeforeAPathID: a request without a credential is the 401
+// whatever the id, and the database is not read.
 func TestCredentialIsJudgedBeforeAPathID(t *testing.T) {
 	t.Parallel()
 
@@ -428,12 +402,9 @@ func TestCredentialIsJudgedBeforeAPathID(t *testing.T) {
 	}
 }
 
-// TestUnsafeRoutesRequireTheirMediaType: the CSRF defence is wired to every route
-// that takes a method other than GET: a request without the media type the route
-// takes is a 415 before any credential check, even with an empty body. A route
-// takes application/json, except the token endpoints, which take a form and no
-// credential, so that a cookie can mean nothing there, and which answer in the
-// RFC 6749 format.
+// TestUnsafeRoutesRequireTheirMediaType: every unsafe route without its media
+// type is a 415 before any credential check, even with an empty body. The token
+// endpoints take a form, so that a cookie can mean nothing there.
 func TestUnsafeRoutesRequireTheirMediaType(t *testing.T) {
 	t.Parallel()
 
@@ -479,11 +450,9 @@ func TestUnsafeRoutesRequireTheirMediaType(t *testing.T) {
 	}
 }
 
-// TestBodyLimits: each route's body cap, as declared by its feature, holds
-// through the app. A body of exactly the cap is read (and refused or answered
-// as the route decides), one byte more is 413 without the route running. Every
-// route of the inventory has a row, so a route cannot be added, or its cap
-// lost, without this table noticing: a route that writes is never unbounded.
+// TestBodyLimits: each route's declared body cap holds through the app. Every
+// route has a row, so a route cannot be added, or its cap lost, without this
+// table noticing.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestBodyLimits(t *testing.T) {
@@ -492,11 +461,9 @@ func TestBodyLimits(t *testing.T) {
 	type limitCase struct {
 		method, path string
 		limit        int
-		// atLimit is the status of a body of exactly the cap: a body of
-		// spaces is not a JSON document, so a route that reads it refuses it.
+		// atLimit is the status of a body of exactly the cap, which is not a JSON document.
 		atLimit int
-		// script is what the route reads from the database when it answers
-		// the body at the cap. A body over the cap never gets that far.
+		// script is what the route reads from the database when it answers the body at the cap.
 		script []step
 	}
 
@@ -621,8 +588,7 @@ func isForm(path string) bool {
 }
 
 // overLimitBody is what a body over a route's cap is answered with: the detailed
-// code, except on the endpoints that answer in the RFC 6749 format, which has no
-// room for it.
+// code, except on the RFC 6749 endpoints, which have no room for it.
 func overLimitBody(path string) string {
 	if path == "/oauth/authorize" || isForm(path) {
 		return `"error":"invalid_request"`
@@ -631,10 +597,8 @@ func overLimitBody(path string) string {
 	return `"body_too_large"`
 }
 
-// TestNoneRoutes: what each route that needs no credential does, through the
-// real stack, for the requests a stranger can make. The database is read only
-// where the feature needs it, and the outcome of a failing database is the
-// store's classified error and not a cause.
+// TestNoneRoutes: what each route that needs no credential does for the requests
+// a stranger can make. A failing database is the store's classified error, not a cause.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestNoneRoutes(t *testing.T) {
@@ -796,11 +760,9 @@ func TestNoneRoutes(t *testing.T) {
 	}
 }
 
-// TestTokenExchangeReadsTheAppSecretFromTheEnvironment: the app is wired to read
-// APP_CLIENT_SECRET from the Worker's environment on every request, which the
-// token exchange authenticates the app client with. With a wrong secret it is a
-// 401 invalid_client, and with none configured it is a 503: neither reaches the
-// database, so the fake Exec has nothing scripted.
+// TestTokenExchangeReadsTheAppSecretFromTheEnvironment: the app reads
+// APP_CLIENT_SECRET from the environment on every request; a wrong secret is a
+// 401 invalid_client and none configured is a 503, neither reaching the database.
 func TestTokenExchangeReadsTheAppSecretFromTheEnvironment(t *testing.T) {
 	t.Parallel()
 

@@ -8,16 +8,6 @@ import (
 	"testing"
 )
 
-// This file pins how the parsers treat input that different WebAuthn
-// implementations read differently: letter case, repeated names, escapes,
-// embedded NULs, invalid UTF-8, alternative base64 and non-canonical CBOR. It
-// came out of a review against github.com/go-webauthn/webauthn; each case notes
-// where that library differs, because a difference is where a bypass would
-// live if this package ever shared input with another parser.
-
-// clientDataWith returns clientDataJSON with the given members, in order, as
-// raw JSON text. Raw text is needed for what a Go map cannot express: repeated
-// names, escapes, invalid UTF-8.
 func clientDataWith(members ...string) []byte {
 	return []byte("{" + strings.Join(members, ",") + "}")
 }
@@ -27,7 +17,6 @@ const (
 	originMember = `"origin":"` + testOrigin + `"`
 )
 
-// challengeMember is the challenge member validResponse echoes.
 func challengeMember() string {
 	return `"challenge":"` + base64.RawURLEncoding.EncodeToString([]byte(testChalText)) + `"`
 }
@@ -36,14 +25,9 @@ func withRawClient(raw []byte) func(*response) {
 	return func(r *response) { r.rawClient = raw }
 }
 
-// concat joins byte strings, for CBOR written by hand.
 func concat(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 
-// TestVerifyRejectsAmbiguousClientData covers clientDataJSON that means one
-// thing to a lenient parser and another to a strict one. go-webauthn decodes
-// with plain encoding/json, so it matches names case-insensitively, keeps the
-// last of a repeated name, and compares origins by parsed scheme and host only.
-// Every one of these it accepts; we must not.
+// TestVerifyRejectsAmbiguousClientData: go-webauthn accepts every one of these; we must not.
 func TestVerifyRejectsAmbiguousClientData(t *testing.T) {
 	t.Parallel()
 
@@ -52,8 +36,7 @@ func TestVerifyRejectsAmbiguousClientData(t *testing.T) {
 	challengeIs := func(value string) func(*response) { return raw(typeMember, `"challenge":`+value, originMember) }
 
 	runRejections(t, map[string]rejection{
-		// go-webauthn keeps the last value, so a proxy that checks the first
-		// origin and a verifier that uses the last disagree.
+		// go-webauthn keeps the last value, so a proxy and a verifier could disagree.
 		"origin repeated, evil first": {
 			mutate:  raw(typeMember, challengeMember(), `"origin":"https://evil.example"`, originMember),
 			wantErr: ErrClientData,
@@ -61,14 +44,12 @@ func TestVerifyRejectsAmbiguousClientData(t *testing.T) {
 		"origin name in upper case": {
 			mutate: raw(typeMember, challengeMember(), `"ORIGIN":"`+testOrigin+`"`), wantErr: ErrClientData,
 		},
-		// encoding/json folds case and keeps the last match, so it would read
-		// the evil origin here; a strict reader alone would read ours.
+		// encoding/json would read the evil origin here.
 		"ORIGIN beside origin": {
 			mutate:  raw(typeMember, challengeMember(), originMember, `"ORIGIN":"https://evil.example"`),
 			wantErr: ErrClientData,
 		},
-		// The decoder unescapes names before the duplicate check, so an escaped
-		// spelling of a name is still the same name.
+		// An escaped spelling is still the same name.
 		"type repeated through an escape": {
 			mutate:  raw(typeMember, `"\u0074ype":"webauthn.get"`, challengeMember(), originMember),
 			wantErr: ErrClientData,
@@ -76,15 +57,13 @@ func TestVerifyRejectsAmbiguousClientData(t *testing.T) {
 		"type with an escaped NUL": {
 			mutate: raw(`"type":"webauthn.create\u0000"`, challengeMember(), originMember), wantErr: ErrClientData,
 		},
-		// go-webauthn only looks at topOrigin when it is non-empty.
+		// go-webauthn ignores an empty topOrigin.
 		"topOrigin empty": {mutate: plus(`"topOrigin":""`), wantErr: ErrClientData},
 		"topOrigin null":  {mutate: plus(`"topOrigin":null`), wantErr: ErrClientData},
-		// crossOrigin is a boolean (section 5.8.1). null is not a boolean,
-		// and encoding/json would silently read it as false.
+		// null is not a boolean; encoding/json reads it as false.
 		"crossOrigin null":     {mutate: plus(`"crossOrigin":null`), wantErr: ErrClientData},
 		"crossOrigin a number": {mutate: plus(`"crossOrigin":0`), wantErr: ErrClientData},
-		// A deliberate deviation: section 7.1 step 5 strips a leading BOM, but
-		// no conforming client writes one, so it is refused.
+		// Deliberate deviation: a leading BOM is refused.
 		"byte order mark": {
 			mutate: withRawClient(concat([]byte("\xef\xbb\xbf"),
 				clientDataWith(typeMember, challengeMember(), originMember))),
@@ -97,11 +76,8 @@ func TestVerifyRejectsAmbiguousClientData(t *testing.T) {
 	})
 }
 
-// TestVerifyRejectsOriginsNotAsSerialized covers origins that name our host
-// under a looser reading. go-webauthn compares scheme and host only, so it
-// accepts the path, userinfo, case and port variants. A serialized origin
-// (RFC 6454) has no path, no userinfo, a lower-case host and no default port,
-// so none of these was written by a browser.
+// TestVerifyRejectsOriginsNotAsSerialized: a browser-serialized origin has no path, userinfo or
+// default port, and a lower-case host.
 func TestVerifyRejectsOriginsNotAsSerialized(t *testing.T) {
 	t.Parallel()
 
@@ -129,8 +105,6 @@ func TestVerifyRejectsOriginsNotAsSerialized(t *testing.T) {
 	})
 }
 
-// TestVerifyRejectsAmbiguousAttestation covers CBOR type confusion and
-// embedded NULs in the attestation object.
 func TestVerifyRejectsAmbiguousAttestation(t *testing.T) {
 	t.Parallel()
 
@@ -162,8 +136,7 @@ func TestVerifyRejectsAmbiguousAttestation(t *testing.T) {
 			mutate:  object(map[any]any{memberFmt: noneFormat, memberAttStmt: map[string]any{}, memberAuthData: authData, 1: 1}),
 			wantErr: ErrAttestation,
 		},
-		// The struct field is matched before the duplicate check, so a
-		// case-folded second spelling is caught as a repeat of the first.
+		// A case-folded second spelling is caught as a repeat.
 		"fmt and FMT": {
 			mutate: object(map[any]any{
 				memberFmt: noneFormat, "FMT": "packed", memberAttStmt: map[string]any{}, memberAuthData: authData,
@@ -174,7 +147,7 @@ func TestVerifyRejectsAmbiguousAttestation(t *testing.T) {
 		"fmt in uppercase": {mutate: func(r *response) { r.format = "NONE" }, wantErr: ErrAttestation},
 		"fmt with invalid UTF-8": {
 			mutate: func(r *response) {
-				// A text string "non\xff" written by hand: the encoder refuses it.
+				// A hand-written text string "non\xff" the encoder refuses.
 				r.rawAttObject = concat([]byte{0xa3},
 					mustCBOR(t, memberFmt), []byte{0x64, 'n', 'o', 'n', 0xff},
 					mustCBOR(t, memberAttStmt), []byte{0xa0},
@@ -185,7 +158,6 @@ func TestVerifyRejectsAmbiguousAttestation(t *testing.T) {
 	})
 }
 
-// p256Prime is the field prime of P-256.
 func p256Prime(tb testing.TB) *big.Int {
 	tb.Helper()
 
@@ -197,9 +169,7 @@ func p256Prime(tb testing.TB) *big.Int {
 	return p
 }
 
-// smallXPoint returns the P-256 point with the smallest positive x. Its x is
-// tiny, so x+p still fits in 32 bytes: the same field element, encoded
-// non-canonically.
+// smallXPoint is a point whose x+p still fits in 32 bytes: a non-canonical encoding.
 func smallXPoint(tb testing.TB) (*big.Int, *big.Int) {
 	tb.Helper()
 
@@ -232,8 +202,6 @@ func smallXPoint(tb testing.TB) (*big.Int, *big.Int) {
 
 func coord(v *big.Int) []byte { return v.FillBytes(make([]byte, coordinateLen)) }
 
-// TestPublicKeyRejectsAmbiguousKeys covers keys that are numerically valid
-// under one reading and not another, and parameters go-webauthn keeps.
 func TestPublicKeyRejectsAmbiguousKeys(t *testing.T) {
 	t.Parallel()
 
@@ -247,9 +215,7 @@ func TestPublicKeyRejectsAmbiguousKeys(t *testing.T) {
 	}
 
 	runRejections(t, map[string]rejection{
-		// x+p reduces to a point on the curve, so a parser that reduced
-		// coordinates mod p would accept it and store a different encoding of
-		// the same key. crypto/ecdh refuses a coordinate that is not reduced.
+		// x+p is on the curve; crypto/ecdh refuses an unreduced coordinate.
 		"x not reduced mod p": {
 			mutate:  withKey(func(k coseMap) { k[-2], k[-3] = coord(nonCanonicalX), coord(y) }),
 			wantErr: ErrPublicKey,
@@ -265,14 +231,11 @@ func TestPublicKeyRejectsAmbiguousKeys(t *testing.T) {
 		"curve P-384":           {mutate: withKey(func(k coseMap) { k[-1] = 2 }), wantErr: ErrPublicKey},
 		"algorithm ESP256 (-9)": {mutate: withKey(func(k coseMap) { k[3] = -9 }), wantErr: ErrPublicKey},
 		"key type OKP":          {mutate: withKey(func(k coseMap) { k[1] = 1 }), wantErr: ErrPublicKey},
-		// go-webauthn keeps every parameter it does not understand in the key
-		// it stores, including a private key. We refuse them.
+		// go-webauthn keeps unknown parameters, including a private key; we refuse them.
 		"kid present": {mutate: withKey(func(k coseMap) { k[2] = []byte("kid") }), wantErr: ErrPublicKey},
 	})
 }
 
-// TestPublicKeyRejectsMistypedKeys covers COSE keys whose members have the
-// wrong CBOR type, or labels that are not integers.
 func TestPublicKeyRejectsMistypedKeys(t *testing.T) {
 	t.Parallel()
 
@@ -312,7 +275,7 @@ func TestPublicKeyRejectsMistypedKeys(t *testing.T) {
 			wantErr: ErrPublicKey,
 		},
 		"x as an array of bytes": {
-			// Refused by the collection bound before the type is considered.
+			// Refused by the collection bound before the type.
 			mutate: withKey(func(k coseMap) {
 				items := make([]any, 0, len(validX))
 				for _, b := range validX {
@@ -326,9 +289,8 @@ func TestPublicKeyRejectsMistypedKeys(t *testing.T) {
 	})
 }
 
-// TestPublicKeyAcceptsTheOtherRoot pins that the second y for an x is a
-// distinct, valid key, so validation is a real curve check and not a
-// comparison against one expected encoding.
+// TestPublicKeyAcceptsTheOtherRoot: the second y for an x is a valid key, so validation is a real
+// curve check.
 func TestPublicKeyAcceptsTheOtherRoot(t *testing.T) {
 	t.Parallel()
 
@@ -349,10 +311,8 @@ func TestPublicKeyAcceptsTheOtherRoot(t *testing.T) {
 	}
 }
 
-// TestVerifyRejectsAlternativeBase64 covers base64 spellings other than the
-// unpadded URL alphabet that PublicKeyCredential.toJSON() writes. go-webauthn
-// strips trailing "=" from rawId and the response members, so it accepts the
-// padded ones.
+// TestVerifyRejectsAlternativeBase64: go-webauthn strips trailing "=", so it accepts padded
+// spellings.
 func TestVerifyRejectsAlternativeBase64(t *testing.T) {
 	t.Parallel()
 
@@ -381,9 +341,7 @@ func TestVerifyRejectsAlternativeBase64(t *testing.T) {
 	})
 }
 
-// flipUnusedBit sets the lowest bit of the last character of unpadded
-// base64url whose length leaves unused bits (len%4 of 2 or 3). The result
-// decodes to the same bytes under a lenient decoder.
+// flipUnusedBit decodes to the same bytes under a lenient decoder.
 func flipUnusedBit(tb testing.TB, encoded string) string {
 	tb.Helper()
 
@@ -398,24 +356,18 @@ func flipUnusedBit(tb testing.TB, encoded string) string {
 	return encoded[:len(encoded)-1] + string(alphabet[last^1])
 }
 
-// TestVerifyRejectsNonCanonicalBase64 covers spellings that decode to the
-// right bytes but are not the base64url encoding (section 3: no padding, "no
-// line breaks, whitespace, or other additional characters"). Section 7.1 step
-// 8 compares C.challenge with "the base64url encoding" of the challenge, so
-// there is exactly one acceptable spelling of each value. Go's decoder skips CR
-// and LF even in Strict mode, and without Strict ignores the unused bits of the
-// last character.
+// TestVerifyRejectsNonCanonicalBase64: each value has exactly one acceptable spelling; Go's decoder
+// skips CR and LF even in Strict mode.
 func TestVerifyRejectsNonCanonicalBase64(t *testing.T) {
 	t.Parallel()
 
-	// 73 bytes, the length of a real challenge, so its encoding (98
-	// characters) has unused bits.
+	// 73 bytes, so the encoding has unused bits.
 	challenge := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("z", 73)))
 	withChallenge := func(value string) func(*response) {
 		return withRawClient(clientDataWith(typeMember, `"challenge":"`+value+`"`, originMember))
 	}
 
-	// 25 bytes, so the credential id's encoding has unused bits too.
+	// 25 bytes, so the encoding has unused bits.
 	longerID := func(r *response) { r.credID = []byte("credential-id-0123456789!") }
 	insert := func(s, extra string) string { return s[:4] + extra + s[4:] }
 
@@ -446,11 +398,8 @@ func TestVerifyRejectsNonCanonicalBase64(t *testing.T) {
 	})
 }
 
-// TestVerifyRejectsCaseFoldedCBORNames covers attestation object members
-// spelled in another case. fxamacker/cbor falls back to a case-insensitive
-// match against struct fields unless told otherwise; "FMT" is not "fmt", so it
-// is an unknown member and must be refused, as strictOptions documents.
-// go-webauthn accepts all of these.
+// TestVerifyRejectsCaseFoldedCBORNames: fxamacker/cbor folds case unless told otherwise; "FMT" must
+// be refused.
 func TestVerifyRejectsCaseFoldedCBORNames(t *testing.T) {
 	t.Parallel()
 
@@ -469,10 +418,6 @@ func TestVerifyRejectsCaseFoldedCBORNames(t *testing.T) {
 	})
 }
 
-// TestVerifyRejectsNonCanonicalCBOR covers CBOR that decodes to the right
-// values but is not in CTAP2 canonical form, which section 2.4 says decoders
-// SHOULD reject: map keys out of canonical order, and integers or lengths not
-// in their shortest form.
 func TestVerifyRejectsNonCanonicalCBOR(t *testing.T) {
 	t.Parallel()
 
@@ -480,8 +425,7 @@ func TestVerifyRejectsNonCanonicalCBOR(t *testing.T) {
 	authData := base.authData(t)
 	key := validKey(t)
 
-	// keyBytes writes {1: kty, 3: -7, -1: 1, -2: x, -3: y} with the given
-	// encodings of the label 1 and the kty value, in the given order.
+	// keyBytes writes {1: kty, 3: -7, -1: 1, -2: x, -3: y} in the given order.
 	keyBytes := func(label1, kty []byte, xFirst bool) []byte {
 		x := concat([]byte{0x21}, mustCBOR(t, key[-2]))
 		y := concat([]byte{0x22}, mustCBOR(t, key[-3]))
@@ -493,8 +437,7 @@ func TestVerifyRejectsNonCanonicalCBOR(t *testing.T) {
 		return concat([]byte{0xa5}, label1, kty, []byte{0x03, 0x26, 0x20, 0x01}, x, y)
 	}
 
-	// object writes the attestation object members in the given order, with
-	// fmt's value encoded as given.
+	// object writes the members in the given order.
 	object := func(fmtValue []byte, order ...string) func(*response) {
 		return func(r *response) {
 			values := map[string][]byte{
@@ -539,9 +482,7 @@ func TestVerifyRejectsNonCanonicalCBOR(t *testing.T) {
 	})
 }
 
-// TestVerifyAcceptsByDesign pins inputs that are accepted on purpose, each
-// for the reason given. They are not what a browser writes, but they mean the
-// same thing to every JSON parser, or the decision was made to tolerate them.
+// TestVerifyAcceptsByDesign: inputs accepted on purpose; each means the same to every JSON parser.
 func TestVerifyAcceptsByDesign(t *testing.T) {
 	t.Parallel()
 
@@ -552,16 +493,15 @@ func TestVerifyAcceptsByDesign(t *testing.T) {
 	}
 
 	tests := map[string]func(*response){
-		// clientDataJSON is read as JSON (section 7.1 step 6), and escapes are
-		// JSON: they are decoded before any comparison.
+		// Escapes are JSON and are decoded before comparison.
 		"origin with escaped slashes": withRawClient(clientDataWith(
 			typeMember, challengeMember(), `"origin":"https:\/\/auth.example.com"`)),
 		"type name escaped": withRawClient(clientDataWith(
 			`"\u0074ype":"webauthn.create"`, challengeMember(), originMember)),
-		// tokenBinding is reserved in Level 3 and not verified.
+		// tokenBinding is reserved and not verified.
 		"tokenBinding with an unknown status": withRawClient(clientDataWith(
 			typeMember, challengeMember(), originMember, `"tokenBinding":{"status":"bogus"}`)),
-		// A missing or null attStmt is read as the empty statement.
+		// A missing or null attStmt is the empty statement.
 		"attStmt missing": object(map[string]any{memberFmt: noneFormat, memberAuthData: authData}),
 		"attStmt null":    object(map[string]any{memberFmt: noneFormat, memberAttStmt: nil, memberAuthData: authData}),
 	}

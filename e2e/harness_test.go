@@ -1,15 +1,10 @@
 //go:build e2e
 
-// Package e2e drives the real Worker: the TinyGo-compiled wasm running in
-// workerd under `wrangler dev`, with a simulated D1 database.
+// Package e2e drives the real Worker (the TinyGo wasm in workerd under
+// `wrangler dev`, with a simulated D1) for what host tests cannot see.
 //
-// Unit tests cover logic on the host. These tests exist for what the host
-// cannot see: TinyGo's net/http differences, the D1 driver, and the wrangler
-// wiring itself.
-//
-// Run them with `make test-e2e`, which builds the Worker first. This
-// harness only runs what was built: wrangler.e2e.jsonc has no build command, so
-// wrangler never rebuilds it.
+// Run with `make test-e2e`, which builds the Worker first; the harness never
+// rebuilds it.
 package e2e_test
 
 import (
@@ -38,14 +33,9 @@ const (
 	stateDirEnv   = "E2E_STATE"
 	defaultState  = ".wrangler/e2e-state"
 
-	// shardsEnv is how many Workers a local run spreads the tests over, each
-	// in its own process; unset means defaultShards, 1 turns sharding off.
-	//
-	// shardIndexEnv and shardTotalEnv make one process run one slice of the
-	// suite on its own Worker: slice index (from 0) of total. The local
-	// coordinator sets them on its children, and CI sets them directly, one
-	// job per slice, so a slice is the same thing on one machine or on many.
-	// shardIndexEnv also marks a process as not the coordinator.
+	// shardsEnv is how many Workers a local run uses; 1 turns sharding off.
+	// shardIndexEnv and shardTotalEnv select one slice (index from 0) of the
+	// suite; CI sets them directly, and shardIndexEnv also marks a non-coordinator.
 	shardsEnv      = "E2E_SHARDS"
 	shardIndexEnv  = "E2E_SHARD_INDEX"
 	shardTotalEnv  = "E2E_SHARD_TOTAL"
@@ -53,78 +43,59 @@ const (
 	listOnlyEnv    = "E2E_LIST_ONLY"
 	listOnlyMarker = "1"
 
-	// wranglerConfig is wrangler.jsonc without its build command, so wrangler
-	// serves the build/ that make produced rather than running TinyGo again.
+	// wranglerConfig is wrangler.jsonc without its build command.
 	wranglerConfig = "wrangler.e2e.jsonc"
 
-	// firstRunSecret is the FIRST_RUN_SECRET the Worker under test is started
-	// with. It is a fixed, throwaway invitation token ("susu_inv_" and 43
-	// base64url characters, the last one canonical), so tests can compute what
-	// the Worker should have stored for it. Anything else would be reported as
-	// "missing secret"; the value is read per request from the environment, so
-	// no test can vary it (see firstrun_test.go).
+	// firstRunSecret is the fixed, throwaway FIRST_RUN_SECRET the Worker is
+	// started with, so tests can compute what it should have stored. The Worker
+	// reads it per request from the environment, so no test can vary it.
 	firstRunSecret = "susu_inv_wYCCgEx_IWkXKzIV3WMZoYb7BSpdE7IzkSfl8f3uuA8"
 
-	// testEmail is the email address registrations use unless a test is about
-	// the address.
 	testEmail = "alice@example.com"
 
-	// authHMACSecret is the AUTH_HMAC_SECRET the Worker under test is started
-	// with: fixed and throwaway, 43 characters like a generated one.
+	// authHMACSecret is the fixed, throwaway AUTH_HMAC_SECRET of the Worker.
 	authHMACSecret = "e2e-auth-hmac-secret-0123456789ABCDEFGHIJKLMN"
 
-	// appClientSecret is the APP_CLIENT_SECRET the Worker under test is started
-	// with: the secret the app client authenticates its token exchange and
-	// introspection with.
+	// appClientSecret is the APP_CLIENT_SECRET of the Worker, which the app
+	// client authenticates with.
 	appClientSecret = "e2e-app-client-secret-0123456789ABCDEFGHIJKL"
 
-	// rpID is the relying party ID: the host of the UI origin, which the Worker
-	// derives from UI_ORIGIN.
+	// rpID is the relying party ID, the host of UI_ORIGIN.
 	rpID = "localhost"
 
-	// uiPort is the port of the UI origin. No UI runs there; the origin is only
-	// ever a string in clientDataJSON and an Origin header. It differs from the
-	// Worker's own port, as it does in production (susu.dev and auth.susu.dev),
-	// so the tests exercise a cross-origin UI.
+	// uiPort is the UI origin's port. No UI runs there; it differs from the
+	// Worker's port so tests exercise a cross-origin UI.
 	uiPort = "3000"
 
-	// envFileName is written into the state directory and handed to wrangler
-	// with --env-file. Nothing in the repository root is read or written, so a
-	// developer's own .dev.vars is never used by, or clobbered by, a test run.
+	// envFileName lives in the state directory, so a developer's own .dev.vars
+	// is never used or clobbered.
 	envFileName = "e2e.env"
 
 	envFilePerm = 0o600
 
-	// signingKeyBits is the size of the OAUTH_SIGNING_KEY the Worker under test
-	// is started with: the smallest the Worker accepts, as `make
-	// config-set-signing-key` generates.
+	// signingKeyBits is the smallest size the Worker accepts.
 	signingKeyBits = 2048
 )
 
 var errNotReady = errors.New("worker not ready")
 
-// signingKey is the OAUTH_SIGNING_KEY the Worker under test was started with in
-// this process (the value of the variable, as the Worker reads it). It is
-// generated per run and set by writeEnvFile before any test runs; a test never
-// uses it except to assert that no response ever carries it.
+// signingKey is this run's OAUTH_SIGNING_KEY; tests only assert no response
+// carries it.
 var signingKey string //nolint:gochecknoglobals // process-wide fixture shared by all e2e tests
 
 // worker is the running Worker under test.
 type worker struct {
 	baseURL string
-	// origin is the UI origin: the relying party origin the Worker accepts
-	// ceremonies from, and the one origin it allows cross-origin.
+	// origin is the UI origin.
 	origin string
 	// apiOrigin is the origin the Worker is served from.
 	apiOrigin string
 
-	// root is the repository root and state the Worker's local D1 state
-	// directory (relative to root), so tests can inspect the database.
+	// state is the local D1 state directory, relative to root.
 	root  string
 	state string
 }
 
-// target is set by TestMain before any test runs.
 var target worker //nolint:gochecknoglobals // process-wide fixture shared by all e2e tests
 
 func TestMain(m *testing.M) {
@@ -140,11 +111,8 @@ func run(m *testing.M) int {
 		return fail("resolve repo root: %v", err)
 	}
 
-	// A slice, or a run on a single Worker, serves its own Worker. Otherwise
-	// this process only deals the tests out to slices (shards_test.go).
 	switch {
 	case os.Getenv(listOnlyEnv) == listOnlyMarker:
-		// Only listing tests: nothing to serve, so start no Worker.
 		return m.Run()
 	case os.Getenv(shardIndexEnv) == "" && shardCount() > 1:
 		return coordinate(ctx, root)
@@ -160,7 +128,6 @@ func run(m *testing.M) int {
 		state = defaultState
 	}
 
-	// A fresh database for every run, so tests never depend on leftovers.
 	err = os.RemoveAll(filepath.Join(root, state))
 	if err != nil {
 		return fail("clear state: %v", err)
@@ -175,11 +142,8 @@ func run(m *testing.M) int {
 	return serve(ctx, root, state, m)
 }
 
-// writeEnvFile writes the secrets and variables the Worker under test is
-// configured with to dir, in the dotenv format wrangler's --env-file reads, and
-// returns its path. The API origin depends on the port the Worker listens on,
-// so both origins are parameters. The OAUTH_SIGNING_KEY is generated afresh on
-// every call, in the encoding `make config-set-signing-key` writes.
+// writeEnvFile writes the Worker's secrets and variables to dir as a dotenv
+// file for wrangler's --env-file, with a fresh OAUTH_SIGNING_KEY, and returns its path.
 func writeEnvFile(dir, apiOrigin, uiOrigin string) (string, error) {
 	err := os.MkdirAll(dir, 0o700)
 	if err != nil {
@@ -210,8 +174,7 @@ func writeEnvFile(dir, apiOrigin, uiOrigin string) (string, error) {
 	return path, nil
 }
 
-// newSigningKey returns a fresh RSA private key as the Worker reads it: PKCS#8
-// DER, base64url without padding, on one line.
+// newSigningKey returns a fresh RSA key as PKCS#8 DER in unpadded base64url.
 func newSigningKey() (string, error) {
 	key, err := rsa.GenerateKey(rand.Reader, signingKeyBits)
 	if err != nil {
@@ -226,8 +189,6 @@ func newSigningKey() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(der), nil
 }
 
-// serve starts wrangler, waits for the Worker, runs the tests, and always tears
-// wrangler (and the workerd it spawns) down.
 func serve(ctx context.Context, root, state string, m *testing.M) int {
 	port, err := freePort(ctx)
 	if err != nil {
@@ -267,10 +228,8 @@ func serve(ctx context.Context, root, state string, m *testing.M) int {
 		_ = cmd.Wait()
 	}()
 
-	// Tests connect to 127.0.0.1 (wrangler binds IPv4, and "localhost" may
-	// resolve to ::1 first). The origins are only ever strings (inside
-	// clientDataJSON, in an Origin header), so they can use the name
-	// "localhost".
+	// Tests dial 127.0.0.1 because wrangler binds IPv4 and "localhost" may
+	// resolve to ::1; the origins are only strings, so they keep "localhost".
 	target = worker{
 		baseURL: "http://127.0.0.1:" + port, origin: uiOrigin, apiOrigin: apiOrigin, root: root, state: state,
 	}
@@ -295,7 +254,6 @@ func command(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// freePort asks the OS for an unused TCP port.
 func freePort(ctx context.Context) (string, error) {
 	lis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -311,7 +269,6 @@ func freePort(ctx context.Context) (string, error) {
 	return port, nil
 }
 
-// waitReady polls url until the Worker answers or the timeout passes.
 func waitReady(ctx context.Context, url string) error {
 	deadline := time.Now().Add(readyTimeout)
 

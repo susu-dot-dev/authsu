@@ -17,28 +17,20 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// Error codes of this package. They are stable: clients and dashboards may
-// match on them. Failures of the database have the store's codes
-// (store.CodeUserListFailed and its siblings), and a malformed id has
-// input.CodeInvalidID.
+// Error codes of this package. They are stable: clients may match on them.
 const (
 	// CodeNotFound means there is no account with the id.
 	CodeNotFound = "user_not_found"
 	// CodeLastAdmin means the account is the last active administrator.
 	CodeLastAdmin = "user_last_admin"
-	// CodeProfileInvalid means a stored profile is not a JSON object. The
-	// schema does not constrain it, and registration writes an object, so this
-	// is a defect in the stored data. It is logged under this code with the
-	// account named, and the account is served with an empty profile: the
-	// request does not fail.
+	// CodeProfileInvalid means a stored profile is not a JSON object. It is logged
+	// and the account is served with an empty profile.
 	CodeProfileInvalid = "user_profile_invalid"
 )
 
-// errProfile is the cause, in the log, of a stored profile that is not a JSON
-// object.
 var errProfile = errors.New("profile is not a JSON object")
 
-// Status is where an account stands. It is derived from the row, never stored.
+// Status is where an account stands, derived from the row.
 type Status string
 
 // Statuses.
@@ -50,16 +42,13 @@ const (
 )
 
 // User is one account as an admin sees it. It never carries the WebAuthn user
-// handle, which is an identifier for authenticators, not for people: the store
-// does not select it, so there is nothing here to leak.
+// handle.
 type User struct {
 	ID   string `json:"id"`
 	Role string `json:"role"`
 	// InvitationID is the invitation the account was created from.
 	InvitationID string `json:"invitationId"`
-	// Profile is users.profile as stored: a JSON object, such as the name given
-	// at registration. An account whose stored profile is not one is served
-	// with {} (see present).
+	// Profile is the stored JSON object, or {} when the stored one is not.
 	Profile json.RawMessage `json:"profile"`
 	Status  Status          `json:"status"`
 	// RevokedAt is absent when the account is not revoked.
@@ -72,20 +61,17 @@ type User struct {
 type ListResponse struct {
 	Users []User `json:"users"`
 
-	// Next is the cursor of the following page, to send as the cursor query
-	// parameter. It is absent on the last page.
+	// Next is the cursor of the following page; absent on the last page.
 	Next string `json:"next,omitempty"`
 }
 
-// page is a parsed list request.
 type page struct {
 	cursor input.Cursor
 	limit  input.PageLimit
 }
 
-// parsePage reads the limit and cursor from the query. Each may appear at most
-// once: a repeated parameter is ambiguous, and which value wins differs between
-// layers, so it is refused rather than guessed.
+// parsePage reads the limit and cursor from the query. A repeated parameter is
+// refused rather than guessed.
 func parsePage(query map[string][]string) result.Result[page] {
 	return result.Of(input.ParsePageLimit(query["limit"])).
 		Map(func(limit input.PageLimit) page { return page{limit: limit} }).
@@ -96,7 +82,6 @@ func parsePage(query map[string][]string) result.Result[page] {
 		})
 }
 
-// handlers are the route bodies, with what they depend on.
 type handlers struct {
 	store Store
 	now   func() time.Time
@@ -113,12 +98,8 @@ func (h handlers) list(call *auth.Call) result.Result[httpapi.Response] {
 		Map(ok)
 }
 
-// self answers GET /api/user/me: the caller's own account, which the boundary
-// has just resolved, read again with the same store call as any other so it is
-// shown exactly as an administrator sees an account, whatever has changed
-// since. The caller is an account the boundary found active, so an account that
-// is not found is one that was removed in between, and is told the same as for
-// any other.
+// self answers GET /api/user/me: the caller's own account, read again so it is
+// shown as an administrator sees any account.
 func (h handlers) self(call *auth.Call) result.Result[httpapi.Response] {
 	return result.Of(input.ParseID(call.Principal.UserID)).
 		Then(func(id input.ID) (store.User, error) { return h.store.GetUser(call.Request.Context, id) }).
@@ -135,10 +116,8 @@ func (h handlers) get(call *auth.Call) result.Result[httpapi.Response] {
 		Map(ok)
 }
 
-// revoke answers DELETE /api/user/{id}. Revoking an account that is already
-// revoked succeeds and reports the earlier time, and so does an admin revoking
-// themself while another active admin remains. The caller is the admin: the
-// route's access is the role, and the store checks it again in the write.
+// revoke answers DELETE /api/user/{id}. Revoking a revoked account succeeds and
+// reports the earlier time.
 func (h handlers) revoke(call *auth.Call) result.Result[httpapi.Response] {
 	return result.Of(h.store.RevokeUser(
 		call.Request.Context, call.ID(), call.Principal.UserID, auth.RoleAdmin, h.now())).
@@ -147,11 +126,9 @@ func (h handlers) revoke(call *auth.Call) result.Result[httpapi.Response] {
 		Map(ok)
 }
 
-// ok is the 200 response carrying body.
 func ok[T any](body T) httpapi.Response { return httpapi.JSON(http.StatusOK, body) }
 
-// outcome maps the store's business outcomes to client errors. Anything else
-// is a failure the store already classified, and is returned as it is.
+// outcome maps the store's business outcomes to client errors.
 func outcome(err error) error {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -166,14 +143,10 @@ func outcome(err error) error {
 	}
 }
 
-// refuse is the classified error for a store outcome or a defect, with cause
-// kept for the log.
 func refuse(kind apierr.Kind, code, description string, cause error) *apierr.Error {
 	return apierr.New(kind, code, description).WithCause(cause)
 }
 
-// presentAll is the client's view of a page of accounts. The list is an empty
-// array, never null, when there are none.
 func (h handlers) presentAll(req httpapi.Request, stored store.UserPage) ListResponse {
 	out := ListResponse{Users: make([]User, 0, len(stored.Users)), Next: stored.Next}
 
@@ -184,12 +157,9 @@ func (h handlers) presentAll(req httpapi.Request, stored store.UserPage) ListRes
 	return out
 }
 
-// present is the client's view of an account. The profile is sent as stored,
-// which json would otherwise refuse only when marshalling the response, as an
-// anonymous "marshal_failed" with nothing to say which row it was. A profile
-// that is not a JSON object is logged, naming the account, and replaced by an
-// empty object: the account is still listed and a revocation that was applied
-// is still reported as done.
+// present is the client's view of an account. A corrupt profile is logged,
+// naming the account, so one bad row does not hide the others or fail a
+// revocation that was applied.
 func (h handlers) present(req httpapi.Request, stored store.User) User {
 	profile := json.RawMessage(stored.Profile)
 
@@ -212,13 +182,10 @@ func (h handlers) present(req httpapi.Request, stored store.User) User {
 	}
 }
 
-// emptyProfile is what an account whose stored profile is unusable is served
-// with.
 const emptyProfile = `{}`
 
-// isObject reports whether text is one valid JSON object in valid UTF-8, which
-// is what makes it safe to write into a response as it is: json.Valid alone
-// accepts invalid UTF-8 inside a string.
+// isObject reports whether text is one valid JSON object in valid UTF-8
+// (json.Valid alone accepts invalid UTF-8 inside a string).
 func isObject(text string) bool {
 	return utf8.ValidString(text) &&
 		strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), "{") &&

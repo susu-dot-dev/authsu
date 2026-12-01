@@ -20,8 +20,7 @@ const (
 )
 
 // scopedRoutes is a route table where each route declares one access rule, so a
-// request's outcome shows exactly which rule it met. Every route records its
-// call, and refusals never reach it.
+// request's outcome shows which rule it met.
 func (r *rig) scopedRoutes() []auth.Route {
 	declare := func(path string, access auth.Access) auth.Route {
 		return r.getRoute(path, auth.Authenticated, access)
@@ -45,8 +44,7 @@ func (r *rig) scopedRoutes() []auth.Route {
 	}
 }
 
-// scopedOutcome is what a request to a scoped route must produce: allowed, or a
-// 403 under one of the two codes an access refusal has.
+// scopedOutcome is what a request to a scoped route must produce: allowed, or a 403 under one of two codes.
 type scopedOutcome uint8
 
 const (
@@ -84,13 +82,10 @@ func (o scopedOutcome) code() string {
 	return ""
 }
 
-// accessCase is one row of the permission table: a credential (a session, a
-// user's key, an agent's key) with what it carries and the account's role, the
-// route, and the answer.
+// accessCase is one row of the permission table: a credential, the route, and the answer.
 type accessCase struct {
 	name string
-	// key builds the request's credential on the rig and returns the
-	// Authorization value or the cookie.
+	// key builds the request's credential on the rig.
 	key  credentialFn
 	path string
 	want scopedOutcome
@@ -185,11 +180,9 @@ func agentKeyCases() []accessCase {
 	}
 }
 
-// sandboxCases: an agent of a sandbox is refused on every route that does not
-// opt in with InSandbox, whatever else the route requires or the agent holds
-// (the sandbox check is the first), and on a route that does it is judged by the
-// remaining checks as any caller is. An ordinary agent and a user are never
-// refused for it.
+// sandboxCases: a sandboxed agent is refused on every route that does not opt in
+// with InSandbox, whatever else the route requires; on one that does, the
+// remaining checks apply as for any caller.
 func sandboxCases() []accessCase {
 	every := func(l ...string) credentialFn { return sandboxKey(list(l...), list(l...), roleMember) }
 	everyAdmin := func(l ...string) credentialFn { return sandboxKey(list(l...), list(l...), auth.RoleAdmin) }
@@ -235,9 +228,7 @@ func sandboxCases() []accessCase {
 	}
 }
 
-// TestAccessMatrix is the permission table, one row per credential, route and
-// answer. It drives the real boundary, so the declaration, the key's stored
-// scopes, the agent's row and the role are all the real ones.
+// TestAccessMatrix is the permission table, driving the real boundary.
 func TestAccessMatrix(t *testing.T) {
 	t.Parallel()
 
@@ -276,8 +267,7 @@ func optionalCookie(cookie *http.Cookie) []*http.Cookie {
 }
 
 // checkOutcome checks a response against the outcome of a scoped route: a
-// success ran the handler once, and a refusal never reached it, was logged once
-// under its code, and says the code in its body.
+// refusal never reaches the handler and is logged once under its code.
 func checkOutcome(t *testing.T, r *rig, rec *httptest.ResponseRecorder, want scopedOutcome) {
 	t.Helper()
 
@@ -331,16 +321,14 @@ func keyOf(role string, names ...string) credentialFn {
 	}
 }
 
-// userKeyStored is a stored API key of a member whose stored scope text is text
-// as it is.
+// userKeyStored is a stored API key of a member whose stored scope text is text as it is.
 func userKeyStored(text string) credentialFn {
 	return func(r *rig) (string, *http.Cookie) {
 		return bearer(r.apiKey(bearerSpec{role: roleMember}.withStoredScope(text))), nil
 	}
 }
 
-// agentKey is a stored API key of an agent of a member: the key's list and the
-// agent's list.
+// agentKey is a stored API key of an agent of a member.
 func agentKey(key, agent scope.List) credentialFn { return agentOf(roleMember, key, agent.JSON()) }
 
 // adminAgent is agentKey for an administrator's agent.
@@ -359,8 +347,7 @@ func agentOf(role string, key scope.List, agentStored string) credentialFn {
 	}
 }
 
-// sandboxKey is a stored API key of an agent of a member (or an admin) that is
-// confined to a sandbox.
+// sandboxKey is a stored API key of an agent confined to a sandbox.
 func sandboxKey(key, agent scope.List, role string) credentialFn {
 	return func(r *rig) (string, *http.Cookie) {
 		return bearer(r.apiKey(bearerSpec{
@@ -376,10 +363,8 @@ func orgKey(names ...string) credentialFn {
 	}
 }
 
-// TestCredentialIsJudgedBeforeAccess: a bad credential is 401 on every route, a
-// good one that lacks what the route needs is 403, and neither learns anything
-// about the route's rule from the other. 401 means signed out and 403 means not
-// allowed.
+// TestCredentialIsJudgedBeforeAccess: a bad credential is 401 on every route and
+// a good one that lacks what the route needs is 403, so neither leaks the route's rule.
 func TestCredentialIsJudgedBeforeAccess(t *testing.T) {
 	t.Parallel()
 
@@ -415,9 +400,8 @@ func TestCredentialIsJudgedBeforeAccess(t *testing.T) {
 	}
 }
 
-// TestSandboxIsRefusedBeforeThePathIDIsRead: a sandboxed agent on a route that
-// has not opted in is refused whatever the id in the path is, so it learns
-// nothing about the route's ids, and the handler never runs.
+// TestSandboxIsRefusedBeforeThePathIDIsRead: a sandboxed agent learns nothing
+// about the route's ids, and the handler never runs.
 func TestSandboxIsRefusedBeforeThePathIDIsRead(t *testing.T) {
 	t.Parallel()
 
@@ -441,8 +425,7 @@ func TestSandboxIsRefusedBeforeThePathIDIsRead(t *testing.T) {
 }
 
 // TestAccessOrder pins the order of the checks, which decides what a caller who
-// fails several of them is told: the sandbox, then the role for an admin scope,
-// then the scope, then the session requirement, then agents.
+// fails several is told: sandbox, role, scope, session, agents.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestAccessOrder(t *testing.T) {
@@ -541,8 +524,7 @@ func TestAccessOrder(t *testing.T) {
 	}
 }
 
-// TestAccessPasses: the same access, met in full, is not refused; and the
-// zero-value pieces of it (no scope, no flags) refuse nothing.
+// TestAccessPasses: access met in full is not refused, and the zero-value pieces refuse nothing.
 func TestAccessPasses(t *testing.T) {
 	t.Parallel()
 
@@ -567,8 +549,7 @@ func TestAccessPasses(t *testing.T) {
 	}
 }
 
-// TestAccessBuildersDoNotShareState: Sessions and WithoutAgents return copies,
-// so a shared base cannot be changed by deriving from it.
+// TestAccessBuildersDoNotShareState: Sessions and WithoutAgents return copies.
 func TestAccessBuildersDoNotShareState(t *testing.T) {
 	t.Parallel()
 

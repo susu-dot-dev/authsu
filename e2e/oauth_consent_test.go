@@ -3,14 +3,9 @@
 //nolint:goconst,funlen,cyclop,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// oauth_consent_test.go: the consent write against the real D1. The store tells why
-// a consent was refused by reading the column name out of the database's error
-// text ("CHECK constraint failed: grant_held_by", "NOT NULL constraint failed:
-// oauth_grants_v3.user_id"), which the host
-// SQLite tests can only assume D1 words the same way. These tests send every
-// refusal through the real driver and assert the client's answer, so a D1 that
-// worded a constraint differently would show here as a 500 instead of the 401,
-// 404 or 409 each case expects.
+// The store tells why a consent was refused by reading the constraint name out of the
+// database's error text, which host SQLite tests can only assume D1 words the same
+// way. A D1 that worded one differently would show here as a 500.
 
 import (
 	"net/http"
@@ -26,14 +21,12 @@ const (
 	codeInvalidPending  = "invalid_oauth_request"
 	codeInvalidConsent  = "invalid_consent"
 
-	// codeInsufficient is a credential that lacks the scope a route needs.
 	codeInsufficient = "insufficient_scope"
 
 	// maxAgents is agents.MaxAgentsPerUser.
 	maxAgents = 25
 )
 
-// oaPending starts an authorization request of a fresh client and returns it.
 func oaPending(t *testing.T) (*oauthClient, string) {
 	t.Helper()
 
@@ -42,8 +35,7 @@ func oaPending(t *testing.T) (*oauthClient, string) {
 	return client, pendingOf(t, authorize(t, client.authorizeQuery(newPKCE())))
 }
 
-// oaNothingWritten fails the test unless no grant, no grant secret and no agent
-// beyond agents exists, and no secret is without its row.
+// oaNothingWritten fails unless no grant, grant secret or extra agent exists.
 func oaNothingWritten(t *testing.T, what string, agents int) {
 	t.Helper()
 
@@ -55,8 +47,7 @@ func oaNothingWritten(t *testing.T, what string, agents int) {
 	_ = what
 }
 
-// TestOAuthConsentRefusals: each reason a consent is refused, through the real
-// D1, with the answer the UI is given and the proof that nothing was written.
+// TestOAuthConsentRefusals: each refusal writes nothing and uses the request up not at all.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthConsentRefusals(t *testing.T) {
@@ -68,7 +59,6 @@ func TestOAuthConsentRefusals(t *testing.T) {
 			}
 		}
 
-		// At 24 the 25th is allowed and the 26th is not.
 		seedMany(1, maxAgents-1)
 
 		_, first := oaPending(t)
@@ -83,12 +73,11 @@ func TestOAuthConsentRefusals(t *testing.T) {
 		expectCount(t, "secrets WHERE kind = ?", "1", kindOAuthGrant)
 		expectNoOrphanSecrets(t)
 
-		// A limit is on creating agents: an existing one is still chosen.
+		// The limit is on creating agents: an existing one is still chosen.
 		consent(t, holder.session, second, true, agentChoiceID(idN("d100", 1))).
 			expect(t, "an existing agent at the limit", http.StatusOK, "")
 		expectCount(t, tableOAuthGrants, "2")
 
-		// A revoked agent frees a place.
 		del(t, pathAgent+"/"+idN("d100", 2), holder.session).expect(t, "revoke an agent", http.StatusOK, "")
 
 		_, third := oaPending(t)
@@ -147,7 +136,6 @@ func TestOAuthConsentRefusals(t *testing.T) {
 		expectCount(t, "secrets WHERE kind = ?", "1", kindOAuthGrant)
 		expectNoOrphanSecrets(t)
 
-		// A refusal after an approval is still the replay, and writes nothing.
 		consent(t, holder.session, pending, false, nil).
 			expect(t, "a refusal of an approved request", http.StatusOK, "")
 	})
@@ -240,7 +228,6 @@ func TestOAuthConsentRefusals(t *testing.T) {
 
 		oaNothingWritten(t, "a body that is not an answer", 1)
 
-		// None of it used the request up.
 		consent(t, holder.session, pending, true, newAgentChoice("at last")).
 			expect(t, "the request after every refusal", http.StatusOK, "")
 	})
@@ -267,8 +254,7 @@ func TestOAuthConsentRefusals(t *testing.T) {
 	})
 }
 
-// oaFlip returns s with the character at i replaced by a different one of the
-// same alphabet.
+// oaFlip returns s with the character at i replaced by another of the same alphabet.
 func oaFlip(s string, i int) string {
 	replacement := "A"
 	if s[i] == 'A' {
@@ -278,12 +264,8 @@ func oaFlip(s string, i int) string {
 	return s[:i] + replacement + s[i+1:]
 }
 
-// TestOAuthConsentNewAgentChoices: the name, profile and scopes the user chose for
-// the agent a consent creates are what the real D1 stores, written with the
-// grant, and nothing else: what the request approved is not written to the list. A
-// choice that names no profile stores the empty one, and one that names no scopes
-// stores the default agent list, as an agent a user creates does; an explicit empty
-// list stays empty.
+// TestOAuthConsentNewAgentChoices: the new agent stores exactly what the user chose, not
+// what the request approved; no scopes means the default agent list, an explicit empty list stays empty.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthConsentNewAgentChoices(t *testing.T) {
@@ -312,15 +294,9 @@ func TestOAuthConsentNewAgentChoices(t *testing.T) {
 	}
 }
 
-// TestOAuthConsentRacingAChange: a state change that lands between the moment
-// consent was authenticated and the moment it is written. Seeds cannot be timed
-// into that gap from outside, so a trigger does it at the one point inside the
-// write that follows the agent and the code's secret and precedes the grant: the
-// change is committed, from the write's point of view, just ahead of the grant
-// row, which is where the write's own conditions are read. Each case must refuse,
-// with the client's answer for that reason (which the store reads out of D1's
-// error text) and write nothing at all, and the agent a refused consent was to
-// create must not survive it.
+// TestOAuthConsentRacingAChange: a state change landing between authentication and the
+// write. A trigger on the grant's secret insert puts it just ahead of the grant row,
+// where the write's own conditions are read; each case must refuse and write nothing.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthConsentRacingAChange(t *testing.T) {
@@ -330,8 +306,7 @@ func TestOAuthConsentRacingAChange(t *testing.T) {
 		agent   func(holder oauthHolder) map[string]any
 		status  int
 		code    string
-		// retry is whether the same request can be approved again afterwards.
-		retry bool
+		retry   bool // the same request can be approved again afterwards
 	}{
 		{
 			name:    "the session ends, creating an agent",
@@ -382,14 +357,11 @@ func TestOAuthConsentRacingAChange(t *testing.T) {
 
 			got := post(t, pathOAuthConsent, consentBody(t, pending, true, tt.agent(holder)), holder.session)
 
-			// Dropped right after the one request, so a failing assertion cannot
-			// leave it behind for the next test.
+			// Dropped at once, so a failing assertion cannot leave it for the next test.
 			seed(t, "DROP TRIGGER e2e_consent_gap")
 
 			got.expect(t, tt.name, tt.status, tt.code)
 
-			// The whole batch rolled back: no grant, no code, and no agent the
-			// refused consent was to create.
 			expectCount(t, tableOAuthGrants, "0")
 			expectCount(t, "secrets WHERE kind = ?", "0", kindOAuthGrant)
 			expectCount(t, tableAgents, "1")
@@ -400,8 +372,6 @@ func TestOAuthConsentRacingAChange(t *testing.T) {
 			}
 
 			if tt.retry {
-				// The request was not used up: the refused write took its
-				// granted_from back with it.
 				consent(t, holder.session, pending, true, newAgentChoice("retried")).
 					expect(t, "the same request again, creating an agent", http.StatusOK, "")
 			}

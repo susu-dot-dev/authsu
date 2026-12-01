@@ -15,93 +15,64 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// Error codes of the create route, beside the input codes of the values it
-// parses (input.CodeInvalidLabel, input.CodeInvalidNumInvites,
-// input.CodeInvalidExpiresAt, input.CodeInvalidID for orgId and
-// input.CodeInvalidOrgRole for orgRole, input.CodeMissingOrgID and
-// input.CodeMissingOrgRole for one without the other). They are stable: clients and dashboards may
-// match on them. A store failure has the code of its operation
-// (store.CodeInvitationCreateFailed and its siblings).
+// Error codes of the create route. They are stable: clients may match on them.
 const (
 	// CodeInvalidType is a type that cannot be created.
 	CodeInvalidType = "invalid_invitation_type"
-	// CodeOrgNotFound is a create that names an organization that does not
-	// exist or is a sandbox, as of the write. It is the same answer for each,
-	// and nothing was created.
+	// CodeOrgNotFound is a create naming an organization that does not exist or is
+	// a sandbox.
 	CodeOrgNotFound = "org_not_found"
-	// CodeCodeFailed is a token that could not be generated. It is the
-	// service's own failure and the client sees a bare internal error. The name
-	// is kept from when the value was called a code.
+	// CodeCodeFailed is a token that could not be generated.
 	CodeCodeFailed = "invitation_code_failed"
 )
 
-// invalidType is the refusal of a type that cannot be created. It does not echo
-// the type, and does not say whether the type exists but is not creatable.
 func invalidType() *apierr.Error {
 	return apierr.New(apierr.BadRequest, CodeInvalidType, "invitation type is not supported")
 }
 
-// createBody is the body of POST /api/invitation, as the client sent it.
 type createBody struct {
-	// Type is what the invitation grants: "member" or "admin", the role of the
-	// account that registers with it (auth.CreatableInvitationType).
+	// Type is the role of the account that registers: "member" or "admin".
 	Type string `json:"type"`
 	// NumInvites is how many accounts it may create.
 	NumInvites int64 `json:"numInvites"`
 	// Label is a note for admins. Optional.
 	Label string `json:"label"`
-	// ExpiresAt is when it stops working, in Unix seconds. Optional: without
-	// it the invitation expires input.ExpiryHorizon after it is created.
+	// ExpiresAt is in Unix seconds. Optional.
 	ExpiresAt *int64 `json:"expiresAt"`
-	// OrgID and OrgRole are the optional organization the invitation names:
-	// whoever registers with it joins that standard organization, as a "member"
-	// or an "admin" of it. Each needs the other, so a role is never assumed and
-	// an organization is never named with none. Without them, the account that
-	// registers is given an organization of its own.
+	// OrgID and OrgRole are the optional organization the invitation names; each
+	// needs the other.
 	OrgID   *string `json:"orgId"`
 	OrgRole *string `json:"orgRole"`
-	// PublicKey is the key the token is sealed to: the base64url of the suite
-	// byte and an X25519 public key (input.PublicKey). A session may omit it
-	// and be sent the token as it is; any other credential must send it
-	// (auth.Recipient).
+	// PublicKey is the key the token is sealed to. Only a session may omit it.
 	PublicKey *string `json:"publicKey"`
 }
 
-// Created is the body of a created invitation. Code, the invitation token, is
-// returned this once and never again.
+// Created is the body of a created invitation. The token is returned this once.
 type Created struct {
 	Invitation
 
-	// Code is the invitation token ("susu_inv_" and 43 base64url characters) to
-	// hand to the invitee. It is not stored, and cannot be shown again: a lost
-	// token is revoked and replaced. It is absent when the request carried a
-	// public key, and Sealed is present instead.
+	// Code is the invitation token; absent when Sealed is present.
 	Code string `json:"code,omitempty"`
 
-	// Sealed is the token sealed to the request's public key (internal/seal).
-	// It is absent when Code is present.
+	// Sealed is the token sealed to the request's public key.
 	Sealed string `json:"sealed,omitempty"`
 }
 
-// createCommand is a create request whose values have all been parsed.
 type createCommand struct {
 	invitationType string
 	label          input.InvitationLabel
 	numInvites     input.NumInvites
 	expires        input.Expiry
 	createdBy      string
-	// org is the organization the invitation names, which may be none.
+	// org may be none.
 	org input.InvitationOrg
-	// recipient is the key the token is sealed to, the zero value when the
-	// caller is to be sent it as it is.
+	// recipient is the zero value when the token is returned unsealed.
 	recipient input.PublicKey
-	// now is the request's clock reading, the one the expiry was checked
-	// against and the creation time.
+	// now is the one clock reading the expiry was checked against.
 	now time.Time
 }
 
-// create answers POST /api/invitation: parse everything, generate the token,
-// store only its hash, and return the stored row with the token.
+// create answers POST /api/invitation. Only the token's hash is stored.
 func (h *handlers) create(call *auth.Call) result.Result[httpapi.Response] {
 	return httpapi.Decode[createBody](call.Request).
 		Then(func(body createBody) (createCommand, error) { return h.parseCreate(call.Principal, body).Get() }).
@@ -109,12 +80,8 @@ func (h *handlers) create(call *auth.Call) result.Result[httpapi.Response] {
 		Map(func(out Created) httpapi.Response { return httpapi.JSON(http.StatusCreated, out) })
 }
 
-// parseCreate turns the raw body into a command, refusing the first value that
-// is not valid: type, numInvites, label, expiresAt, then the organization (orgId, orgRole).
-// An expiresAt the client leaves out is now + input.ExpiryHorizon, and is parsed like a chosen one, so
-// every invitation's expiry has passed the same check. The default is a whole
-// second, as a chosen one is, and truncating now's fraction can only move it
-// earlier, so it is never past the horizon the parser allows.
+// parseCreate refuses the first invalid value. A default expiry is parsed like a
+// chosen one, so every expiry passes the same check.
 func (h *handlers) parseCreate(principal auth.Principal, body createBody) result.Result[createCommand] {
 	cmd := createCommand{
 		invitationType: "", label: input.InvitationLabel{}, numInvites: input.NumInvites{}, expires: input.Expiry{},
@@ -156,18 +123,12 @@ func (h *handlers) parseCreate(principal auth.Principal, body createBody) result
 		})
 }
 
-// orgNotFound is the refusal of an organization that cannot be named. It does
-// not say which of the ways it cannot be.
 func orgNotFound(cause error) error {
 	return apierr.Wrap(cause, apierr.NotFound, CodeOrgNotFound, "no such organization")
 }
 
-// createInvitation generates the token and writes the invitation holding only
-// its hash. The response is the row the database stored, so it is the
-// database's view, with the token that is not in it, sealed to the caller's key
-// when there is one. It is sealed before the write, so a key that cannot be
-// sealed to creates nothing. The store's failures are
-// already classified, and wrapping one here keeps that.
+// createInvitation generates the token, seals it before the write (so a key that
+// cannot be sealed to creates nothing), and writes the invitation.
 func (h *handlers) createInvitation(call *auth.Call, cmd createCommand) result.Result[Created] {
 	return result.Of(h.newToken()).
 		Then(func(token input.InvitationToken) (Created, error) {
@@ -177,8 +138,6 @@ func (h *handlers) createInvitation(call *auth.Call, cmd createCommand) result.R
 		})
 }
 
-// write writes the invitation and builds the response: the token in Code, or
-// sealed in Sealed when it was sealed.
 func (h *handlers) write(
 	call *auth.Call, cmd createCommand, token input.InvitationToken, sealed string,
 ) result.Result[Created] {
@@ -194,8 +153,6 @@ func (h *handlers) write(
 		})
 }
 
-// newInvitation is the invitation to store for a command: the token's hash and
-// the id it is to have, and the organization when it names one.
 func (h *handlers) newInvitation(cmd createCommand, token input.InvitationToken) store.NewInvitation {
 	invitation := store.NewInvitation{
 		ID: h.newID(), TokenHash: token.Hash(), Type: cmd.invitationType, Label: cmd.label,
@@ -210,10 +167,7 @@ func (h *handlers) newInvitation(cmd createCommand, token input.InvitationToken)
 	return invitation
 }
 
-// createRefused is the client's answer to a create the store refused: an
-// organization that cannot be named is a 404, an admin who was revoked after
-// the request was authenticated is a 401, and any other failure is kept as the
-// store classified it.
+// createRefused maps the store's refusals of a create to client errors.
 func createRefused(err error) error {
 	switch {
 	case errors.Is(err, store.ErrInvitationOrgUnavailable):
@@ -225,11 +179,8 @@ func createRefused(err error) error {
 	}
 }
 
-// newToken returns a fresh invitation token: secret.Generate reads the entropy,
-// and the result is parsed like any token a registration will present, so the
-// hash that is stored and the hash a registration looks up come from one place.
-// The entropy source failing, or giving too little, is the service's failure,
-// as is a token that does not parse.
+// newToken returns a fresh token, parsed like any a registration will present so
+// the stored hash and the looked-up hash come from one place.
 func (h *handlers) newToken() (input.InvitationToken, error) {
 	raw, err := secret.Generate(h.entropy, secret.TagInvitation)
 	if err != nil {
@@ -245,10 +196,7 @@ func (h *handlers) newToken() (input.InvitationToken, error) {
 	return token, nil
 }
 
-// tokenFailed is the internal error for a token that could not be generated. It
-// is built with New and not Wrap: a parser's error is a classified 400, and Wrap
-// would keep that, but a token the server generated that does not parse is the
-// server's defect and not the client's.
+// tokenFailed uses New, not Wrap: a parser's classified 400 would blame the client.
 func tokenFailed(cause error) *apierr.Error {
 	return apierr.New(apierr.Internal, CodeCodeFailed, "internal error").
 		WithCause(fmt.Errorf("generate invitation token: %w", cause))

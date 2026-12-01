@@ -3,31 +3,8 @@
 //nolint:goconst,funlen,cyclop,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// agent_labels_test.go drives the labels of /api/agent against the real Worker:
-// the TinyGo wasm, the real D1 driver and the real SQLite the migrations
-// created. The unit tests fake the database, so this file proves what only the
-// real build can:
-//
-//   - that an add is idempotent, that removals come before additions, and that
-//     a patch over the label limit fails the WHOLE batch (the NOT NULL trick)
-//     and leaves the name and every label as they were;
-//   - that concurrent edits to the same agent never lose an update and never
-//     exceed the cap: the reason labels are a table and not a JSON column;
-//   - that every label write is scoped to the owner and skips a revoked agent;
-//   - that ?label= filters through the real index, pages exactly, and shows all
-//     of an agent's labels, not only the one filtered by;
-//   - the byte bounds of a label through the real SQLite CHECK, and that a
-//     label is stored exactly as sent.
-//
-// Labels may also be given when an agent is created (POST /api/agent), in the
-// same write as the agent: the create tests below prove that it is all or
-// nothing in the real database, including against the owner's agent limit.
-//
-// REVIEW.md categories covered: input edge cases (label alphabet, JSON shapes,
-// query parameters), interleaving (add vs add at the cap, add vs remove, patch
-// vs revoke, patch vs patch), payload size (array bounds, the 8 KiB body),
-// permission confusion (another user's agent, an admin's reach) and type/bound
-// confusion (bytes vs runes, JSON vs Go vs SQLite, NUL).
+// Drives the labels of /api/agent against the real Worker. Labels are a table and not a
+// JSON column so that concurrent edits never lose an update. See docs/agents_design.md.
 
 import (
 	"fmt"
@@ -121,8 +98,8 @@ func lbWorld(t *testing.T) (agPair, string) {
 
 // ---- add and remove --------------------------------------------------------
 
-// TestAgentLabelsAddAndRemove: the exact responses and stored rows of a sequence
-// of patches, including every no-op, in the order the real database applies them.
+// TestAgentLabelsAddAndRemove: a sequence of patches, including every no-op, in the
+// order the real database applies them.
 //
 //nolint:paralleltest // shares one database
 func TestAgentLabelsAddAndRemove(t *testing.T) {
@@ -167,7 +144,6 @@ func TestAgentLabelsAddAndRemove(t *testing.T) {
 
 			lbWant(t, step.name, lbView(t, got), step.want...)
 
-			// The response is what the database holds, and a read agrees.
 			if stored := lbStored(t); stored != strings.Join(step.want, ",") {
 				t.Errorf("stored labels = %q, want %q", stored, strings.Join(step.want, ","))
 			}
@@ -180,12 +156,11 @@ func TestAgentLabelsAddAndRemove(t *testing.T) {
 		t.Errorf("name = %q, want renamed (the rename in a patch with labels)", name)
 	}
 
-	// Nothing else about the agent moved.
 	expectCount(t, "agents WHERE id = ? AND revoked_at IS NULL AND scopes = ?", "1", idAgentA, agScopes)
 }
 
-// TestAgentLabelsAreStoredAsSent: every accepted label is stored byte for byte
-// and at the bounds the real CHECK holds.
+// TestAgentLabelsAreStoredAsSent: every accepted label is stored byte for byte, at the
+// bounds the real CHECK holds.
 //
 //nolint:paralleltest // shares one database
 func TestAgentLabelsAreStoredAsSent(t *testing.T) {
@@ -195,7 +170,6 @@ func TestAgentLabelsAreStoredAsSent(t *testing.T) {
 		"a", "z", "0", "9", ".", "_", "-", "..", "--", "__", "a.b", "a_b", "a-b", "v1.2.3-rc.1",
 		"az09._-", strings.Repeat("a", lbMaxLabelByte), strings.Repeat("9", lbMaxLabelByte),
 		strings.Repeat("a.", 31) + "a", // 63 bytes of mixed characters
-		// A SQL pattern character is not special here: '_' is literal, '%' is refused.
 		"a_b_c",
 	}
 
@@ -211,13 +185,11 @@ func TestAgentLabelsAreStoredAsSent(t *testing.T) {
 				t.Errorf("stored bytes differ from the %d bytes sent", len(label))
 			}
 
-			// It is found by exact match, and by nothing shorter or longer.
 			list := agDecode[agPage](t, get(t, pathAgent+"?label="+url.QueryEscape(label), world.tokenB))
 			if len(list.Agents) != 1 {
 				t.Errorf("filter by %q found %d agents, want 1", label, len(list.Agents))
 			}
 
-			// And it is removed by exactly itself.
 			patch(t, item, lbRemove(t, label), world.tokenB).expect(t, "remove", http.StatusOK, "")
 			expectCount(t, "agent_labels WHERE agent_id = ?", "0", idAgentA)
 		})
@@ -316,8 +288,8 @@ func lbRefusals(t *testing.T) []lbRefusal {
 	}
 }
 
-// TestAgentLabelsRefused: every refusal is a 400 with its code and writes
-// nothing: no label, and not the name beside a bad label.
+// TestAgentLabelsRefused: every refusal is a 400 that writes nothing, not even the name
+// beside a bad label.
 //
 //nolint:paralleltest // shares one database
 func TestAgentLabelsRefused(t *testing.T) {
@@ -337,7 +309,6 @@ func TestAgentLabelsRefused(t *testing.T) {
 		})
 	}
 
-	// A bad label beside a name: the name is not applied.
 	patch(t, item, []byte(`{"name":"sneaky","addLabels":["BAD"]}`), world.tokenB).
 		expect(t, "name with a bad label", http.StatusBadRequest, lbCodeInvalid)
 
@@ -363,15 +334,12 @@ func TestAgentLabelsLargestRequest(t *testing.T) {
 	lbWant(t, "20 longest labels", lbView(t, got), longest...)
 	expectCount(t, "agent_labels WHERE agent_id = ?", "20", idAgentA)
 
-	// 20 labels of 63 bytes is about 1.4 KiB of JSON. The same again, removed in
-	// the same request that adds twenty others, is the biggest single batch.
 	others := lbNames("other-", lbMaxLabels)
 
 	got = patch(t, item, lbBody(t, map[string]any{"addLabels": others, "removeLabels": longest}), world.tokenB)
 	got.expect(t, "swap all 20", http.StatusOK, "")
 	lbWant(t, "after swapping all", lbView(t, got), slices.Sorted(slices.Values(others))...)
 
-	// A body over the 8 KiB cap is refused before anything is read into the database.
 	huge := `{"addLabels":["a"],"name":"` + strings.Repeat("x", 9000) + `"}`
 	patch(t, item, []byte(huge), world.tokenB).expect(t, "over the body cap", http.StatusRequestEntityTooLarge, codeBodyTooLarge)
 	expectCount(t, "agent_labels WHERE agent_id = ?", "20", idAgentA)
@@ -379,9 +347,8 @@ func TestAgentLabelsLargestRequest(t *testing.T) {
 
 // ---- the label limit -------------------------------------------------------
 
-// TestAgentLabelLimit: 20 labels is the cap, and a patch that would exceed it
-// fails the whole batch in the real database: not one label, no removal that
-// came before it, and not the rename beside it, takes effect.
+// TestAgentLabelLimit: a patch over the cap fails the whole batch in the real database
+// (the NOT NULL trick): no label, removal or rename beside it takes effect.
 //
 //nolint:paralleltest // shares one database
 func TestAgentLabelLimit(t *testing.T) {
@@ -420,22 +387,18 @@ func TestAgentLabelLimit(t *testing.T) {
 		})
 	}
 
-	// Re-adding a label the agent has is not "one more", at the limit.
 	patch(t, item, lbAdd(t, "l0", "l19"), world.tokenB).expect(t, "re-add at the limit", http.StatusOK, "")
 
-	// Removals are applied first, so a swap at the limit works.
 	got := patch(t, item, lbBody(t, map[string]any{"addLabels": []string{"fresh"}, "removeLabels": []string{"l0"}}), world.tokenB)
 	got.expect(t, "swap at the limit", http.StatusOK, "")
 	expectCount(t, "agent_labels WHERE agent_id = ?", "20", idAgentA)
 	expectCount(t, "agent_labels WHERE agent_id = ? AND label = 'fresh'", "1", idAgentA)
 	expectCount(t, "agent_labels WHERE agent_id = ? AND label = 'l0'", "0", idAgentA)
 
-	// One more than the cap is refused only because of the count: another agent
-	// of the same user has its own 20.
+	// The cap is per agent.
 	seedAgent(t, idAgentB, world.b.userID, "second")
 	patch(t, agItem(idAgentB), lbAdd(t, lbNames("m", lbMaxLabels)...), world.tokenB).expect(t, "another agent's own limit", http.StatusOK, "")
 
-	// The limit counts labels, not requests: removing one frees exactly one.
 	patch(t, item, lbRemove(t, "fresh"), world.tokenB).expect(t, "free one", http.StatusOK, "")
 	patch(t, item, lbAdd(t, "again"), world.tokenB).expect(t, "fits again", http.StatusOK, "")
 	patch(t, item, lbAdd(t, "and-not-twice"), world.tokenB).expect(t, "not twice", http.StatusConflict, lbCodeLimit)
@@ -443,9 +406,8 @@ func TestAgentLabelLimit(t *testing.T) {
 
 // ---- interleavings ---------------------------------------------------------
 
-// TestAgentLabelRaceAtTheLimit: with 15 labels the agent has room for exactly 5
-// more. Many concurrent requests each adding a different label produce exactly 5
-// more, never more, and every loser is a 409 that changed nothing.
+// TestAgentLabelRaceAtTheLimit: with room for exactly 5 more, concurrent adds produce
+// exactly 5, and every loser is a 409 that changed nothing.
 //
 //nolint:paralleltest // shares one database
 func TestAgentLabelRaceAtTheLimit(t *testing.T) {
@@ -470,7 +432,6 @@ func TestAgentLabelRaceAtTheLimit(t *testing.T) {
 			expectCount(t, "agent_labels WHERE agent_id = ?", "20", idAgentA)
 			expectCount(t, "agent_labels WHERE agent_id = ? AND label LIKE 'race%'", "5", idAgentA)
 
-			// Every 200 reports a label set that includes what that request added.
 			for i, r := range replies {
 				if r.status == http.StatusOK && !slices.Contains(lbView(t, r).Labels, "race"+strconv.Itoa(i)) {
 					t.Errorf("request %d succeeded but its label is not in its response: %v", i, lbView(t, r).Labels)
@@ -480,16 +441,14 @@ func TestAgentLabelRaceAtTheLimit(t *testing.T) {
 	}
 }
 
-// TestAgentLabelRaceSameLabel: many requests adding the SAME label all succeed,
-// and there is exactly one row. This is what ON CONFLICT DO NOTHING buys over a
-// plain insert, which would make all but one of them a 5xx.
+// TestAgentLabelRaceSameLabel: many requests adding the same label all succeed and leave
+// one row; a plain insert would make all but one a 5xx.
 //
 //nolint:paralleltest // shares one database
 func TestAgentLabelRaceSameLabel(t *testing.T) {
 	world, item := lbWorld(t)
 
-	// At the limit as well: the label is already counted once it is there, so
-	// the losers of the insert race must not be refused as "over the limit".
+	// At the limit, the losers of the insert race must not be refused as over it.
 	patch(t, item, lbAdd(t, lbNames("seed", 19)...), world.tokenB).expect(t, "seed", http.StatusOK, "")
 
 	replies := agRelease(16, func(int) reply { return patch(t, item, lbAdd(t, "same"), world.tokenB) })
@@ -504,10 +463,8 @@ func TestAgentLabelRaceSameLabel(t *testing.T) {
 	expectCount(t, "agent_labels WHERE agent_id = ?", "20", idAgentA)
 }
 
-// TestAgentLabelRaceNoLostUpdates: concurrent patches that each change a
-// different label never undo one another. Half add a label and half remove one
-// that was there; afterwards every add is present and every removal is gone.
-// With a JSON column rewritten by each request, one of every pair would win.
+// TestAgentLabelRaceNoLostUpdates: concurrent patches of different labels never undo one
+// another; a JSON column rewritten by each request would lose updates.
 //
 //nolint:paralleltest // shares one database
 func TestAgentLabelRaceNoLostUpdates(t *testing.T) {
@@ -571,9 +528,7 @@ func TestAgentLabelRaceAddAndRemoveTheSameLabel(t *testing.T) {
 	}
 }
 
-// TestAgentLabelRaceAgainstRevoke: patches racing the revocation of their agent.
-// Whatever the interleaving, no label is added after the revocation took effect,
-// and no request is a 5xx; the winners are 200 and the rest 409 agent_revoked.
+// TestAgentLabelRaceAgainstRevoke: no label is added after the revocation took effect.
 //
 //nolint:paralleltest // shares one database
 func TestAgentLabelRaceAgainstRevoke(t *testing.T) {
@@ -598,7 +553,6 @@ func TestAgentLabelRaceAgainstRevoke(t *testing.T) {
 			agNo5xx(t, "patch vs revoke", replies)
 			revoked.expect(t, "revoke", http.StatusOK, "")
 
-			// Everything that settled: the agent is revoked, and its labels are frozen.
 			frozen := lbStored(t)
 
 			for i, r := range replies {
@@ -611,9 +565,7 @@ func TestAgentLabelRaceAgainstRevoke(t *testing.T) {
 				}
 			}
 
-			// A late patch is refused and changes nothing.
 			patch(t, item, lbAdd(t, "late"), world.tokenB).expect(t, "after the revoke", http.StatusConflict, agCodeRevoked)
-			// A label that may or may not be there: either way the agent is revoked.
 			patch(t, item, lbRemove(t, "racing"+strconv.Itoa(0)), world.tokenB).
 				expect(t, "remove after the revoke", http.StatusConflict, agCodeRevoked)
 
@@ -626,8 +578,7 @@ func TestAgentLabelRaceAgainstRevoke(t *testing.T) {
 
 // ---- ownership and revocation ----------------------------------------------
 
-// TestAgentLabelsOwnership is the permission-confusion test of the label writes
-// and the filter: another user's agent, as a member and as an administrator, is
+// TestAgentLabelsOwnership: another user's agent, for a member or an administrator, is
 // answered exactly as a missing one, and nothing of theirs changes or leaks.
 //
 //nolint:paralleltest // shares one database
@@ -671,8 +622,7 @@ func TestAgentLabelsOwnership(t *testing.T) {
 				t.Errorf("a refused request changed state:\n before %s\n after  %s", before, after)
 			}
 
-			// The filter shows only the caller's agents: 'secret' is A's alone,
-			// and 'shared' is on both users' agents but each sees one.
+			// 'secret' is A's alone; 'shared' is on both users' agents but each sees one.
 			secret := agDecode[agPage](t, get(t, pathAgent+"?label=secret", world.tokenB))
 			if len(secret.Agents) != 0 {
 				t.Errorf("a label only another user has listed %d agents for B", len(secret.Agents))
@@ -689,7 +639,6 @@ func TestAgentLabelsOwnership(t *testing.T) {
 				}
 			}
 
-			// A reads their own.
 			own := agDecode[agPage](t, get(t, pathAgent+"?label=secret", world.tokenA))
 			if len(own.Agents) != 1 || own.Agents[0].ID != idAgentA {
 				t.Errorf("A's own filter = %+v", own.Agents)
@@ -721,7 +670,6 @@ func TestAgentLabelsOfARevokedAgentAreFrozen(t *testing.T) {
 		t.Errorf("labels = %q, want also,keep: a revoked agent's labels are frozen", stored)
 	}
 
-	// They are still listed and filterable, with the agent shown as revoked.
 	view := lbView(t, get(t, item, world.tokenB))
 	lbWant(t, "a revoked agent's labels", view, "also", "keep")
 
@@ -747,8 +695,6 @@ func TestRevokingAUserFreezesTheirAgentsLabels(t *testing.T) {
 
 	expectCount(t, "agents WHERE id = ? AND revoked_at IS NOT NULL", "1", idAgentA)
 
-	// The labels stay (rows are never deleted with the account), and the user
-	// can no longer reach them.
 	if stored := lbStored(t); stored != "keep" {
 		t.Errorf("labels = %q, want keep", stored)
 	}
@@ -772,9 +718,7 @@ func lbStoredFor(t *testing.T, id string) string {
 		"FROM (SELECT label FROM agent_labels WHERE agent_id = ? ORDER BY label)", id)
 }
 
-// TestAgentCreateWithoutLabels: a create that gives none (no member, null, or an
-// empty list) makes an agent with an empty list, in the response and when read
-// back, and writes no label row.
+// TestAgentCreateWithoutLabels: a create that gives none writes no label row.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateWithoutLabels(t *testing.T) {
@@ -794,9 +738,8 @@ func TestAgentCreateWithoutLabels(t *testing.T) {
 	expectCount(t, "agent_labels", "0")
 }
 
-// TestAgentCreateWithLabels: the labels are stored exactly as sent, in the same
-// write as the agent, and the response, a read and the database agree. Accepted
-// labels include the byte bounds the real CHECK holds.
+// TestAgentCreateWithLabels: the labels are stored exactly as sent, in the same write as
+// the agent.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateWithLabels(t *testing.T) {
@@ -835,7 +778,6 @@ func TestAgentCreateWithLabels(t *testing.T) {
 				t.Errorf("stored labels = %q, want %q", stored, strings.Join(want, ","))
 			}
 
-			// Byte for byte, and found by exact match.
 			for _, label := range c.labels {
 				if scalar(t, "SELECT hex(CAST(label AS BLOB)) FROM agent_labels WHERE agent_id = ? AND label = ?",
 					made.Agent.ID, label) != agHex(label) {
@@ -873,8 +815,7 @@ func TestAgentCreateWithLabelsIsOnlyTheirs(t *testing.T) {
 	}
 }
 
-// TestAgentCreateWithBadLabelsWritesNothing: every refusal is a 400 and leaves no
-// agent, no key and no label, including a bad label beside a good name.
+// TestAgentCreateWithBadLabelsWritesNothing: every refusal leaves no agent, key or label.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateWithBadLabelsWritesNothing(t *testing.T) {
@@ -919,9 +860,9 @@ func TestAgentCreateWithBadLabelsWritesNothing(t *testing.T) {
 	expectCount(t, "agent_labels", "0")
 }
 
-// TestAgentCreateWithLabelsAtTheAgentLimit: a create that the owner's agent limit
-// refuses creates nothing: not the agent, not its key and not one label. This is
-// the real database failing the batch at the label statement's NOT NULL.
+// TestAgentCreateWithLabelsAtTheAgentLimit: a create the agent limit refuses creates
+// nothing, not even one label; the real database fails the batch at the label
+// statement's NOT NULL.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateWithLabelsAtTheAgentLimit(t *testing.T) {
@@ -941,7 +882,6 @@ func TestAgentCreateWithLabelsAtTheAgentLimit(t *testing.T) {
 
 	expectCount(t, "agent_labels", "0")
 
-	// Freeing a place lets the same request through, with its labels.
 	seed(t, "UPDATE agents SET revoked_at = 1 WHERE id = ?", idN(agIDPrefix, 1))
 
 	made := agDecode[agCreated](t, post(t, pathAgent, lbCreate(t, "fits now", "a", "b", "c"), world.tokenB))
@@ -949,9 +889,8 @@ func TestAgentCreateWithLabelsAtTheAgentLimit(t *testing.T) {
 	expectCount(t, "agent_labels", "3")
 }
 
-// TestAgentCreateWithLabelsRaceAtTheLimit: with five places left, many concurrent
-// creates, each with labels, produce exactly five agents and exactly their
-// labels. Every loser is a 409 that left no label row behind.
+// TestAgentCreateWithLabelsRaceAtTheLimit: with five places left, concurrent creates
+// produce exactly five agents and their labels; every loser leaves no label row.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateWithLabelsRaceAtTheLimit(t *testing.T) {
@@ -972,7 +911,6 @@ func TestAgentCreateWithLabelsRaceAtTheLimit(t *testing.T) {
 				t.Errorf("outcomes = %v, want exactly 5 created and %d limit refusals", tally, workers-5)
 			}
 
-			// Two labels for each agent that was created, and none for any other.
 			expectCount(t, "agent_labels", "10")
 			expectCount(t, "agent_labels WHERE label = 'racer'", "5")
 			expectCount(t, "agent_labels WHERE agent_id NOT IN (SELECT id FROM agents)", "0")
@@ -980,9 +918,8 @@ func TestAgentCreateWithLabelsRaceAtTheLimit(t *testing.T) {
 	}
 }
 
-// TestAgentCreateLabelsThenPatchAtTheLimit: a create with the most labels leaves
-// the agent exactly at the cap, so the next addition is the usual 409 and a swap
-// works.
+// TestAgentCreateLabelsThenPatchAtTheLimit: a create with the most labels leaves the
+// agent exactly at the cap.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateLabelsThenPatchAtTheLimit(t *testing.T) {
@@ -1000,8 +937,8 @@ func TestAgentCreateLabelsThenPatchAtTheLimit(t *testing.T) {
 
 // ---- the filter ------------------------------------------------------------
 
-// TestAgentListFilterByLabel: the exact members of a filtered list, in the real
-// database, with every label of each agent shown and revoked agents included.
+// TestAgentListFilterByLabel: a filtered list shows every label of each agent, revoked
+// agents included.
 //
 //nolint:paralleltest // shares one database
 func TestAgentListFilterByLabel(t *testing.T) {
@@ -1071,15 +1008,13 @@ func TestAgentListFilterByLabel(t *testing.T) {
 		})
 	}
 
-	// The filter does not narrow what is shown of an agent.
 	page := agDecode[agPage](t, get(t, pathAgent+"?label=web", world.tokenB))
 	lbWant(t, "agent one under label=web", page.Agents[1], "prod", "web")
 	lbWant(t, "agent three under label=web", page.Agents[0], "staging", "web")
 }
 
-// TestAgentListFilterQuery is the table of label query values, in the real
-// build: what TinyGo's URL parsing hands the parser must be what the unit
-// tests assumed.
+// TestAgentListFilterQuery is the table of label query values; TinyGo's URL parsing must
+// hand the parser what the unit tests assumed.
 //
 //nolint:paralleltest // shares one database
 func TestAgentListFilterQuery(t *testing.T) {
@@ -1143,9 +1078,8 @@ type lbQuery struct {
 	n      int
 }
 
-// TestAgentFilteredWalk: following the cursors of a filtered list sees every
-// match exactly once, newest first, and no agent without the label, at every
-// page size, while agents are created and labelled in between.
+// TestAgentFilteredWalk: following the cursors of a filtered list sees every match
+// exactly once at every page size, while agents are created and labelled in between.
 //
 //nolint:paralleltest // shares one database
 func TestAgentFilteredWalk(t *testing.T) {
@@ -1208,9 +1142,8 @@ func TestAgentFilteredWalk(t *testing.T) {
 	}
 }
 
-// TestAgentLabelsSchemaBackstops: nothing deletes an agent, but a label's row is
-// tied to its agent by a real foreign key: a label cannot name an agent that does
-// not exist, and the CHECKs refuse what Go would never send.
+// TestAgentLabelsSchemaBackstops: a label row is tied to its agent by a real foreign
+// key, and the CHECKs refuse what Go would never send.
 //
 //nolint:paralleltest // shares one database
 func TestAgentLabelsSchemaBackstops(t *testing.T) {
@@ -1238,14 +1171,12 @@ func TestAgentLabelsSchemaBackstops(t *testing.T) {
 		})
 	}
 
-	// A label is a member of a set: the same pair twice is refused.
 	seed(t, "INSERT INTO agent_labels (agent_id, label) VALUES (?, 'dup')", idAgentA)
 
 	if !refused(t, "INSERT INTO agent_labels (agent_id, label) VALUES (?, 'dup')", idAgentA) {
 		t.Error("the same label was accepted twice for one agent")
 	}
 
-	// The same label on two agents is fine.
 	seedAgent(t, idAgentB, scalar(t, "SELECT user_id FROM agents WHERE id = ?", idAgentA), "other")
 	seed(t, "INSERT INTO agent_labels (agent_id, label) VALUES (?, 'dup')", idAgentB)
 }

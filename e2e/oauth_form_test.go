@@ -3,12 +3,9 @@
 //nolint:goconst,funlen,cyclop,gocognit,maintidx,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// oauth_form_test.go: what only the real TinyGo build can show about how the OAuth
-// endpoints read a request: the strict form and query parser (duplicates,
-// "+" against "%20", broken encodings, unknown parameters), the media type and the
-// size cap of every form route, the authorization endpoint's 302 (and only 302)
-// with its two kinds of error redirect, and the other-media-type refusals in both
-// directions.
+// What only the real TinyGo build can show about how the OAuth endpoints read a
+// request: the strict form and query parser, the media type and size cap of every
+// form route, and the authorization endpoint's 302 with its two kinds of error redirect.
 
 import (
 	"encoding/json"
@@ -21,15 +18,12 @@ import (
 
 // oaOutcome is what an authorization request came to.
 type oaOutcome struct {
-	// kind is "consent" (a 302 to the UI's consent page), "ui-error" (a 302 to
-	// the UI's error page), "client-error" (a 302 to the client's redirect URI
-	// with an error) or "other" (anything else).
+	// kind is "consent", "ui-error" or "client-error" (each a 302 to that page) or "other".
 	kind   string
 	code   string
 	params url.Values
 }
 
-// oaClassify reads a reply of the authorization endpoint.
 func oaClassify(t *testing.T, c *oauthClient, got reply) oaOutcome {
 	t.Helper()
 
@@ -57,12 +51,8 @@ func oaClassify(t *testing.T, c *oauthClient, got reply) oaOutcome {
 // status2 is a reply's status and body, for a failure message.
 func (r reply) status2() string { return http.StatusText(r.status) + " " + r.body }
 
-// TestOAuthAuthorizeOutcomes: every way an authorization request can be wrong, and
-// where the browser is sent. Before the client's document has vouched for the
-// redirect URI, never to the client: to the UI's error page with the code and
-// nothing else, and without fetching anything when the request alone is wrong.
-// After, to the client with error, a fixed description, the issuer and the state
-// if it was usable.
+// TestOAuthAuthorizeOutcomes: before the client's document has vouched for the redirect
+// URI an error never goes to the client, only to the UI's error page.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthAuthorizeOutcomes(t *testing.T) {
@@ -75,14 +65,12 @@ func TestOAuthAuthorizeOutcomes(t *testing.T) {
 	)
 
 	cases := []struct {
-		name   string
-		mutate func(c *oauthClient, q url.Values)
-		kind   string
-		code   string
-		// fetched is whether the Worker fetched the client's document.
-		fetched bool
-		// state is whether the client's state comes back with an error.
-		noState bool
+		name    string
+		mutate  func(c *oauthClient, q url.Values)
+		kind    string
+		code    string
+		fetched bool // the Worker fetched the client's document
+		noState bool // the client's state does not come back with the error
 	}{
 		{name: "a valid request", kind: consentPage, fetched: true},
 		{name: "no scope means the defaults", mutate: func(_ *oauthClient, q url.Values) { q.Del("scope") }, kind: consentPage, fetched: true},
@@ -96,7 +84,6 @@ func TestOAuthAuthorizeOutcomes(t *testing.T) {
 			q.Set("redirect_uri", "http://127.0.0.1:1/callback")
 		}, kind: consentPage, fetched: true},
 
-		// Before the redirect URI is trusted.
 		{name: "no client_id", mutate: func(_ *oauthClient, q url.Values) { q.Del("client_id") }, kind: uiError, code: "invalid_request"},
 		{name: "an empty client_id", mutate: func(_ *oauthClient, q url.Values) { q.Set("client_id", "") }, kind: uiError, code: "invalid_request"},
 		{name: "two client_ids", mutate: func(c *oauthClient, q url.Values) { q.Add("client_id", c.id) }, kind: uiError, code: "invalid_request"},
@@ -150,7 +137,6 @@ func TestOAuthAuthorizeOutcomes(t *testing.T) {
 			q.Set("redirect_uri", c.redirect+"?x=1")
 		}, kind: uiError, code: "invalid_redirect_uri", fetched: true},
 
-		// After it: the client is told.
 		{name: "no response_type", mutate: func(_ *oauthClient, q url.Values) { q.Del("response_type") }, kind: clientError, code: "invalid_request", fetched: true},
 		{name: "the implicit flow", mutate: func(_ *oauthClient, q url.Values) { q.Set("response_type", "token") }, kind: clientError, code: "unsupported_response_type", fetched: true},
 		{name: "no code_challenge", mutate: func(_ *oauthClient, q url.Values) { q.Del("code_challenge") }, kind: clientError, code: "invalid_request", fetched: true},
@@ -193,8 +179,6 @@ func TestOAuthAuthorizeOutcomes(t *testing.T) {
 				tt.mutate(client, query)
 			}
 
-			// An invalid state is not representable in a query that Go built, so
-			// the control character is percent-encoded by Encode and arrives as is.
 			got := authorize(t, query)
 			outcome := oaClassify(t, client, got)
 
@@ -208,7 +192,6 @@ func TestOAuthAuthorizeOutcomes(t *testing.T) {
 
 			switch tt.kind {
 			case uiError:
-				// The error page is told the code and nothing the client sent.
 				if len(outcome.params) != 1 {
 					t.Errorf("UI error query = %v, want only the error code", outcome.params)
 				}
@@ -237,16 +220,12 @@ func TestOAuthAuthorizeOutcomes(t *testing.T) {
 		})
 	}
 
-	// Nothing an authorization request does writes anything.
 	expectCount(t, tableOAuthGrants, "0")
 	expectCount(t, "secrets WHERE kind IN ('oauth_grant', 'oauth_access')", "0")
 }
 
-// TestOAuthAuthorizeQueryEncoding: how the real TinyGo build reads the query
-// string of the authorization endpoint. "+" and "%20" are both a space, and "%2B"
-// is a plus; names are matched after decoding; a state with every kind of
-// reserved character comes back exactly; a broken or hostile encoding is an
-// invalid_request that is never redirected to the client's own page.
+// TestOAuthAuthorizeQueryEncoding: how TinyGo reads the authorization query. A broken or
+// hostile encoding is an invalid_request that is never redirected to the client.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthAuthorizeQueryEncoding(t *testing.T) {
@@ -255,15 +234,12 @@ func TestOAuthAuthorizeQueryEncoding(t *testing.T) {
 	const everyPrintable = ` !"#$%&'()*+,-./:;<=>?@[\]^_{|}~`
 
 	cases := []struct {
-		name string
-		// raw builds the raw query string from the pieces that must stay valid.
-		raw func(c *oauthClient, p pkce) string
-		// kind and code: see oaClassify. scopes is what the consent page shows.
+		name   string
+		raw    func(c *oauthClient, p pkce) string
 		kind   string
 		code   string
-		scopes string
-		// state, when set, must come back exactly on an approval.
-		state string
+		scopes string // what the consent page shows
+		state  string // when set, must come back exactly on an approval
 	}{
 		{name: "plus is a space", raw: oaRaw("scope=mcp:read+mcp:write+openid"), kind: "consent", scopes: "mcp:read mcp:write openid"},
 		{name: "%20 is a space", raw: oaRaw("scope=mcp:read%20mcp:write%20openid"), kind: "consent", scopes: "mcp:read mcp:write openid"},
@@ -353,10 +329,8 @@ func TestOAuthAuthorizeQueryEncoding(t *testing.T) {
 	})
 }
 
-// oaRaw makes the raw query of an authorization request from the extra pairs,
-// after the parameters that do not change. A scope or other parameter in extra
-// replaces nothing: the case must not repeat what it sets by default, so the
-// default scope is left out whenever the pairs name one.
+// oaRaw makes the raw query of an authorization request from the extra pairs. The base
+// sets no scope, so a case that names one does not repeat it.
 func oaRaw(extra string) func(c *oauthClient, p pkce) string {
 	return func(c *oauthClient, p pkce) string {
 		base := "response_type=code&client_id=" + url.QueryEscape(c.id) + "&redirect_uri=" + url.QueryEscape(c.redirect) +

@@ -1,17 +1,14 @@
 package input
 
-// Bounds of the paging types.
 const (
 	// DefaultPageLimit is the page size when the client sends none.
 	DefaultPageLimit = 25
 
-	// MaxPageLimit bounds PageLimit. A page size is never stored; it becomes a
-	// LIMIT, so no schema CHECK applies, and the bound caps the rows (and the
-	// response size) one request can pull from the database.
+	// MaxPageLimit bounds PageLimit. It becomes a LIMIT, so no schema CHECK applies.
 	MaxPageLimit = 100
 )
 
-// Error codes of the paging types.
+// Error codes, stable for clients.
 const (
 	CodeInvalidLimit  = "invalid_limit"
 	CodeInvalidCursor = "invalid_cursor"
@@ -25,9 +22,8 @@ const (
 // PageLimit is how many rows a list request asks for.
 type PageLimit struct{ v int }
 
-// ParsePageLimit reads the values of the "limit" query parameter. No values
-// give DefaultPageLimit. Otherwise there must be exactly one value, a
-// canonical decimal integer from 1 to MaxPageLimit.
+// ParsePageLimit reads the "limit" query parameter: no values give
+// DefaultPageLimit, otherwise exactly one canonical integer from 1 to MaxPageLimit.
 func ParsePageLimit(values []string) (PageLimit, error) {
 	raw, present, single := singleValue(values)
 	if !single {
@@ -56,9 +52,8 @@ type Cursor struct {
 	set bool
 }
 
-// ParseCursor reads the values of the "cursor" query parameter. No values
-// mean the first page. Otherwise there must be exactly one value, a canonical
-// ID. A present but empty value is refused, not treated as absent.
+// ParseCursor reads the "cursor" query parameter: no values mean the first page,
+// otherwise exactly one canonical ID. An empty value is refused.
 func ParseCursor(values []string) (Cursor, error) {
 	raw, present, single := singleValue(values)
 	if !single {

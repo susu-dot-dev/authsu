@@ -25,9 +25,8 @@ func completePlatform() app.Platform {
 	}
 }
 
-// TestNewHandlerRequiresEveryResource: there is no degraded mode. A Platform
-// missing a resource is a wiring mistake found when the Worker starts, not a
-// 503 on a request.
+// TestNewHandlerRequiresEveryResource: there is no degraded mode, so a missing
+// resource is found when the Worker starts.
 func TestNewHandlerRequiresEveryResource(t *testing.T) {
 	t.Parallel()
 

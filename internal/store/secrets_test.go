@@ -16,14 +16,10 @@ const (
 	loginDescription    = "login is temporarily unavailable"
 )
 
-// sessionRow is the row ResolveSession reads: id, user_id, role, expires_at,
-// org_id.
 func sessionRow() []any {
 	return row("session-1", "user-1", "admin", int64(1_700_000_600), "")
 }
 
-// TestResolveSessionDecoding holds how the row becomes an ActiveSession, and
-// that no row is an answer and not an error.
 func TestResolveSessionDecoding(t *testing.T) {
 	t.Parallel()
 
@@ -72,9 +68,8 @@ func TestResolveSessionDecoding(t *testing.T) {
 	}
 }
 
-// TestResolveSessionDefects holds that a result that is not the row the query
-// promises is a defect, and not "no session": resolving must not read a broken
-// row as an absent one or as a valid one.
+// TestResolveSessionDefects: a result that is not the promised row is a defect,
+// never "no session".
 func TestResolveSessionDefects(t *testing.T) {
 	t.Parallel()
 
@@ -95,11 +90,9 @@ func TestResolveSessionDefects(t *testing.T) {
 	}
 }
 
-// TestResolveSessionStatement pins what makes a session usable and the
-// arguments that say for whom. The token is looked up by the hash of the whole
-// string, the kind is an argument and is asked for twice over (the secret's, and
-// the join to the session's own row on id and kind), the shared predicate decides
-// activity, and the account must not be revoked.
+// TestResolveSessionStatement pins what makes a session usable: the hash of the
+// whole token, the kind asked for twice, the shared active predicate, and an
+// unrevoked account.
 func TestResolveSessionStatement(t *testing.T) {
 	t.Parallel()
 
@@ -125,7 +118,6 @@ func TestResolveSessionStatement(t *testing.T) {
 	})
 }
 
-// TestResolveSessionFailures holds how a failed or malformed batch is reported.
 func TestResolveSessionFailures(t *testing.T) {
 	t.Parallel()
 
@@ -135,15 +127,12 @@ func TestResolveSessionFailures(t *testing.T) {
 		})
 }
 
-// apiKeyRow is the row ResolveAPIKey reads: id, user_id, role, expires_at,
-// agent_id, agent_scopes, scope, org_id, sandbox_id.
 func apiKeyRow() []any {
 	return row("key-1", "user-1", "member", int64(1_700_000_600), "", "", `["agent:read"]`, "", "")
 }
 
-// TestResolveAPIKeyDecoding holds how the row becomes an ActiveAPIKey: a user's
-// own key reads no agent, an agent's key reads the agent's id and current scopes,
-// and the key's own scope is returned as stored.
+// TestResolveAPIKeyDecoding: a user's own key reads no agent; an agent's key reads
+// the agent's current scopes; the key's scope is returned as stored.
 func TestResolveAPIKeyDecoding(t *testing.T) {
 	t.Parallel()
 
@@ -197,7 +186,6 @@ func TestResolveAPIKeyDecoding(t *testing.T) {
 	}
 }
 
-// TestResolveAPIKeyDefects is TestResolveSessionDefects for the key row.
 func TestResolveAPIKeyDefects(t *testing.T) {
 	t.Parallel()
 
@@ -220,10 +208,9 @@ func TestResolveAPIKeyDefects(t *testing.T) {
 	}
 }
 
-// TestResolveAPIKeyStatement pins what makes a key usable. It reads as a session
-// does, and also: the agent's scopes are read now from its row, and a key whose
-// agent is revoked is not active whether or not its own secret was revoked with
-// it.
+// TestResolveAPIKeyStatement pins what makes a key usable, reading as a session
+// does, plus: agent scopes are read now, and a key of a revoked agent is inactive
+// whether or not its own secret was revoked.
 func TestResolveAPIKeyStatement(t *testing.T) {
 	t.Parallel()
 
@@ -249,8 +236,7 @@ func TestResolveAPIKeyStatement(t *testing.T) {
 			"AND (k.agent_id IS NULL OR (a.id IS NOT NULL AND a.revoked_at IS NULL))",
 			"u.org_id AS org_id",
 			"COALESCE(a.sandbox_id, '') AS sandbox_id",
-			// A key of an agent in a sandbox needs the sandbox to stand, unexpired as of now,
-			// of the kind the agent's own foreign key names.
+			// A sandboxed agent's key needs a standing, unexpired sandbox of the agent's kind.
 			"AND (a.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g " +
 				"WHERE g.id = a.sandbox_id AND g.kind = a.sandbox_kind AND g.expires_at > ?))",
 		},
@@ -258,7 +244,6 @@ func TestResolveAPIKeyStatement(t *testing.T) {
 	})
 }
 
-// TestResolveAPIKeyFailures holds how a failed or malformed batch is reported.
 func TestResolveAPIKeyFailures(t *testing.T) {
 	t.Parallel()
 
@@ -268,9 +253,8 @@ func TestResolveAPIKeyFailures(t *testing.T) {
 		})
 }
 
-// TestResolveQueriesShareTheActivePredicate holds that every query that
-// decides whether a presented secret may be used includes the one predicate, so
-// none can drift from the others.
+// TestResolveQueriesShareTheActivePredicate: every query that decides whether a
+// presented secret may be used includes the one predicate, so none can drift.
 func TestResolveQueriesShareTheActivePredicate(t *testing.T) {
 	t.Parallel()
 
@@ -285,8 +269,6 @@ func TestResolveQueriesShareTheActivePredicate(t *testing.T) {
 	}
 }
 
-// TestCreateSession holds the batch a login writes: the flags update, the
-// secret, then the session's own row, in that order, in one call.
 func TestCreateSession(t *testing.T) {
 	t.Parallel()
 
@@ -326,9 +308,8 @@ func TestCreateSession(t *testing.T) {
 				wantStatement{
 					fragments: []string{
 						"INSERT INTO sessions (id, kind, user_id, credential_id, granted_from)",
-						// The account is the passkey's owner, read in the write, and
-						// must not be revoked: no row makes user_id NULL and fails
-						// the batch, which rolls the secret and the flags back.
+						// The account is read in the write: a revoked account makes user_id NULL and
+						// fails the batch, rolling the secret and flags back.
 						"(SELECT c.user_id FROM credentials c JOIN users u ON u.id = c.user_id " +
 							"WHERE c.id = ? AND u.revoked_at IS NULL)",
 					},
@@ -339,9 +320,8 @@ func TestCreateSession(t *testing.T) {
 	}
 }
 
-// TestCreateSessionOrder holds that the session's own row is written last, after
-// the flags and the secret it depends on: a failure of the last statement is
-// what undoes the first two.
+// TestCreateSessionOrder: the session row is written last, so its failure undoes
+// the flags and the secret.
 func TestCreateSessionOrder(t *testing.T) {
 	t.Parallel()
 
@@ -365,8 +345,6 @@ func TestCreateSessionOrder(t *testing.T) {
 	}
 }
 
-// TestCreateSessionFailures holds that a replay, a deleted passkey and a revoked
-// account (all conflicts) and every other failure come back as classified.
 func TestCreateSessionFailures(t *testing.T) {
 	t.Parallel()
 
@@ -379,8 +357,6 @@ func TestCreateSessionFailures(t *testing.T) {
 		})
 }
 
-// TestRevokeSecret holds the outcome of a logout: the number of rows the write
-// changed says whether this request ended the secret.
 func TestRevokeSecret(t *testing.T) {
 	t.Parallel()
 
@@ -410,12 +386,8 @@ func TestRevokeSecret(t *testing.T) {
 				t.Errorf("revoked = %v, want %v", revoked, test.revoked)
 			}
 
-			// Only a secret not yet revoked as of now is changed: one already
-			// revoked keeps its earlier time and one scheduled for later is
-			// brought forward, so revoking twice cannot move a revocation
-			// later and a change means this request ended it. The secret must
-			// be the user's session or API key, in the write itself, and the
-			// kind is not a condition beyond that.
+			// Only a not-yet-revoked secret is changed, so revoking twice cannot move a
+			// revocation later; ownership is checked in the write.
 			checkBatch(t, fake, wantStatement{
 				fragments: []string{
 					"UPDATE secrets SET revoked_at = ?1",
@@ -430,7 +402,6 @@ func TestRevokeSecret(t *testing.T) {
 	}
 }
 
-// TestRevokeSecretFailures holds how a failed or malformed batch is reported.
 func TestRevokeSecretFailures(t *testing.T) {
 	t.Parallel()
 
@@ -440,9 +411,8 @@ func TestRevokeSecretFailures(t *testing.T) {
 		})
 }
 
-// TestSecretCodes pins the wire codes the operations report, and the kinds the
-// store binds. Clients and dashboards match on the codes, and the kinds must
-// equal the literals the migration fixes (TestKindsMatchTheMigration).
+// TestSecretCodes pins the wire codes clients match on, and the kinds the store
+// binds, which must equal the migration's literals.
 func TestSecretCodes(t *testing.T) {
 	t.Parallel()
 
@@ -465,13 +435,9 @@ func TestSecretCodes(t *testing.T) {
 	}
 }
 
-// TestRevokeSecretStaysWithinTheUsersSecrets holds that no revoke statement
-// writes a bare secret id without scoping it: the only write to secrets whose
-// rows are not selected by the user's own tables is the invitation revoke,
-// which is matched by the invitation kind, bound as an argument. A write to an
-// OAuth secret is scoped through the grant or access token row it belongs to,
-// which in turn names the owner (user_id), the presenting client (client_id) or
-// the grant the rotation just rotated (the new refresh hash).
+// TestRevokeSecretStaysWithinTheUsersSecrets holds that no revoke statement writes
+// a bare secret id: every write to secrets is scoped through the owner's rows,
+// except the invitation revoke, which is matched by the bound invitation kind.
 func TestRevokeSecretStaysWithinTheUsersSecrets(t *testing.T) {
 	t.Parallel()
 

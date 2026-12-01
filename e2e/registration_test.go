@@ -3,25 +3,9 @@
 //nolint:goconst,funlen,cyclop,lll,gosmopolitan,maintidx // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// registration_test.go drives POST /api/register/begin and /finish against the
-// real Worker: TinyGo wasm, workerd, the real D1 driver and SQLite. The unit
-// tests fake the database and run the verifier under Go; what only this suite
-// can prove is:
-//
-//   - every stored column of an account and its first passkey, as the real SQL
-//     and the real D1 round trip leave them (types, bytes, JSON spelling);
-//   - the worst-case name (6x JSON escaping) still fits the users.profile CHECK
-//     through the real database, so a valid request is never a 500;
-//   - that every refusal leaves NOTHING behind (users and credentials stay 0);
-//   - that begin is stateless and its answers do not reveal why a code is bad;
-//   - the atomic point of acceptance under real concurrency (exactly one
-//     winner, losers get a clean 4xx, never a 5xx) and the UNIQUE constraints.
-//
-// REVIEW.md categories covered: input edge cases (names, codes, every body
-// shape), interleaving (racing finishes, replay races), payload size (bytes vs
-// runes, the exact byte of every bound, 32 KiB body cap), permission confusion
-// (client-chosen role, another ceremony's challenge) and type/bound confusion
-// (JSON strings vs bytes, the 6x escape expansion vs the 1024-byte CHECK).
+// Registration against the real Worker, workerd and D1: stored columns as the
+// real SQL leaves them, refusals that leave nothing behind, and racing finishes.
+// See docs/registration_design.md.
 
 import (
 	"bytes"
@@ -56,9 +40,7 @@ const (
 	regFirstRunID = "00000000-0000-7000-8000-00000000c001"
 )
 
-// regSeedInvitation inserts an invitation whose token is code (stored as its
-// hash, the way the Worker stores it) with the given type, cap and state:
-// "revoked" revokes its secret at second 1, "expired" lets it expire at second 1.
+// regSeedInvitation inserts an invitation for code; "revoked" and "expired" set that time to second 1.
 func regSeedInvitation(t *testing.T, id, code, kind string, numInvites int, extra string) {
 	t.Helper()
 
@@ -77,10 +59,7 @@ func regSeedInvitation(t *testing.T, id, code, kind string, numInvites int, extr
 	seed(t, "INSERT INTO invitations (id, type, label, num_invites) VALUES (?, ?, 'e2e', ?)", id, kind, numInvites)
 }
 
-// regOpenFirstRun is a fresh deployment, in which the first admin can register
-// with the configured first-run secret. The invitation is not stored: it is
-// created by the registration that redeems it, in the same write as the
-// account, so nothing is written here and the status is only read.
+// regOpenFirstRun is a fresh deployment, where the first-run invitation is created by the registration itself.
 func regOpenFirstRun(t *testing.T) {
 	t.Helper()
 
@@ -146,10 +125,8 @@ func regResponse(doc map[string]any) map[string]any {
 
 // ---- the happy path, column by column ---------------------------------------
 
-// TestRegistrationStoresEveryColumn registers the first admin through the real
-// endpoints and checks every column the Worker wrote, including the spelling of
-// the two JSON columns, the binary columns as BLOBs, and the types SQLite
-// stored (a number must not come back as a float or text through D1).
+// TestRegistrationStoresEveryColumn checks every column the Worker wrote, including SQLite types
+// (a number must not come back as a float or text through D1).
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationStoresEveryColumn(t *testing.T) {
@@ -159,8 +136,7 @@ func TestRegistrationStoresEveryColumn(t *testing.T) {
 
 	auth := newAuthenticator()
 	auth.priv = newKey(t)
-	// Unsorted, with a duplicate and an unknown value: the Worker stores them
-	// canonical (sorted, de-duplicated), unknown values included.
+	// Transports are stored sorted and de-duplicated, unknown values included.
 	auth.transports = []string{"usb", "internal", "usb", "hybrid", "x-future"}
 	auth.flags = flagUP | flagUV | flagAT | 0x08 | 0x10 // + BE + BS
 
@@ -262,10 +238,8 @@ func TestRegistrationStoresEveryColumn(t *testing.T) {
 	frExpectStatus(t, "after registration", frAccepted)
 }
 
-// TestRegistrationThenLogin proves the account registration created can sign in:
-// the stored key, handle and flags are what login needs. A credential that
-// registered as backup-eligible must keep that bit at login (section 6.1.3), and
-// one that did not must not gain it.
+// TestRegistrationThenLogin proves the stored key, handle and flags are what login needs, and that
+// the backup-eligible bit fixed at registration cannot change at login.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationThenLogin(t *testing.T) {
@@ -284,8 +258,7 @@ func TestRegistrationThenLogin(t *testing.T) {
 	// A second login with the same passkey works too: registration left it reusable.
 	login(t, pk)
 
-	// An assertion that claims backup eligibility the credential did not register
-	// with is refused (the stored BE bit is fixed for the life of the credential).
+	// An assertion claiming backup eligibility the credential did not register with is refused.
 	assert := pk.assertion()
 	assert.flags |= 0x08
 
@@ -293,9 +266,7 @@ func TestRegistrationThenLogin(t *testing.T) {
 	refusal.expect(t, "login claiming BE", http.StatusUnauthorized, codeInvalidLogin)
 }
 
-// TestRegistrationCredentialIDLengths registers credential ids of every bound
-// and checks the BLOB length stored. Bounds are 1 and 1023 (the schema CHECK);
-// 0 and 1024 are refused by the verifier before the database.
+// TestRegistrationCredentialIDLengths registers credential ids at every bound and checks the stored length.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationCredentialIDLengths(t *testing.T) {
@@ -320,8 +291,7 @@ func TestRegistrationCredentialIDLengths(t *testing.T) {
 			options := mustBeginRegistration(t, firstRunSecret, "Alice")
 			auth := newAuthenticator()
 			auth.credID = randomBytes(tt.length)
-			// attestationObject clamps the written length to 1023: write the
-			// true one so authData is honest about what follows.
+			// attestationObject clamps the written length to 1023: write the true one.
 			idLen := uint16(tt.length)
 			auth.credIDLen = &idLen
 
@@ -348,8 +318,7 @@ func TestRegistrationCredentialIDLengths(t *testing.T) {
 
 // ---- begin ------------------------------------------------------------------
 
-// TestRegistrationBegin proves begin is stateless, unique per call and carries
-// the options the verifier will accept.
+// TestRegistrationBegin proves begin is stateless and unique per call.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationBegin(t *testing.T) {
@@ -413,8 +382,7 @@ func TestRegistrationBegin(t *testing.T) {
 	}
 }
 
-// TestRegistrationBeginRefusesInvitations covers every way an invitation code
-// can be bad. All unredeemable causes must be the same 403 body: no oracle.
+// TestRegistrationBeginRefusesInvitations requires every unredeemable cause to give the same 403 body: no oracle.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationBeginRefusesInvitations(t *testing.T) {
@@ -483,12 +451,8 @@ func TestRegistrationBeginRefusesInvitations(t *testing.T) {
 	}
 }
 
-// regTimeStates are the stored time states of an invitation's secret that
-// decide whether it can still be redeemed, each as the SQL that sets it. The
-// rule is the shared active predicate: not revoked as of now (revoked_at is a
-// time, so one scheduled for later has not happened) and expires_at > now (so it
-// is expired AT its expires_at, not after). A margin of an hour keeps the
-// "later" cases away from the second the request is made in.
+// regTimeStates are stored time states of an invitation's secret, each as the SQL that sets it. An
+// invitation is expired AT its expires_at, and a revocation scheduled for later has not happened.
 func regTimeStates() []struct {
 	name       string
 	sql        string
@@ -522,10 +486,7 @@ func regApplyTimeState(t *testing.T, sql, id string) {
 	seed(t, sql, id)
 }
 
-// TestRegistrationBeginHonoursInvitationTimes holds the time rule of an
-// invitation at begin, which reads the invitation through invitationQuery: an
-// invitation that expires exactly now or was revoked as of now is refused with
-// the one opaque 403, and one whose revocation is still scheduled is accepted.
+// TestRegistrationBeginHonoursInvitationTimes holds the invitation time rule at begin.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationBeginHonoursInvitationTimes(t *testing.T) {
@@ -549,14 +510,8 @@ func TestRegistrationBeginHonoursInvitationTimes(t *testing.T) {
 	}
 }
 
-// TestRegistrationFinishHonoursInvitationTimes holds the same rule at finish,
-// where the invitation is read again and then insertUserQuery decides in the
-// write itself: the invitation is valid when the ceremony begins and its stored
-// time state changes before it finishes, so the begin-time read cannot be what
-// refuses it. The invitation is of the "member" type, because only a type with
-// a role can finish. The refusal is the same opaque 403 as at begin, and a refused
-// finish creates no account and no passkey. (The interleaving where the state
-// changes between finish's read and its write is the race tests' job.)
+// TestRegistrationFinishHonoursInvitationTimes holds the same rule at finish, for an invitation
+// whose time state changes after begin. The "member" type is used because only a type with a role can finish.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationFinishHonoursInvitationTimes(t *testing.T) {
@@ -584,11 +539,8 @@ func TestRegistrationFinishHonoursInvitationTimes(t *testing.T) {
 	}
 }
 
-// TestRegistrationBeginRefusesMalformedCodes: a code that is not an invitation
-// token (wrong length, wrong tag, wrong alphabet, not canonical) is refused by
-// the parser before any lookup, as 400 invalid_invitation, and nothing is
-// written. Tokens of the other kinds are refused here too: a session or an API
-// key is not an invitation.
+// TestRegistrationBeginRefusesMalformedCodes requires a code that is not an invitation token,
+// including other token kinds, to be refused by the parser before any lookup.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationBeginRefusesMalformedCodes(t *testing.T) {
@@ -629,14 +581,13 @@ func TestRegistrationBeginRefusesMalformedCodes(t *testing.T) {
 		})
 	}
 
-	// The refusals did not spend or disturb the first-run invitation.
+	// The refusals did not spend the first-run invitation.
 	options := mustBeginRegistration(t, firstRunSecret, "Alice")
 	post(t, pathRegisterEnd, newAuthenticator().finishBody(t, options, firstRunSecret, "Alice"), "").
 		expect(t, "the real secret afterwards", http.StatusCreated, "")
 }
 
-// TestRegistrationBeginParsesInputs covers the parsers' bounds at the exact
-// byte, through the real boundary, for the code and the name.
+// TestRegistrationBeginParsesInputs covers the code and name bounds at the exact byte.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationBeginParsesInputs(t *testing.T) {
@@ -721,9 +672,7 @@ func TestRegistrationBeginParsesInputs(t *testing.T) {
 	expectCount(t, "credentials", "0")
 }
 
-// TestRegistrationNullBodyQuirk pins what a JSON null body does at begin and
-// finish: encoding/json decodes null into the zero value, so the request is
-// then judged as an empty one (400 invalid_invitation). It must never succeed.
+// TestRegistrationNullBodyQuirk pins that a JSON null body decodes to the zero value and is refused, never accepted.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationNullBodyQuirk(t *testing.T) {
@@ -742,10 +691,8 @@ func TestRegistrationNullBodyQuirk(t *testing.T) {
 // regNameCase is one account name to try at begin and finish.
 type regNameCase struct {
 	name string
-	// raw is the JSON text of the name value, spliced into the body as is, so a
-	// case can send invalid UTF-8 or a lone surrogate escape.
-	raw string
-	// wantBegin is the begin status; wantCode its error code ("" for 200).
+	// raw is the JSON text of the name value, spliced in as is so a case can send invalid UTF-8.
+	raw       string
 	wantBegin int
 	wantCode  string
 	// wantProfile is the exact users.profile after a successful registration
@@ -834,10 +781,7 @@ func regNameCases() []regNameCase {
 	}
 }
 
-// TestRegistrationNames drives every name through begin and, when begin
-// accepts it, through a complete registration, then reads users.profile back.
-// The exact byte limits (128 bytes, never runes) and every refused class are in
-// the table.
+// TestRegistrationNames drives every name through begin and, when accepted, a complete registration.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationNames(t *testing.T) {
@@ -851,8 +795,7 @@ func TestRegistrationNames(t *testing.T) {
 				t.Fatalf("begin = %d %s, want %d %s", begin.status, begin.body, tt.wantBegin, tt.wantCode)
 			}
 
-			// finish takes the same name through the same parser first, so a
-			// refused name never reaches the verifier or the database.
+			// A refused name never reaches the verifier or the database.
 			if tt.wantBegin != http.StatusOK {
 				finishBody := regFinishWithRawName(t, tt.raw)
 
@@ -903,8 +846,7 @@ func TestRegistrationNames(t *testing.T) {
 	}
 }
 
-// regExpectPasskeyUser checks the passkey's user in the creation options: the
-// username is the email address and the display name is the account name.
+// regExpectPasskeyUser checks the passkey's username is the email and its display name is the account name.
 func regExpectPasskeyUser(t *testing.T, options creationOptions, wantDisplayName string) {
 	t.Helper()
 
@@ -927,8 +869,7 @@ func regSpliceName(t *testing.T, body []byte, raw string) []byte {
 
 	doc["name"] = json.RawMessage(raw)
 
-	// json.Marshal of a RawMessage validates and re-compacts it, which would
-	// repair invalid UTF-8; build the object by hand so the bytes go out as is.
+	// json.Marshal of a RawMessage would repair invalid UTF-8; build the object by hand.
 	var out bytes.Buffer
 
 	out.WriteByte('{')
@@ -954,9 +895,7 @@ func regSpliceName(t *testing.T, body []byte, raw string) []byte {
 	return out.Bytes()
 }
 
-// regFinishWithRawName is a finish body whose name is the raw JSON text and
-// whose other members are well formed (a stale challenge: only the name is
-// under test, and it is parsed first).
+// regFinishWithRawName is a finish body with a raw name and a stale challenge: the name is parsed first.
 func regFinishWithRawName(t *testing.T, raw string) []byte {
 	t.Helper()
 
@@ -966,11 +905,8 @@ func regFinishWithRawName(t *testing.T, raw string) []byte {
 	return regSpliceName(t, newAuthenticator().finishBody(t, options, firstRunSecret, "placeholder"), raw)
 }
 
-// TestRegistrationWorstCaseNameFitsTheProfileCheck is the type/bound-confusion
-// test for names: Go's encoding/json writes '<', '>' and '&' as \u003c (six
-// bytes for one), so 128 bytes of '<' are 768 bytes in users.profile, which the
-// schema CHECK bounds at 1024. It must register (201), not trip the CHECK (a
-// 500 invitation/rejected) or the body cap.
+// TestRegistrationWorstCaseNameFitsTheProfileCheck: encoding/json writes '<' as \u003c, so 128 bytes
+// of '<' are 768 bytes in users.profile and must still fit its CHECK.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationWorstCaseNameFitsTheProfileCheck(t *testing.T) {
@@ -1048,9 +984,8 @@ func regEmailCases() []regEmailCase {
 	}
 }
 
-// TestRegistrationEmails drives every email address through begin and, when
-// begin accepts it, through a complete registration, then reads users.profile
-// back: the address is stored exactly as sent, in its own spelling.
+// TestRegistrationEmails drives every email address through begin and, when accepted, a complete
+// registration; the address is stored exactly as sent.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationEmails(t *testing.T) {
@@ -1063,8 +998,7 @@ func TestRegistrationEmails(t *testing.T) {
 			if !tt.ok {
 				begin.expect(t, "begin", http.StatusBadRequest, regCodeEmail)
 
-				// finish takes the same address through the same parser first,
-				// so a refused one never reaches the verifier or the database.
+				// A refused address never reaches the verifier or the database.
 				options := creationOptions{}
 				options.PublicKey.Challenge = b64(randomBytes(73))
 
@@ -1107,9 +1041,7 @@ func TestRegistrationEmails(t *testing.T) {
 	}
 }
 
-// TestRegistrationEmailIsBoundToTheChallenge: the address begin was given is the
-// only one finish accepts, so a client cannot begin with one address and finish
-// with another, and an email-less finish is refused as invalid.
+// TestRegistrationEmailIsBoundToTheChallenge: finish accepts only the address begin was given.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationEmailIsBoundToTheChallenge(t *testing.T) {
@@ -1164,11 +1096,8 @@ func TestRegistrationEmailIsBoundToTheChallenge(t *testing.T) {
 	}
 }
 
-// TestRegistrationWorstCaseProfileFitsTheCheck is the bound-confusion test for
-// the profile as a whole: the longest name, all of it escaped (128 bytes of '<',
-// six each), beside the longest email address, must still be at most the 1024
-// bytes of the users.profile CHECK, and so must register (201) rather than trip
-// the CHECK or the body caps.
+// TestRegistrationWorstCaseProfileFitsTheCheck: the longest escaped name beside the longest email
+// must still fit the users.profile CHECK.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationWorstCaseProfileFitsTheCheck(t *testing.T) {
@@ -1216,8 +1145,7 @@ type regRefusal struct {
 	wantCode   string
 }
 
-// regRun begins a fresh ceremony for every row (they must not interfere),
-// sends the refusal's body and asserts status, code and an untouched database.
+// regRun begins a fresh ceremony per row, sends the refusal's body and asserts an untouched database.
 func regRun(t *testing.T, rows []regRefusal) {
 	t.Helper()
 
@@ -1233,9 +1161,7 @@ func regRun(t *testing.T, rows []regRefusal) {
 				t.Errorf("finish = %d %s, want %d %s", got.status, got.body, tt.wantStatus, tt.wantCode)
 			}
 
-			// A refused registration leaves nothing behind, the first-run
-			// invitation included: it is created only by the write that also
-			// creates the account.
+			// The first-run invitation is created only by the write that creates the account.
 			regExpectNothingWritten(t, tt.name)
 			expectCount(t, "invitations", "0")
 			expectCount(t, "secrets", "0")
@@ -1280,16 +1206,9 @@ func regWithChallenge(edit func(challenge []byte) []byte) func(*testing.T, creat
 	}
 }
 
-// TestRegistrationChallengeRefusals tampers with the signed challenge in every
-// region (version byte, expiry bytes, nonce, tag), and sends truncated,
-// extended, empty and mis-encoded ones. Every one must be 400 invalid_challenge
-// (or invalid_credential for a challenge the verifier cannot even decode) and
-// leave nothing behind.
-//
-// The expiry cannot be exercised end to end: the Worker's clock is the real one
-// and the challenge's TTL is five minutes. An expired challenge is therefore
-// only reachable with a forged expiry, which the HMAC refuses first. This is
-// flagged in the report: expiry itself is covered by the unit tests.
+// TestRegistrationChallengeRefusals tampers with every region of the signed challenge and sends
+// malformed ones. Expiry is not reachable end to end: the Worker's clock is real and a forged
+// expiry fails the HMAC first.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationChallengeRefusals(t *testing.T) {
@@ -1347,7 +1266,6 @@ func TestRegistrationChallengeRefusals(t *testing.T) {
 
 			return c
 		}), 400, regCodeChal},
-		// A zero-length challenge is refused by the verifier (empty challenge).
 		{"zero-length challenge", regWithChallenge(func([]byte) []byte { return nil }), 400, regCodeCred},
 		{"challenge never issued (73 random bytes)", regWithChallenge(func([]byte) []byte { return randomBytes(73) }), 400, regCodeChal},
 		{"challenge never issued (16 random bytes)", regWithChallenge(func([]byte) []byte { return randomBytes(16) }), 400, regCodeChal},
@@ -1365,8 +1283,7 @@ func TestRegistrationChallengeRefusals(t *testing.T) {
 		{"challenge from another (valid) code", func(t *testing.T, options creationOptions) []byte {
 			t.Helper()
 
-			// The code must be redeemable for the request to get past the
-			// challenge: the order is verifier, challenge, then invitation.
+			// The order is verifier, challenge, then invitation, so the code must be redeemable.
 			return newAuthenticator().finishBody(t, options, regSpareCode, "Alice")
 		}, 400, regCodeChal},
 		{"challenge from the code in another case", func(t *testing.T, options creationOptions) []byte {
@@ -1379,9 +1296,7 @@ func TestRegistrationChallengeRefusals(t *testing.T) {
 	regRun(t, rows)
 }
 
-// TestRegistrationChallengeEncodings sends the challenge in clientDataJSON in
-// spellings that decode to the same bytes in lenient decoders: only the one
-// strict base64url spelling is accepted.
+// TestRegistrationChallengeEncodings requires only the one strict base64url spelling of the challenge.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationChallengeEncodings(t *testing.T) {
@@ -1411,11 +1326,8 @@ func TestRegistrationChallengeEncodings(t *testing.T) {
 		{"leading space", spell(func(c string) string { return " " + c }), 400, regCodeCred},
 		{"trailing newline", spell(func(c string) string { return c + "\n" }), 400, regCodeCred},
 		{"non-zero unused bits in the last character (same bytes in a lenient decoder)", spell(func(c string) string {
-			// 73 bytes are 584 bits, in 98 characters of 6 bits: the last
-			// character carries 4 unused bits, which an honest encoder
-			// writes as zero. The challenge's last character therefore has
-			// its low 4 bits clear; setting one gives a spelling Go's
-			// lenient decoder reads as the very same bytes.
+			// The last of 98 characters carries 4 unused bits; setting one gives a spelling
+			// Go's lenient decoder reads as the same bytes.
 			alphabet := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 			index := strings.IndexByte(alphabet, c[len(c)-1])
 
@@ -1478,9 +1390,7 @@ func TestRegistrationChallengeEncodings(t *testing.T) {
 	regRun(t, rows)
 }
 
-// TestRegistrationCrossCeremonyChallenge uses a login challenge for a
-// registration (and a registration challenge as a login challenge): the two
-// ceremonies derive different keys, so neither opens as the other.
+// TestRegistrationCrossCeremonyChallenge requires a login challenge to fail for registration and vice versa.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationCrossCeremonyChallenge(t *testing.T) {
@@ -1501,9 +1411,7 @@ func TestRegistrationCrossCeremonyChallenge(t *testing.T) {
 	t.Run("registration challenge used for login", func(t *testing.T) {
 		pk := newAdmin(t)
 
-		// The first-run code is spent now, so a registration challenge needs a
-		// redeemable invitation of its own. begin only reads the invitation, so
-		// the role-less type serves.
+		// The first-run code is spent; begin only reads, so a role-less invitation serves.
 		regSeedInvitation(t, regFirstRunID, regNoRoleCode, regNoRoleType, 1, "")
 
 		forged := mustBeginRegistration(t, regNoRoleCode, "Eve")
@@ -1523,8 +1431,7 @@ func TestRegistrationCrossCeremonyChallenge(t *testing.T) {
 	})
 }
 
-// TestRegistrationPasskeyRefusals sends honest challenges with dishonest
-// passkey responses: wrong origin, RP, flags, type, ids and transports.
+// TestRegistrationPasskeyRefusals sends honest challenges with dishonest passkey responses.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationPasskeyRefusals(t *testing.T) {
@@ -1777,9 +1684,7 @@ func TestRegistrationPasskeyRefusals(t *testing.T) {
 	regRun(t, rows)
 }
 
-// regCBOR encodes v canonically for the authenticator callbacks, which run
-// without the test's own t in scope. An encoding failure is a mistake in the
-// test table itself, so it panics.
+// regCBOR encodes v canonically for authenticator callbacks, which have no t, so it panics on failure.
 func regCBOR(v any) []byte {
 	enc, err := cbor.CTAP2EncOptions().EncMode()
 	if err != nil {
@@ -1794,9 +1699,7 @@ func regCBOR(v any) []byte {
 	return out
 }
 
-// TestRegistrationAcceptedEnvelopeVariants are finish bodies that look unusual
-// but are legal, and must register (201): the members the design says are
-// ignored, clientExtensionResults empty, and the member order.
+// TestRegistrationAcceptedEnvelopeVariants are unusual but legal finish bodies that must register.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationAcceptedEnvelopeVariants(t *testing.T) {
@@ -1832,8 +1735,7 @@ func TestRegistrationAcceptedEnvelopeVariants(t *testing.T) {
 	}
 }
 
-// TestRegistrationTransports covers the transport hint list at its bounds and
-// with hostile entries, and the canonical metadata it is stored as.
+// TestRegistrationTransports covers the transport list at its bounds and its canonical stored form.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationTransports(t *testing.T) {
@@ -1851,7 +1753,6 @@ func TestRegistrationTransports(t *testing.T) {
 		transports any
 		wantStatus int
 		wantCode   string
-		// wantStored is the exact metadata transports array when registered.
 		wantStored string
 	}{
 		{"none", []any{}, 201, "", `[]`},
@@ -1935,15 +1836,12 @@ func TestRegistrationTransports(t *testing.T) {
 	}
 }
 
-// TestRegistrationRequestEnvelope sends malformed finish requests: unknown
-// members at every level, repeated keys, wrong types of every field, trailing
-// garbage and the body-size cap. None may write anything.
+// TestRegistrationRequestEnvelope sends malformed finish requests; none may write anything.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationRequestEnvelope(t *testing.T) {
 	rows := []struct {
-		name string
-		// build returns the body; raw bodies ignore the honest one.
+		name       string
 		build      func(t *testing.T, honest []byte) []byte
 		wantStatus int
 		wantCode   string
@@ -2193,7 +2091,7 @@ func regPrepare(t *testing.T, name string) regPrepared {
 	return regPrepared{name: name, auth: auth, body: auth.finishBody(t, options, firstRunSecret, name)}
 }
 
-// regRace posts every body at once, released together, and returns the replies.
+// regRace posts every body at once, released together.
 func regRace(t *testing.T, bodies [][]byte) []reply {
 	t.Helper()
 
@@ -2216,12 +2114,7 @@ func regRace(t *testing.T, bodies [][]byte) []reply {
 	return replies
 }
 
-// TestRegistrationRacingFirstRunFinishes begins N registrations with the
-// first-run code, then finishes all of them at once. The conditional insert is
-// the single point of acceptance: exactly one 201, exactly one user and one
-// credential; every loser is a clean 403 invalid_invitation (its advisory read
-// already saw the account) or 409 registration_accept_failed (it lost the
-// write); never a 5xx.
+// TestRegistrationRacingFirstRunFinishes finishes N registrations at once: exactly one wins and every loser is a clean 4xx.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationRacingFirstRunFinishes(t *testing.T) {
@@ -2284,9 +2177,7 @@ func TestRegistrationRacingFirstRunFinishes(t *testing.T) {
 	t.Logf("all rounds: %v", total)
 }
 
-// TestRegistrationReplayRace sends the SAME finish body twice at once, many
-// times over: the user handle and credential id are unique, so exactly one may
-// win. The loser must be a clean 4xx.
+// TestRegistrationReplayRace sends the same finish body twice at once; exactly one may win.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationReplayRace(t *testing.T) {
@@ -2318,8 +2209,7 @@ func TestRegistrationReplayRace(t *testing.T) {
 	}
 }
 
-// TestRegistrationSequentialReplay replays a finished registration: the second
-// attempt must be refused with nothing duplicated.
+// TestRegistrationSequentialReplay requires a replayed registration to be refused with nothing duplicated.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationSequentialReplay(t *testing.T) {
@@ -2338,17 +2228,9 @@ func TestRegistrationSequentialReplay(t *testing.T) {
 	expectCount(t, "credentials", "1")
 }
 
-// TestRegistrationUniqueConstraints exercises the UNIQUE guards through a
-// multi-use invitation, where the cap does not stop the second registration and
-// only the credential/handle uniqueness can. The invitation type is e2e_no_role
-// (the only types with a role are first_run, which is single use), so the Worker
-// cannot redeem it: see TestRegistrationInvitationWithoutRole. The constraint
-// itself is therefore proved at the database, with the statements registration
-// issues, in TestRegistrationBatchConstraints.
-//
-// What the Worker CAN prove end to end is the first_run path: after the winner,
-// a second registration with the same credential id or the same public key is
-// refused cleanly (the invitation is spent), never a 5xx.
+// TestRegistrationUniqueConstraints requires a second registration reusing a credential id or public
+// key after the first-run winner to be refused cleanly. The constraints themselves are proved at the
+// database in TestRegistrationBatchConstraints.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationSameCredentialTwice(t *testing.T) {
@@ -2368,7 +2250,6 @@ func TestRegistrationSameCredentialTwice(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			regOpenFirstRun(t)
 
-			// Two ceremonies, different handles, begun while the invitation is open.
 			optionsA := mustBeginRegistration(t, firstRunSecret, "Alice")
 			optionsB := mustBeginRegistration(t, firstRunSecret, "Bob")
 
@@ -2408,12 +2289,8 @@ func TestRegistrationSameCredentialTwice(t *testing.T) {
 	}
 }
 
-// TestRegistrationBatchConstraints proves, against the real database, what the
-// registration batch relies on: uniqueness of the user handle, the credential id
-// and the public key, and the foreign key from credential to user. These are
-// the constraints a multi-use invitation would lean on; no Worker request can
-// reach them today (the only invitation type with a role is single use), so the
-// statements are tried directly.
+// TestRegistrationBatchConstraints proves the user handle, credential id and public key are unique
+// and credentials reference users. No Worker request can reach them, so the statements run directly.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationBatchConstraints(t *testing.T) {
@@ -2484,10 +2361,7 @@ func TestRegistrationBatchConstraints(t *testing.T) {
 	}
 }
 
-// TestRegistrationRolesComeFromTheInvitation proves a client cannot choose its
-// role: the finish body has no role member (unknown_field), and a response
-// naming role "admin" under any member is refused or ignored with the account
-// still getting the invitation's role.
+// TestRegistrationRolesComeFromTheInvitation proves a client cannot choose its role.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationRolesComeFromTheInvitation(t *testing.T) {
@@ -2510,9 +2384,7 @@ func TestRegistrationRolesComeFromTheInvitation(t *testing.T) {
 	}
 }
 
-// TestRegistrationSecondAccountViaFirstRun proves first_run is single use end to
-// end: after the admin exists, begin and finish with the same code are refused,
-// whether the ceremony began before or after, and the admin can still log in.
+// TestRegistrationSecondAccountViaFirstRun proves first_run is single use, whether the ceremony began before or after.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationSecondAccountViaFirstRun(t *testing.T) {
@@ -2535,15 +2407,9 @@ func TestRegistrationSecondAccountViaFirstRun(t *testing.T) {
 	}
 }
 
-// TestRegistrationOtherInvitationsAreInert seeds invitations of other types and
-// states next to the first-run one and proves none lets a registration through:
-// only the exact code of a redeemable, role-bearing invitation does.
-//
-// The first-run invitation is created by the first registration, and only on a
-// database with no invitation at all (docs/first_run_design.md). So the
-// bystanders are added after the first admin registered, and the two checks that
-// follow are that they stay refused and that, had they existed first, first run
-// could not have started.
+// TestRegistrationOtherInvitationsAreInert proves invitations of other types and states let no
+// registration through. The first-run invitation exists only on a database with no invitation, so the
+// bystanders are added after the first admin. See docs/first_run_design.md.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationOtherInvitationsAreInert(t *testing.T) {
@@ -2551,8 +2417,6 @@ func TestRegistrationOtherInvitationsAreInert(t *testing.T) {
 		regOpenFirstRun(t)
 		registerWith(t, "Admin")
 
-		// An already revoked and an already expired invitation of the role-less
-		// type: the first_run type is unique by construction.
 		regSeedInvitation(t, idInvitationA, regSpareCode, regNoRoleType, 5, "revoked")
 		regSeedInvitation(t, idInvitationB, regNoRoleCode, regNoRoleType, 5, "expired")
 
@@ -2567,14 +2431,11 @@ func TestRegistrationOtherInvitationsAreInert(t *testing.T) {
 		regOpenFirstRun(t)
 		regSeedInvitation(t, idInvitationA, regSpareCode, regNoRoleType, 5, "")
 
-		// The configured secret is no longer redeemable, because the first-run
-		// invitation can no longer be created.
+		// The configured secret is no longer redeemable: the first-run invitation can no longer be created.
 		beginRegistration(t, firstRunSecret, "Alice").
 			expect(t, "begin with the secret", http.StatusForbidden, regCodeInvalid)
 
-		// The bystander's type grants no role, and begin only reads, so it is
-		// accepted there as it is today; what the test holds is that it does not
-		// let the first admin in by any route, and that nothing was written.
+		// Begin only reads, so the role-less bystander is accepted there; it must not let the first admin in.
 		expectCount(t, "users", "0")
 		expectCount(t, "credentials", "0")
 		expectCount(t, "invitations", "1")
@@ -2582,19 +2443,14 @@ func TestRegistrationOtherInvitationsAreInert(t *testing.T) {
 	})
 }
 
-// TestRegistrationFirstRunIgnoresTheCap seeds a first_run invitation that allows
-// two accounts (num_invites = 2), which only a hand-edited database can hold.
-// first_run is additionally bound to "no account exists at all" in the write
-// (docs/first_run_design.md), so the cap of two must not admit a
-// second account: this is the one multi-use shape that has a role, and it
-// proves the stage-2 condition is the SQL's, independent of the cap.
+// TestRegistrationFirstRunIgnoresTheCap seeds a first_run invitation allowing two accounts, which
+// only a hand-edited database can hold: the write still requires that no account exists.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationFirstRunIgnoresTheCap(t *testing.T) {
 	reset(t)
 	regSeedInvitation(t, regFirstRunID, regSpareCode, "first_run", 2, "")
 
-	// Begin all three while no account exists, against the spare code.
 	bodyA := regPrepareBody(t, regSpareCode, "First")
 	bodyB := regPrepareBody(t, regSpareCode, "Second")
 	bodyC := regPrepareBody(t, regSpareCode, "Third")
@@ -2620,7 +2476,7 @@ func TestRegistrationFirstRunIgnoresTheCap(t *testing.T) {
 	expectCount(t, "users", "1")
 	expectCount(t, "credentials", "1")
 
-	// A later attempt, with the cap of two still not reached, is refused too.
+	// A later attempt is refused although the cap is not reached.
 	post(t, pathRegisterEnd, bodyC, "").expect(t, "third registration", http.StatusForbidden, regCodeInvalid)
 	expectCount(t, "users", "1")
 }
@@ -2634,16 +2490,8 @@ func regPrepareBody(t *testing.T, code, name string) []byte {
 	return newAuthenticator().finishBody(t, options, code, name)
 }
 
-// TestRegistrationIgnoredIntegerMember is the number type/bound-confusion test.
-// response.publicKeyAlgorithm is an int64 in the Go body type and is ignored by
-// the verifier (it is a copy of what the attestation object holds). JSON
-// numbers cross the JS boundary as float64, so the member is where a number
-// above 2^53 or in exponent form would show a confusion: it must either decode
-// exactly as an int64 (then be ignored) or be refused as a 400 type error. It
-// must never be a 5xx, and it must never change what is stored.
-//
-// A refused body writes nothing; an accepted one registers the same account an
-// honest body would (one user, one credential).
+// TestRegistrationIgnoredIntegerMember: JSON numbers cross the JS boundary as float64, so the ignored
+// publicKeyAlgorithm member must either decode exactly or be refused as 400, never 5xx or change what is stored.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationIgnoredIntegerMember(t *testing.T) {

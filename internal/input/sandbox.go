@@ -1,6 +1,6 @@
 package input
 
-// Error codes of the sandbox types.
+// Error codes, stable for clients.
 const (
 	CodeInvalidSandboxID     = "invalid_sandbox_id"
 	CodeInvalidSandboxFilter = "invalid_sandbox_filter"
@@ -12,10 +12,8 @@ const (
 		"01234567-89ab-cdef-0123-456789abcdef"
 )
 
-// SandboxID names the sandbox a request asks to create an agent in. It is an
-// identifier like ID, with its own code, so a client can tell a bad sandboxId
-// from a bad path id. It is never stored as it is: the write that uses it checks
-// that the sandbox exists and is the caller's.
+// SandboxID names the sandbox a request asks to create an agent in. It has its
+// own code so a client can tell a bad sandboxId from a bad path id.
 type SandboxID struct{ v string }
 
 // ParseSandboxID accepts exactly the canonical lower-case UUID text form.
@@ -27,22 +25,17 @@ func ParseSandboxID(raw string) (SandboxID, error) {
 	return SandboxID{v: raw}, nil
 }
 
-// String returns the id exactly as it was parsed. The zero SandboxID is empty
-// and names no sandbox.
+// String returns the id as parsed; the zero SandboxID is empty.
 func (s SandboxID) String() string { return s.v }
 
-// SandboxFilter is the sandbox a list request asks for, or nothing for no
-// filter.
+// SandboxFilter is the sandbox a list request asks for, or nothing for no filter.
 type SandboxFilter struct {
 	id  SandboxID
 	set bool
 }
 
-// ParseSandboxFilter reads the values of the "sandbox" query parameter. No
-// values mean no filter. Otherwise there must be exactly one value, a canonical
-// id: a repeated parameter is refused, not read as "any of", because which one
-// a layer would pick differs and a request must not mean two things. A present
-// but empty value is refused, not treated as absent.
+// ParseSandboxFilter reads the "sandbox" query parameter: no values mean no
+// filter, otherwise exactly one canonical id. A repeated or empty value is refused.
 func ParseSandboxFilter(values []string) (SandboxFilter, error) {
 	raw, present, single := singleValue(values)
 	if !single || (present && !canonicalUUID(raw)) {

@@ -107,9 +107,8 @@ func otherTags(tag secret.Tag) []secret.Tag {
 // replaceAt returns s with the byte at i replaced by r, which may be longer.
 func replaceAt(s string, i int, r string) string { return s[:i] + r + s[i+1:] }
 
-// tokenCases is the table for the type whose tag is given. The body is always
-// 43 characters, ending in 'A' (value 0, canonical) unless the case says
-// otherwise.
+// tokenCases is the table for the type whose tag is given; bodies end in 'A'
+// (canonical) unless the case says otherwise.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func tokenCases(tag secret.Tag) []parseCase {
@@ -557,11 +556,8 @@ func tokenOracle(tag secret.Tag) func(string) bool {
 	}
 }
 
-// fuzzToken is the fuzz target of one token type. Anything accepted has the
-// exact prefix, parses again to the same value, and its body decodes under the
-// strict rules to 32 bytes that encode back to the same body; Hash is the
-// SHA-256 of the token. Anything refused carries the type's code and fixed
-// text.
+// fuzzToken is the fuzz target of one token type: an accepted token round-trips
+// and hashes as SHA-256; a refused one carries the type's code and fixed text.
 func fuzzToken[T comparable](
 	f *testing.F, tag secret.Tag, code string, parse func(string) (T, error), str func(T) string, hash func(T) []byte,
 ) {
@@ -634,12 +630,8 @@ func FuzzParseAccessToken(f *testing.F) {
 		input.AccessToken.String, input.AccessToken.Hash)
 }
 
-// TestOAuthTokensAreNotCredentialsOfTheAPI: an OAuth code, refresh token or
-// access token presented where a key or a session is expected is refused by the
-// parser of that place with its own code, which the route boundary reports as
-// 401 (docs/oauth_design.md: grants carry no authsu scopes, and the API does not
-// accept an access token). The refusal is by prefix, so it holds for every body,
-// and the other way too: a key or a session is no OAuth token.
+// TestOAuthTokensAreNotCredentialsOfTheAPI: an OAuth token where a key or
+// session is expected is refused by prefix, and the other way round too.
 func TestOAuthTokensAreNotCredentialsOfTheAPI(t *testing.T) {
 	t.Parallel()
 

@@ -2,23 +2,10 @@
 
 package e2e_test
 
-// shards_test.go runs the suite on several Workers at once.
-//
-// The tests are slow because each one waits on HTTP round trips and seeding,
-// not because they are heavy, and one Worker serves them one at a time (they
-// share a database, see docs/TESTING.md). So the suite is cut into slices, and
-// each slice runs on its own Worker, on its own port, over its own database in
-// its own state directory. Slices share nothing but the read-only build/, so no
-// test can see another slice's data and no test needs to know it is sliced.
-//
-// A slice is a process started with E2E_SHARD_INDEX=i and E2E_SHARD_TOTAL=n: it
-// runs every n-th test (declaration order, starting at i), which spreads the
-// slow files across slices without a timing table to keep up to date. CI starts
-// one such process per job, on separate machines.
-//
-// Locally, the process `go test` started is the coordinator: it re-executes
-// itself once per slice with those variables set and prefixes each slice's
-// output with its number. It never starts a Worker itself.
+// This file splits the suite into slices, each on its own Worker and database
+// (E2E_SHARD_INDEX=i, E2E_SHARD_TOTAL=n runs every n-th test starting at i).
+// Locally, the `go test` process re-executes itself once per slice and never
+// starts a Worker; CI starts one slice per job. See docs/TESTING.md.
 
 import (
 	"bufio"
@@ -38,8 +25,6 @@ import (
 	"syscall"
 )
 
-// shardCount is how many slices a local run uses: $E2E_SHARDS when set (1 turns
-// sharding off), else defaultShards.
 func shardCount() int {
 	if value := os.Getenv(shardsEnv); value != "" {
 		n, err := strconv.Atoi(value)
@@ -51,8 +36,8 @@ func shardCount() int {
 	return defaultShards
 }
 
-// sliceFromEnv reads E2E_SHARD_INDEX and E2E_SHARD_TOTAL. ok is false when
-// neither is set (a plain run); both must be valid when either is.
+// sliceFromEnv returns ok=false when neither slice variable is set; both must be
+// valid when either is.
 func sliceFromEnv() (int, int, bool, error) {
 	indexText, totalText := os.Getenv(shardIndexEnv), os.Getenv(shardTotalEnv)
 	if indexText == "" && totalText == "" {
@@ -69,8 +54,7 @@ func sliceFromEnv() (int, int, bool, error) {
 	return index, total, true, nil
 }
 
-// selectSlice narrows this process to its slice, if it has one, by setting
-// -test.run to exactly its tests. A plain run is the whole suite.
+// selectSlice narrows this process to its slice by setting -test.run.
 func selectSlice(ctx context.Context) error {
 	index, total, ok, err := sliceFromEnv()
 	if err != nil || !ok {
@@ -105,11 +89,9 @@ func selectSlice(ctx context.Context) error {
 	return nil
 }
 
-// coordinate runs the tests that this process was asked for on shardCount
-// shards in parallel and returns the exit code `go test` should report.
+// coordinate runs the slices in parallel and returns the exit code to report.
 func coordinate(ctx context.Context, root string) int {
-	// TestMain runs before testing has parsed the command line, and the flags
-	// below are read through the flag package.
+	// TestMain runs before testing parses the command line.
 	if !flag.Parsed() {
 		flag.Parse()
 	}
@@ -124,14 +106,11 @@ func coordinate(ctx context.Context, root string) int {
 		return fail("%v", err)
 	}
 
-	// Every shard gets its own state directory under a base the caller may
-	// name (E2E_STATE) or, by default, the repository's git-ignored one.
 	base := os.Getenv(stateDirEnv)
 	if base == "" {
 		base = defaultState
 	}
 
-	// Relative to root, like the single-Worker path: wrangler is run from root.
 	err = os.RemoveAll(filepath.Join(root, base))
 	if err != nil {
 		return fail("clear state: %v", err)
@@ -168,8 +147,6 @@ func coordinate(ctx context.Context, root string) int {
 	return 0
 }
 
-// shardOf returns the tests of one shard: every count-th test, starting at
-// shard.
 func shardOf(names []string, shard, count int) []string {
 	var mine []string
 
@@ -180,9 +157,8 @@ func shardOf(names []string, shard, count int) []string {
 	return mine
 }
 
-// listTests asks the test binary for the top-level tests that the command
-// line selects, so -test.run given to `go test` still narrows the run.
-// -test.list takes the pattern as its own argument and ignores -test.run.
+// listTests lists the top-level tests the command line selects; -test.list
+// ignores -test.run, so the pattern is passed to it explicitly.
 func listTests(ctx context.Context, exe string) ([]string, error) {
 	pattern := flagValue("run")
 	if pattern == "" {
@@ -216,9 +192,6 @@ func listTests(ctx context.Context, exe string) ([]string, error) {
 	return names, nil
 }
 
-// flagValue is the current value of a testing flag, or "" when it is not
-// defined. Reading them through the flag package means the spelling `go test`
-// used (-test.v, -test.v=true, -test.timeout 5m) does not matter.
 func flagValue(name string) string {
 	if f := flag.Lookup("test." + name); f != nil {
 		return f.Value.String()
@@ -227,8 +200,6 @@ func flagValue(name string) string {
 	return ""
 }
 
-// passThrough are the flags every slice inherits. -test.run and -test.skip go
-// too: the slice lists the tests they select and then keeps its own share.
 func passThrough() []string {
 	var kept []string
 
@@ -241,9 +212,8 @@ func passThrough() []string {
 	return kept
 }
 
-// runShard runs one slice to the end and reports whether it passed. Its output
-// is held until it ends and then written in one piece, so slices never
-// interleave; a passing slice prints only its summary line unless -v is on.
+// runShard runs one slice and reports whether it passed. Output is written in
+// one piece at the end so slices never interleave.
 func runShard(ctx context.Context, exe string, shard, count int, state string, out *sync.Mutex) bool {
 	cmd := exec.CommandContext(ctx, exe, passThrough()...)
 	cmd.Env = append(os.Environ(),
@@ -266,8 +236,6 @@ func runShard(ctx context.Context, exe string, shard, count int, state string, o
 	return err == nil
 }
 
-// report writes a shard's output with a prefix on every line. A passing shard
-// is reduced to its last line (ok/PASS) unless -test.v is on.
 func report(dst io.Writer, shard int, output []byte, passed bool) {
 	verbose := flagValue("v") != "" && flagValue("v") != flagOff
 
@@ -290,15 +258,12 @@ func report(dst io.Writer, shard int, output []byte, passed bool) {
 	}
 }
 
-// flagOff is how the flag package prints a boolean flag that is not set.
 const flagOff = "false"
 
 var errBadSlice = errors.New("bad E2E_SHARD_INDEX/E2E_SHARD_TOTAL")
 
 var nameMeta = regexp.MustCompile(`[.+*?()|\[\]{}^$\\]`)
 
-// quoteAll escapes each test name for use inside a -test.run alternation. Test
-// names are Go identifiers today, so this is a guard, not a need.
 func quoteAll(names []string) []string {
 	quoted := make([]string, len(names))
 	for i, name := range names {

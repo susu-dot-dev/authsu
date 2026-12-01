@@ -3,15 +3,10 @@
 //nolint:goconst,funlen,cyclop,gocognit,gocyclo,maintidx,lll // a test that walks one scenario step by step reads best as one function, and its tables repeat inputs on purpose
 package e2e_test
 
-// oauth_flow_test.go drives the OAuth authorization server end to end through the
-// real Worker: the TinyGo wasm, the real D1 driver and the real SQLite, and a real
-// client metadata document served from this process over http://localhost, which
-// the development table (selected because the Worker's API_ORIGIN is localhost)
-// lets the Worker fetch.
-//
-// TestOAuthFullFlow is the PLAN's "done when", and logs each step so the e2e log
-// shows the whole flow. The ID token is verified here with the standard library
-// against the key set the Worker publishes, never with the Worker's own code.
+// Drives the OAuth authorization server end to end through the real Worker, with a
+// client metadata document served from this process over http://localhost (which
+// the Worker fetches because its API_ORIGIN is localhost). The ID token is verified
+// with the standard library, never with the Worker's own code. See docs/oauth_design.md.
 
 import (
 	"crypto"
@@ -31,11 +26,9 @@ import (
 	"time"
 )
 
-// oaSlack is how far a time the Worker read may be from this process's clock:
-// both run on one machine, so it only covers the request's own duration.
+// oaSlack is how far a time the Worker read may be from this process's clock.
 const oaSlack = 10 * time.Second
 
-// oaSteps numbers and logs the steps of a scenario.
 type oaSteps struct {
 	t *testing.T
 	n int
@@ -69,8 +62,7 @@ type oaJWKS struct {
 	} `json:"keys"`
 }
 
-// oaPublicKey fetches the key set and returns the one key it holds as a stdlib
-// key and its kid, after checking the key set is exactly what a verifier needs.
+// oaPublicKey returns the one key the Worker publishes as a stdlib key and its kid.
 func oaPublicKey(t *testing.T) (*rsa.PublicKey, string) {
 	t.Helper()
 
@@ -92,8 +84,7 @@ func oaPublicKey(t *testing.T) (*rsa.PublicKey, string) {
 		t.Errorf("key = %+v, want an RS256 signature key with e AQAB", key)
 	}
 
-	// Only public members: a private exponent or prime in the key set would be a
-	// catastrophe the typed decode above would hide.
+	// The typed decode above would hide a private member.
 	var raw struct {
 		Keys []map[string]any `json:"keys"`
 	}
@@ -113,7 +104,6 @@ func oaPublicKey(t *testing.T) (*rsa.PublicKey, string) {
 
 	pub := &rsa.PublicKey{N: new(big.Int).SetBytes(modulus), E: 65537}
 
-	// The key the Worker publishes is the one it was configured with.
 	der, err := base64.RawURLEncoding.DecodeString(signingKeyValue())
 	if err != nil {
 		t.Fatalf("decode the configured key: %v", err)
@@ -136,9 +126,8 @@ func oaPublicKey(t *testing.T) (*rsa.PublicKey, string) {
 	return pub, key.Kid
 }
 
-// oaVerifyJWT verifies an RS256 compact JWT with the standard library, and
-// returns its header and claims as objects. It fails the test on any defect: the
-// shape, the signature, or a header that is not exactly {alg, kid, typ}.
+// oaVerifyJWT verifies an RS256 compact JWT with the standard library and returns its
+// header and claims. The header must be exactly {alg, kid, typ}.
 func oaVerifyJWT(t *testing.T, token string, pub *rsa.PublicKey, kid string) map[string]any {
 	t.Helper()
 
@@ -172,8 +161,6 @@ func oaVerifyJWT(t *testing.T, token string, pub *rsa.PublicKey, kid string) map
 		t.Fatalf("the ID token's signature does not verify against the published key: %v", err)
 	}
 
-	// A tampered payload must not verify under the same signature, which holds
-	// the check above to its word.
 	tampered := sha256.Sum256([]byte(parts[0] + "." + b64([]byte(`{"sub":"x"}`))))
 	if rsa.VerifyPKCS1v15(pub, crypto.SHA256, tampered[:], raw[2]) == nil {
 		t.Fatalf("a different payload verifies under the signature")
@@ -203,11 +190,8 @@ func oaInt(t *testing.T, claims map[string]any, name string) int64 {
 	return int64(value)
 }
 
-// TestOAuthFullFlow is the whole authorization flow of docs/oauth_design.md
-// through the real Worker: authorize, the UI's reads and consent, the client's
-// token exchange (with the ID token verified against the key set), introspection,
-// refresh, and revocation of the grant. It runs once for a consent that creates
-// the agent and once for one that picks the user's existing agent.
+// TestOAuthFullFlow walks the whole flow of docs/oauth_design.md, once for a consent
+// that creates the agent and once for one that picks the user's existing agent.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthFullFlow(t *testing.T) {
@@ -322,7 +306,6 @@ func TestOAuthFullFlow(t *testing.T) {
 					t.Errorf("the grant's agent = %s, want the existing %s", got, agentID)
 				}
 
-				// Consent never writes an existing agent's list: it is as it was seeded.
 				if got := scalar(t, "SELECT scopes FROM agents WHERE id = ?", agentID); got != agentScope {
 					t.Errorf("the existing agent's list = %s, want it unchanged, %s", got, agentScope)
 				}
@@ -356,7 +339,6 @@ func TestOAuthFullFlow(t *testing.T) {
 				t.Errorf("the token endpoint's CORS headers = %v, want * without credentials", tokenReply.header)
 			}
 
-			// The ID token, verified with the standard library against the key set.
 			claims := oaVerifyJWT(t, issued.IDToken, pub, kid)
 			steps.logf("ID token verified with crypto/rsa against %s (kid %s): %v", pathJWKS, kid, claims)
 
@@ -392,7 +374,6 @@ func TestOAuthFullFlow(t *testing.T) {
 			again := (approved{client: client, pkce: pair, query: query, code: code}).exchange(t)
 			again.expectOAuth(t, "a second exchange of the code", http.StatusBadRequest, "invalid_grant")
 
-			// What was stored: hashes only, the refresh token under the grant's id, and the expiries.
 			expectStoredNowhere(t, issued.AccessToken, issued.RefreshToken)
 
 			refreshRow := mustSecretOf(t, issued.RefreshToken)
@@ -409,11 +390,7 @@ func TestOAuthFullFlow(t *testing.T) {
 			live, body := introspect(t, issued.AccessToken)
 			steps.logf("POST /oauth/introspect (access token) -> %s", body)
 
-			// The scope introspection reports is what the token may do at the resource: the
-			// token's own, without openid (the flow's, no scope of the resource), limited to
-			// what the resource defines and to the app scopes the agent holds. The new agent
-			// was given every app scope at consent (newAgentChoice) and the existing one was
-			// seeded with them, so the scope is the same for both.
+			// Both agents hold every app scope, so the introspected scope is the same for both.
 			if !live.Active || live.Scope != "mcp:read mcp:write" || live.ClientID != client.id || live.TokenType != "Bearer" ||
 				live.Sub != holder.userID || live.Act.Sub != agentID || live.Aud != oauthResource || live.Iss != target.apiOrigin ||
 				live.Oid != orgID || orgID == "" {
@@ -441,7 +418,7 @@ func TestOAuthFullFlow(t *testing.T) {
 			expectCount(t, "secrets WHERE kind = ?", "1", kindOAuthGrant)
 			expectCount(t, "secrets WHERE kind = ?", "1", kindOAuthAccess)
 
-			// 8. The old access token is inactive, the old refresh token is refused, and the new access token is live.
+			// 8. The old tokens are dead and the new access token is live.
 			expectInactive(t, "the replaced access token", issued.AccessToken)
 			steps.logf("POST /oauth/introspect (replaced access token) -> {\"active\":false}")
 

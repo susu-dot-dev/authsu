@@ -17,16 +17,13 @@ import (
 
 const ttl = login.ChallengeTTL
 
-// TestBeginSucceeds pins the whole response of a begin, byte for byte: the
-// options a browser is given, and that the challenge is the one the login key
-// makes, expiring after the TTL. Begin reads nothing from the database.
+// TestBeginSucceeds pins the whole begin response, including the challenge the login key makes.
 func TestBeginSucceeds(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
 	rec := r.post(login.PathBegin, "{}")
 
-	// The same challenge, made independently from the same entropy.
 	made, _, err := challenge.Create(r.config().LoginKey, counterEntropy(), r.now.Add(ttl))
 	if err != nil {
 		t.Fatalf("challenge: %v", err)
@@ -56,8 +53,7 @@ func TestBeginSucceeds(t *testing.T) {
 	}
 }
 
-// TestBeginReadsNothingFromTheRequest: login has no input before the ceremony, so
-// whatever the body holds, even nothing, is not read.
+// TestBeginReadsNothingFromTheRequest: login has no input before the ceremony.
 func TestBeginReadsNothingFromTheRequest(t *testing.T) {
 	t.Parallel()
 
@@ -74,15 +70,12 @@ func TestBeginReadsNothingFromTheRequest(t *testing.T) {
 	}
 }
 
-// TestBeginChallengesAreUnique: WebAuthn needs fresh entropy per challenge, and
-// the nonce is all the entropy a login challenge has. Many begins at the same
-// instant never repeat a challenge.
+// TestBeginChallengesAreUnique: the nonce is the only entropy, so no challenge may repeat.
 func TestBeginChallengesAreUnique(t *testing.T) {
 	t.Parallel()
 
 	const begins = 200
 
-	// The real entropy source: the fixture's counter wraps after a few begins.
 	r := newRig(t)
 	r.entropy = cryptorand.Reader
 	challenges := map[string]bool{}
@@ -96,9 +89,7 @@ func TestBeginChallengesAreUnique(t *testing.T) {
 	}
 }
 
-// TestBeginChallengesRepeatWithoutEntropy proves the uniqueness test above can
-// fail: with an entropy source that returns the same bytes every time, two
-// begins do produce the same challenge.
+// TestBeginChallengesRepeatWithoutEntropy proves the uniqueness test above can fail.
 func TestBeginChallengesRepeatWithoutEntropy(t *testing.T) {
 	t.Parallel()
 
@@ -110,9 +101,7 @@ func TestBeginChallengesRepeatWithoutEntropy(t *testing.T) {
 	}
 }
 
-// TestBeginChallengeOpensForLoginOnly checks what the issued challenge opens
-// for, through the challenge package: only the login key, no associated data,
-// and only until the TTL.
+// TestBeginChallengeOpensForLoginOnly: only the login key, no associated data, until the TTL.
 func TestBeginChallengeOpensForLoginOnly(t *testing.T) {
 	t.Parallel()
 
@@ -147,7 +136,7 @@ func TestBeginChallengeOpensForLoginOnly(t *testing.T) {
 	}
 }
 
-// TestBeginFailures: every way a begin is refused, with the exact answer.
+// TestBeginFailures: every refusal, with the exact answer.
 func TestBeginFailures(t *testing.T) {
 	t.Parallel()
 
@@ -194,8 +183,7 @@ func TestBeginFailures(t *testing.T) {
 	}
 }
 
-// TestBeginBodyLimitIsExact: a body of exactly MaxBeginBody bytes is read and
-// answered, one byte more is refused before it is read.
+// TestBeginBodyLimitIsExact: exactly MaxBeginBody is read; one byte more is refused.
 func TestBeginBodyLimitIsExact(t *testing.T) {
 	t.Parallel()
 
@@ -228,8 +216,7 @@ func TestBeginBodyLimitIsExact(t *testing.T) {
 	}
 }
 
-// TestBeginKeepsEntropyFailureForTheLog: the failure is the service's own, so a
-// client sees only the opaque answer, and its cause is for the log.
+// TestBeginKeepsEntropyFailureForTheLog: the client sees only the opaque answer; the cause is for the log.
 func TestBeginKeepsEntropyFailureForTheLog(t *testing.T) {
 	t.Parallel()
 

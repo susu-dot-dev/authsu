@@ -123,11 +123,8 @@ func TestParseAppScopeList(t *testing.T) {
 	}
 }
 
-// TestParseAppScopeListEntryBound holds the count bound at its edge: the most
-// names there can be that are distinct is every app scope, and the bound is
-// above it, so the count bound is refused only for a list that must repeat. It
-// is checked before the names are, so an oversized list is refused by its length
-// alone and does no per-name work.
+// TestParseAppScopeListEntryBound: the count bound sits above every distinct app
+// scope, so only a list that must repeat reaches it.
 func TestParseAppScopeListEntryBound(t *testing.T) {
 	t.Parallel()
 

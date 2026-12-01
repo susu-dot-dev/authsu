@@ -175,10 +175,7 @@ const (
 	opRevokeGrant = "RevokeGrant"
 )
 
-// grantData is a grant as consent wrote it, of either kind: the part both record
-// (store.GrantRequest, so its fields read as the grant's own), the agent that
-// holds it (empty for a grant the user holds), the agent a consent creates, and
-// whether it was a UserGrant, with the trusted list it was written with.
+// grantData is a grant as consent wrote it, of either kind, with the agent it creates.
 type grantData struct {
 	store.GrantRequest
 
@@ -190,10 +187,7 @@ type grantData struct {
 	Trusted  []string
 }
 
-// grantRow is a grant as the fake keeps it: what consent wrote, and what the
-// exchanges and the revocations did to it since. It models the rules the real
-// writes carry (store.rotateCodeQuery and the others), so a flow through the
-// routes behaves as one through the database would.
+// grantRow is a grant as the fake keeps it, modelling the real writes' rules.
 type grantRow struct {
 	grant    grantData
 	authTime time.Time
@@ -211,9 +205,7 @@ type grantRow struct {
 	accessExpires time.Time
 	accessRevoked bool
 
-	// issued are the access tokens a token exchange issued from this grant: they
-	// have their own secret and row, belong to the grant, are never replaced by a
-	// refresh and are live only while the grant is.
+	// issued are the access tokens an exchange issued; they are live only while the grant is.
 	issued []*issuedToken
 
 	revokedAt *time.Time
@@ -233,9 +225,8 @@ type issuedToken struct {
 // live reports whether the token is unexpired and unrevoked at now.
 func (t *issuedToken) live(now time.Time) bool { return !t.revoked && t.expires.After(now) }
 
-// expires is when the grant's secret stops being active: the retention of the
-// code-stage row, then the latest refresh token's. The code's own minute is not
-// the secret's expiry (see young).
+// expires is when the grant's secret stops being active; the code's own minute is not the
+// secret's expiry (see young).
 func (g *grantRow) expires() time.Time {
 	if g.rotated {
 		return g.refreshExpires
@@ -244,9 +235,7 @@ func (g *grantRow) expires() time.Time {
 	return g.grant.RetainUntil
 }
 
-// young reports whether the code is younger than lifetime at now, judged from
-// the consent as the exchange write judges it from the secret's creation: the
-// code is good while now is before consent plus its life.
+// young reports whether the code is younger than lifetime, judged from consent.
 func (g *grantRow) young(lifetime time.Duration, now time.Time) bool {
 	return g.grant.CreatedAt.Add(lifetime).After(now)
 }
@@ -256,20 +245,15 @@ func (g *grantRow) alive(now time.Time) bool {
 	return (g.revokedAt == nil || g.revokedAt.After(now)) && g.expires().After(now)
 }
 
-// fakeStore is the grant store: it applies the refusals of store.CreateUserGrant
-// and store.CreateAgentGrant in the order the real writes report them, models the exchanges, introspection
-// and revocations of the real writes, records every call, and can be programmed
-// to fail. A grant is the single use of its sealed request, so a second call
-// with the same granted_from is a replay.
+// fakeStore models the grant store's writes and their refusal order, records every call and
+// can be programmed to fail.
 type fakeStore struct {
 	// failure, when set, is returned by every operation before anything is
 	// written.
 	failure error
 
-	// inactiveUsers, endedSessions, agents, revokedAgents and agentNames are the
-	// facts the writes check: a revoked account, a session that was ended, the
-	// agents that exist (an agent is the user's and active, or is not there),
-	// the ones that were revoked since, and their names.
+	// inactiveUsers, endedSessions, agents, revokedAgents and agentNames are the facts the
+	// writes check.
 	inactiveUsers map[string]bool
 	endedSessions map[string]bool
 	agents        map[string]string
@@ -285,9 +269,7 @@ type fakeStore struct {
 	// id, which take the place of agentScopes' for that agent.
 	damagedLists map[string]string
 
-	// agentAppScopes is agents.app_scopes by agent id, as a list: what the write
-	// sets for an agent a consent creates (the agent.new.appScopes the user chose),
-	// and what an introspection reads live. A missing agent holds none.
+	// agentAppScopes is agents.app_scopes by agent id; a missing agent holds none.
 	agentAppScopes map[string][]string
 
 	// damagedAppLists are agents.app_scopes values that are not a list of names, by
@@ -308,9 +290,8 @@ type fakeStore struct {
 	// authTimes is when each session was created: a grant's auth_time.
 	authTimes map[string]time.Time
 
-	// edit, when set, changes what an exchange or a refresh reports of the
-	// grant, after it was rotated: it is how a test hands the routes a grant row
-	// the store would never have written.
+	// edit changes what an exchange or refresh reports, to hand the routes a row the store
+	// would never write.
 	edit func(*store.Exchanged)
 
 	// tokens are the access tokens the token exchange wrote, in order.
@@ -339,10 +320,8 @@ func newFakeStore() *fakeStore {
 	}
 }
 
-// CreateUserGrant is the contract of store.CreateUserGrant: the grant of a client
-// that is one of the trusted ids the call carries, held by the user. Any other
-// client creates nothing and is refused with store.ErrClientNotTrusted, the
-// authorization being in the write.
+// CreateUserGrant models store.CreateUserGrant: any client not in the trusted list is refused
+// with store.ErrClientNotTrusted.
 func (f *fakeStore) CreateUserGrant(_ context.Context, grant store.UserGrant) error {
 	data := grantData{GrantRequest: grant.GrantRequest, UserHeld: true, Trusted: grant.Trusted}
 	f.calls = append(f.calls, storeCall{op: opCreateUser, grant: data, now: grant.CreatedAt})
@@ -382,11 +361,7 @@ func (f *fakeStore) CreateAgentGrant(_ context.Context, grant store.AgentGrant) 
 	return nil
 }
 
-// ExchangeCode is the contract of store.ExchangeCode: a code is spent once, for
-// the client and the redirect URI it was approved for and the challenge of the
-// verifier, while it is younger than its life, and it, its account and its agent
-// are active. A resource it names must be the grant's, and is judged only for a
-// code that is otherwise good, as the real write's diagnosis does.
+// ExchangeCode models store.ExchangeCode, judging the resource only for an otherwise good code.
 func (f *fakeStore) ExchangeCode(
 	_ context.Context, exchange store.CodeExchange, now time.Time,
 ) (store.Exchanged, error) {
@@ -414,9 +389,8 @@ func (f *fakeStore) ExchangeCode(
 	return store.Exchanged{}, store.ErrInvalidGrant
 }
 
-// Refresh is the contract of store.Refresh: the scope asked for must be within
-// the grant's and the resource its own, for a token that is otherwise live and the
-// client's, and nothing is rotated when either is not.
+// Refresh models store.Refresh: scope and resource are checked for a live token and nothing
+// is rotated on refusal.
 func (f *fakeStore) Refresh(_ context.Context, exchange store.RefreshExchange, now time.Time) (store.Exchanged, error) {
 	f.calls = append(f.calls, storeCall{op: opRefresh, refresh: exchange, now: now})
 
@@ -459,9 +433,7 @@ func refreshedScope(g *grantRow, exchange store.RefreshExchange) (string, error)
 	}
 }
 
-// IntrospectAccessToken is the contract of store.IntrospectAccessToken: a live
-// access token, the grant's own or one an exchange issued, whose own resource is
-// exactly the one asked about.
+// IntrospectAccessToken models store.IntrospectAccessToken.
 func (f *fakeStore) IntrospectAccessToken(
 	_ context.Context, token input.AccessToken, target input.ResourceID, now time.Time,
 ) (store.ActiveAccessToken, bool, error) {
@@ -503,11 +475,8 @@ func (f *fakeStore) UserProfile(_ context.Context, id string) (string, bool, err
 	return profile, true, nil
 }
 
-// CreateExchangedToken is the contract of store.CreateExchangedToken: it records
-// the token and succeeds when the subject is the grant's own (primary) access
-// token, live, and for the resource the call names (an exchanged token is never a
-// subject, and a token of another resource is none), and returns
-// store.ErrSubjectInactive, recording nothing, otherwise.
+// CreateExchangedToken models store.CreateExchangedToken: the subject must be the grant's live
+// primary token for the named resource, else store.ErrSubjectInactive.
 func (f *fakeStore) CreateExchangedToken(_ context.Context, token store.ExchangedToken) error {
 	f.calls = append(f.calls, storeCall{op: opExchangeKey, issued: token, now: token.CreatedAt})
 
@@ -660,9 +629,7 @@ func (f *fakeStore) RevokeGrant(_ context.Context, owner string, id input.ID, no
 	return store.Grant{}, store.ErrNotFound
 }
 
-// agentList is the stored scope list of the agent as JSON text, read now, and ""
-// (NULL) for a grant the user holds, which has no agent. A list the test damaged
-// (damagedLists) is returned as it is, as the real column could hold it.
+// agentList is the agent's stored scope list as JSON, "" for a user-held grant.
 func (f *fakeStore) agentList(agent string) string {
 	if agent == "" {
 		return ""
@@ -699,9 +666,7 @@ func (f *fakeStore) agentAppList(agent string) string {
 	return string(list)
 }
 
-// liveToken finds the access token of the grant that has this hash, the grant's own
-// or one an exchange issued, and reports it if it and its grant, account and agent
-// are live at now. A token is live only while its grant is.
+// liveToken finds a grant's access token by hash if it and its grant, account and agent are live.
 func (f *fakeStore) liveToken(g *grantRow, hash []byte, now time.Time) (issuedToken, bool) {
 	if !g.rotated || !g.alive(now) || !f.usable(g) {
 		return issuedToken{}, false
@@ -736,10 +701,8 @@ func (f *fakeStore) record(data grantData) {
 	f.rows = append(f.rows, &grantRow{grant: data, authTime: authTime})
 }
 
-// supersede is the revocation an exchange makes of the older grants of the same
-// user, client and resource (store.supersedeGrantQuery): those consented before the
-// exchanged grant, by id, which is a UUIDv7. A revocation already due keeps its
-// time.
+// supersede models store.supersedeGrantQuery: older grants of the same user, client and
+// resource are revoked, keeping an earlier revocation time.
 func (f *fakeStore) supersede(exchanged *grantRow, now time.Time) {
 	for _, g := range f.rows {
 		older := g.grant.Owner == exchanged.grant.Owner && g.grant.ClientID == exchanged.grant.ClientID &&
@@ -854,9 +817,7 @@ func (f *fakeStore) owned(owner string) []*grantRow {
 	return out
 }
 
-// refuseUser is the refusal of store.CreateUserGrant, if there is one, in the
-// order the real write reports them: the account, then the client (the trusted
-// list), the session and the replay.
+// refuseUser is the refusal of store.CreateUserGrant, in the real write's order.
 func (f *fakeStore) refuseUser(grant store.UserGrant) error {
 	switch {
 	case f.failure != nil:
@@ -874,10 +835,8 @@ func (f *fakeStore) refuseUser(grant store.UserGrant) error {
 	}
 }
 
-// refuseAgentGrant is the refusal of store.CreateAgentGrant, if there is one, in
-// the order the real write reports them: the account, then the session, then the
-// agent (SQLite checks the NOT NULL columns before the grant_held_by CHECK, so a
-// revoked account is reported as the account) and the replay.
+// refuseAgentGrant is the refusal of store.CreateAgentGrant, in the real write's order (SQLite
+// checks NOT NULL before the grant_held_by CHECK).
 func (f *fakeStore) refuseAgentGrant(grant store.AgentGrant) error {
 	switch {
 	case f.failure != nil:
@@ -895,9 +854,8 @@ func (f *fakeStore) refuseAgentGrant(grant store.AgentGrant) error {
 	}
 }
 
-// refuseAgent is the refusal of the grant's agent: the owner is at the limit, for
-// an agent the grant creates, and the agent is not an active agent of the owner,
-// for one it names.
+// refuseAgent is the refusal of the grant's agent: at the limit, or not an active agent of
+// the owner.
 func (f *fakeStore) refuseAgent(grant store.AgentGrant) error {
 	switch {
 	case grant.NewAgent != nil && f.activeAgents[grant.Owner] >= grant.NewAgent.MaxActive:
@@ -1020,12 +978,8 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row, found, nil
 }
 
-// ResolveAPIAccessToken is the contract of store.ResolveAPIAccessToken over the fake store: a live
-// access token (the grant's own or an exchange's) found by its hash, whose own
-// resource is exactly the Auth resource, with the account, the agent (if
-// any) and the agent's list as the consent left them, read now. An access token of
-// another resource (the App resource's included), of a revoked agent or of an agent
-// no longer the user's is not found.
+// ResolveAPIAccessToken models store.ResolveAPIAccessToken: live tokens of the Auth resource
+// only.
 func (f *fakeCredentials) ResolveAPIAccessToken(
 	ctx context.Context, token input.AccessToken, own input.ResourceID, now time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
@@ -1060,11 +1014,8 @@ func (f *fakeCredentials) resolve(
 	return store.ActiveOAuthAccess{}, false, nil
 }
 
-// grantProbeRoutes are routes of authsu's own API as a feature declares them,
-// stood in for here: each opts in to grants with FromOAuth and needs one scope,
-// and answers 204 when the boundary lets the request through. They are the real
-// boundary's view of an access token a login was issued (internal/auth), so a
-// test of the consent can follow its agent's list all the way to a permission.
+// grantProbeRoutes stand in for API routes that opt in to grants, so a consent test can follow
+// an agent's list to a permission.
 func grantProbeRoutes() []auth.Route {
 	probe := func(path string, access auth.Access) auth.Route {
 		return auth.Route{
@@ -1108,9 +1059,7 @@ type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
-// rig is one deployment under test: the real boundary and the real OAuth routes
-// over a fake store, a fake network, a fake credential store and a clock the
-// test controls.
+// rig is one deployment under test: real boundary and routes over fakes and a test clock.
 type rig struct {
 	t     *testing.T
 	store *fakeStore
@@ -1129,9 +1078,7 @@ type rig struct {
 	signs   int
 	maxAges int
 
-	// tables, when set, selects the resource table for each lookup in the order the
-	// routes make them, so a test can hand the routes a table that changes between
-	// the steps of one request. It is nil for the deployment's own table.
+	// tables, when set, selects the resource table per lookup, so a table can change mid-request.
 	tables func(call int, apiOrigin string) audience.Table
 	looked int
 
@@ -1402,9 +1349,7 @@ func b64decode(text string) ([]byte, error) {
 	return out, nil
 }
 
-// queryPrefix is what a response URL starts with when its parameters are added to
-// redirect, a redirect URI that may already have a query, or end where one would
-// start.
+// queryPrefix is what a response URL starts with when parameters are added to redirect.
 func queryPrefix(redirect string) string {
 	switch {
 	case strings.HasSuffix(redirect, "?") || strings.HasSuffix(redirect, "&"):
@@ -1460,9 +1405,8 @@ func (r *rig) postForm(path string, values url.Values) *httptest.ResponseRecorde
 	return r.postRaw(path, values.Encode())
 }
 
-// approve runs a valid authorization request, with edit applied, through the real
-// authorization endpoint and consent as userA, creating a new agent, and returns
-// the code the client is sent.
+// approve runs a valid request through authorization and consent as userA, creating an agent,
+// and returns the code.
 func (r *rig) approve(edit func(url.Values)) string {
 	r.t.Helper()
 
@@ -1591,9 +1535,8 @@ func oauthDescriptions() map[string]string {
 	}
 }
 
-// wantOAuthError asserts an RFC 6749 section 5.2 error: the status, a body of
-// exactly error and error_description, the code, and (for the codes whose text
-// the routes fix) the text.
+// wantOAuthError asserts an RFC 6749 error: status, exactly error and description, and the
+// fixed text for codes that have one.
 func wantOAuthError(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 
@@ -1621,9 +1564,8 @@ func wantNotCachedJSON(t *testing.T, rec *httptest.ResponseRecorder, status int)
 	}
 }
 
-// wantBoundaryError asserts an error the boundary itself answered on an OAuth
-// route (a media type, a size): the status, and an invalid_request in the RFC 6749
-// error format, with the boundary's own text.
+// wantBoundaryError asserts an error the boundary answered on an OAuth route, in the RFC 6749
+// format.
 func wantBoundaryError(t *testing.T, rec *httptest.ResponseRecorder, status int) {
 	t.Helper()
 
@@ -1648,9 +1590,8 @@ func signingPublic(t *testing.T) (*rsa.PublicKey, string) {
 	return &key.Private().PublicKey, key.KeyID()
 }
 
-// verifiedIDToken verifies an ID token as a relying party does, with the standard
-// library alone and the key the key set publishes, and returns its header and
-// claims decoded. The header must be exactly the fixed one.
+// verifiedIDToken verifies an ID token as a relying party would, with the standard library and
+// the published key.
 func verifiedIDToken(t *testing.T, token string) map[string]any {
 	t.Helper()
 
@@ -1766,11 +1707,8 @@ func withParams(form url.Values, edits ...func(url.Values)) url.Values {
 	return out
 }
 
-// wantFormEndpoint asserts what the boundary does to a POST route that takes a
-// form and nothing else, in the RFC 6749 error format and before any handler
-// runs: a body that is JSON, text, multipart, a form with a charset it should not
-// name, or no type at all, is a 415; a body one over the route's limit is a 413;
-// every method but POST is a 405 that says so. The store is never asked.
+// wantFormEndpoint asserts what the boundary does to a form-only POST route before any
+// handler runs: 415, 413 and 405; the store is never asked.
 func wantFormEndpoint(t *testing.T, path string, maxBody int64) {
 	t.Helper()
 

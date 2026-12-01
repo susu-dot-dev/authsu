@@ -1,19 +1,12 @@
 // Package apierr defines the structured error that HTTP handlers return.
 //
-// A handler reports failure by returning an *Error (or any error that wraps
-// one). The boundary in internal/httpapi turns it into a status code and a JSON
-// body, logs the detail, and never sends the cause to the client. Code is
-// therefore free to build, wrap and return errors without deciding how they are
-// shown.
+// A handler returns an *Error (or an error wrapping one); the boundary in
+// internal/httpapi turns it into a status and JSON body and never sends the
+// cause to the client. Internal is the fail-closed fallback, not a default:
+// classify each failing step with a Code of its own.
 //
-// Every failure should be classified, with a Code of its own: Internal (500) is
-// the fail-closed fallback for the genuinely unknown, not a default to reach
-// for. The Code is what a log search or an alert keys on, so each failing step
-// gets its own. A database that errors is Unavailable (503) with a code naming
-// the step, a fixed client-safe description, and the driver error as the cause.
-//
-// Errors carry no stack: TinyGo's runtime.Callers returns no frames on wasm.
-// Add context by wrapping with fmt.Errorf("verb noun: %w", err) instead.
+// Errors carry no stack, because TinyGo's runtime.Callers returns no frames on
+// wasm: add context by wrapping with fmt.Errorf.
 package apierr
 
 import (
@@ -24,8 +17,7 @@ import (
 // Kind classifies an error and selects its HTTP status.
 type Kind uint8
 
-// Kinds. The zero value, Internal, is the safe default for anything that was
-// never classified: it is a 500 and its detail is hidden from the client.
+// Kinds. The zero value, Internal, is the safe default for the unclassified.
 const (
 	Internal Kind = iota
 	BadRequest
@@ -40,8 +32,7 @@ const (
 	UnsupportedMediaType
 )
 
-// Status returns the HTTP status for the kind. Internal and any unknown kind
-// fail closed to 500.
+// Status returns the HTTP status for the kind; an unknown kind is 500.
 func (k Kind) Status() int {
 	statuses := [...]int{
 		Internal:             http.StatusInternalServerError,
@@ -66,17 +57,13 @@ func (k Kind) Status() int {
 
 // Error is a classified error.
 type Error struct {
-	// Kind selects the HTTP status.
 	Kind Kind
-	// Code is a stable, machine-readable identifier clients can switch on.
+	// Code is a stable identifier clients can switch on.
 	Code string
-	// Description is human-readable. It is shown to clients for every Kind
-	// except Internal, so it must never contain secrets or internals. Use fixed
-	// text, never err.Error(): put the underlying error in the cause with
-	// WithCause, which only the log sees.
+	// Description is shown to clients for every Kind except Internal, so it must
+	// be fixed text, never err.Error(): use WithCause for the underlying error.
 	Description string
-	// Data is optional structured detail for the client, marshalled to JSON
-	// under "data". It is never sent for Internal errors.
+	// Data is optional detail for the client, never sent for Internal errors.
 	Data any
 
 	cause error
@@ -87,7 +74,6 @@ func New(kind Kind, code, description string) *Error {
 	return &Error{Kind: kind, Code: code, Description: description, Data: nil, cause: nil}
 }
 
-// Error implements error. It includes the cause, so logs carry the detail.
 func (e *Error) Error() string {
 	if e.cause == nil {
 		return e.Code + ": " + e.Description
@@ -96,7 +82,6 @@ func (e *Error) Error() string {
 	return e.Code + ": " + e.Description + ": " + e.cause.Error()
 }
 
-// Unwrap returns the cause.
 func (e *Error) Unwrap() error {
 	return e.cause
 }
@@ -118,9 +103,7 @@ func (e *Error) WithCause(cause error) *Error {
 }
 
 // Wrap classifies err as kind, unless an *Error is already in its chain, in
-// which case that one is returned untouched: the innermost classification
-// wins. Wrap(nil, ...) is nil, so `return apierr.Wrap(err, ...)` is safe on
-// the success path.
+// which case err is returned untouched. Wrap(nil, ...) is nil.
 func Wrap(err error, kind Kind, code, description string) error {
 	if err == nil {
 		return nil
@@ -133,8 +116,7 @@ func Wrap(err error, kind Kind, code, description string) error {
 	return New(kind, code, description).WithCause(err)
 }
 
-// As returns the *Error in err's chain. An error that was never classified
-// becomes an Internal one that wraps it, so callers always get an *Error.
+// As returns the *Error in err's chain, or an Internal one wrapping err.
 func As(err error) *Error {
 	if found, ok := errors.AsType[*Error](err); ok {
 		return found

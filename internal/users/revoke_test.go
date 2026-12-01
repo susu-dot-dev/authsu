@@ -9,21 +9,16 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// TestRevoke is DELETE /api/user/{id}: every outcome of the store's revocation,
-// and that it is called once with the signed-in administrator as the caller, the
-// admin role and the injected time.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestRevoke(t *testing.T) {
 	t.Parallel()
 
 	calls := []storeCall{revokeCall(targetID)}
 
-	// what the store returns for a revocation made at clockAt
 	justNow := userRow(targetID)
 	justNow.RevokedAt = new(clockAt.Unix())
 
-	// an account revoked earlier keeps its earlier time
+	// An account revoked earlier keeps its earlier time.
 	earlier := userRow(targetID)
 	earlier.RevokedAt = new(clockAt.Unix() - 500)
 
@@ -104,10 +99,8 @@ func TestRevoke(t *testing.T) {
 	runOutcomes(t, routeNamed(opRevoke), cases)
 }
 
-// TestRevokeYourself: nothing in the route treats the caller's own account
-// differently (docs/users_design.md): an administrator may revoke themself
-// while another active administrator remains, and is refused as the last one.
-// The refusal is the store's, so the route must pass the caller's own id on.
+// TestRevokeYourself: the route passes the caller's own id on; the last-admin refusal is the
+// store's.
 func TestRevokeYourself(t *testing.T) {
 	t.Parallel()
 
@@ -135,9 +128,6 @@ func TestRevokeYourself(t *testing.T) {
 	})
 }
 
-// TestRevokeReadsTheClockOncePerRequest: each revocation is stamped with the
-// clock as it is at that request, unchanged, and a read never asks the clock
-// or passes a role.
 func TestRevokeReadsTheClockOncePerRequest(t *testing.T) {
 	t.Parallel()
 

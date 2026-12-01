@@ -16,16 +16,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file tests the organization operations. As for every operation, the SQL
-// itself runs only in the end-to-end tests: here the statements are pinned
-// (the fragments that carry each guard, and the arguments in placeholder order),
-// and so are the decoding of every returned row and what each outcome becomes.
-
 const (
 	orgsDescription = "organizations are temporarily unavailable"
 
-	// The ids the organization tests name. The platform administrator's role is
-	// bound as an argument, and these are its test spelling.
 	orgTestID = "01890000-0000-7000-8000-0000000000b1"
 	callerID  = "01890000-0000-7000-8000-000000000001"
 	targetID  = "01890000-0000-7000-8000-000000000002"
@@ -65,8 +58,6 @@ func orgLimitOf(tb testing.TB, values ...string) input.PageLimit {
 	return limit
 }
 
-// batchOf is the outcome of a batch of n statements, the ones named in rows
-// returning those rows and the others none.
 func batchOf(n int, rows map[int][][]any) outcome {
 	results := make([]store.Result, n)
 	for at, returned := range rows {
@@ -76,8 +67,6 @@ func batchOf(n int, rows map[int][][]any) outcome {
 	return outcome{results: results, err: nil}
 }
 
-// callerIs sets the last statement of a batch, the caller's standing
-// (callerStandingQuery), to a row of one column: whether the caller is revoked.
 func callerIs(revoked int64, out outcome) outcome {
 	results := slices.Clone(out.results)
 	results[len(results)-1] = store.Result{Changes: 0, Rows: [][]any{row(revoked)}}
@@ -85,9 +74,6 @@ func callerIs(revoked int64, out outcome) outcome {
 	return outcome{results: results, err: out.err}
 }
 
-// callerDefectCases are the ways the caller's standing, the last of a batch of
-// n statements, can fail to be one row of one flag, when no write said why:
-// every one is a defect and never a guess at which refusal it was.
 func callerDefectCases[T any](n int) []opCase[T] {
 	return []opCase[T]{
 		{name: "the caller's standing has a column too many",
@@ -99,8 +85,6 @@ func callerDefectCases[T any](n int) []opCase[T] {
 	}
 }
 
-// callerStandingStatement is the wanted last statement of a write that can be
-// refused: the caller's standing, with the caller's id as its one argument.
 func callerStandingStatement() wantStatement {
 	return wantStatement{
 		fragments: []string{"SELECT u.revoked_at IS NOT NULL AS revoked FROM users u WHERE u.id = ?1"},
@@ -108,26 +92,18 @@ func callerStandingStatement() wantStatement {
 	}
 }
 
-// orgRowOf is the row of an organization: id, kind, name, created_by,
-// expires_at, created_at.
 func orgRowOf(id, kind string, expires any) []any {
 	return row(id, kind, "Acme", callerID, expires, int64(1_700_000_000))
 }
 
-// standardRow and sandboxRow are a standard organization and a sandbox that
-// expires at the given time.
 func standardRow() []any                   { return orgRowOf(orgTestID, store.OrgKindStandard, nil) }
 func sandboxRow(at int64) []any            { return orgRowOf(orgTestID, store.OrgKindSandbox, at) }
 func standing(of []any, admin int64) []any { return append(slices.Clip(of), admin) }
 
-// orgKinds are the column kinds of an organization row, for defectResults.
 func orgKinds() []string {
 	return []string{"text", "text", "text", "text", "optInteger", "integer"}
 }
 
-// opCase is one outcome of an operation: what the fake database answers, and
-// the value or the sentinel the operation must return. A defect is the
-// operation's "_rejected" 500, with no value.
 type opCase[T any] struct {
 	name   string
 	out    outcome
@@ -136,7 +112,6 @@ type opCase[T any] struct {
 	defect bool
 }
 
-// runOpCases runs call against each case's outcome and checks what comes back.
 func runOpCases[T any](t *testing.T, cases []opCase[T], rejected string, call func(*store.Store) (T, error)) {
 	t.Helper()
 
@@ -178,8 +153,6 @@ func runOpCases[T any](t *testing.T, cases []opCase[T], rejected string, call fu
 	}
 }
 
-// rowDefectCases returns, for each way row can fail to be a valid row of kinds,
-// the case that puts it at statement at of a batch of n and expects a defect.
 func rowDefectCases[T any](n, at int, valid []any, kinds ...string) []opCase[T] {
 	var cases []opCase[T]
 
@@ -192,26 +165,18 @@ func rowDefectCases[T any](n, at int, valid []any, kinds ...string) []opCase[T] 
 	return cases
 }
 
-// orgWriteStatements is the length of the batch of every write that can be
-// refused: the write, why it was refused, and the caller's standing.
 const orgWriteStatements = 3
 
-// runOpFailures holds how a failed or malformed batch of an organization or member
-// write is reported. No operation here writes a constraint a client could cause,
-// so a conflict is the schema disagreeing with the code and is the "_rejected" 500.
 func runOpFailures(t *testing.T, failed, rejected string, call func(*store.Store) error) {
 	t.Helper()
 
 	runDefectFailures(t, orgWriteStatements, failed, rejected, orgsDescription, call)
 }
 
-// longAt is an instant well after now, as a sandbox's expiry in a row.
 const longAt = int64(1_900_000_456)
 
-// soonAt is when a sandbox created at now expires.
 func soonAt() time.Time { return now.Add(7 * 24 * time.Hour) }
 
-// createCall is CreateSandbox with the largest values it can carry.
 func createCall(t *testing.T) func(*store.Store) (store.Org, error) {
 	t.Helper()
 
@@ -222,9 +187,6 @@ func createCall(t *testing.T) func(*store.Store) (store.Org, error) {
 	}
 }
 
-// TestCreateSandboxOutcomes: the row the insert returned is the sandbox, and
-// otherwise the creator's standing says why: gone or revoked first, and what is
-// left is the limit.
 func TestCreateSandboxOutcomes(t *testing.T) {
 	t.Parallel()
 
@@ -263,10 +225,7 @@ func TestCreateSandboxOutcomes(t *testing.T) {
 	runOpCases(t, cases, store.CodeOrgCreateRejected, createCall(t))
 }
 
-// TestCreateSandboxStatements pins the batch: the three statements in order, the
-// guards that decide what each does, and the exact arguments in placeholder
-// order. The sandbox kind is bound, and so is the sandbox's expiry, as the
-// schema's CHECK requires.
+// The sandbox kind and the sandbox's expiry are bound, as the schema's CHECK requires.
 func TestCreateSandboxStatements(t *testing.T) {
 	t.Parallel()
 
@@ -279,11 +238,9 @@ func TestCreateSandboxStatements(t *testing.T) {
 		wantStatement{
 			fragments: []string{
 				"INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at)",
-				// The creator is read from users, unrevoked, and nothing about
-				// the organization it belongs to is asked: it keeps it.
+
 				"FROM users u WHERE u.id = ?7 AND u.revoked_at IS NULL",
-				// The limit is counted in the write: the sandboxes that have not
-				// expired, and no other kind.
+
 				"(SELECT count(*) FROM orgs g WHERE g.created_by = u.id AND g.kind = ?5 AND g.expires_at > ?4) < ?6",
 				"RETURNING id, kind, name, created_by, expires_at, created_at",
 			},
@@ -305,12 +262,8 @@ func TestCreateSandboxStatements(t *testing.T) {
 	)
 }
 
-// TestCreateSandboxJudgesTheLimitAtTheRequestSecond: the count of the sandboxes a
-// user holds takes those that expire after the create's whole second, so one
-// whose expiry is this very second is not counted, and the new sandbox's own
-// expiry is whole seconds too. A fraction of a second in the clock changes
-// neither. (The comparison itself runs in the end-to-end tests; the operator is
-// pinned in TestCreateSandboxStatements.)
+// A sandbox expiring this very second is not counted, and a fractional clock changes
+// neither count nor expiry.
 func TestCreateSandboxJudgesTheLimitAtTheRequestSecond(t *testing.T) {
 	t.Parallel()
 
@@ -340,7 +293,6 @@ func TestCreateSandboxJudgesTheLimitAtTheRequestSecond(t *testing.T) {
 	}
 }
 
-// TestCreateSandboxFailures holds how a failed or malformed batch is reported.
 func TestCreateSandboxFailures(t *testing.T) {
 	t.Parallel()
 
@@ -348,8 +300,7 @@ func TestCreateSandboxFailures(t *testing.T) {
 		func(s *store.Store) error { return lastErr(createCall(t)(s)) })
 }
 
-// TestOrgActive: an organization works unless it is a sandbox whose expiry has
-// come, and an expiry of this very second is over.
+// An expiry of this very second is over.
 func TestOrgActive(t *testing.T) {
 	t.Parallel()
 
@@ -374,7 +325,6 @@ func TestOrgActive(t *testing.T) {
 	}
 }
 
-// TestGetOrg: the organization the caller may see, or not found.
 func TestGetOrg(t *testing.T) {
 	t.Parallel()
 
@@ -423,13 +373,8 @@ func TestGetOrg(t *testing.T) {
 	})
 }
 
-// seesOf are the conditions that make the organization a SQL expression names
-// visible to the caller: the account is unrevoked, and is a platform
-// administrator, belongs to the organization, or administers it. Every statement
-// that asks it, for whatever the organization is called there (?1, a user's
-// organization), has this text with its own expression for org, and
-// it is written out here on purpose: changing who may see an organization is a
-// change to security behaviour, and must change these lines with it.
+// Written out on purpose: changing who may see an organization is a security change and must
+// change these lines with it.
 func seesOf(org string) []string {
 	return []string{
 		"EXISTS (SELECT 1 FROM (SELECT " + org + " AS org_id) subject, users actor " +
@@ -439,9 +384,6 @@ func seesOf(org string) []string {
 	}
 }
 
-// administersOf are the conditions of an administrator of the organization a SQL
-// expression names: the platform role, or a row of org_admins, and never mere
-// membership. See seesOf.
 func administersOf(org string) []string {
 	return []string{
 		"EXISTS (SELECT 1 FROM (SELECT " + org + " AS org_id) subject, users actor " +
@@ -451,18 +393,12 @@ func administersOf(org string) []string {
 	}
 }
 
-// seesFragments and administersFragments are those of the organization with the
-// id ?1.
-//
 //nolint:gochecknoglobals // fixed lists shared by the table tests
 var (
 	seesFragments        = seesOf("?1")
 	administersFragments = administersOf("?1")
 )
 
-// TestListOrgs: one page of keyset paging, with the page window from the cursor
-// and the limit.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestListOrgs(t *testing.T) {
 	t.Parallel()
@@ -564,12 +500,7 @@ func TestListOrgs(t *testing.T) {
 
 			checkNumberedStatements(t, fake, wantStatement{
 				fragments: []string{
-					// Which organizations are looked at comes from the caller's own
-					// standing, one source each, and not from testing the caller
-					// against every organization there is: every organization only
-					// for an unrevoked platform administrator, the ones the caller
-					// administers (read in order from org_admins_user_id), and the
-					// one they belong to. Each source starts after the cursor.
+
 					"FROM orgs o WHERE o.id IN (",
 					"SELECT id FROM (SELECT g.id AS id FROM orgs g WHERE g.id < ?2 AND EXISTS (SELECT 1 FROM users a " +
 						"WHERE a.id = ?1 AND a.revoked_at IS NULL AND ?4 <> '' AND a.role = ?4) ORDER BY g.id DESC LIMIT ?3)",
@@ -592,9 +523,6 @@ func TestListOrgs(t *testing.T) {
 	})
 }
 
-// TestRenameOrg: the row the update returned is the renamed organization, and
-// otherwise the standing statement of the same batch says why.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestRenameOrg(t *testing.T) {
 	t.Parallel()
@@ -648,7 +576,7 @@ func TestRenameOrg(t *testing.T) {
 			wantStatement{
 				fragments: append([]string{
 					"UPDATE orgs SET name = ?4 WHERE id = ?1",
-					// An expired sandbox is final.
+
 					"AND (expires_at IS NULL OR expires_at > ?5) AND",
 					"RETURNING id, kind, name, created_by, expires_at, created_at",
 				}, administersFragments...),
@@ -674,9 +602,6 @@ func TestRenameOrg(t *testing.T) {
 	})
 }
 
-// TestDeleteSandbox: a returned row from the delete is the deleted sandbox, and
-// otherwise the standing statement says why nothing was deleted.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestDeleteSandbox(t *testing.T) {
 	t.Parallel()
@@ -729,8 +654,6 @@ func TestDeleteSandbox(t *testing.T) {
 		_, err := call(fake.store())
 		checkErr(t, err, nil)
 
-		// The delete names the sandbox kind and no expiry: an expired sandbox is
-		// deleted too, and a standard organization never is.
 		checkNumberedStatements(t, fake,
 			wantStatement{
 				fragments: append([]string{
@@ -759,7 +682,6 @@ func TestDeleteSandbox(t *testing.T) {
 	})
 }
 
-// TestOrgCodes pins the wire codes the operations report.
 func TestOrgCodes(t *testing.T) {
 	t.Parallel()
 
@@ -789,14 +711,8 @@ func TestOrgCodes(t *testing.T) {
 	}
 }
 
-// TestThePlatformOverrideNeverAppliesToTheEmptyRole holds that every comparison
-// of the caller's role with the platform role in an organization statement is
-// behind the guard that makes the empty role no role: an OAuth grant is asked
-// with the empty role (auth.Principal.PlatformRole), and the write itself, not a
-// check before it, keeps it from being a platform administrator. Each operation
-// is run with an empty role, and its statement must bind it unchanged and name
-// the role only behind the guard (and name it at least once, so the test cannot
-// pass by finding nothing).
+// An OAuth grant is asked with the empty role, so every role comparison must sit behind the
+// guard that makes the empty role no role.
 func TestThePlatformOverrideNeverAppliesToTheEmptyRole(t *testing.T) {
 	t.Parallel()
 
@@ -831,8 +747,6 @@ func TestThePlatformOverrideNeverAppliesToTheEmptyRole(t *testing.T) {
 			statement := fake.calls[0][0]
 			text := squash(statement.Query)
 
-			// The comparison is "<alias>.role = ?n", and it must be preceded by "?n <> '' AND (" or
-			// "?n <> '' AND " in every place it appears.
 			comparisons := regexp.MustCompile(`\w+\.role = \`+test.guard).FindAllString(text, -1)
 			guarded := strings.Count(text, test.guard+" <> '' AND ")
 

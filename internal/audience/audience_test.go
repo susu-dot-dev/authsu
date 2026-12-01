@@ -12,9 +12,8 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
-// TestSelect: the development table is chosen only for a true http://localhost
-// origin; every other value gets the production table, whose identifiers are
-// absolute URIs.
+// TestSelect: only a true http://localhost origin selects development; everything else gets
+// production.
 func TestSelect(t *testing.T) {
 	t.Parallel()
 
@@ -43,10 +42,8 @@ func TestSelect(t *testing.T) {
 	}
 }
 
-// TestIdentifiersAreAbsoluteURIs: every identifier of both tables is an absolute
-// URI of a bare origin (RFC 8707): a scheme and a host, an optional port, and no
-// path, query, fragment or userinfo. It is the one text a client names and a token
-// is bound to.
+// TestIdentifiersAreAbsoluteURIs: every identifier is a bare origin (RFC 8707): scheme, host,
+// optional port, nothing else.
 func TestIdentifiersAreAbsoluteURIs(t *testing.T) {
 	t.Parallel()
 
@@ -310,9 +307,8 @@ func TestAllowedIsTheDocumentedTable(t *testing.T) {
 	}
 }
 
-// TestDefaults: a request that names no scope gets the Pages scopes at the app
-// resource and the OpenID Connect scopes alone at the Auth resource, and each is
-// a subset of what the resource allows.
+// TestDefaults: a request naming no scope gets the Pages scopes at the app and the OpenID
+// Connect scopes alone at Auth.
 func TestDefaults(t *testing.T) {
 	t.Parallel()
 
@@ -427,9 +423,8 @@ func TestOwnScopeSetsAreDisjoint(t *testing.T) {
 	}
 }
 
-// TestEveryConstantIsDefinedExactlyOnce: each scope constant of internal/scope
-// that a resource defines is in the table: the OpenID Connect scopes at both
-// resources, every other at exactly one, and Owner says which.
+// TestEveryConstantIsDefinedExactlyOnce: each scope constant is in exactly one resource table,
+// OpenID Connect scopes in both.
 func TestEveryConstantIsDefinedExactlyOnce(t *testing.T) {
 	t.Parallel()
 
@@ -466,9 +461,7 @@ func TestEveryConstantIsDefinedExactlyOnce(t *testing.T) {
 	}
 }
 
-// TestTheTablesHoldNothingButConstants: the other half of completeness: every
-// entry of a table is a scope constant of internal/scope, so the tables and the
-// constants are the same set.
+// TestTheTablesHoldNothingButConstants: every table entry is a scope constant.
 func TestTheTablesHoldNothingButConstants(t *testing.T) {
 	t.Parallel()
 
@@ -621,10 +614,8 @@ func requireRefusal(t *testing.T, tt checkCase, err error) {
 	}
 }
 
-// TestCheckAcceptsEverySingleScopeAtItsOwnResourceOnly: for every scope and
-// every resource, a one-scope request is accepted exactly where the resource
-// defines it: at the owner, and for a claim at both. It is the cross-resource
-// guarantee stated as a property of the whole table.
+// TestCheckAcceptsEverySingleScopeAtItsOwnResourceOnly: the cross-resource guarantee, stated
+// over the whole table.
 func TestCheckAcceptsEverySingleScopeAtItsOwnResourceOnly(t *testing.T) {
 	t.Parallel()
 
@@ -643,10 +634,8 @@ func TestCheckAcceptsEverySingleScopeAtItsOwnResourceOnly(t *testing.T) {
 	}
 }
 
-// TestExceedsThirdPartyCeiling: at the Auth resource a client that is not trusted
-// may never be given an admin scope, a key scope or a grant scope, and nothing
-// else is refused; at the Pages resource nothing is, whatever the name. It is
-// tried against every scope of both resources.
+// TestExceedsThirdPartyCeiling: at Auth an untrusted client may never get an admin, key or grant
+// scope; at Pages nothing is refused.
 func TestExceedsThirdPartyCeiling(t *testing.T) {
 	t.Parallel()
 
@@ -672,10 +661,8 @@ func TestExceedsThirdPartyCeiling(t *testing.T) {
 	}
 }
 
-// TestCeilingNamesEveryAdminKeyAndGrantScope: the ceiling is exactly the admin
-// scopes, the key scopes and the grant scopes of the Auth resource, found from the
-// scope package and not from a list written here, so a new admin scope is
-// covered.
+// TestCeilingNamesEveryAdminKeyAndGrantScope: the ceiling is derived from the scope package, so
+// a new admin scope is covered.
 func TestCeilingNamesEveryAdminKeyAndGrantScope(t *testing.T) {
 	t.Parallel()
 

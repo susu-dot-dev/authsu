@@ -13,9 +13,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// TestRouteDeclaration pins the route: it is public by design (a person with no
-// account is who reads it), so the declaration is where a requirement added by
-// mistake, or a credential taken away, would show.
+// TestRouteDeclaration: the route is public by design, so a requirement added by mistake would show here.
 func TestRouteDeclaration(t *testing.T) {
 	t.Parallel()
 
@@ -41,8 +39,7 @@ func TestRouteDeclaration(t *testing.T) {
 	}
 }
 
-// TestRoutesRequireEveryDependency checks that a missing dependency is found
-// when the routes are built, not by a request.
+// TestRoutesRequireEveryDependency: a missing dependency is found when the routes are built.
 func TestRoutesRequireEveryDependency(t *testing.T) {
 	t.Parallel()
 
@@ -74,10 +71,8 @@ func TestRoutesRequireEveryDependency(t *testing.T) {
 	}
 }
 
-// TestStatus covers every state the database can be in with every state of the
-// secret, and what each leads to: the exact response, whether the secret was
-// consulted, and that the route reads the database exactly once and writes
-// nothing (the store has no write to call).
+// TestStatus covers every database state against every secret state, including
+// whether the secret was consulted.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestStatus(t *testing.T) {
@@ -93,8 +88,7 @@ func TestStatus(t *testing.T) {
 		// wantSecretRead is whether FIRST_RUN_SECRET may be read at all.
 		wantSecretRead bool
 	}{
-		// Once an account exists, setup is over: the secret is not consulted, so
-		// one left in the deployment forever is inert.
+		// Setup is over: the secret is not consulted.
 		{
 			name: "users, no invitation, secret set", state: usersOnly(), secret: validSecret,
 			wantStatus: http.StatusOK, wantBody: bodyAccepted,
@@ -111,8 +105,7 @@ func TestStatus(t *testing.T) {
 			name: "users, secret not set", state: usersOnly(), secret: "",
 			wantStatus: http.StatusOK, wantBody: bodyAccepted,
 		},
-		// A first-run invitation is waiting: the secret is not consulted, and
-		// changing it later does nothing.
+		// An invitation is waiting: the secret is not consulted.
 		{
 			name: "first-run invitation exists, secret set", state: invited(), secret: validSecret,
 			wantStatus: http.StatusOK, wantBody: bodyPending,
@@ -125,8 +118,7 @@ func TestStatus(t *testing.T) {
 			name: "first-run invitation exists, secret since removed", state: invited(), secret: "",
 			wantStatus: http.StatusOK, wantBody: bodyPending,
 		},
-		// Nothing exists, so the status depends on the secret: with a valid one,
-		// registering with it creates the invitation, so setup is pending.
+		// Nothing exists, so the status depends on the secret.
 		{
 			name: "empty, no secret", state: empty(), secret: "",
 			wantStatus: http.StatusOK, wantBody: bodyMissing, wantSecretRead: true,
@@ -139,9 +131,7 @@ func TestStatus(t *testing.T) {
 			name: "empty, valid secret", state: empty(), secret: validSecret,
 			wantStatus: http.StatusOK, wantBody: bodyPending, wantSecretRead: true,
 		},
-		// An invitation of another type and no account: no first-run invitation
-		// can ever be created, so no secret helps. It is told apart from
-		// "missing secret", which would send the owner to set it again forever.
+		// A blocked database is told apart from "missing secret", which would send the owner to set it again forever.
 		{
 			name: "another invitation and no account, secret set", state: otherInvited(), secret: validSecret,
 			wantStatus: http.StatusConflict, wantBody: bodyBlocked,
@@ -183,8 +173,6 @@ func TestStatus(t *testing.T) {
 	}
 }
 
-// wantBlockedLogged checks that the one failure the boundary logged is the
-// blocked database's when blocked, and that nothing was logged otherwise.
 func wantBlockedLogged(t *testing.T, rig *rig, blocked bool) {
 	t.Helper()
 
@@ -201,8 +189,7 @@ func wantBlockedLogged(t *testing.T, rig *rig, blocked bool) {
 	}
 }
 
-// TestStoreFailures holds that a failed read passes through as the store
-// classified it, with its fixed message, and never as a status.
+// TestStoreFailures: a failed read passes through as the store classified it, never as a status.
 func TestStoreFailures(t *testing.T) {
 	t.Parallel()
 
@@ -224,8 +211,7 @@ func TestStoreFailures(t *testing.T) {
 			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantCode: store.CodeFirstRunCheckRejected,
 		},
 		{
-			// A store error that quoted its arguments: the boundary still sends
-			// only the fixed message.
+			// The failure quotes its arguments; only the fixed message is sent.
 			name:       "the failure quotes the secret in its cause",
 			err:        apierr.Wrap(errLeaky, apierr.Unavailable, store.CodeFirstRunCheckFailed, unavailableText),
 			wantStatus: http.StatusServiceUnavailable,
@@ -255,8 +241,6 @@ func TestStoreFailures(t *testing.T) {
 	}
 }
 
-// wantSecretStays fails when secret, or a piece of it, is anywhere in a
-// response: the token is an admin credential until the owner registers.
 func wantSecretStays(t *testing.T, headers http.Header, body, secret string) {
 	t.Helper()
 
@@ -281,9 +265,7 @@ func wantSecretStays(t *testing.T, headers http.Header, body, secret string) {
 	}
 }
 
-// TestSecretMustBeAnInvitationToken: only a complete invitation token is a
-// usable FIRST_RUN_SECRET. Every other value is "missing secret", and the secret
-// is never described in the response.
+// TestSecretMustBeAnInvitationToken: only a complete token is a usable secret; anything else is "missing secret".
 func TestSecretMustBeAnInvitationToken(t *testing.T) {
 	t.Parallel()
 
@@ -347,9 +329,7 @@ func TestSecretMustBeAnInvitationToken(t *testing.T) {
 	}
 }
 
-// TestNeedsNoCredentialAndNoConfiguration checks that the route answers without
-// a session and without anything but the one secret it reads: it is what a
-// deployment reads before it has finished being configured.
+// TestNeedsNoCredentialAndNoConfiguration: a deployment reads this route before it is fully configured.
 func TestNeedsNoCredentialAndNoConfiguration(t *testing.T) {
 	t.Parallel()
 
@@ -397,7 +377,6 @@ func TestNeedsNoCredentialAndNoConfiguration(t *testing.T) {
 	}
 }
 
-// TestHTTPContract checks what the boundary decides before the route runs.
 func TestHTTPContract(t *testing.T) {
 	t.Parallel()
 

@@ -13,31 +13,21 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file runs the writes that carry app scopes against a real SQLite: the
-// agent-created-agent bound (a list must be within the creating agent's own, judged
-// in the write), the replacement a PATCH makes, and the initial list of an agent
-// that consent creates. The fake the rest of the package uses can only pin the
-// text of the statements; whether the condition does what it says, and whether a
-// creator narrowed between the request being verified and the write is held to
-// the narrowed list, is only something a real database can answer.
+// This file runs the writes that carry app scopes against a real SQLite, because only a real
+// database shows whether the bound is judged in the write itself.
 
-// Ids of the agents these tests add to the seeded world (seedWorld gives the
-// account sqOwner and its agent grantAgent).
 const (
 	appCreator  = grantAgent
 	appChild    = "01900000-0000-7000-8000-00000000cc01"
 	appChildKey = "01900000-0000-7000-8000-00000000cc02"
 )
 
-// setCreatorAppScopes writes the stored app_scopes text of the creating agent.
 func (d testDB) setCreatorAppScopes(text string) {
 	d.t.Helper()
 
 	d.must("UPDATE agents SET app_scopes = ? WHERE id = ?", text, appCreator)
 }
 
-// createdBy runs the create of an agent by the creating agent through the real
-// store, with the app scopes named, and returns what the write said.
 func (d testDB) createdBy(t *testing.T, appScopes ...string) (store.CreatedAgent, error) {
 	t.Helper()
 
@@ -49,8 +39,6 @@ func (d testDB) createdBy(t *testing.T, appScopes ...string) (store.CreatedAgent
 	return stored, nil
 }
 
-// byAgent is an agent's create of a child with the app scopes named: the
-// creating agent is both the source of the scopes and the bound of the app scopes.
 func (d testDB) byAgent(t *testing.T, appScopes ...string) store.NewAgent {
 	t.Helper()
 
@@ -61,8 +49,6 @@ func (d testDB) byAgent(t *testing.T, appScopes ...string) store.NewAgent {
 	}
 }
 
-// childRows is how many agents, keys and secrets the child's create left: all
-// or nothing.
 func (d testDB) childRows() (int, int, int) {
 	d.t.Helper()
 
@@ -71,7 +57,6 @@ func (d testDB) childRows() (int, int, int) {
 		d.count("SELECT count(*) FROM secrets WHERE id = ?", appChildKey)
 }
 
-// childAppScopes is the app_scopes text of the child, or "" when there is none.
 func (d testDB) childAppScopes() string {
 	d.t.Helper()
 
@@ -85,11 +70,8 @@ func (d testDB) childAppScopes() string {
 	return text
 }
 
-// TestAgentCreateAppScopesAreBoundedInTheWrite is the rule, for every relation of
-// the asked list to the creating agent's stored one: within it (equal, strict,
-// empty, in any order) the child is created with exactly the list asked for, and
-// not within it nothing is written, under the refusal that names the app scopes,
-// whatever else the batch would have written (the child, its secret and its key).
+// A list within the creating agent's is written exactly; otherwise nothing is written, under
+// the refusal that names the app scopes.
 func TestAgentCreateAppScopesAreBoundedInTheWrite(t *testing.T) {
 	t.Parallel()
 
@@ -113,8 +95,7 @@ func TestAgentCreateAppScopesAreBoundedInTheWrite(t *testing.T) {
 			[]string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}, true},
 		{"every scope of an agent with all but one", `["pages:read","pages:write","pages:share","mcp:read"]`,
 			[]string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}, false},
-		// A creator's stored list that Go would read as fewer names, or none, is
-		// judged by the bytes the write reads, which is the strict reading.
+		// The write judges the stored bytes, which is the strict reading.
 		{"a creator list with a name the app does not own", `["pages:read","nope"]`, []string{"pages:read"}, true},
 		{"a creator list with another case of the name", `["Pages:read"]`, []string{"pages:read"}, false},
 		{"a creator list that repeats", `["pages:read","pages:read"]`, []string{"pages:read"}, true},
@@ -141,8 +122,6 @@ func TestAgentCreateAppScopesAreBoundedInTheWrite(t *testing.T) {
 	}
 }
 
-// holdsRefused holds that a create was refused as an app scopes refusal (a
-// conflict) and left nothing: no agent, no key, no secret.
 func (d testDB) holdsRefused(err error) {
 	d.t.Helper()
 
@@ -155,9 +134,6 @@ func (d testDB) holdsRefused(err error) {
 	}
 }
 
-// holdsCreated holds that a create succeeded with exactly the list want (the
-// stored text, and the one the write returned), and wrote the agent, its key and
-// its secret once each.
 func (d testDB) holdsCreated(err error, stored store.CreatedAgent, want string) {
 	d.t.Helper()
 
@@ -174,10 +150,8 @@ func (d testDB) holdsCreated(err error, stored store.CreatedAgent, want string) 
 	}
 }
 
-// TestAgentCreateAppScopesAreTheRowsNotTheCallers: the bound is the creating
-// agent's own row as the write reads it, and nothing the caller offers can change
-// it. The creating agent narrowed, revoked, or someone else's all make the same
-// create fail, and in no case does the child exist after.
+// The bound is the creating agent's own row as the write reads it; nothing the caller offers
+// changes it, and a refused create leaves no child.
 func TestAgentCreateAppScopesAreTheRowsNotTheCallers(t *testing.T) {
 	t.Parallel()
 
@@ -194,9 +168,7 @@ func TestAgentCreateAppScopesAreTheRowsNotTheCallers(t *testing.T) {
 			db.setCreatorAppScopes(`["pages:write"]`)
 		}, store.ErrAppScopesExceeded},
 		{"narrowed to none", func(db testDB) { db.setCreatorAppScopes(`[]`) }, store.ErrAppScopesExceeded},
-		// The creating agent is joined in the insert's WHERE, so a creator that is
-		// revoked or is not the owner's matches no row and is the limit's kind of
-		// refusal (the key insert's conflict), not the app scopes' column.
+
 		{"revoked: the insert matches no row", func(db testDB) {
 			db.must("UPDATE agents SET revoked_at = ? WHERE id = ?", now.Unix(), appCreator)
 		}, store.ErrConflict},
@@ -238,17 +210,8 @@ func TestAgentCreateAppScopesAreTheRowsNotTheCallers(t *testing.T) {
 	}
 }
 
-// TestAgentCreateAppScopesNarrowedBetweenRequestAndWrite demonstrates that the
-// rule is atomic with the write and not a read before it. The caller builds the
-// create while the creating agent holds the wide list; the creating agent is then
-// narrowed by another request at the one point where a check-then-write design
-// would be blind, between the caller's last look and the batch; the batch is the
-// one the caller built, and it is refused by the row as it stands when it runs.
-// The same batch run before the narrowing is accepted, so it is the row and
-// nothing in the batch that decides.
-//
-// The narrowing is made through the platform port, immediately before the batch's
-// first statement, by a port that wraps the real one.
+// The rule is atomic with the write, not a read before it: the creator is narrowed after the
+// caller planned the create and before the batch runs, through a port wrapping the real one.
 func TestAgentCreateAppScopesNarrowedBetweenRequestAndWrite(t *testing.T) {
 	t.Parallel()
 
@@ -274,12 +237,9 @@ func TestAgentCreateAppScopesNarrowedBetweenRequestAndWrite(t *testing.T) {
 			db.seedWorld()
 			db.setCreatorAppScopes(wide)
 
-			// The caller's plan is made against the wide list.
 			plan := db.byAgent(t, "pages:read")
 
 			racing := store.New(func(ctx context.Context, statements ...store.Statement) ([]store.Result, error) {
-				// The other request lands after the caller decided and before the
-				// batch runs: the one gap a read-then-write cannot close.
 				if test.narrows {
 					_, err := db.db.ExecContext(ctx, "UPDATE agents SET app_scopes = ? WHERE id = ?", narrow, appCreator)
 					if err != nil {
@@ -315,19 +275,13 @@ func TestAgentCreateAppScopesNarrowedBetweenRequestAndWrite(t *testing.T) {
 	}
 }
 
-// TestAgentCreateAppScopesMatchSubsetOf holds the bound the write judges to the
-// answer Go gives for every pair of lists there is (audience.AppScopes.SubsetOf):
-// the create is refused exactly when the asked list is not a subset of the held
-// one, for both statements that carry the bound, the agent's own create and a
-// create through a grant an agent holds. They share one text
-// (TestAppScopesBoundIsOneRule), and this holds that text to the contract.
+// The create is refused exactly when the asked list is not a subset of the held one, for both
+// statements carrying the bound (see TestAppScopesBoundIsOneRule).
 func TestAgentCreateAppScopesMatchSubsetOf(t *testing.T) {
 	t.Parallel()
 
 	names := audience.AllAppScopes().Claim()
 
-	// Every list a creator could hold and every list that could be asked: all
-	// subsets of the five app scopes.
 	subsets := appScopeSubsets(names)
 
 	for _, kind := range []string{"an agent's create", "a create bounded by a grant's agent"} {
@@ -356,7 +310,6 @@ func TestAgentCreateAppScopesMatchSubsetOf(t *testing.T) {
 					}
 
 					if err == nil {
-						// Put the world back for the next pair.
 						db.must("DELETE FROM api_keys WHERE id = ?", appChildKey)
 						db.must("DELETE FROM secrets WHERE id = ?", appChildKey)
 						db.must("DELETE FROM agents WHERE id = ?", appChild)
@@ -367,7 +320,6 @@ func TestAgentCreateAppScopesMatchSubsetOf(t *testing.T) {
 	}
 }
 
-// appScopeSubsets is every subset of names, each in the order of names.
 func appScopeSubsets(names []string) [][]string {
 	out := make([][]string, 0, 1<<len(names))
 
@@ -386,10 +338,7 @@ func appScopeSubsets(names []string) [][]string {
 	return out
 }
 
-// TestUserCreateAppScopesAreTheRequests: a user's create has no bound beyond the
-// parser, so whatever is asked is written as it was, for the plain create and the
-// create in a sandbox, and the bound by an agent (a grant an agent holds, creating
-// into a sandbox) is also the write's own.
+// A user's create has no bound beyond the parser: whatever is asked is written as it was.
 func TestUserCreateAppScopesAreTheRequests(t *testing.T) {
 	t.Parallel()
 
@@ -417,8 +366,7 @@ func TestUserCreateAppScopesAreTheRequests(t *testing.T) {
 			db.setCreatorAppScopes(cmpOr(test.holds, "[]"))
 
 			agent := db.byAgent(t, test.asked...)
-			// A create the user makes (or through a grant): the scopes are the
-			// request's and nothing is copied from the bounding agent.
+
 			agent.CreatedBy, agent.Scopes, agent.AppScopesBoundBy = "", `["agent:read"]`, test.bound
 
 			stored, err := db.store().CreateAgent(t.Context(), agent)
@@ -448,7 +396,6 @@ func TestUserCreateAppScopesAreTheRequests(t *testing.T) {
 	}
 }
 
-// cmpOr is a if it is not empty and b otherwise.
 func cmpOr(a, b string) string {
 	if a == "" {
 		return b
@@ -457,9 +404,6 @@ func cmpOr(a, b string) string {
 	return a
 }
 
-// TestPatchAgentAppScopesOnTheRealSchema: a PATCH replaces the list whole, an
-// absent one leaves it, an empty one clears it, a revoked agent and another user's
-// agent are not changed, and what is stored is exactly the list given.
 func TestPatchAgentAppScopesOnTheRealSchema(t *testing.T) {
 	t.Parallel()
 
@@ -523,9 +467,6 @@ func TestPatchAgentAppScopesOnTheRealSchema(t *testing.T) {
 	}
 }
 
-// TestConsentCreatesAgentWithTheChosenAppScopes: the agent a consent creates is
-// written with exactly the app scopes the user chose, none when they chose none,
-// and an agent a consent attaches is never written (its list is what it was).
 func TestConsentCreatesAgentWithTheChosenAppScopes(t *testing.T) {
 	t.Parallel()
 
@@ -565,7 +506,6 @@ func TestConsentCreatesAgentWithTheChosenAppScopes(t *testing.T) {
 				t.Errorf("the new agent's app_scopes = %q, want %q", got, want)
 			}
 
-			// The agent that was already there is untouched.
 			var other string
 
 			err = db.db.QueryRowContext(t.Context(), "SELECT app_scopes FROM agents WHERE id = ?", appCreator).Scan(&other)
@@ -576,13 +516,8 @@ func TestConsentCreatesAgentWithTheChosenAppScopes(t *testing.T) {
 	}
 }
 
-// TestAppScopesBoundIsOneRule holds that the two agent inserts that carry the app
-// scopes bound carry the same text of it, and that nothing else does: the bound
-// is the value of the app_scopes column (a CASE that is NULL when the list is not
-// within the bound), it reads the bounding agent from its row, and an insert of
-// neither kind has any other condition on the list. A change to the rule is a
-// change to one constant, appScopesWithinBound, and cannot reach one statement
-// without the other.
+// The two agent inserts carry the same text of the bound, and nothing else does; a change to
+// the rule is a change to one constant, appScopesWithinBound.
 //
 //nolint:cyclop // one check per property of the shared text; splitting it would only scatter them
 func TestAppScopesBoundIsOneRule(t *testing.T) {
@@ -606,8 +541,6 @@ func TestAppScopesBoundIsOneRule(t *testing.T) {
 		rule = found[0]
 	}
 
-	// The creating agent's own list is read from its row, the owner's and active,
-	// and it is the value of the column, not a condition of the WHERE.
 	for _, want := range []string{
 		"json_each(c.app_scopes)", "c.id = ?9", "c.user_id = ?5", "c.revoked_at IS NULL", "h.value = n.value",
 	} {
@@ -623,8 +556,6 @@ func TestAppScopesBoundIsOneRule(t *testing.T) {
 			t.Errorf("%s does not write the bound as the value of app_scopes, the last column:\n%s", name, text)
 		}
 
-		// Nothing of the bound is left in the WHERE: the WHERE is what follows the
-		// FROM, and it holds no condition on the list.
 		where := text[strings.Index(text, " FROM users u")+len(" FROM users u"):]
 		if strings.Contains(where, "json_each") || strings.Contains(where, "c.app_scopes") {
 			t.Errorf("%s still judges the app scopes in its WHERE:\n%s", name, where)

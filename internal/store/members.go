@@ -9,8 +9,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/result"
 )
 
-// Error codes of the member operations. They are stable: clients and dashboards
-// may match on them.
+// Error codes of the member operations.
 const (
 	CodeMemberListFailed     = "member_list_failed"
 	CodeMemberListRejected   = "member_list_rejected"
@@ -20,87 +19,59 @@ const (
 	CodeMemberRevokeRejected = "member_revoke_rejected"
 )
 
-// Member is a user of a standard organization as it is shown to those who may
-// see it.
+// Member is a user of a standard organization as it is shown to those who may see it.
 type Member struct {
-	// Name is set on the roster when an active reader with directory permission
-	// belongs to this organization and this active account has a shareable name.
+	// Name is set only in a roster read by an active directory-permitted member
+	// of the organization, for an active account with a shareable name.
 	Name string
 
-	// ID is the user's id.
 	ID string
 
-	// OrgID is the organization the user belongs to.
 	OrgID string
 
 	// Admin is whether the user administers the organization.
 	Admin bool
 
-	// RevokedAt is when the user's account was revoked, in Unix seconds, or nil.
-	// A revoked member stays in the organization as a record, for life, and
-	// does not count as an administrator.
+	// RevokedAt (Unix seconds) is nil unless the account is revoked. A revoked
+	// member stays as a record and does not count as an administrator.
 	RevokedAt *int64
 
-	// CreatedAt is when the account was created, in Unix seconds.
 	CreatedAt int64
 }
 
-// readMember reads one member row, in the column order every member statement
-// selects: id, org_id, is_admin, revoked_at, created_at.
 func readMember(r *row) Member {
-	// Struct fields are evaluated in order, which is the column order.
+	// Fields are evaluated in order, which is the column order.
 	return Member{ID: r.text(), OrgID: r.text(), Admin: r.boolean(), RevokedAt: r.optInteger(), CreatedAt: r.integer()}
 }
 
-// memberStanding is a member with whether the caller may administer the
-// organization they belong to.
 type memberStanding struct {
 	member     Member
 	administer bool
 }
 
-// readMemberStanding reads the columns of readMember and then administers.
 func readMemberStanding(r *row) memberStanding {
 	member := readMember(r)
 
 	return memberStanding{member: member, administer: r.boolean()}
 }
 
-// The conditions the member writes state about who is acting, for a statement
-// whose subject is a user and whose organization is that user's own: ?1 is the
-// user's id, ?2 the caller's id, ?3 the role of a platform administrator, and tu
-// is the user's row, so tu.org_id is the organization. They are the conditions of
-// orgs.go built over that column, so who sees and who administers an organization
-// is the same rule here as there, and as for callerAdministersOrg they are part of
-// the write and require the caller to be unrevoked.
+// The orgs.go caller conditions over the user's own organization (tu.org_id), with
+// ?1 the user, ?2 the caller and ?3 the platform administrator role. They stay in
+// the write and require an unrevoked caller.
 const (
-	// callerAdministersTargetOrg holds when the caller administers the user's
-	// organization, or is a platform administrator.
 	callerAdministersTargetOrg = orgSubjectFrom + `tu.org_id` + callerAdministersOrgTo
 
-	// callerSeesTargetOrg holds when the caller may see the user's organization:
-	// belongs to it, administers it, or is a platform administrator. The user
-	// themself is among those who belong to it.
 	callerSeesTargetOrg = orgSubjectFrom + `tu.org_id` + callerSeesOrgTo
 
-	// otherAdminRemains holds when the user's organization would still have an
-	// unrevoked administrator other than the user, or when the user is revoked
-	// and so is not counted: the organization is never left without one
-	// (docs/orgs_design.md, principle 3).
+	// otherAdminRemains keeps an organization from losing its last unrevoked
+	// administrator. See docs/orgs_design.md.
 	otherAdminRemains = `(tu.revoked_at IS NOT NULL
     OR EXISTS (SELECT 1 FROM org_admins oa2 JOIN users u2 ON u2.id = oa2.user_id
                WHERE oa2.org_id = tu.org_id AND oa2.user_id <> tu.id AND u2.revoked_at IS NULL))`
 )
 
-// listMembersQuery reads one page of the members of a standard organization the
-// caller may see, newest first (a user's id is a UUIDv7, so it is the sort key
-// and the cursor). Visibility is part of the match, so a caller who may not see
-// the organization gets no member, whatever follows. A page asks for one row
-// more than it returns, so the caller can tell whether there is a next page.
-//
-// Arguments, by number: ?1 organization id, ?2 caller id, ?3 the platform
-// administrator role, ?4 cursor (orgsFirstPage for the first page), ?5 rows
-// wanted, ?6 caller id for directory names (empty without directory permission).
+// listMembersQuery keeps visibility in the match, so a caller who may not see the
+// organization gets no member. ?6 is the caller for directory names, or empty.
 const listMembersQuery = `
 SELECT u.id AS id, u.org_id AS org_id,
        EXISTS (SELECT 1 FROM org_admins ma WHERE ma.org_id = u.org_id AND ma.user_id = u.id) AS is_admin,
@@ -117,18 +88,13 @@ LIMIT ?5`
 type MemberPage struct {
 	Members []Member
 
-	// Next is the cursor of the following page: the id of the last member of
-	// this one. It is empty on the last page.
+	// Next is empty on the last page.
 	Next string
 }
 
-// ListMembers returns up to limit of the members of a standard organization the
-// caller may see, with an id below the cursor, newest first. The members and why
-// there may be none (the caller may not see it, or it is a sandbox) are read in
-// the same batch, so the answer is one state.
-//
-// It returns ErrNotFound when the caller may not see the organization, and
-// ErrNotStandard when it is a sandbox, which has no members.
+// ListMembers returns a page of the members of a standard organization the caller
+// may see, newest first. It returns ErrNotFound when the caller may not see the
+// organization and ErrNotStandard for a sandbox.
 func (s *Store) ListMembers(
 	ctx context.Context, id input.ID, caller, adminRole string, cursor input.Cursor, limit input.PageLimit,
 	directoryNames bool,
@@ -157,16 +123,12 @@ func (s *Store) ListMembers(
 	)
 }
 
-// Listing adds the name to the common member columns. Mutations return only
-// the membership record.
 func readListedMember(r *row) Member {
 	member := readMember(r)
 	member.Name = r.text()
 	return member
 }
 
-// standardOrg is the guard of what only a standard organization has (members): a
-// sandbox has none.
 func standardOrg(org Org) error {
 	if org.Kind != OrgKindStandard {
 		return ErrNotStandard
@@ -175,14 +137,8 @@ func standardOrg(org Org) error {
 	return nil
 }
 
-// memberStandingQuery reads a user who belongs to an organization, with whether
-// they administer it and whether the caller does, as the first statement of a
-// write to a member: the write's conditions are the same text over the same
-// batch, so it reads the state the write saw. No row is a user who does not exist
-// or one the caller may not see, which is the same answer for both.
-//
-// Arguments, by number: ?1 user id, ?2 caller id, ?3 the platform
-// administrator role.
+// memberStandingQuery is read in the same batch as the write, under the same
+// conditions. No row is an unknown user or one the caller may not see.
 const memberStandingQuery = `
 SELECT tu.id AS id, tu.org_id AS org_id,
        EXISTS (SELECT 1 FROM org_admins ta WHERE ta.org_id = tu.org_id AND ta.user_id = tu.id) AS is_admin,
@@ -191,18 +147,8 @@ SELECT tu.id AS id, tu.org_id AS org_id,
 FROM users tu
 WHERE tu.id = ?1 AND ` + callerSeesTargetOrg
 
-// promoteMemberQuery makes a member of a standard organization an
-// administrator of it, if the caller administers it. A member who already is one
-// is matched too and left as they are (the upsert changes nothing), so promoting
-// twice succeeds, and RETURNING gives a row either way, which is how the caller
-// learns that the write took effect.
-//
-// A revoked member is not promoted: a revoked account never administers
-// anything, so the row would mean nothing, and the member's standing statement
-// tells the caller why nothing was written (ErrMemberRevoked).
-//
-// Arguments, by number: ?1 user id, ?2 caller id, ?3 the platform
-// administrator role, ?4 created_at.
+// promoteMemberQuery is idempotent (the upsert changes nothing for an existing
+// administrator) and never promotes a revoked member.
 const promoteMemberQuery = `
 INSERT INTO org_admins (org_id, user_id, created_at)
 SELECT tu.org_id, tu.id, ?4
@@ -213,19 +159,9 @@ WHERE tu.id = ?1
 ON CONFLICT (org_id, user_id) DO UPDATE SET created_at = org_admins.created_at
 RETURNING user_id`
 
-// demoteMemberQuery stops a member administering their organization, if the
-// caller administers it and an unrevoked administrator other than the member
-// remains (otherAdminRemains). The guard is part of the delete, because D1 has no
-// interactive transaction: two administrators demoting each other at the same
-// moment would each see the other still there, and both writes would apply. D1
-// runs one batch at a time, so the second sees the first's and is refused.
-//
-// RETURNING gives a row when the member was an administrator and is not any more.
-// No row is a member who was not one (nothing to do), a caller who may not, or
-// the last administrator: the standing statement before it tells them apart.
-//
-// Arguments, by number: ?1 user id, ?2 caller id, ?3 the platform
-// administrator role.
+// demoteMemberQuery keeps otherAdminRemains in the delete: two administrators
+// demoting each other would each see the other still there if it were a prior
+// read. The standing statement tells a matchless result apart.
 const demoteMemberQuery = `
 DELETE FROM org_admins
 WHERE user_id = ?1
@@ -235,17 +171,10 @@ WHERE user_id = ?1
                 AND ` + otherAdminRemains + `)
 RETURNING user_id`
 
-// SetMemberAdmin makes a member of a standard organization an administrator of it,
-// or stops them being one, as one batch, and returns the member as the write left
-// them. The caller must administer the member's organization, or be a platform
-// administrator. Promoting an administrator and demoting a member who is not one
-// succeed and change nothing.
-//
-// It returns ErrNotFound when the user does not exist or the caller may not see
-// their organization, ErrAccountRevoked when the caller was revoked, ErrNotAdmin
-// when the caller can see it but does not administer it, ErrMemberRevoked when
-// asked to promote a revoked member, and ErrLastOrgAdmin when demoting would
-// leave the organization without an unrevoked administrator.
+// SetMemberAdmin promotes or demotes a member as one batch and returns the member
+// as left; a no-op change succeeds. The caller must administer the member's
+// organization or be a platform administrator. It returns ErrNotFound,
+// ErrAccountRevoked, ErrNotAdmin, ErrMemberRevoked or ErrLastOrgAdmin.
 func (s *Store) SetMemberAdmin(
 	ctx context.Context, id input.ID, admin bool, caller, adminRole string, now time.Time,
 ) (Member, error) {
@@ -274,12 +203,7 @@ func (s *Store) SetMemberAdmin(
 	)
 }
 
-// memberChanged is the outcome of a promotion or demotion the caller may make:
-// the member as the batch left them, or why the change was refused. took is
-// whether the change's statement returned its row. A demotion of a member who
-// was not an administrator succeeds with nothing to do, and one that matched
-// nothing for an administrator is the guard refusing to take the last one. A
-// promotion that matched nothing is for a revoked member, who is never promoted.
+// memberChanged is the member as left, or why a change that returned no row was refused.
 func memberChanged(o op, member Member, admin, took bool) (Member, error) {
 	was := member.Admin
 	member.Admin = admin
@@ -296,17 +220,13 @@ func memberChanged(o op, member Member, admin, took bool) (Member, error) {
 	}
 }
 
-// applied reports whether a write that returns one text column (a user's id or an
-// organization's) took effect: it returned its one row. More than one row, or a
-// row that is not one text column, is a defect.
+// applied reports whether a write returning one text column took effect.
 func applied(o op, rows [][]any) result.Result[bool] {
 	return lookup(rows, o, func(r *row) string { return r.text() }).
 		Map(func(wrote found[string]) bool { return wrote.ok })
 }
 
-// memberBefore reads the standing statement of a write to a member. When it has
-// no row the caller cannot see the member, which is ErrAccountRevoked for a caller
-// who was revoked (callerRows) and ErrNotFound for anyone else.
+// memberBefore reads the standing statement; no row is ErrAccountRevoked for a revoked caller, else ErrNotFound.
 func memberBefore(o op, rows, callerRows [][]any) result.Result[memberStanding] {
 	return lookup(rows, o, readMemberStanding).
 		Then(func(standing found[memberStanding]) (memberStanding, error) {
@@ -318,8 +238,6 @@ func memberBefore(o op, rows, callerRows [][]any) result.Result[memberStanding] 
 		})
 }
 
-// callerAdministers is the guard of a write to a member that only an
-// administrator of their organization may make.
 func callerAdministers(before memberStanding) error {
 	if !before.administer {
 		return ErrNotAdmin
@@ -328,24 +246,10 @@ func callerAdministers(before memberStanding) error {
 	return nil
 }
 
-// RevokeMember revokes the account of a member of an organization, with its
-// secrets and its agents, as one batch, and returns the member as the write left
-// them: revoked, at the time of the first revocation. A revoked member stays in
-// the organization as a record and keeps the administrator relation they had,
-// which does not count (docs/orgs_design.md, principle 3). A platform
-// administrator may revoke any member, and an administrator of the organization
-// may revoke a member of it, but never a platform administrator and never
-// themself. Revoking a revoked member succeeds and keeps the earlier time.
-//
-// It returns ErrNotFound when the user does not exist or the caller may not see
-// their organization, ErrNotAdmin when the caller can see it but does not
-// administer it, ErrPlatformAdminTarget and ErrSelfRevoke for an administrator of
-// the organization who tried to revoke a platform administrator or themself, and
-// ErrLastAdmin when the member is the last active platform administrator. A
-// refused call changed nothing. There is no refusal for the last unrevoked
-// administrator of an organization: the administrator who revokes is another
-// one, so an organization administrator can never leave it without one, and a
-// platform administrator may (see callerMayRevokeTarget).
+// RevokeMember revokes a member's account, with its secrets and agents, as one
+// batch and returns the member as left. It is idempotent and a refused call
+// changes nothing. It returns ErrNotFound, ErrNotAdmin, ErrPlatformAdminTarget,
+// ErrSelfRevoke or ErrLastAdmin. See docs/orgs_design.md.
 func (s *Store) RevokeMember(
 	ctx context.Context, id input.ID, caller, adminRole string, now time.Time,
 ) (Member, error) {

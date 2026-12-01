@@ -9,8 +9,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// TestGet is GET /api/user/{id}.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestGet(t *testing.T) {
 	t.Parallel()
@@ -84,9 +82,7 @@ func TestGet(t *testing.T) {
 	runOutcomes(t, routeNamed(opGet), cases)
 }
 
-// TestSelf is GET /api/user/me: the caller's own account, read by the id the
-// credential resolved to, and shown as any other. The store is asked for the
-// signed-in administrator and nobody else.
+// TestSelf: the store is asked for the signed-in administrator and nobody else.
 func TestSelf(t *testing.T) {
 	t.Parallel()
 
@@ -132,9 +128,7 @@ func TestSelf(t *testing.T) {
 	runOutcomes(t, routeNamed(opSelf), cases)
 }
 
-// TestSelfIsNotAnotherAccount: "me" is a route of its own and is never read as
-// an id, and the account asked for is the caller's whoever the caller is: there
-// is nothing in the request that names another.
+// TestSelfIsNotAnotherAccount: "me" is never read as an id.
 func TestSelfIsNotAnotherAccount(t *testing.T) {
 	t.Parallel()
 
@@ -160,9 +154,8 @@ func TestSelfIsNotAnotherAccount(t *testing.T) {
 	}
 }
 
-// TestSelfWithAnIDThatIsNotOne: a credential whose user id is not an id (the
-// schema forbids it, so this is a defect of the stored data) is a failure that
-// never reaches the store, and is not a 404 that would read as a real account.
+// TestSelfWithAnIDThatIsNotOne: a stored defect is a failure, not a 404 that would read as a real
+// account.
 func TestSelfWithAnIDThatIsNotOne(t *testing.T) {
 	t.Parallel()
 
@@ -175,11 +168,8 @@ func TestSelfWithAnIDThatIsNotOne(t *testing.T) {
 	wantCalls(t, rg.store.calls, nil)
 }
 
-// TestProfile is every shape a stored profile can have, on the routes that show
-// it. The schema does not constrain the column to an object, so the response is
-// where a malformed one is dealt with: a profile that is not one valid JSON
-// object is a defect of the stored data. It is logged, naming the account, and
-// served as {}: the request succeeds, and the response is never malformed.
+// TestProfile: a profile that is not one JSON object is logged, naming the account, and served as
+// {}.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestProfile(t *testing.T) {
@@ -188,8 +178,7 @@ func TestProfile(t *testing.T) {
 	cases := []struct {
 		name    string
 		profile string
-		// want is the profile as the response carries it, or "" when it is logged
-		// and replaced by {}.
+		// want is "" when the profile is logged and replaced by {}.
 		want string
 	}{
 		{name: "an empty object", profile: `{}`, want: `{}`},

@@ -466,11 +466,9 @@ func TestAnAgentCannotCreateMoreCapableAgents(t *testing.T) {
 	}
 }
 
-// TestTheResponseReportsTheScopesTheWriteStored: an agent's create copies the
-// creating agent's scopes from its row in the write, which can differ from the
-// list the request was verified with if the row changed in between. The
-// response reports what the write stored, not what was verified, so a client is
-// never told an agent holds scopes its row does not.
+// TestTheResponseReportsTheScopesTheWriteStored: the creating agent's row can
+// change between verification and the write, so the response reports what the
+// write stored, never what was verified.
 func TestTheResponseReportsTheScopesTheWriteStored(t *testing.T) {
 	t.Parallel()
 

@@ -55,9 +55,8 @@ type exchangeCase struct {
 	// usual ones.
 	registered string
 
-	// wantScope is what the grant holds, and so what is answered; wantNonce is
-	// the nonce the ID token carries, if any; wantRedirect and wantVerifier are
-	// what the exchange presents.
+	// wantScope is what the grant holds and so what is answered; the rest is the nonce the ID
+	// token carries and what the exchange presents.
 	wantScope    string
 	wantNonce    string
 	wantRedirect string
@@ -125,11 +124,8 @@ func exchanges() map[string]exchangeCase {
 	}
 }
 
-// TestTokenExchangesACode: the code of an approved request is exchanged, through
-// the real boundary, for a refresh token, an access token and (for openid) an ID
-// token. The store is given exactly what the request presented and what was
-// issued, the hashes and expiries at the lifetimes of the design, at the one
-// instant of the request, and the answer is the RFC 6749 section 5.1 response.
+// TestTokenExchangesACode: the code is exchanged for refresh, access and (for openid) ID tokens,
+// and the store is given exactly what was presented and issued at one instant.
 func TestTokenExchangesACode(t *testing.T) {
 	t.Parallel()
 
@@ -445,10 +441,8 @@ func refreshRefusals() map[string]refusal {
 		secret.TagOAuthCode, secret.TagOAuthAccess, secret.TagSession, secret.TagAPIKey, secret.TagInvitation))
 }
 
-// TestTokenRefusesTheRequest: a request that cannot be answered is refused with
-// the code RFC 6749 section 5.2 gives it, in the OAuth error format, before
-// anything is issued, written or read from the entropy source: the store is
-// never asked, and no id is handed out.
+// TestTokenRefusesTheRequest: an unanswerable request is refused before anything is issued,
+// written or read from entropy.
 func TestTokenRefusesTheRequest(t *testing.T) {
 	t.Parallel()
 
@@ -540,10 +534,8 @@ func storeOutcomes(code string) map[string]storeOutcome {
 	}
 }
 
-// TestTokenStoreOutcomes: what the store says is what the client is told, and
-// only that. A rejected code is invalid_grant, and every other failure is the
-// store's classified error: the OAuth format sends it as server_error or
-// temporarily_unavailable, with fixed text and never the cause.
+// TestTokenStoreOutcomes: only a rejected code is invalid_grant; any other failure is the store's
+// classified error with fixed text, never the cause.
 func TestTokenStoreOutcomes(t *testing.T) {
 	t.Parallel()
 
@@ -576,9 +568,8 @@ func TestTokenStoreOutcomes(t *testing.T) {
 	}
 }
 
-// TestTokenCodeIsBoundToWhatWasApproved: a code presented with another client,
-// another redirect URI or another verifier is refused as invalid_grant and is not
-// spent: the client that holds the right values still exchanges it, once.
+// TestTokenCodeIsBoundToWhatWasApproved: a wrong client, redirect URI or verifier is invalid_grant
+// and does not spend the code.
 func TestTokenCodeIsBoundToWhatWasApproved(t *testing.T) {
 	t.Parallel()
 
@@ -609,10 +600,8 @@ func TestTokenCodeIsBoundToWhatWasApproved(t *testing.T) {
 	}
 }
 
-// TestTokenCodeLifetime: a code is good for its 60 seconds, to the second, and the
-// store is given the instant of the request and the code's life, which it judges
-// from consent: the secret's own expiry is the retention of the replay guard, ten
-// minutes, and a code is not good for that long.
+// TestTokenCodeLifetime: a code is good for 60 seconds to the second, judged from consent; the
+// secret's ten-minute retention is not the code's life.
 func TestTokenCodeLifetime(t *testing.T) {
 	t.Parallel()
 
@@ -671,9 +660,7 @@ func TestTokenCodeOfARevokedAccountOrAgent(t *testing.T) {
 	}
 }
 
-// otherResource is the table's other resource, the Auth one, which the grants these
-// tests make (of the App resource) are not for: a grant rewritten to hold it is
-// one a request for the App resource is not for.
+// otherResource is the Auth resource, which these App-resource grants are not for.
 func otherResource(t *testing.T) input.ResourceID {
 	t.Helper()
 
@@ -685,9 +672,8 @@ func otherResource(t *testing.T) input.ResourceID {
 	return id
 }
 
-// TestTokenCodeOfAnotherResource: a resource that is an entry of the table but is
-// not the grant's is an invalid_target, and the code is not spent: the client that
-// asks again for its own resource exchanges it.
+// TestTokenCodeOfAnotherResource: a resource that is in the table but not the grant's is
+// invalid_target and does not spend the code.
 func TestTokenCodeOfAnotherResource(t *testing.T) {
 	t.Parallel()
 
@@ -742,11 +728,8 @@ func refusedRefreshes() map[string]refusedRefresh {
 	}
 }
 
-// TestTokenRefreshWithMoreThanTheGrant: a refresh that asks for a scope the grant
-// does not hold (RFC 6749 section 6) or a resource that is not its (RFC 8707) is
-// refused with invalid_scope or invalid_target, and nothing is rotated: the same
-// refresh token, and the access token the client holds, still work. The refusal
-// is the store's, from the write, so the handler never decides it from a read.
+// TestTokenRefreshWithMoreThanTheGrant: asking for more scope or another resource is refused by
+// the store's write, so nothing is rotated and the tokens still work.
 func TestTokenRefreshWithMoreThanTheGrant(t *testing.T) {
 	t.Parallel()
 
@@ -795,9 +778,7 @@ type refreshCase struct {
 	edit func(url.Values) // the authorization request
 	form func(url.Values) // the refresh request
 
-	// grant is the scope the grant holds, if it is not both resource scopes, and
-	// want the scope the access token is issued with: the one asked for, or the
-	// grant's.
+	// grant is the scope the grant holds if not both; want is what the access token gets.
 	grant string
 	want  string
 }
@@ -840,13 +821,8 @@ func refreshes() map[string]refreshCase {
 	}
 }
 
-// TestTokenRefresh: a refresh token is exchanged for the next pair, through the
-// boundary. The store is given the refresh token's hash and the client, the scope
-// and the resource that were asked for (nil when none was), and what was issued,
-// at the one instant. The answer carries the access token's scope, which is the
-// one asked for or the grant's, with no ID token whatever the grant asked for; and
-// introspection of the new token reports the same scope. The old refresh token
-// and access token stop at once.
+// TestTokenRefresh: the next pair is issued at one instant, with the access token's scope and no
+// ID token; the old tokens stop at once.
 func TestTokenRefresh(t *testing.T) {
 	t.Parallel()
 
@@ -946,9 +922,8 @@ func wantRefreshCall(t *testing.T, r *rig, first, second tokenBody) {
 	wantIssued(t, r, call, second)
 }
 
-// TestTokenRefreshIsBoundToTheClientAndTheKind: a refresh token under another client,
-// and a token of another kind in its place, are invalid_grant, and the first is not
-// spent.
+// TestTokenRefreshIsBoundToTheClientAndTheKind: another client, or another kind of token, is
+// invalid_grant, and the first does not spend the token.
 func TestTokenRefreshIsBoundToTheClientAndTheKind(t *testing.T) {
 	t.Parallel()
 
@@ -1038,9 +1013,8 @@ func (r *rig) active(token string) bool {
 	return r.introspected(token)["active"] == true
 }
 
-// TestTokenNeedsTheSigningKey: the signing key is loaded for every code exchange
-// before anything is issued or written, so a deployment without a valid key
-// answers 503 and spends nothing: the code works once the key is there.
+// TestTokenNeedsTheSigningKey: without a valid key it is 503 before anything is spent; the code
+// works once the key is there.
 func TestTokenNeedsTheSigningKey(t *testing.T) {
 	t.Parallel()
 
@@ -1129,11 +1103,8 @@ func TestTokenEntropyFailure(t *testing.T) {
 	}
 }
 
-// TestTokenAGrantThatDoesNotParse: what the store reports of a grant is read
-// back through the parsers, and a value that no longer parses, or an ID token
-// that cannot be signed, is the service's defect: server_error, and not a
-// token the client could not use. (The code is spent by then: it is the one case
-// where a client must start again, and it is a defect of the data.)
+// TestTokenAGrantThatDoesNotParse: a stored value that no longer parses, or an unsignable ID
+// token, is server_error. The code is already spent: the one case a client must start again.
 func TestTokenAGrantThatDoesNotParse(t *testing.T) {
 	t.Parallel()
 
@@ -1220,12 +1191,8 @@ func TestTokenLifetimes(t *testing.T) {
 	}
 }
 
-// TestTokenAccessLifetimeIsConsistent: the lifetime an access token is issued
-// with, the expires_in the response states, and the exp and iat introspection
-// reports are one number, whichever grant type issued it and at whatever
-// fraction of a second. exp and iat are whole seconds, so a clock at x.999 truncates
-// to x: iat is the second the request began in, and exp is exactly 900 seconds
-// after it, up to one second before the token's real expiry and never after it.
+// TestTokenAccessLifetimeIsConsistent: issuance, expires_in and introspection's exp and iat agree
+// at any fraction of a second; exp is never after the real expiry.
 func TestTokenAccessLifetimeIsConsistent(t *testing.T) {
 	t.Parallel()
 

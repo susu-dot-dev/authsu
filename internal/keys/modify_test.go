@@ -127,11 +127,8 @@ func TestRenameRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// TestRevoke: the key comes back as the write left it, revoked at the request's
-// time, or at the earlier time it already had: revoking twice succeeds and never
-// moves the revocation later. The store is asked, for the session's user, to
-// revoke exactly the key in the path, as of the clock, and to spare the secret
-// the request presented.
+// TestRevoke: revoking twice succeeds and never moves the revocation later. The
+// store is asked to spare the secret the request presented.
 func TestRevoke(t *testing.T) {
 	t.Parallel()
 
@@ -243,10 +240,7 @@ func TestRevokeNeverEndsThePresentedKey(t *testing.T) {
 }
 
 // TestAnotherUsersKeyIsNotFound is the permission-confusion test of the item
-// routes. User B names user A's key, as a member and as an administrator (an
-// admin has no extra reach here): the store is asked with B as the owner, the
-// answer is the 404 a missing key gets, byte for byte, and A's key is unchanged.
-// The control is A making the same request, which works.
+// routes: another user's key, even for an admin, gets the bytes a missing key gets.
 func TestAnotherUsersKeyIsNotFound(t *testing.T) {
 	t.Parallel()
 

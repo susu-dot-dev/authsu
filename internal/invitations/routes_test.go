@@ -10,25 +10,17 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
-// itemPattern is the path of the item routes as they are declared.
 const itemPattern = "/api/invitation/{id}"
 
-// validCreate is a body POST accepts.
 const validCreate = `{"type":"member","numInvites":3,"label":"November workshop"}`
 
-// validUpdate is a body PATCH accepts.
 const validUpdate = `{"numInvites":3}`
 
-// routeCase is one invitation route and a request that, from an admin, reaches
-// its handler and succeeds.
 type routeCase struct {
 	name, method, target, body string
 	success                    int
 }
 
-// allRoutes is the full set of routes. It is the single list the tables below
-// range over, so a route added to the package without a row here is caught by
-// TestRoutesAreDeclaredAsAdminOnlySessions.
 func allRoutes() []routeCase {
 	return []routeCase{
 		{name: opList, method: http.MethodGet, target: collectionPath, body: "", success: http.StatusOK},
@@ -39,7 +31,6 @@ func allRoutes() []routeCase {
 	}
 }
 
-// programmed gives the store answers that make every route succeed.
 func programmed(harn *harness) {
 	harn.store.got = storedRow(nil)
 	harn.store.updated = storedRow(nil)
@@ -47,10 +38,8 @@ func programmed(harn *harness) {
 	harn.store.revoked = storedRow(nil)
 }
 
-// TestRoutesAreDeclaredAsAdminOnlySessions pins what the boundary is told about
-// each route. It is the permission-confusion table: a route that lost its
-// requirement, or was declared public, is a route any member (or anyone) could
-// call, and nothing in a handler's own tests would notice.
+// TestRoutesAreDeclaredAsAdminOnlySessions: a route that lost its requirement would be callable by
+// any member.
 func TestRoutesAreDeclaredAsAdminOnlySessions(t *testing.T) {
 	t.Parallel()
 
@@ -85,10 +74,6 @@ func TestRoutesAreDeclaredAsAdminOnlySessions(t *testing.T) {
 	}
 }
 
-// wantDeclared checks one route's declaration: where it is, that it needs a
-// credential, and that its access is exactly its own admin scope. An admin
-// scope makes the boundary require the administrator role as well, so the
-// declaration is the whole rule.
 func wantDeclared(t *testing.T, route auth.Route, method, path string, needs scope.Scope) {
 	t.Helper()
 
@@ -113,18 +98,15 @@ func wantDeclared(t *testing.T, route auth.Route, method, path string, needs sco
 	}
 }
 
-// TestEveryRouteRequiresAnAdmin runs each route as every kind of caller. Only an
-// admin gets through; everyone else is refused before the handler: the store is
-// never called, the entropy never read, and a body that would have been refused
-// as invalid is not looked at (a member learns nothing about the validation of
-// a route they may not use).
+// TestEveryRouteRequiresAnAdmin: everyone else is refused before the handler, without learning
+// about validation.
 func TestEveryRouteRequiresAnAdmin(t *testing.T) {
 	t.Parallel()
 
 	actors := []struct {
 		name   string
 		cookie func(*harness) *http.Cookie
-		// status and code are the refusal; code is "" for the caller who is let in.
+		// code is "" for the caller who is let in.
 		status int
 		code   string
 	}{
@@ -180,9 +162,8 @@ func TestEveryRouteRequiresAnAdmin(t *testing.T) {
 	}
 }
 
-// TestAMemberIsRefusedBeforeValidation: a member sending a body that is invalid
-// in every way is told 403, the same as with a valid body, so the validation
-// rules are not an oracle for someone who may not use the route.
+// TestAMemberIsRefusedBeforeValidation: validation rules are not an oracle for someone who may not
+// use the route.
 func TestAMemberIsRefusedBeforeValidation(t *testing.T) {
 	t.Parallel()
 
@@ -210,8 +191,6 @@ func TestAMemberIsRefusedBeforeValidation(t *testing.T) {
 	}
 }
 
-// TestAnItemRouteNeedsAnID: with no id the item path does not exist, and the
-// answer is the router's 404, not an invitation's.
 func TestAnItemRouteNeedsAnID(t *testing.T) {
 	t.Parallel()
 
@@ -231,8 +210,6 @@ func TestAnItemRouteNeedsAnID(t *testing.T) {
 	}
 }
 
-// TestUnknownMethodsAreRefusedWithTheMethodsAPathHas pins which methods each
-// path answers, through the boundary's 405 and its Allow header.
 func TestUnknownMethodsAreRefusedWithTheMethodsAPathHas(t *testing.T) {
 	t.Parallel()
 
@@ -263,13 +240,10 @@ func TestUnknownMethodsAreRefusedWithTheMethodsAPathHas(t *testing.T) {
 	}
 }
 
-// TestRequestsAreRefusedByTheBoundaryBeforeTheStore: the wrong Content-Type on
-// an unsafe route and a malformed id never reach the handler.
 func TestRequestsAreRefusedByTheBoundaryBeforeTheStore(t *testing.T) {
 	t.Parallel()
 
-	// The id is part of the URL the client chooses: every spelling but the
-	// canonical lower-case UUID is refused, whatever it would have meant.
+	// Only the canonical lower-case UUID is accepted.
 	badIDs := map[string]string{
 		"upper case":      strings.ToUpper(invID),
 		"too short":       "abc",
@@ -328,14 +302,11 @@ func TestRequestsAreRefusedByTheBoundaryBeforeTheStore(t *testing.T) {
 	}
 }
 
-// TestBodiesAreLimited: a body of MaxBody bytes is read and handled, and one
-// byte more is refused with 413 before any parsing or store call. The body at
-// the limit is a create whose label is too long, so reaching the handler is
-// visible as its 400 and not the boundary's 413.
+// TestBodiesAreLimited: the body at the limit is a too-long label, so reaching the handler shows as
+// 400, not 413.
 func TestBodiesAreLimited(t *testing.T) {
 	t.Parallel()
 
-	// pad builds a JSON body of exactly size bytes.
 	pad := func(size int) string {
 		const head, tail = `{"type":"member","numInvites":1,"label":"`, `"}`
 
@@ -386,8 +357,6 @@ func TestBodiesAreLimited(t *testing.T) {
 	}
 }
 
-// TestRoutesRefuseAMissingDependency: a deployment without a dependency does not
-// get an invitation service with a degraded mode, it fails when it is built.
 func TestRoutesRefuseAMissingDependency(t *testing.T) {
 	t.Parallel()
 

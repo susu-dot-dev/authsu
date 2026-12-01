@@ -11,14 +11,12 @@ type DirectoryMember struct {
 	Name string `json:"name"`
 }
 
-// Only the user-chosen, non-email-shaped name is a directory display label.
 const profileName = "json_extract(u.profile, '$.name')"
 const visibleProfileName = "json_type(u.profile, '$.name') = 'text' AND length(" + profileName + ") > 0" +
 	" AND instr(" + profileName + ", '@') = 0 AND instr(" + profileName + ", '＠') = 0" +
 	" AND instr(" + profileName + ", '﹫') = 0"
 
-// No platform override: both accounts must be active in the requested organization.
-// The query is literal, including percent and underscore. Never return an email-shaped name.
+// The visibleProfileName condition keeps email-shaped names out of the directory.
 const directoryQuery = `
 SELECT u.id, ` + profileName + ` AS name
 FROM users caller JOIN users u ON u.org_id = caller.org_id
@@ -28,8 +26,8 @@ WHERE caller.id = ?1 AND caller.org_id = ?2 AND caller.revoked_at IS NULL
   AND ((?3 <> '' AND instr(lower(name), lower(?3)) > 0) OR u.id = ?4)
 ORDER BY name COLLATE NOCASE, u.id LIMIT 10`
 
-// Directory returns a bounded set of active colleagues. A foreign organization,
-// a missing account and an empty search all reveal the same empty list.
+// Directory returns a bounded set of active colleagues; a foreign organization or
+// missing account yields an empty list.
 func (s *Store) Directory(
 	ctx context.Context, org input.ID, caller string, pick input.DirectoryLookup,
 ) ([]DirectoryMember, error) {

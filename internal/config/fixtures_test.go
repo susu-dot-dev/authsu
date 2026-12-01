@@ -209,11 +209,9 @@ func badKeys(t *testing.T) map[string]refusedKey {
 	}
 }
 
-// Signing-key fixtures: PKCS#8 DER RSA private keys as base64url without padding,
-// generated once with `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:N`
-// (and `-pkeyopt rsa_keygen_pubexp:E` for the odd exponents), then
-// `-outform DER`, base64, `tr '+/' '-_'` and `tr -d '='`. They guard nothing: they
-// exist so no test pays for generating a 4096 or 8192 bit key.
+// Signing-key fixtures: PKCS#8 DER RSA private keys as base64url without
+// padding, generated once with openssl so no test pays for generating a 4096 or
+// 8192 bit key.
 const (
 	fixtureKey2048 = "" +
 		"MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC6lbbip9uVmgRj75gQslm3gzvarRtR" +

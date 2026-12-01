@@ -14,25 +14,14 @@ import (
 // longest (the plan: 16 to 32 bytes), as base64url: 43 characters.
 const pendingRandomChars = 43
 
-// payloadKeyOverhead is generous room for the member names, quotes, colons,
-// commas and braces of a JSON object of the nine members, which is under 200
-// bytes, and for the framing a caller adds around them.
+// payloadKeyOverhead is generous room for the JSON syntax of the nine members.
 const payloadKeyOverhead = 512
 
-// TestPendingRequestFitsItsPayload: the pending request holds a client_id, a
-// redirect_uri, a code_challenge, state, a nonce, a resource, the scopes, a
-// client_name and a random value, each at the largest its parser accepts, and the
-// sealed payload (challenge.MaxPayloadLen) must hold all of them at once, with
-// room to spare. A parser's bound cannot be raised without this test saying
-// whether the request still fits.
-//
-// The arithmetic is in bytes. A member that holds only URL characters, scope
-// names or base64url is written as it is; State and Nonce may hold any VSCHAR,
-// of which the double quote and the backslash are written as two bytes by
-// JSON, and so may the client_name, so these three are counted twice. The
-// request must be encoded with the HTML escape turned off
-// (json.Encoder.SetEscapeHTML(false)): with Go's default '<', '>' and '&' are
-// written as 6 bytes each, which no bound here could absorb.
+// TestPendingRequestFitsItsPayload: every member of the pending request at its
+// parser's maximum must fit the sealed payload (challenge.MaxPayloadLen). State,
+// Nonce and the client_name may hold characters JSON writes as two bytes, so
+// they are counted twice; the request must be encoded with the HTML escape off,
+// which would otherwise write '<', '>' and '&' as 6 bytes.
 func TestPendingRequestFitsItsPayload(t *testing.T) {
 	t.Parallel()
 

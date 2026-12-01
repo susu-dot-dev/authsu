@@ -103,9 +103,7 @@ func TestReadAppScopes(t *testing.T) {
 	}
 }
 
-// TestAppScopesNeverNameAnotherResourcesScope holds, for every scope any
-// resource defines and every name that is not one, that an AppScopes keeps it
-// only if it is a scope the App resource owns.
+// TestAppScopesNeverNameAnotherResourcesScope: an AppScopes keeps only scopes the App resource owns.
 func TestAppScopesNeverNameAnotherResourcesScope(t *testing.T) {
 	t.Parallel()
 
@@ -157,9 +155,8 @@ func TestAppScopesReturnCopies(t *testing.T) {
 	}
 }
 
-// FuzzReadAppScopes holds the properties of ReadAppScopes for every input: it
-// never panics, every name it keeps is one the App resource owns, once each and
-// in the table's order, and what it wrote is read back as the same list.
+// FuzzReadAppScopes: ReadAppScopes never panics, keeps only owned names once each in table
+// order, and reads back what it wrote.
 func FuzzReadAppScopes(f *testing.F) {
 	for _, stored := range []string{
 		`["pages:read","mcp:write"]`, `[]`, `null`, ``, `{"a":1}`, `["pages\u003aread"]`, `["pages:read"] x`,
@@ -195,9 +192,8 @@ func FuzzReadAppScopes(f *testing.F) {
 	})
 }
 
-// TestNewAppScopes holds the strict constructor: it keeps exactly what was
-// written, in the order written, and refuses the whole list for any name that is
-// not an app scope or that repeats (never dropping, trimming or reordering).
+// TestNewAppScopes: the strict constructor keeps exactly what was written, and refuses the
+// whole list rather than drop, trim or reorder.
 func TestNewAppScopes(t *testing.T) {
 	t.Parallel()
 

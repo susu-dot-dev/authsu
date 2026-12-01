@@ -2,18 +2,9 @@
 
 package e2e_test
 
-// fixtures_test.go is the one fixtures file of this package (docs/TESTING.md,
-// "Unit tests"): the HTTP client, the software passkey that plays the browser and
-// authenticator, and the builders that put the database into a known state.
-//
-// Principles every test file follows:
-//
-//   - A test states the state it needs by calling reset (empty deployment) and
-//     the builders below, never by relying on what an earlier test left.
-//   - Behaviour under test is always an HTTP request to the Worker. The
-//     database side channel (db_test.go) only prepares state and reads it back.
-//   - Requests carry the session as a raw Cookie header: the cookie is Secure
-//     and the Worker is served over plain http, so a cookie jar would not send it.
+// This is the one fixtures file: the HTTP client, the software passkey and the
+// state builders. Requests carry the session as a raw Cookie header because the
+// cookie is Secure and the Worker is served over plain http. See docs/TESTING.md.
 
 import (
 	"bytes"
@@ -41,7 +32,6 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-// Routes and names the tests share.
 const (
 	pathHealth        = "/healthz"
 	pathFirstRun      = "/api/first-run"
@@ -63,7 +53,6 @@ const (
 	roleMember = "e2e_member" // a role no route treats as an administrator
 )
 
-// Error codes the tests assert on. They are part of the API's contract.
 const (
 	codeUnauthenticated = "unauthenticated"
 	codeForbidden       = "forbidden"
@@ -76,10 +65,8 @@ const (
 	codeUnknownField    = "unknown_field"
 )
 
-// transportInternal is the transport a platform authenticator reports.
 const transportInternal = "internal"
 
-// Member names of the WebAuthn JSON bodies.
 const (
 	memberChallenge      = "challenge"
 	memberInvitationCode = "invitationCode"
@@ -108,7 +95,6 @@ const (
 
 // ---- HTTP ------------------------------------------------------------------
 
-// reply is a response with its Set-Cookie lines kept raw.
 type reply struct {
 	status     int
 	body       string
@@ -116,31 +102,25 @@ type reply struct {
 	setCookies []string
 }
 
-// request describes one HTTP request to the Worker. The zero value is a GET
-// with no body, no cookie and no extra headers.
+// request describes one HTTP request to the Worker; the zero value is a plain GET.
 type request struct {
 	method string
 	path   string
 	body   []byte
 	// token is the session token, sent as the session cookie.
 	token string
-	// bearer is an API key, sent as "Authorization: Bearer <bearer>".
+	// bearer is an API key.
 	bearer string
-	// headers are set after the defaults, so they can replace Content-Type or
-	// Cookie. A header set to "" is removed.
+	// headers are set after the defaults; a header set to "" is removed.
 	headers map[string]string
 	// noType omits the default Content-Type of an unsafe method.
 	noType bool
-	// keepRedirect hands a 3xx back as it is instead of following it, for the
-	// routes whose answer is a redirect (the OAuth authorization endpoint).
+	// keepRedirect hands a 3xx back instead of following it.
 	keepRedirect bool
-	// noSeal sends a create that returns a secret as it is. Without it, send
-	// acts as a client does for a key: it adds a publicKey and opens the
-	// sealed member of the response (sealclient_test.go).
+	// noSeal skips the client's publicKey and unsealing (sealclient_test.go).
 	noSeal bool
 }
 
-// build turns r into an http.Request against the Worker.
 func (r request) build(t *testing.T) *http.Request {
 	t.Helper()
 
@@ -170,7 +150,6 @@ func (r request) build(t *testing.T) *http.Request {
 	return req
 }
 
-// applyHeaders sets the session cookie and then the explicit headers, which win.
 func (r request) applyHeaders(req *http.Request) {
 	if r.token != "" {
 		req.Header.Set("Cookie", cookieName+"="+r.token)
@@ -191,12 +170,10 @@ func (r request) applyHeaders(req *http.Request) {
 	}
 }
 
-// noRedirectClient returns every 3xx as it is.
 var noRedirectClient = &http.Client{ //nolint:gochecknoglobals // a stateless client shared by all tests
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-// send performs the request against the Worker.
 func send(t *testing.T, r request) reply {
 	t.Helper()
 
@@ -217,7 +194,6 @@ func send(t *testing.T, r request) reply {
 	return got
 }
 
-// sendRaw performs the request exactly as it is.
 func sendRaw(t *testing.T, r request) reply {
 	t.Helper()
 
@@ -246,7 +222,6 @@ func sendRaw(t *testing.T, r request) reply {
 	}
 }
 
-// get, post, patch and del are the common shapes of send.
 func get(t *testing.T, path, token string) reply {
 	t.Helper()
 
@@ -271,7 +246,6 @@ func del(t *testing.T, path, token string) reply {
 	return send(t, request{method: http.MethodDelete, path: path, token: token})
 }
 
-// session returns the session token the response set, or "".
 func (r reply) session() string {
 	for _, line := range r.setCookies {
 		if value, ok := strings.CutPrefix(line, cookieName+"="); ok {
@@ -284,8 +258,6 @@ func (r reply) session() string {
 	return ""
 }
 
-// errorCode returns the error code of an error response, or "" when the body is
-// not one.
 func (r reply) errorCode() string {
 	var parsed struct {
 		Error struct {
@@ -301,8 +273,6 @@ func (r reply) errorCode() string {
 	return parsed.Error.Code
 }
 
-// expect fails the test unless the reply has the status and, when code is not
-// "", the error code. what names the request in the failure.
 func (r reply) expect(t *testing.T, what string, status int, code string) {
 	t.Helper()
 
@@ -313,18 +283,14 @@ func (r reply) expect(t *testing.T, what string, status int, code string) {
 
 // ---- the software passkey ---------------------------------------------------
 
-// passkey is a software passkey: it plays the browser and the authenticator.
-// It registers through the real endpoints and signs real assertions.
+// passkey is a software passkey that registers and signs through the real endpoints.
 type passkey struct {
 	priv   *ecdsa.PrivateKey
 	credID []byte
-	// handle is the WebAuthn user handle the Worker issued at registration.
 	handle []byte
-	// userID is the id of the account the registration created.
 	userID string
 }
 
-// creationOptions is the part of the begin response a test reads.
 type creationOptions struct {
 	PublicKey struct {
 		RP struct {
@@ -346,7 +312,6 @@ type creationOptions struct {
 	} `json:"publicKey"`
 }
 
-// requestOptions is the part of the login begin response a test reads.
 type requestOptions struct {
 	PublicKey struct {
 		Challenge        string   `json:"challenge"`
@@ -357,27 +322,23 @@ type requestOptions struct {
 	} `json:"publicKey"`
 }
 
-// authenticator builds registration responses the way a passkey would. The
-// override fields let a test send what no honest authenticator would.
+// authenticator builds registration responses; the override fields let a test
+// send what no honest authenticator would.
 type authenticator struct {
 	rpID   string
 	origin string
 	credID []byte
-	// flags are the authenticator-data flags: UP | UV | AT by default.
-	flags byte
-	// transports are reported in the response.
+	// flags default to UP | UV | AT.
+	flags      byte
 	transports []string
 
-	// priv is the credential's key, generated when nil so a later assertion can
-	// be signed with the key supplied here.
+	// priv is generated when nil.
 	priv *ecdsa.PrivateKey
 	// cose replaces the credential public key.
 	cose []byte
-	// object builds the attestation object from authData instead of the
-	// canonical {"fmt":"none","attStmt":{},"authData":...}.
+	// object replaces the canonical "none" attestation object.
 	object func(authData []byte) []byte
-	// clientData builds clientDataJSON from the challenge instead of the
-	// browser's serialization.
+	// clientData replaces the browser's clientDataJSON serialization.
 	clientData func(challenge string) []byte
 	// credIDLen overrides the credential id length written into authData.
 	credIDLen *uint16
@@ -390,7 +351,6 @@ func newAuthenticator() authenticator {
 	}
 }
 
-// Authenticator-data flag bits.
 const (
 	flagUP byte = 0x01
 	flagUV byte = 0x04
@@ -448,30 +408,26 @@ func mustCBOR(t *testing.T, v any) []byte {
 	return out
 }
 
-// coseES256 is the canonical COSE_Key of an ES256 public key.
 func coseES256(t *testing.T, x, y []byte) []byte {
 	t.Helper()
 
 	return mustCBOR(t, map[int64]any{1: 2, 3: -7, -1: 1, -2: x, -3: y})
 }
 
-// finishBody builds the POST /api/register/finish body answering options, for
-// the email address every registration uses unless a test says otherwise.
+// finishBody builds the register finish body answering options, with testEmail.
 func (a authenticator) finishBody(t *testing.T, options creationOptions, code, name string) []byte {
 	t.Helper()
 
 	return a.finishBodyFor(t, options, code, name, testEmail)
 }
 
-// finishBodyFor is finishBody for an email address of the test's choosing.
 func (a authenticator) finishBodyFor(t *testing.T, options creationOptions, code, name, email string) []byte {
 	t.Helper()
 
 	return a.finishBodyForOrg(t, options, code, name, email, "")
 }
 
-// finishBodyForOrg is finishBodyFor for an organization name of the test's
-// choosing, which is left out when it is "".
+// finishBodyForOrg leaves orgName out when it is "".
 func (a authenticator) finishBodyForOrg(
 	t *testing.T, options creationOptions, code, name, email, orgName string,
 ) []byte {
@@ -491,7 +447,6 @@ func (a authenticator) finishBodyForOrg(
 	return mustJSON(t, body)
 }
 
-// creationCredential builds the browser response shared by invitation and account enrollment.
 func (a authenticator) creationCredential(t *testing.T, options creationOptions) map[string]any {
 	t.Helper()
 
@@ -515,7 +470,6 @@ func (a authenticator) creationCredential(t *testing.T, options creationOptions)
 	}
 }
 
-// attestationObject is a "none" attestation over the authenticator's key.
 func (a authenticator) attestationObject(t *testing.T) []byte {
 	t.Helper()
 
@@ -553,24 +507,18 @@ func (a authenticator) attestationObject(t *testing.T) []byte {
 	})
 }
 
-// beginRegistration posts a register begin for code and name, with the email
-// address every registration uses unless a test says otherwise.
 func beginRegistration(t *testing.T, code, name string) reply {
 	t.Helper()
 
 	return beginRegistrationFor(t, code, name, testEmail)
 }
 
-// beginRegistrationFor is beginRegistration for an email address of the test's
-// choosing.
 func beginRegistrationFor(t *testing.T, code, name, email string) reply {
 	t.Helper()
 
 	return beginRegistrationForOrg(t, code, name, email, "")
 }
 
-// beginRegistrationForOrg is beginRegistrationFor for an organization name of
-// the test's choosing, which is left out when it is "".
 func beginRegistrationForOrg(t *testing.T, code, name, email, orgName string) reply {
 	t.Helper()
 
@@ -582,23 +530,18 @@ func beginRegistrationForOrg(t *testing.T, code, name, email, orgName string) re
 	return post(t, pathRegisterBegin, mustJSON(t, body), "")
 }
 
-// mustBeginRegistration begins a registration and decodes the options.
 func mustBeginRegistration(t *testing.T, code, name string) creationOptions {
 	t.Helper()
 
 	return mustBeginRegistrationFor(t, code, name, testEmail)
 }
 
-// mustBeginRegistrationFor is mustBeginRegistration for an email address of the
-// test's choosing.
 func mustBeginRegistrationFor(t *testing.T, code, name, email string) creationOptions {
 	t.Helper()
 
 	return mustBeginRegistrationForOrg(t, code, name, email, "")
 }
 
-// mustBeginRegistrationForOrg is mustBeginRegistrationFor for an organization
-// name of the test's choosing, which is left out when it is "".
 func mustBeginRegistrationForOrg(t *testing.T, code, name, email, orgName string) creationOptions {
 	t.Helper()
 
@@ -617,30 +560,25 @@ func mustBeginRegistrationForOrg(t *testing.T, code, name, email, orgName string
 	return options
 }
 
-// registered is the response of a successful registration.
 type registered struct {
 	UserID string `json:"userId"`
 	Role   string `json:"role"`
 }
 
-// registerWith registers a passkey for name with the first-run invitation code
-// through the real endpoints, and returns it.
+// registerWith registers a passkey with the first-run invitation code.
 func registerWith(t *testing.T, name string) passkey {
 	t.Helper()
 
 	return registerWithCode(t, firstRunSecret, name)
 }
 
-// registerWithCode registers a passkey for name with an invitation code
-// through the real endpoints, and returns it.
+// registerWithCode registers a passkey with an invitation code.
 func registerWithCode(t *testing.T, code, name string) passkey {
 	t.Helper()
 
 	return registerWithOrgName(t, code, name, "")
 }
 
-// registerWithOrgName is registerWithCode for an organization name of the
-// test's choosing, which is left out when it is "".
 func registerWithOrgName(t *testing.T, code, name, orgName string) passkey {
 	t.Helper()
 
@@ -668,8 +606,7 @@ func registerWithOrgName(t *testing.T, code, name, orgName string) passkey {
 	return passkey{priv: auth.priv, credID: auth.credID, handle: handle, userID: out.UserID}
 }
 
-// newAdmin starts a fresh deployment and registers its first administrator
-// through the real first-run and registration endpoints.
+// newAdmin resets the deployment and registers its first administrator.
 func newAdmin(t *testing.T) passkey {
 	t.Helper()
 
@@ -685,19 +622,19 @@ func newAdmin(t *testing.T) passkey {
 
 // ---- assertions ------------------------------------------------------------
 
-// assertion is what an authenticator signs for a request ceremony. The fields
-// let a test send what no honest authenticator would.
+// assertion is what an authenticator signs for a login; the fields let a test
+// send what no honest authenticator would.
 type assertion struct {
 	pk     passkey
 	rpID   string
 	origin string
 	flags  byte
 	handle []byte
-	// challenge replaces the challenge the browser echoes in clientDataJSON.
+	// challenge replaces the one echoed in clientDataJSON.
 	challenge []byte
-	// key signs the assertion: the passkey's own when nil.
+	// key signs the assertion; the passkey's own when nil.
 	key *ecdsa.PrivateKey
-	// typ is the clientData type: webauthn.get when empty.
+	// typ defaults to webauthn.get.
 	typ string
 }
 
@@ -705,8 +642,7 @@ func (pk passkey) assertion() assertion {
 	return assertion{pk: pk, rpID: rpID, origin: target.origin, flags: flagUP | flagUV, handle: pk.handle}
 }
 
-// signedLogin is a signed answer to one set of options, kept in parts so a test
-// can change any of them after signing.
+// signedLogin is kept in parts so a test can change any of them after signing.
 type signedLogin struct {
 	pk       passkey
 	client   []byte
@@ -714,8 +650,6 @@ type signedLogin struct {
 	sig      []byte
 }
 
-// authDataPrefix is the 37 bytes of authenticator data: RP ID hash, flags and a
-// zero counter.
 func (a assertion) authDataPrefix() []byte {
 	hash := sha256.Sum256([]byte(a.rpID))
 
@@ -725,7 +659,6 @@ func (a assertion) authDataPrefix() []byte {
 	return binary.BigEndian.AppendUint32(out, 0)
 }
 
-// clientDataFor is the clientDataJSON the browser would write for options.
 func (a assertion) clientDataFor(t *testing.T, options requestOptions) []byte {
 	t.Helper()
 
@@ -749,8 +682,7 @@ func (a assertion) clientDataFor(t *testing.T, options requestOptions) []byte {
 	})
 }
 
-// sign answers options, signing over client (the default clientDataJSON when
-// nil).
+// sign answers options, signing over client or the default clientDataJSON when nil.
 func (a assertion) sign(t *testing.T, options requestOptions, client []byte) signedLogin {
 	t.Helper()
 
@@ -775,8 +707,6 @@ func (a assertion) sign(t *testing.T, options requestOptions, client []byte) sig
 	return signedLogin{pk: a.pk, client: client, authData: authData, sig: sig}
 }
 
-// body is the finish request for s, with extra top-level members merged in. The
-// handle is the passkey's unless s.pk.handle was changed by the test.
 func (s signedLogin) body(t *testing.T, extra map[string]any) []byte {
 	t.Helper()
 
@@ -796,14 +726,12 @@ func (s signedLogin) body(t *testing.T, extra map[string]any) []byte {
 	return mustJSON(t, members)
 }
 
-// withSig returns s with its signature replaced.
 func (s signedLogin) withSig(sig []byte) signedLogin {
 	s.sig = sig
 
 	return s
 }
 
-// beginLogin runs login begin and decodes the options.
 func beginLogin(t *testing.T) requestOptions {
 	t.Helper()
 
@@ -822,7 +750,6 @@ func beginLogin(t *testing.T) requestOptions {
 	return options
 }
 
-// login runs a complete, honest login and returns the session token.
 func login(t *testing.T, pk passkey) string {
 	t.Helper()
 
@@ -841,9 +768,8 @@ func login(t *testing.T, pk passkey) string {
 
 // ---- secrets ----------------------------------------------------------------
 
-// Tokens are "susu_<tag>_" and 43 base64url characters (docs/secrets_design.md).
-// The tests build them here, independently of the Worker's code, so a token the
-// Worker issues is checked against this definition and not against itself.
+// Tokens are defined here independently of the Worker's code, so what it issues
+// is checked against this definition. See docs/secrets_design.md.
 const (
 	tokenBodyBytes = 32
 	tokenBodyLen   = 43
@@ -852,35 +778,27 @@ const (
 	tagSession    = "ses"
 	tagAPIKey     = "key"
 
-	// The kind each secret has in secrets.kind and the table of its own that
-	// holds the rest of it.
 	kindInvitation = "invitation"
 	kindSession    = "session"
 	kindAPIKey     = "api_key"
 
-	// kindOAuthGrant is a grant's secret: the code, then the refresh token under
-	// the same id. kindOAuthAccess is the access token of a grant.
 	kindOAuthGrant  = "oauth_grant"
 	kindOAuthAccess = "oauth_access"
 )
 
-// tokenPrefix is what every token of a tag starts with.
 func tokenPrefix(tag string) string { return "susu_" + tag + "_" }
 
-// newToken returns a fresh random token of the tag.
 func newToken(tag string) string {
 	return tokenPrefix(tag) + b64(randomBytes(tokenBodyBytes))
 }
 
-// tokenHash is what the Worker stores for a token: SHA-256 of the whole string,
-// prefix included.
+// tokenHash is what the Worker stores: SHA-256 of the whole token, prefix included.
 func tokenHash(token string) []byte {
 	sum := sha256.Sum256([]byte(token))
 
 	return sum[:]
 }
 
-// kindTable is the table that holds a kind's own rows.
 func kindTable(kind string) string {
 	switch kind {
 	case kindInvitation:
@@ -904,18 +822,15 @@ type secretRow struct {
 	found bool
 	id    string
 	kind  string
-	// expiresAt, createdAt are Unix seconds.
+	// expiresAt, createdAt, revokedAt are Unix seconds.
 	expiresAt int64
 	createdAt int64
-	// revoked is whether revoked_at is set at all, and revokedAt its value.
 	revoked   bool
 	revokedAt int64
 	// kindRow is whether the kind's own table has a row under the same id.
 	kindRow bool
 }
 
-// secretOf finds a token's secret row by hashing the whole token string, the
-// way the Worker finds it, and reads the row back.
 func secretOf(t *testing.T, token string) secretRow {
 	t.Helper()
 
@@ -939,7 +854,6 @@ func secretOf(t *testing.T, token string) secretRow {
 	return out
 }
 
-// mustSecretOf is secretOf for a token that must be stored.
 func mustSecretOf(t *testing.T, token string) secretRow {
 	t.Helper()
 
@@ -951,15 +865,13 @@ func mustSecretOf(t *testing.T, token string) secretRow {
 	return got
 }
 
-// idOfToken returns the secret id of a token the Worker issued.
 func idOfToken(t *testing.T, token string) string {
 	t.Helper()
 
 	return mustSecretOf(t, token).id
 }
 
-// expectToken fails the test unless token is exactly "susu_<tag>_" and 43
-// canonical base64url characters: 32 bytes with no stray bits in the last one.
+// expectToken fails unless token is its tag's prefix and 43 canonical base64url characters.
 func expectToken(t *testing.T, token, tag string) {
 	t.Helper()
 
@@ -976,9 +888,8 @@ func expectToken(t *testing.T, token, tag string) {
 	}
 }
 
-// expectStoredNowhere fails the test if any column of any table holds a token,
-// or its body, or the 32 random bytes the body encodes, as text or as bytes.
-// What is stored is the hash; the token itself must not be recoverable.
+// expectStoredNowhere fails if any column holds a token, its body, or the bytes
+// the body encodes.
 func expectStoredNowhere(t *testing.T, tokens ...string) {
 	t.Helper()
 
@@ -996,9 +907,7 @@ func expectStoredNowhere(t *testing.T, tokens ...string) {
 	}
 }
 
-// expectNoOrphanSecrets fails the test if a secret has no row in its kind's own
-// table, which is how a batch that wrote the secret and lost the rest would
-// show.
+// expectNoOrphanSecrets catches a batch that wrote a secret and lost the rest.
 func expectNoOrphanSecrets(t *testing.T) {
 	t.Helper()
 
@@ -1025,9 +934,7 @@ func parseInt(t *testing.T, text string) int64 {
 
 // ---- state builders (seeds) -------------------------------------------------
 
-// Deterministic ids for seeded rows. Ids are UUIDv7-shaped and lower case, as
-// the schema's CHECK and the Worker's parser require. Tests that need many use
-// idN.
+// Deterministic ids for seeded rows, UUIDv7-shaped as the schema's CHECK requires.
 const (
 	idInvitationA = "00000000-0000-7000-8000-00000000a001"
 	idInvitationB = "00000000-0000-7000-8000-00000000a002"
@@ -1036,11 +943,10 @@ const (
 	idAgentA      = "00000000-0000-7000-8000-00000000d001"
 	idAgentB      = "00000000-0000-7000-8000-00000000d002"
 
-	// idMissing is a well-formed id no builder ever uses.
 	idMissing = "00000000-0000-7000-8000-00000000ffff"
 )
 
-// idN returns the n-th id of a family: prefix is the family's 4 hex digits.
+// idN returns the n-th id of a family; prefix is the family's 4 hex digits.
 func idN(prefix string, n int) string {
 	const digits = "0123456789abcdef"
 
@@ -1054,30 +960,20 @@ func idN(prefix string, n int) string {
 	return "00000000-0000-7000-8000-" + prefix + string(suffix[4:])
 }
 
-// Joins that let a condition name a key's or an owner's columns together with
-// its secret's, for the tests that count rows by state. revoked_at and
-// expires_at are the secret's; user_id, agent_id and scope are the key's, and
-// user_id the session's. Qualify id and kind (k.id, s.id).
+// Joins for counting rows by state; qualify id and kind (k.id, s.id).
 const (
-	// keyRows is every API key with its secret.
 	keyRows = "api_keys k JOIN secrets s ON s.id = k.id"
 
-	// ownedSecrets is every session, API key and OAuth grant secret, and every
-	// grant's access token secret, with its owner's id as user_id, so a condition
-	// can cover "everything this user holds".
+	// ownedSecrets covers everything a user holds, with the owner as user_id.
 	ownedSecrets = "secrets s JOIN (SELECT id, user_id FROM sessions UNION ALL SELECT id, user_id FROM api_keys " +
 		"UNION ALL SELECT id, user_id FROM oauth_grants_v3 " +
 		"UNION ALL SELECT t.id, g.user_id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id) o " +
 		"ON o.id = s.id"
 )
 
-// seedLifetime is how long a seeded secret lasts: long enough that no test
-// outlives it, short enough to read as "valid for a while" in a failure.
 const seedLifetime = 24 * 60 * 60
 
-// seedSecret inserts a secret of kind for token, valid for seedLifetime seconds
-// from the database's now. The kind's own row is the caller's. Only the token's
-// hash is stored, as the Worker does.
+// seedSecret inserts the secret row only; the kind's own row is the caller's.
 func seedSecret(t *testing.T, id, kind, token string) {
 	t.Helper()
 
@@ -1085,9 +981,8 @@ func seedSecret(t *testing.T, id, kind, token string) {
 		"VALUES (?, ?, ?, strftime('%s','now') + ?, strftime('%s','now'))", id, kind, tokenHash(token), seedLifetime)
 }
 
-// seedInvitation inserts an invitation of type 'e2e_invite' (no role, never
-// redeemable through registration) with a token of its own, and returns the
-// token. It lasts seedLifetime.
+// seedInvitation inserts an invitation of type 'e2e_invite', which registration
+// can never redeem, and returns its token.
 func seedInvitation(t *testing.T, id string, numInvites int) string {
 	t.Helper()
 
@@ -1099,7 +994,6 @@ func seedInvitation(t *testing.T, id string, numInvites int) string {
 	return token
 }
 
-// seedUsers makes n accounts of role e2e_none that came from the invitation.
 func seedUsers(t *testing.T, invitation string, n int) {
 	t.Helper()
 
@@ -1109,8 +1003,7 @@ func seedUsers(t *testing.T, invitation string, n int) {
 	}
 }
 
-// seedUser inserts an account with role, redeemed from any existing invitation
-// so its foreign key holds. Its profile is {"name":"seeded"}.
+// seedUser inserts an account redeemed from any existing invitation, so its foreign key holds.
 func seedUser(t *testing.T, id, role string) {
 	t.Helper()
 
@@ -1119,10 +1012,7 @@ func seedUser(t *testing.T, id, role string) {
 		id, role)
 }
 
-// seedUserOwn is seedUser for an account whose own organization has the id org,
-// not the account's: a test of what a route does with an id of the wrong kind
-// needs a user id that is no organization's, and an organization id that is no
-// user's.
+// seedUserOwn is seedUser with an own organization id that differs from the account's.
 func seedUserOwn(t *testing.T, id, role, org string) {
 	t.Helper()
 
@@ -1131,22 +1021,16 @@ func seedUserOwn(t *testing.T, id, role, org string) {
 		id, role)
 }
 
-// insertUserIn is an account of role that belongs to the organization org, with
-// the profile {"name":"seeded"}, redeemed from any existing invitation.
 const insertUserIn = "INSERT INTO users (id, user_handle, role, invitation_id, profile, org_id, created_at) " +
 	"VALUES (?, randomblob(16), ?, (SELECT id FROM invitations LIMIT 1), '{\"name\":\"seeded\"}', ?, strftime('%s','now'))"
 
-// seedUserIn inserts an account that belongs to org, which must exist.
 func seedUserIn(t *testing.T, id, role, org string) {
 	t.Helper()
 
 	seed(t, insertUserIn, id, role, org)
 }
 
-// seedUserWithOrg inserts an account and the standard organization org that it
-// created and belongs to, named name, in one transaction: the organization's key
-// to its creator is checked at once, and the account's key to it when the
-// transaction commits.
+// seedUserWithOrg inserts an account and the organization it created and belongs to.
 func seedUserWithOrg(t *testing.T, id, role, org, name string) {
 	t.Helper()
 
@@ -1156,14 +1040,10 @@ func seedUserWithOrg(t *testing.T, id, role, org, name string) {
 			org, name, id))
 }
 
-// allAppScopes is the app scope list of seeded agents, and of the agents the
-// helpers below make at a consent: every scope the App resource owns. An OAuth
-// access token of the app reports only the app scopes its agent holds
-// (introspection), so an agent that is to stand for "the app lets it do what the
-// grant says" holds them all, and a test of the bound itself says what it holds.
+// allAppScopes is every scope the App resource owns. Introspection reports only
+// the app scopes the agent holds, so seeded agents hold them all by default.
 const allAppScopes = `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`
 
-// seedAgent inserts an agent for owner with no key, holding every app scope.
 func seedAgent(t *testing.T, id, owner, name string) {
 	t.Helper()
 
@@ -1171,12 +1051,9 @@ func seedAgent(t *testing.T, id, owner, name string) {
 		"VALUES (?, ?, ?, '[\"default:agent\"]', ?, strftime('%s','now'))", id, owner, name, allAppScopes)
 }
 
-// agentScope is the scope list of seeded agents and of their seeded keys.
 const agentScope = `["default:agent"]`
 
-// seedAPIKey inserts an API key for owner with a token of its own, and returns
-// the token. agent is the agent it belongs to, or "" for the user's own key. It
-// lasts seedLifetime and carries agentScope.
+// seedAPIKey inserts an API key and returns its token; agent "" makes the user's own key.
 func seedAPIKey(t *testing.T, id, owner, agent string) string {
 	t.Helper()
 
@@ -1195,9 +1072,7 @@ func seedAPIKey(t *testing.T, id, owner, agent string) string {
 	return token
 }
 
-// seedSession inserts a session for a user, on a passkey of its own that the
-// seed adds, and returns its token. The login it records is random, so it never
-// collides with a real one.
+// seedSession inserts a session on a passkey of its own and returns its token.
 func seedSession(t *testing.T, id, user string) string {
 	t.Helper()
 
@@ -1212,7 +1087,6 @@ func seedSession(t *testing.T, id, user string) string {
 	return token
 }
 
-// setRole changes an account's role behind the Worker's back.
 func setRole(t *testing.T, id, role string) {
 	t.Helper()
 
@@ -1221,7 +1095,6 @@ func setRole(t *testing.T, id, role string) {
 
 // ---- OAuth ------------------------------------------------------------------
 
-// Routes of the OAuth server.
 const (
 	pathOAuthAuthorize  = "/oauth/authorize"
 	pathOAuthToken      = "/oauth/token"
@@ -1234,30 +1107,23 @@ const (
 	pathOAuthMetadata   = "/.well-known/oauth-authorization-server"
 	pathOpenIDConfig    = "/.well-known/openid-configuration"
 
-	// formType is the media type of the OAuth endpoints' request bodies.
 	formType = "application/x-www-form-urlencoded"
 
-	// oauthResource is the App resource of the development table, which is the
-	// table the Worker under test selects (its API_ORIGIN is http://localhost).
-	oauthResource = "http://localhost:9894"
-	// oauthAuthResource is the development table's Auth resource, authsu's own API.
+	// oauthResource is the App resource of the development table, which the
+	// Worker selects because its API_ORIGIN is http://localhost.
+	oauthResource     = "http://localhost:9894"
 	oauthAuthResource = "http://localhost:8787"
-	// oauthScopes is what the tests ask for: both MCP scopes of the App resource and
-	// an ID token. It is a request, not the default.
-	oauthScopes = "mcp:read mcp:write openid"
-	// oauthDefaultScopes is what a request that names no scope is granted at the
-	// App resource (audience.Defaults): its Pages scopes.
+	// oauthScopes is what the tests ask for; oauthDefaultScopes is what a request
+	// naming none is granted.
+	oauthScopes        = "mcp:read mcp:write openid"
 	oauthDefaultScopes = "pages:read pages:write"
 
 	tagOAuthCode    = "code"
 	tagOAuthRefresh = "rt"
 	tagOAuthAccess  = "at"
 
-	// oauthClientName is the client_name of the metadata document the tests serve.
 	oauthClientName = "E2E Client"
 
-	// Names of the parameters of the OAuth requests, and of two header and
-	// document members the tests repeat.
 	paramClientID     = "client_id"
 	paramClientSecret = "client_secret"
 	paramCode         = "code"
@@ -1277,8 +1143,7 @@ const (
 	responseTypeCode  = "code"
 )
 
-// Lifetimes the Worker issues tokens with (internal/auth, docs/oauth_design.md),
-// restated here so a change is a visible test change.
+// Token lifetimes restated here so a change is a visible test change.
 const (
 	oauthAccessSeconds  = 15 * 60
 	oauthRefreshSeconds = 30 * 24 * 60 * 60
@@ -1286,14 +1151,11 @@ const (
 	oauthIDTokenSeconds = 5 * 60
 )
 
-// oauthClient is a public OAuth client: a server that serves its own client
-// metadata document (CIMD) on http://localhost:<port>/client.json, which the
-// development table lets the Worker accept and fetch, and a loopback redirect
-// URI. It counts the requests the Worker made to it.
+// oauthClient is a public OAuth client: a server of its own client metadata
+// document (CIMD) at http://localhost:<port>/client.json, with a loopback redirect URI.
 type oauthClient struct {
-	// id is the client_id: the URL of the document.
-	id string
-	// redirect is the redirect URI the document lists.
+	// id is the client_id, the URL of the document.
+	id       string
 	redirect string
 	name     string
 
@@ -1301,13 +1163,11 @@ type oauthClient struct {
 	hits   atomic.Int64
 
 	mu sync.Mutex
-	// serve, when set, answers the document request instead of the default.
-	serve http.HandlerFunc
-	// requests are the requests the Worker made, in order.
+	// serve, when set, replaces the default document answer.
+	serve    http.HandlerFunc
 	requests []*http.Request
 }
 
-// newOAuthClient starts a client and stops it when the test ends.
 func newOAuthClient(t *testing.T) *oauthClient {
 	t.Helper()
 
@@ -1330,7 +1190,6 @@ func newOAuthClient(t *testing.T) *oauthClient {
 	return client
 }
 
-// handle answers the Worker's fetch of the document.
 func (c *oauthClient) handle(w http.ResponseWriter, r *http.Request) {
 	c.hits.Add(1)
 
@@ -1349,7 +1208,6 @@ func (c *oauthClient) handle(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(c.document())
 }
 
-// seen returns the requests the Worker made to the client so far.
 func (c *oauthClient) seen() []*http.Request {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1357,14 +1215,12 @@ func (c *oauthClient) seen() []*http.Request {
 	return slices.Clone(c.requests)
 }
 
-// servesWith replaces the answer to the document request.
 func (c *oauthClient) servesWith(serve http.HandlerFunc) {
 	c.mu.Lock()
 	c.serve = serve
 	c.mu.Unlock()
 }
 
-// document is the client's metadata document.
 func (c *oauthClient) document() []byte {
 	out, err := json.Marshal(map[string]any{
 		paramClientID: c.id, memberClientName: c.name, memberRedirects: []string{c.redirect},
@@ -1377,7 +1233,6 @@ func (c *oauthClient) document() []byte {
 	return out
 }
 
-// pkce is a code verifier and its S256 challenge.
 type pkce struct {
 	verifier  string
 	challenge string
@@ -1390,8 +1245,7 @@ func newPKCE() pkce {
 	return pkce{verifier: verifier, challenge: b64(sum[:])}
 }
 
-// authorizeQuery is a valid authorization request of the client, for the PKCE
-// pair, with a state and a nonce. A test changes the values it is about.
+// authorizeQuery is a valid authorization request; a test changes the values it is about.
 func (c *oauthClient) authorizeQuery(p pkce) url.Values {
 	return url.Values{
 		"response_type": {responseTypeCode}, paramClientID: {c.id}, paramRedirectURI: {c.redirect},
@@ -1401,18 +1255,14 @@ func (c *oauthClient) authorizeQuery(p pkce) url.Values {
 	}
 }
 
-// authorize sends the authorization request and returns the reply as it is: the
-// endpoint only ever answers a 302.
 func authorize(t *testing.T, query url.Values) reply {
 	t.Helper()
 
 	return send(t, request{path: pathOAuthAuthorize + "?" + query.Encode(), keepRedirect: true})
 }
 
-// location is the Location header of a reply.
 func (r reply) location() string { return r.header.Get("Location") }
 
-// locationQuery parses the Location of a 302 into its URL.
 func (r reply) locationURL(t *testing.T) *url.URL {
 	t.Helper()
 
@@ -1424,8 +1274,7 @@ func (r reply) locationURL(t *testing.T) *url.URL {
 	return parsed
 }
 
-// pendingOf returns the sealed request an acceptable authorize reply sends the
-// browser to the UI with, and fails the test if the reply is anything else.
+// pendingOf returns the sealed request of an acceptable authorize reply, failing on anything else.
 func pendingOf(t *testing.T, got reply) string {
 	t.Helper()
 
@@ -1437,8 +1286,6 @@ func pendingOf(t *testing.T, got reply) string {
 	return got.locationURL(t).Query().Get("request")
 }
 
-// consentBody is the body of a consent that approves with the agent choice, or
-// refuses when agent is nil and approve false.
 func consentBody(t *testing.T, pending string, approve bool, agent map[string]any) []byte {
 	t.Helper()
 
@@ -1450,23 +1297,18 @@ func consentBody(t *testing.T, pending string, approve bool, agent map[string]an
 	return mustJSON(t, body)
 }
 
-// consent posts the user's answer to a pending request.
 func consent(t *testing.T, token, pending string, approve bool, agent map[string]any) reply {
 	t.Helper()
 
 	return post(t, pathOAuthConsent, consentBody(t, pending, approve, agent), token)
 }
 
-// newAgentChoice and agentChoiceID are the two ways an approval chooses its agent.
-// A new agent is given every app scope (memberAppScopes), so that what an access
-// token of the app reports is what the grant says; newAgentChoiceWithApp chooses
-// the list.
+// newAgentChoice approves with a new agent holding every app scope.
 func newAgentChoice(name string) map[string]any {
 	return newAgentChoiceWithApp(name, appScopeNames())
 }
 
-// newAgentChoiceWithApp is newAgentChoice with the app scopes the user chose: nil
-// sends none, which is the empty list.
+// newAgentChoiceWithApp sends no appScopes member when appScopes is nil.
 func newAgentChoiceWithApp(name string, appScopes []string) map[string]any {
 	agent := map[string]any{memberName: name}
 	if appScopes != nil {
@@ -1476,12 +1318,10 @@ func newAgentChoiceWithApp(name string, appScopes []string) map[string]any {
 	return map[string]any{memberNew: agent}
 }
 
-// appScopeNames is every scope the App resource owns, as allAppScopes lists them.
 func appScopeNames() []string {
 	return strings.Split(strings.Trim(strings.ReplaceAll(allAppScopes, `"`, ""), "[]"), ",")
 }
 
-// newAgentChoiceWith is newAgentChoice with a profile and scopes chosen too.
 func newAgentChoiceWith(name, sprite string, scopes []string) map[string]any {
 	return map[string]any{memberNew: map[string]any{
 		memberName: name, memberProfile: map[string]any{"sprite": sprite}, memberScopes: scopes,
@@ -1491,7 +1331,6 @@ func newAgentChoiceWith(name, sprite string, scopes []string) map[string]any {
 
 func agentChoiceID(id string) map[string]any { return map[string]any{"id": id} }
 
-// consentRedirect returns the URL an approving consent sends the browser to.
 func consentRedirect(t *testing.T, got reply) *url.URL {
 	t.Helper()
 
@@ -1512,8 +1351,6 @@ func consentRedirect(t *testing.T, got reply) *url.URL {
 	return parsed
 }
 
-// approved is a completed authorization: the client's code and what it was
-// approved with.
 type approved struct {
 	client *oauthClient
 	pkce   pkce
@@ -1521,15 +1358,13 @@ type approved struct {
 	code   string
 }
 
-// approve runs the authorization request and an approval by the session for the
-// agent choice, and returns the code the client would receive.
+// approve runs an authorization and approval and returns the client's code.
 func approve(t *testing.T, c *oauthClient, session string, agent map[string]any) approved {
 	t.Helper()
 
 	return approveWith(t, c, session, agent, nil)
 }
 
-// approveWith is approve for a request that mutate has changed.
 func approveWith(
 	t *testing.T, c *oauthClient, session string, agent map[string]any, mutate func(url.Values),
 ) approved {
@@ -1551,14 +1386,12 @@ func approveWith(
 	return approved{client: c, pkce: p, query: query, code: code}
 }
 
-// postForm posts an application/x-www-form-urlencoded body.
 func postForm(t *testing.T, path string, values url.Values) reply {
 	t.Helper()
 
 	return postRaw(t, path, values.Encode())
 }
 
-// postRaw posts body as it is, as a form.
 func postRaw(t *testing.T, path, body string) reply {
 	t.Helper()
 
@@ -1567,7 +1400,6 @@ func postRaw(t *testing.T, path, body string) reply {
 	return send(t, request{method: http.MethodPost, path: path, body: []byte(body), headers: headers})
 }
 
-// codeForm is the token request that exchanges the approval's code.
 func (a approved) codeForm() url.Values {
 	return url.Values{
 		paramGrantType: {grantTypeCode}, paramClientID: {a.client.id}, paramCode: {a.code},
@@ -1575,15 +1407,12 @@ func (a approved) codeForm() url.Values {
 	}
 }
 
-// exchange spends the code.
 func (a approved) exchange(t *testing.T) reply {
 	t.Helper()
 
 	return postForm(t, pathOAuthToken, a.codeForm())
 }
 
-// tokens is a successful token response.
-//
 //nolint:tagliatelle // RFC 6749 section 5.1 names these members
 type tokens struct {
 	AccessToken  string `json:"access_token"`
@@ -1594,7 +1423,6 @@ type tokens struct {
 	IDToken      string `json:"id_token"`
 }
 
-// mustTokens decodes a 200 token response.
 func mustTokens(t *testing.T, got reply) tokens {
 	t.Helper()
 
@@ -1612,33 +1440,27 @@ func mustTokens(t *testing.T, got reply) tokens {
 	return out
 }
 
-// mustExchange approves nothing: it spends the code and returns the tokens.
 func (a approved) mustExchange(t *testing.T) tokens {
 	t.Helper()
 
 	return mustTokens(t, a.exchange(t))
 }
 
-// refreshForm is the token request that refreshes with the refresh token.
 func (a approved) refreshForm(refresh string) url.Values {
 	return url.Values{paramGrantType: {paramRefreshToken}, paramClientID: {a.client.id}, paramRefreshToken: {refresh}}
 }
 
-// refresh rotates the refresh token.
 func (a approved) refresh(t *testing.T, refresh string) reply {
 	t.Helper()
 
 	return postForm(t, pathOAuthToken, a.refreshForm(refresh))
 }
 
-// actor is the actor claim (RFC 8693 section 4.1) of an ID token and an
-// introspection answer: Sub is the id of the agent acting for the user.
+// actor is the actor claim of an ID token and an introspection answer.
 type actor struct {
 	Sub string `json:"sub"`
 }
 
-// introspection is the introspection answer.
-//
 //nolint:tagliatelle // RFC 7662 section 2.2 names these members
 type introspection struct {
 	Active    bool   `json:"active"`
@@ -1654,18 +1476,14 @@ type introspection struct {
 	Oid       string `json:"oid"`
 }
 
-// inactiveAnswer is the one thing an inactive introspection says.
 const inactiveAnswer = `{"active":false}`
 
-// introspectForm is what the app client sends to ask about token: the token and the
-// client's id and secret (client_secret_post). There is no resource: the audience is
-// the authenticated caller's, the app's.
+// introspectForm authenticates as the app client; the audience is the caller's, so there is no resource.
 func introspectForm(token string) url.Values {
 	return url.Values{paramToken: {token}, paramClientID: {appAudience}, paramClientSecret: {appClientSecret}}
 }
 
-// introspect asks about token as the app client, expecting a 200, and returns the
-// decoded answer and the raw body.
+// introspect expects a 200 and returns the decoded answer and the raw body.
 func introspect(t *testing.T, token string) (introspection, string) {
 	t.Helper()
 
@@ -1684,8 +1502,7 @@ func introspect(t *testing.T, token string) (introspection, string) {
 	return out, got.body
 }
 
-// expectInactive fails the test unless the token introspects as exactly
-// {"active":false}, which is all an inactive answer may say.
+// expectInactive requires exactly {"active":false}: an inactive answer must say nothing more.
 func expectInactive(t *testing.T, what, token string) {
 	t.Helper()
 
@@ -1695,7 +1512,6 @@ func expectInactive(t *testing.T, what, token string) {
 	}
 }
 
-// oauthError returns the "error" of an RFC 6749 error body, or "".
 func (r reply) oauthError() string {
 	var parsed struct {
 		Error string `json:"error"`
@@ -1709,7 +1525,6 @@ func (r reply) oauthError() string {
 	return parsed.Error
 }
 
-// expectOAuth fails the test unless the reply has the status and the OAuth error.
 func (r reply) expectOAuth(t *testing.T, what string, status int, code string) {
 	t.Helper()
 
@@ -1718,15 +1533,12 @@ func (r reply) expectOAuth(t *testing.T, what string, status int, code string) {
 	}
 }
 
-// oauthHolder is a signed-in user, for the tests that need one: the passkey,
-// its session, and the user's id.
 type oauthHolder struct {
 	pk      passkey
 	session string
 	userID  string
 }
 
-// newOAuthHolder starts a fresh deployment with one administrator, signed in.
 func newOAuthHolder(t *testing.T) oauthHolder {
 	t.Helper()
 
@@ -1735,7 +1547,6 @@ func newOAuthHolder(t *testing.T) oauthHolder {
 	return oauthHolder{pk: pk, session: login(t, pk), userID: pk.userID}
 }
 
-// secondUser is another user, signed in by a seeded session, who holds nothing.
 func secondUser(t *testing.T) (string, string) {
 	t.Helper()
 

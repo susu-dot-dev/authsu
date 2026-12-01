@@ -61,10 +61,7 @@ type outcome struct {
 }
 
 // expectations is the outcome for each credential, in credentials()'s order, per
-// route.
-//
-// Creating needs a session, and refuses agents whatever they hold. The scope is
-// checked first, then session-only, then agents.
+// route. The scope is checked first, then session-only, then agents.
 func expectations() map[string][]outcome {
 	const (
 		ok        = http.StatusOK
@@ -87,14 +84,8 @@ func expectations() map[string][]outcome {
 }
 
 // TestAccessMatrix is the permission-confusion table of the whole API: every
-// credential against every route, and the one answer each must get. A refusal is
-// always before the handler: the store is never read and nothing is written.
-//
-//   - a session may do everything (its scopes are every scope);
-//   - a user's own key may list, read, rename and revoke if it names the scope,
-//     and may never issue keys (that needs a session);
-//   - an agent may list and read keys it holds key:read for, and never create,
-//     rename or revoke whatever it holds (agents are peers under their user).
+// credential against every route. A refusal is always before the handler: the
+// store is never read and nothing is written.
 func TestAccessMatrix(t *testing.T) {
 	t.Parallel()
 

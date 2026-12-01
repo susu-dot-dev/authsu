@@ -24,8 +24,8 @@ func corsHeaders(header http.Header) []string {
 	return names
 }
 
-// allowsOnly reports whether header answers a preflight by allowing origin,
-// with credentials, for method alone and for the Content-Type header alone.
+// allowsOnly reports whether header answers a preflight by allowing origin, with
+// credentials, for method alone and for the Content-Type header alone.
 func allowsOnly(header http.Header, origin, method string) bool {
 	return header.Get("Access-Control-Allow-Origin") == origin &&
 		header.Get("Access-Control-Allow-Credentials") == "true" &&
@@ -33,10 +33,8 @@ func allowsOnly(header http.Header, origin, method string) bool {
 		header.Get("Access-Control-Allow-Headers") == "Content-Type"
 }
 
-// TestCORSPreflight: the origin the UI runs passkey ceremonies from may
-// preflight every route of the API that has the credentialed policy (answered
-// before routing, which would otherwise answer OPTIONS with 405), and no other
-// origin gets any CORS header. A preflight never reaches the database.
+// TestCORSPreflight: the UI origin may preflight every credentialed route, and
+// no other origin gets any CORS header. A preflight never reaches the database.
 //
 //nolint:cyclop // the case table is the test; splitting it would only scatter the cases
 func TestCORSPreflight(t *testing.T) {
@@ -86,9 +84,8 @@ func TestCORSPreflight(t *testing.T) {
 	}
 }
 
-// TestCORSOnRealResponses: CORS is outermost, so even a failure that the
-// auth boundary produced carries the headers the UI needs to read it, and a
-// foreign origin's request gets none (and still the answer it would have had).
+// TestCORSOnRealResponses: CORS is outermost, so even a failure the auth
+// boundary produced carries the headers the UI needs to read it.
 func TestCORSOnRealResponses(t *testing.T) {
 	t.Parallel()
 
@@ -137,11 +134,9 @@ func TestCORSOnRealResponses(t *testing.T) {
 	}
 }
 
-// TestCORSTrustsOnlyAWellFormedOrigin: a UI_ORIGIN that is unset or is not a
-// bare origin allows nothing, even to a request that sends exactly that string.
-// Otherwise a configuration slip such as "null" (which every sandboxed iframe
-// and data: URL sends) or "*" would hand a hostile page credentialed, readable
-// access.
+// TestCORSTrustsOnlyAWellFormedOrigin: a UI_ORIGIN that is unset or not a bare
+// origin allows nothing, so a slip such as "null" or "*" cannot hand a hostile
+// page credentialed access.
 func TestCORSTrustsOnlyAWellFormedOrigin(t *testing.T) {
 	t.Parallel()
 
@@ -177,8 +172,7 @@ func TestCORSTrustsOnlyAWellFormedOrigin(t *testing.T) {
 	}
 }
 
-// TestCORSAllowsALocalhostUI: the development origin is a bare http origin on
-// localhost, which is valid.
+// TestCORSAllowsALocalhostUI: the development origin is a bare http origin on localhost.
 func TestCORSAllowsALocalhostUI(t *testing.T) {
 	t.Parallel()
 
@@ -212,11 +206,7 @@ func publicHeaders(origin, method string) map[string]string {
 }
 
 // TestCORSPublicPaths: the discovery documents, the key set and the token
-// endpoints are called from a browser on any origin, without credentials: every
-// origin, the UI's included, is answered with the wildcard and never with
-// Allow-Credentials, so a page on another site reads what an anonymous visitor
-// would. A preflight is answered for GET and POST and the one Content-Type
-// header.
+// endpoints are answered with the wildcard and never Allow-Credentials, the UI's origin included.
 func TestCORSPublicPaths(t *testing.T) {
 	t.Parallel()
 
@@ -251,8 +241,7 @@ func TestCORSPublicPaths(t *testing.T) {
 	}
 }
 
-// TestCORSPublicPathsAllowOnlyGETAndPOST: a preflight on a public path is not
-// answered for any other method.
+// TestCORSPublicPathsAllowOnlyGETAndPOST: a public preflight is not answered for any other method.
 func TestCORSPublicPathsAllowOnlyGETAndPOST(t *testing.T) {
 	t.Parallel()
 
@@ -276,8 +265,7 @@ func TestCORSPublicPathsAllowOnlyGETAndPOST(t *testing.T) {
 }
 
 // TestCORSPublicResponses: a real response on a public path carries the wildcard
-// and no credentials, whatever origin asked, the UI's included: a route is in
-// exactly one policy.
+// and no credentials, whatever origin asked.
 func TestCORSPublicResponses(t *testing.T) {
 	t.Parallel()
 
@@ -309,10 +297,8 @@ func TestCORSPublicResponses(t *testing.T) {
 	}
 }
 
-// TestCORSPrivatePathsNextToPublicOnes: a path that is not exactly one of the
-// public paths or of the paths with no CORS keeps the credentialed policy: the
-// pages of the UI's own API, and near-misses of the others. A stranger gets
-// nothing, and the UI gets its credentialed answer, never the wildcard.
+// TestCORSPrivatePathsNextToPublicOnes: a path that is not exactly a public or
+// no-CORS path keeps the credentialed policy.
 func TestCORSPrivatePathsNextToPublicOnes(t *testing.T) {
 	t.Parallel()
 
@@ -347,9 +333,7 @@ func TestCORSPrivatePathsNextToPublicOnes(t *testing.T) {
 	}
 }
 
-// TestCORSPolicySetsMatchTheRoutes: the sets the app passes are exactly the routes
-// the inventory marks, so a route is in one policy and the tests above cover each
-// one that is in a set. A path is never in both.
+// TestCORSPolicySetsMatchTheRoutes: the sets the app passes are exactly the routes the inventory marks.
 //
 //nolint:cyclop // the case table is the test; splitting it would only scatter the cases
 func TestCORSPolicySetsMatchTheRoutes(t *testing.T) {
@@ -401,12 +385,9 @@ func userInfoPreflight(h *harness, origin, method, requested string) *httptest.R
 	})
 }
 
-// TestCORSUserInfoBearer: UserInfo is called by a script on any origin with a bearer
-// token, through the real stack, and a request that carries an Authorization header
-// (or a preflight that asks to) is answered as a public path is: the wildcard and
-// never credentials, for GET and POST and the Authorization header too. Every
-// response varies on Authorization, so a cache cannot hand one caller's answer to
-// the other.
+// TestCORSUserInfoBearer: UserInfo is answered as a public path for a request
+// with an Authorization header, through the real stack, and every response
+// varies on Authorization.
 //
 //nolint:cyclop // the cases are the test; splitting them would only scatter them
 func TestCORSUserInfoBearer(t *testing.T) {
@@ -461,9 +442,8 @@ func TestCORSUserInfoBearer(t *testing.T) {
 	}
 }
 
-// TestCORSUserInfoCookie: a request that carries no Authorization header is the
-// session cookie's, and is answered as the credentialed policy is: the UI's origin
-// with credentials, and nothing for any other origin.
+// TestCORSUserInfoCookie: a request without an Authorization header is answered
+// as the credentialed policy.
 //
 //nolint:cyclop // the cases are the test; splitting them would only scatter them
 func TestCORSUserInfoCookie(t *testing.T) {
@@ -518,11 +498,8 @@ func TestCORSUserInfoCookie(t *testing.T) {
 	}
 }
 
-// TestCORSNoCORSPaths: the authorization endpoint and introspection are navigated
-// to or called by servers, so they answer no origin with any CORS header, the
-// UI's included, on a real response or on a preflight. A preflight is not
-// answered as allowed (it is the route's own 405), and never reaches the database,
-// so a script on any page cannot read either, with or without the user's cookies.
+// TestCORSNoCORSPaths: the authorization endpoint and introspection answer no
+// origin with any CORS header, and a preflight never reaches the database.
 func TestCORSNoCORSPaths(t *testing.T) {
 	t.Parallel()
 
@@ -574,8 +551,7 @@ func wantNoCORSPreflight(t *testing.T, route inventoryRoute, origin string) {
 	}
 }
 
-// wantNoCORSResponse asserts the real response of the route to origin has no CORS
-// header and no Vary.
+// wantNoCORSResponse asserts the real response to origin has no CORS header and no Vary.
 func wantNoCORSResponse(t *testing.T, route inventoryRoute, origin string) {
 	t.Helper()
 

@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-// sealedCase is one OpenSealed call. A case that wants success leaves cause nil
-// and has the standard payload as its want.
 type sealedCase struct {
 	sealed []byte
 	key    []byte
@@ -22,8 +20,6 @@ type sealedCase struct {
 	cause  error
 }
 
-// goodSealed is a call that succeeds against validSealed: a case copies it and
-// breaks one thing.
 func goodSealed(t *testing.T) sealedCase {
 	t.Helper()
 
@@ -66,8 +62,7 @@ func runSealedCases(t *testing.T, cases map[string]sealedCase) {
 	}
 }
 
-// TestSealLayout pins the documented byte layout against an independent builder
-// and one answer computed outside this package (Python hmac and hashlib).
+// TestSealLayout: pins the byte layout and one answer computed outside this package.
 func TestSealLayout(t *testing.T) {
 	t.Parallel()
 
@@ -99,8 +94,7 @@ func TestSealLayout(t *testing.T) {
 				t.Errorf("sealed is %d bytes, want %d", len(sealed), MinSealedLen+len(tt.payload))
 			}
 
-			// The prefix is the clear state: version 2, then the expiry as 8
-			// big-endian bytes (1900000300 = 0x713fb42c), then the payload.
+			// Clear state: version 2, the expiry as 8 big-endian bytes, then the payload.
 			if prefix := hex.EncodeToString(sealed[:9]); prefix != "0200000000713fb42c" {
 				t.Errorf("state prefix = %s", prefix)
 			}
@@ -128,8 +122,6 @@ func TestSealedSizes(t *testing.T) {
 	}
 }
 
-// TestSealIsDeterministic: nothing random is added, so equal inputs give equal
-// bytes and any difference in a part gives different bytes.
 func TestSealIsDeterministic(t *testing.T) {
 	t.Parallel()
 
@@ -157,7 +149,6 @@ func TestSealIsDeterministic(t *testing.T) {
 	}
 }
 
-// TestSealExpiryEncoding: the expiry is stored as Create stores it.
 func TestSealExpiryEncoding(t *testing.T) {
 	t.Parallel()
 
@@ -191,8 +182,6 @@ func TestSealExpiryEncoding(t *testing.T) {
 	}
 }
 
-// TestSealedRoundTrip: whatever bytes go in come out, unchanged, whatever they
-// look like.
 func TestSealedRoundTrip(t *testing.T) {
 	t.Parallel()
 
@@ -244,9 +233,8 @@ func allBytes() []byte {
 	return all
 }
 
-// TestSealPayloadBound: a payload over MaxPayloadLen is a server fault at Seal,
-// and a value that carries one is invalid at OpenSealed, even when it is
-// correctly signed (a leaked key must not widen what is accepted).
+// TestSealPayloadBound: a leaked key must not widen what is accepted, so an oversized signed
+// payload is invalid.
 func TestSealPayloadBound(t *testing.T) {
 	t.Parallel()
 
@@ -272,8 +260,7 @@ func TestSealPayloadBound(t *testing.T) {
 
 	runSealedCases(t, cases)
 
-	// The bound is on the payload, not on the sealed value: the largest signed
-	// value opens.
+	// The bound is on the payload, not the sealed value.
 	atBound := bytes.Repeat([]byte{'p'}, MaxPayloadLen)
 
 	if len(forgeSealed(testKey(), 2, expiresAt, atBound)) != MaxSealedLen {
@@ -298,8 +285,7 @@ func TestSealedKeys(t *testing.T) {
 				t.Errorf("Seal = %x, %v, want ErrKey only", sealed, err)
 			}
 
-			// OpenSealed refuses the key before it looks at the value, so even
-			// a value signed by the zero-padded equivalent does not open.
+			// The key is refused before the value is read.
 			for _, value := range [][]byte{validSealed(t), nil, forgeSealed(key, 2, expiresAt, testPayload())} {
 				payload, err := OpenSealed(key, value, testNow(), testMaxTTL)
 				if !errors.Is(err, ErrKey) || errors.Is(err, ErrInvalid) || payload != nil {
@@ -310,8 +296,6 @@ func TestSealedKeys(t *testing.T) {
 	}
 }
 
-// TestOpenSealedKey: only the key that sealed it opens it, including a key
-// derived for another purpose from the same root.
 func TestOpenSealedKey(t *testing.T) {
 	t.Parallel()
 
@@ -361,8 +345,6 @@ func TestOpenSealedKey(t *testing.T) {
 	}
 }
 
-// TestOpenSealedRefusesEveryAlteredByte flips bits of every byte of a sealed
-// payload. Every single alteration must be refused, whichever part it lands in.
 func TestOpenSealedRefusesEveryAlteredByte(t *testing.T) {
 	t.Parallel()
 
@@ -378,8 +360,7 @@ func TestOpenSealedRefusesEveryAlteredByte(t *testing.T) {
 
 				sealed[index] ^= mask
 
-				// Only the version is read before the tag; every other byte,
-				// payload and expiry included, is refused by the tag.
+				// Only the version is read before the tag.
 				call := sealedCase{sealed: sealed, key: testKey(), now: testNow(), maxTTL: testMaxTTL, cause: errTag}
 				if index == 0 {
 					call.cause = errVersion
@@ -393,8 +374,7 @@ func TestOpenSealedRefusesEveryAlteredByte(t *testing.T) {
 	runSealedCases(t, cases)
 }
 
-// TestOpenSealedRefusesEveryTruncation: every proper prefix is refused, as is
-// every extension, so no value is a shortened or lengthened form of another.
+// TestOpenSealedRefusesEveryTruncation: no value is a shortened or lengthened form of another.
 func TestOpenSealedRefusesEveryTruncation(t *testing.T) {
 	t.Parallel()
 
@@ -405,8 +385,7 @@ func TestOpenSealedRefusesEveryTruncation(t *testing.T) {
 		call := goodSealed(t)
 		call.sealed = bytes.Clone(good[:length])
 
-		// A prefix that still has room for a tag is long enough to be read: it
-		// is refused by the tag, the shorter ones by the length.
+		// A prefix with room for a tag is refused by the tag; shorter ones by length.
 		call.cause = errLength
 		if length >= MinSealedLen {
 			call.cause = errTag
@@ -435,8 +414,6 @@ func TestOpenSealedRefusesEveryTruncation(t *testing.T) {
 	runSealedCases(t, cases)
 }
 
-// TestOpenSealedVersion: only version 2 opens, even when the tag is correct
-// for the bytes presented.
 func TestOpenSealedVersion(t *testing.T) {
 	t.Parallel()
 
@@ -456,9 +433,6 @@ func TestOpenSealedVersion(t *testing.T) {
 	runSealedCases(t, cases)
 }
 
-// TestOpenSealedExpiry exercises every boundary of the validity window, with
-// the semantics of Open: now before the expiry, and the expiry at most maxTTL
-// after now.
 func TestOpenSealedExpiry(t *testing.T) {
 	t.Parallel()
 
@@ -506,9 +480,6 @@ func TestOpenSealedExpiry(t *testing.T) {
 	runSealedCases(t, cases)
 }
 
-// TestSealOpenSealedAcrossTheWindow: what Seal writes opens for exactly the
-// window its expiry defines, and a distant expiry is refused as a forged one
-// would be.
 func TestSealOpenSealedAcrossTheWindow(t *testing.T) {
 	t.Parallel()
 
@@ -558,9 +529,8 @@ func TestSealOpenSealedAcrossTheWindow(t *testing.T) {
 	}
 }
 
-// TestOpenSealedChecksInOrder: the cheaper and safer checks come first, and an
-// attacker-chosen expiry is never acted on. A value that fails several checks
-// is reported by the first.
+// TestOpenSealedChecksInOrder: an attacker-chosen expiry is never acted on: the first failing check
+// is reported.
 func TestOpenSealedChecksInOrder(t *testing.T) {
 	t.Parallel()
 
@@ -606,8 +576,6 @@ func TestOpenSealedChecksInOrder(t *testing.T) {
 	runSealedCases(t, cases)
 }
 
-// crossFixture is a challenge and a sealed payload of the same length, under one
-// key: the only thing that tells them apart is the version and the tag.
 type crossFixture struct {
 	challenge  []byte
 	bound      []byte
@@ -641,8 +609,6 @@ func newCrossFixture(t *testing.T) crossFixture {
 	return crossFixture{challenge: challengeValue, bound: bound, sameLength: sameLength}
 }
 
-// TestAChallengeIsNotASealedPayload: a login or registration challenge never
-// opens as a sealed payload, with the key that made it.
 func TestAChallengeIsNotASealedPayload(t *testing.T) {
 	t.Parallel()
 
@@ -656,8 +622,6 @@ func TestAChallengeIsNotASealedPayload(t *testing.T) {
 	}
 }
 
-// TestASealedPayloadIsNotAChallenge: the same length as a challenge, the same
-// key, and still not one.
 func TestASealedPayloadIsNotAChallenge(t *testing.T) {
 	t.Parallel()
 
@@ -667,9 +631,8 @@ func TestASealedPayloadIsNotAChallenge(t *testing.T) {
 	}
 }
 
-// TestARewrittenVersionDoesNotCrossOver: relabelling does not help, because the
-// version is in the MAC input. (Only a holder of the key could make the tag
-// match, and a key holder is the signer.)
+// TestARewrittenVersionDoesNotCrossOver: the version is in the MAC input, so relabelling does not
+// help.
 func TestARewrittenVersionDoesNotCrossOver(t *testing.T) {
 	t.Parallel()
 
@@ -692,8 +655,6 @@ func TestARewrittenVersionDoesNotCrossOver(t *testing.T) {
 	}
 }
 
-// TestTheOtherFormsTagDoesNotCarryOver: a challenge's tag spliced under a
-// sealed payload's state does not verify.
 func TestTheOtherFormsTagDoesNotCarryOver(t *testing.T) {
 	t.Parallel()
 
@@ -707,7 +668,6 @@ func TestTheOtherFormsTagDoesNotCarryOver(t *testing.T) {
 	}
 }
 
-// TestSealedDoesNotAlias: the sealed value and the opened payload are copies.
 func TestSealedDoesNotAlias(t *testing.T) {
 	t.Parallel()
 
@@ -745,9 +705,6 @@ func TestSealedDoesNotAlias(t *testing.T) {
 	}
 }
 
-// FuzzOpenSealed: arbitrary bytes as the sealed value and the key never panic,
-// fail only with ErrInvalid (or ErrKey for a key of the wrong size), and
-// succeed only for a value the key really signed, which then round-trips.
 func FuzzOpenSealed(f *testing.F) {
 	good := forgeSealed(testKey(), 2, expiresAt, testPayload())
 
@@ -771,8 +728,7 @@ func FuzzOpenSealed(f *testing.F) {
 			return
 		}
 
-		// Success is only possible for what the key really signed, and then
-		// the payload is the bytes in place.
+		// Success is only possible for what the key signed.
 		if len(sealed) < MinSealedLen || len(sealed) > MaxSealedLen || payload == nil ||
 			!bytes.Equal(payload, sealed[9:len(sealed)-tagLen]) {
 			t.Fatalf("OpenSealed accepted %x with payload %x", sealed, payload)
@@ -784,8 +740,6 @@ func FuzzOpenSealed(f *testing.F) {
 	})
 }
 
-// requireSealedRefusal checks the one shape a refusal may take: nothing
-// returned, and ErrKey exactly when the key is the wrong size, else ErrInvalid.
 func requireSealedRefusal(t *testing.T, key, payload []byte, err error) {
 	t.Helper()
 
@@ -796,9 +750,6 @@ func requireSealedRefusal(t *testing.T, key, payload []byte, err error) {
 	}
 }
 
-// FuzzSealRoundTrip: whatever payload and expiry Seal accepts opens again to
-// the same payload with the same key within its window, never with another key,
-// and never when any single byte is changed.
 func FuzzSealRoundTrip(f *testing.F) {
 	f.Add([]byte{}, int64(60), uint(0))
 	f.Add(testPayload(), int64(299), uint(5))
@@ -825,8 +776,7 @@ func FuzzSealRoundTrip(f *testing.F) {
 
 		requireRoundTrip(t, sealed, payload, expires)
 
-		// Never without the key, and never with a byte changed, whatever the
-		// window: the tag is what refuses, so these hold inside it or out.
+		// The tag refuses these inside the window or out.
 		_, err = OpenSealed(otherKey(), sealed, testNow(), testMaxTTL)
 		if err == nil {
 			t.Fatal("OpenSealed opened with another key")
@@ -842,13 +792,11 @@ func FuzzSealRoundTrip(f *testing.F) {
 	})
 }
 
-// requireRoundTrip checks that sealed opens to payload exactly when now falls
-// in the window its expiry defines, and is refused as invalid otherwise.
 func requireRoundTrip(t *testing.T, sealed, payload []byte, expires time.Time) {
 	t.Helper()
 
 	got, err := OpenSealed(testKey(), sealed, testNow(), testMaxTTL)
-	// The expiry is stored in whole seconds, rounded down.
+	// Stored in whole seconds, rounded down.
 	stored := time.Unix(expires.Unix(), 0)
 	inWindow := stored.After(testNow()) && !stored.After(testNow().Add(testMaxTTL))
 
@@ -860,8 +808,6 @@ func requireRoundTrip(t *testing.T, sealed, payload []byte, expires time.Time) {
 	}
 }
 
-// validChallenge is a seed: a real challenge, which must not open as a sealed
-// payload.
 func validChallenge(f *testing.F) []byte {
 	f.Helper()
 

@@ -16,14 +16,8 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file is the app scope half of the agent routes (docs/agents_design.md): an
-// agent has two lists that are never merged, scopes and appScopes; appScopes is
-// empty unless a request names some; a create names them freely for a user and
-// only within the creating agent's own for an agent (and for an OAuth token whose
-// grant an agent holds); a PATCH replaces them; and every response carries them as
-// an array of their own. It drives the real boundary and the real parser; the fake
-// store restates the write's own bound (the real SQL is the store's real SQLite
-// tests).
+// This file is the app scope half of the agent routes (docs/agents_design.md).
+// The fake store restates the write's own bound; the real SQL is tested in store.
 
 const (
 	fieldAppScopes = "appScopes"
@@ -353,11 +347,8 @@ func TestAppScopesAndScopesAreNeverMerged(t *testing.T) {
 	}
 }
 
-// TestAnAgentCreatesAgentsWithinItsAppScopes is the bound on the app list of an
-// agent-created agent: the new agent's appScopes must be a subset of the creating
-// agent's own, and nothing else is refused or changed by it. It is decided by the
-// write against the agent's row (the fake restates that), so the table is over
-// the stored list of the creating agent and the list asked.
+// TestAnAgentCreatesAgentsWithinItsAppScopes: the new agent's appScopes must be a
+// subset of the creating agent's own, decided by the write against its row.
 func TestAnAgentCreatesAgentsWithinItsAppScopes(t *testing.T) {
 	t.Parallel()
 
@@ -657,10 +648,7 @@ func TestPatchReplacesAppScopes(t *testing.T) {
 }
 
 // TestPatchAppScopesRulesOfWhoMayUpdate: the rules of who may update are those of
-// every PATCH: a user, by session or key, of their own agent, and nobody else.
-// An agent never (the route refuses agents), an OAuth token never (it is not
-// accepted), another user's agent is a 404, and a revoked agent is a conflict
-// that changes nothing.
+// every PATCH.
 func TestPatchAppScopesRulesOfWhoMayUpdate(t *testing.T) {
 	t.Parallel()
 

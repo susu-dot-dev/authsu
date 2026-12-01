@@ -3,29 +3,7 @@
 //nolint:goconst,funlen,cyclop,gocognit,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// agents_test.go drives /api/agent against the real Worker: the TinyGo wasm,
-// the real D1 driver and the real SQLite the migrations created. The unit tests
-// fake the database, so this file proves what only the real build can:
-//
-//   - the exact response and stored rows of a create (the agent, the key's
-//     secret and the key's own row), that the token is shaped as an API key
-//     and stored nowhere (only its hash), and that it resolves to the user with
-//     the agent as actor;
-//   - the byte/rune bounds of an agent name through the real SQLite CHECK, and
-//     that a name is stored exactly as it was sent (refuse, never rewrite);
-//   - the per-user cap of 25 and the "no key without an agent" batch, under
-//     concurrency, against the real database;
-//   - ownership confusion (another user's agent, an admin's reach), keyset
-//     paging, and the idempotence and atomicity of revocation.
-//
-// REVIEW.md categories covered: input edge cases (names, JSON shapes, query
-// parameters), interleaving (create vs create, create vs user revocation,
-// rename vs revoke, revoke vs revoke), payload size (name bounds, the 1 MiB
-// body), permission confusion (owner scoping, any role, a key as a session) and
-// type/bound confusion (runes vs bytes, JSON vs Go vs SQLite).
-//
-// The full permission matrix of the routes is owned by another file: here only
-// a spot check that any role may use them and that signed-out is 401.
+// Drives /api/agent against the real Worker. See docs/agents_design.md.
 
 import (
 	"encoding/hex"
@@ -266,8 +244,7 @@ func agNo5xx(t *testing.T, what string, replies []reply) {
 
 // ---- access ----------------------------------------------------------------
 
-// TestAgentRoutesNeedASession: signed out is 401 on all five routes and writes
-// nothing; any role, including one no route knows, may use them.
+// TestAgentRoutesNeedASession: signed out is 401 on all five routes; any role may use them.
 //
 //nolint:paralleltest // shares one database
 func TestAgentRoutesNeedASession(t *testing.T) {
@@ -296,7 +273,6 @@ func TestAgentRoutesNeedASession(t *testing.T) {
 	expectCount(t, "agents WHERE revoked_at IS NOT NULL", "0")
 	expectCount(t, "api_keys", "0")
 
-	// Any role at all: an agent is something every user has.
 	for _, role := range []string{roleAdmin, roleMember, "x", strings.Repeat("r", 64)} {
 		t.Run("role "+role[:1], func(t *testing.T) {
 			setRole(t, world.b.userID, role)
@@ -310,9 +286,8 @@ func TestAgentRoutesNeedASession(t *testing.T) {
 
 // ---- create: happy path ----------------------------------------------------
 
-// TestAgentCreateStoresExactlyWhatItReturns: the exact response, the agents
-// row, the key's secret and api_keys rows and the token's shape; the token is
-// stored nowhere and cannot be used as a session.
+// TestAgentCreateStoresExactlyWhatItReturns: the token is stored nowhere but as its
+// hash and cannot be used as a session.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateStoresExactlyWhatItReturns(t *testing.T) {
@@ -331,7 +306,6 @@ func TestAgentCreateStoresExactlyWhatItReturns(t *testing.T) {
 		t.Errorf("Cache-Control = %q, want no-store (the body holds a bearer token)", raw.header.Get("Cache-Control"))
 	}
 
-	// The response has exactly these members and no others.
 	var generic map[string]map[string]any
 
 	err := json.Unmarshal([]byte(raw.body), &generic)
@@ -374,14 +348,11 @@ func TestAgentCreateStoresExactlyWhatItReturns(t *testing.T) {
 		t.Errorf("ids %q %q are not canonical lower-case UUIDs: %s", agent.ID, key.ID, idErr)
 	}
 
-	// agents row.
 	wantRow := world.b.userID + "|assistant|" + agScopes + "|NULL|" + strconv.FormatInt(agent.CreatedAt, 10)
 	if got := agRow(t, agent.ID); got != wantRow {
 		t.Errorf("agents row = %q, want %q", got, wantRow)
 	}
 
-	// api_keys row: a key of the user, tied to the agent, under the id the
-	// response names.
 	cols := scalar(t, "SELECT kind||'|'||user_id||'|'||agent_id||'|'||scope FROM api_keys WHERE id = ?", key.ID)
 	wantCols := strings.Join([]string{kindAPIKey, world.b.userID, agent.ID, agScopes}, "|")
 
@@ -393,15 +364,12 @@ func TestAgentCreateStoresExactlyWhatItReturns(t *testing.T) {
 	expectToken(t, key.Token, tagAPIKey)
 	expectStoredNowhere(t, key.Token)
 
-	// Exactly one agent and one api_key row exist for B.
 	expectCount(t, "agents WHERE user_id = ?", "1", world.b.userID)
 	expectCount(t, "api_keys", "1")
 	expectNoOrphanSecrets(t)
 
-	// The key is not a session: not accepted as the session cookie anywhere.
 	agKeyIsNotACredential(t, world.tokenB, key.Token)
 
-	// Reads never show the token again.
 	for _, path := range []string{pathAgent, agItem(agent.ID)} {
 		got := get(t, path, world.tokenB)
 		got.expect(t, "GET "+path, http.StatusOK, "")
@@ -442,9 +410,7 @@ func agWellFormedID(id string) string {
 	return ""
 }
 
-// agVerifyKeySecret checks the key's secret row against the response: the id
-// is the key's, the hash is SHA-256 of the whole token, it is active for 90
-// days from the agent's creation, and the secret has its api_keys row.
+// agVerifyKeySecret checks the key's secret row against the response.
 func agVerifyKeySecret(t *testing.T, created agCreated) {
 	t.Helper()
 
@@ -465,8 +431,7 @@ func agVerifyKeySecret(t *testing.T, created agCreated) {
 	}
 }
 
-// agKeyIsNotACredential: the API key is not a session cookie and no route
-// accepts it as one; the real session still works.
+// agKeyIsNotACredential: the API key is not a session cookie; the real session still works.
 func agKeyIsNotACredential(t *testing.T, session, key string) {
 	t.Helper()
 
@@ -497,8 +462,6 @@ func agKeyIsNotACredential(t *testing.T, session, key string) {
 		}
 	}
 
-	// The carriers are not interchangeable the other way either: a session
-	// token presented as a bearer is not an API key.
 	got := send(t, request{method: http.MethodGet, path: pathAgent, bearer: session})
 	got.expect(t, "session as bearer", http.StatusUnauthorized, codeUnauthenticated)
 
@@ -507,8 +470,7 @@ func agKeyIsNotACredential(t *testing.T, session, key string) {
 
 // ---- create: names ---------------------------------------------------------
 
-// agNameCase is one request to POST /api/agent. When raw is not empty it is the
-// exact body; otherwise the body is {"name": <name>} with name JSON-encoded.
+// agNameCase is one request to POST /api/agent; raw, when set, is the exact body.
 type agNameCase struct {
 	label string
 	name  string
@@ -672,10 +634,8 @@ func agNameCases() []agNameCase {
 	return slices.Concat(accepted, refusedNames, shapes)
 }
 
-// TestAgentCreateNames is the table of every name and body shape. An accepted
-// name is stored byte-for-byte (the stored bytes equal the sent bytes: nothing
-// is trimmed, folded or normalised) and fits the real SQLite CHECK; a refused
-// one writes nothing at all, not even a key row.
+// TestAgentCreateNames is the table of every name and body shape. An accepted name is
+// stored byte-for-byte; a refused one writes nothing, not even a key row.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateNames(t *testing.T) {
@@ -683,7 +643,6 @@ func TestAgentCreateNames(t *testing.T) {
 
 	for _, c := range agNameCases() {
 		t.Run(c.label, func(t *testing.T) {
-			// Each case starts below the cap (the Worker is idle).
 			seed(t, "DELETE FROM agents WHERE user_id = ?", world.b.userID)
 
 			body := c.body(t)
@@ -718,13 +677,11 @@ func TestAgentCreateNames(t *testing.T) {
 			expectCount(t, "agents WHERE user_id = ?", "1", world.b.userID)
 			expectCount(t, "api_keys WHERE agent_id = ?", "1", created.Agent.ID)
 
-			// The agent's first key is named after the agent, byte for byte.
 			keyName := scalar(t, "SELECT hex(CAST(name AS BLOB)) FROM api_keys WHERE agent_id = ?", created.Agent.ID)
 			if keyName != agHex(c.name) {
 				t.Errorf("the agent key's stored name bytes = %s, want %s", keyName, agHex(c.name))
 			}
 
-			// A later rename of the agent leaves the key's own name alone.
 			patch(t, agItem(created.Agent.ID), []byte(`{"name":"renamed afterwards"}`), world.tokenB).
 				expect(t, "rename the agent", http.StatusOK, "")
 
@@ -737,15 +694,14 @@ func TestAgentCreateNames(t *testing.T) {
 
 // ---- the limit -------------------------------------------------------------
 
-// TestAgentCreateLimit: 25 active agents is the cap; the 26th is 409 and writes
-// neither an agent nor a key; revoked agents and other users' agents do not count.
+// TestAgentCreateLimit: the 26th active agent is a 409 that writes neither an agent
+// nor a key; revoked and other users' agents do not count.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateLimit(t *testing.T) {
 	world := agNewPair(t, roleMember)
 	owner := world.b.userID
 
-	// 24 pre-seeded, the 25th through the API: the last that fits.
 	agSeedMany(t, owner, 1, agMaxAgents-1)
 	agMustCreate(t, world.tokenB, "number 25")
 	expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NULL", "25", owner)
@@ -771,24 +727,19 @@ func TestAgentCreateLimit(t *testing.T) {
 
 	expectCount(t, "api_keys WHERE agent_id IS NULL", "0")
 
-	// An invalid body at the cap is still the body's error, not the cap's.
 	post(t, pathAgent, []byte(`{}`), world.tokenB).expect(t, "bad name at the cap", http.StatusBadRequest, agCodeBadName)
 
-	// Another user's agents do not count: A (a different user) can still create.
 	agMustCreate(t, world.tokenA, "admin agent")
 
-	// Revoking one through the API frees exactly one slot.
 	del(t, agItem(idN(agIDPrefix, 1)), world.tokenB).expect(t, "revoke", http.StatusOK, "")
 	agMustCreate(t, world.tokenB, "fits again")
 	agCreate(t, world.tokenB, "and not twice").expect(t, "after refilling", http.StatusConflict, agCodeLimit)
 
-	// Agents of a revoked user count for nobody: only the owner's active ones.
 	expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NULL", "25", owner)
 }
 
-// TestAgentCreateRaceAtTheLimit: with 20 agents the user has room for exactly 5
-// more. Many concurrent creates produce exactly 5 agents, never more, and one
-// key per agent; the losers are 409 and leave no key.
+// TestAgentCreateRaceAtTheLimit: with room for exactly 5 more, concurrent creates produce
+// exactly 5 agents, one key each; the losers are 409 and leave no key.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateRaceAtTheLimit(t *testing.T) {
@@ -817,8 +768,6 @@ func TestAgentCreateRaceAtTheLimit(t *testing.T) {
 			expectCount(t, "api_keys WHERE agent_id NOT IN (SELECT id FROM agents)", "0")
 			expectCount(t, "agents a WHERE NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.agent_id = a.id)", "0")
 
-			// Every 201 carries a key of its own agent, and each winning agent
-			// really exists with that key.
 			for _, r := range replies {
 				if r.status != http.StatusCreated {
 					continue
@@ -839,7 +788,6 @@ func TestAgentCreateRaceAtTheLimit(t *testing.T) {
 func TestAgentCreateRaceTwoUsers(t *testing.T) {
 	world := agNewPair(t, roleMember)
 
-	// A has 20, B has 23: room for 5 and 2.
 	agSeedMany(t, world.a.userID, 1, 20)
 	agSeedMany(t, world.b.userID, 101, 23)
 
@@ -881,11 +829,8 @@ func TestAgentCreateRaceTwoUsers(t *testing.T) {
 	expectCount(t, "api_keys WHERE user_id = ?", "25", world.b.userID)
 }
 
-// TestAgentCreateRacesUserRevocation: an admin revokes user B while B creates
-// agents concurrently. Whatever the interleaving, once everything settled no
-// active agent and no active key belong to the revoked user, and no request is a
-// 5xx. A create that landed after the revocation is refused (the write reads
-// the owner as revoked, or verification refuses the session).
+// TestAgentCreateRacesUserRevocation: whatever the interleaving, once settled no
+// active agent or key belongs to the revoked user.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateRacesUserRevocation(t *testing.T) {
@@ -914,7 +859,6 @@ func TestAgentCreateRacesUserRevocation(t *testing.T) {
 			expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NULL", "0", world.b.userID)
 			expectCount(t, ownedSecrets+" WHERE o.user_id = ? AND s.revoked_at IS NULL", "0", world.b.userID)
 
-			// Every 201 produced an agent that is now revoked with its key.
 			created := 0
 
 			for i, r := range replies {
@@ -939,15 +883,14 @@ func TestAgentCreateRacesUserRevocation(t *testing.T) {
 
 			expectCount(t, "agents WHERE user_id = ?", strconv.Itoa(created), world.b.userID)
 
-			// After the revocation settled, a create is 401 and writes nothing.
 			agCreate(t, world.tokenB, "late").expect(t, "create after the revocation", http.StatusUnauthorized, codeUnauthenticated)
 			expectCount(t, "agents WHERE name = 'late'", "0")
 		})
 	}
 }
 
-// TestAgentCreateForARevokedOwner: verification refuses a revoked account before
-// the write is reached: 401, nothing written (no agent, no key).
+// TestAgentCreateForARevokedOwner: verification refuses a revoked account before the
+// write is reached.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateForARevokedOwner(t *testing.T) {
@@ -965,8 +908,7 @@ func TestAgentCreateForARevokedOwner(t *testing.T) {
 
 // ---- list, get, paging -----------------------------------------------------
 
-// TestAgentListShapes: the exact list and item shapes, newest first, revoked
-// agents included with revokedAt, never the owner, never a key.
+// TestAgentListShapes: newest first, revoked agents included, never the owner or a key.
 //
 //nolint:paralleltest // shares one database
 func TestAgentListShapes(t *testing.T) {
@@ -1016,7 +958,6 @@ func TestAgentListShapes(t *testing.T) {
 		t.Errorf("active agent = %+v", third)
 	}
 
-	// The raw JSON has no revokedAt on an active agent and no owner anywhere.
 	if strings.Count(list.body, "revokedAt") != 1 {
 		t.Errorf("revokedAt appears %d times, want once (only the revoked agent): %s", strings.Count(list.body, "revokedAt"), list.body)
 	}
@@ -1027,7 +968,6 @@ func TestAgentListShapes(t *testing.T) {
 		}
 	}
 
-	// GET one is the same view as the list's.
 	for _, a := range page.Agents {
 		one := get(t, agItem(a.ID), world.tokenB)
 		one.expect(t, "get", http.StatusOK, "")
@@ -1041,8 +981,7 @@ func TestAgentListShapes(t *testing.T) {
 		}
 	}
 
-	// Ties in createdAt are broken by id: all three above share neither, so seed
-	// two with the same created_at and check the id order still holds.
+	// Ties in createdAt are broken by id.
 	seed(t, "UPDATE agents SET created_at = 5")
 
 	again := agDecode[agPage](t, get(t, pathAgent, world.tokenB))
@@ -1068,16 +1007,15 @@ type agQueryCase struct {
 	count  int
 }
 
-// TestAgentListQuery is the table of limit and cursor values, over 30 agents (7
-// active-plus-revoked would not exercise the default of 25 and the bound of 100).
+// TestAgentListQuery is the table of limit and cursor values, over 30 agents so the
+// default and the bound are exercised.
 //
 //nolint:paralleltest,funlen // shares one database; the case table is the test
 func TestAgentListQuery(t *testing.T) {
 	world := agNewPair(t, roleMember)
 	owner := world.b.userID
 
-	// 30 agents of B (a mix of revoked, so the cap does not matter: seeded rows),
-	// one of A, whose id is the "someone else's cursor".
+	// A's agent supplies the "someone else's cursor".
 	for i := 1; i <= 30; i++ {
 		seedAgent(t, idN(agIDPrefix, i), owner, "n"+strconv.Itoa(i))
 	}
@@ -1184,14 +1122,12 @@ func TestAgentListQuery(t *testing.T) {
 				t.Errorf("GET ?%s returned %d agents, want %d", c.query, len(page.Agents), c.count)
 			}
 
-			// No page ever shows an agent of another user.
 			if strings.Contains(got.body, "admins") || strings.Contains(got.body, idN(agIDPrefix, 100)) {
 				t.Errorf("GET ?%s leaks another user's agent: %s", c.query, got.body)
 			}
 		})
 	}
 
-	// Pages are exact: at limit 30 with 30 rows there is no next page; at 29 there is.
 	full := agDecode[agPage](t, get(t, pathAgent+"?limit=30", world.tokenB))
 	if full.Next != "" {
 		t.Errorf("next = %q on an exactly full last page, want none", full.Next)
@@ -1202,17 +1138,13 @@ func TestAgentListQuery(t *testing.T) {
 		t.Errorf("next = %q, want the id of the last row shown, %s", short.Next, idN(agIDPrefix, 2))
 	}
 
-	// The cursor of a page is accepted as is: cursor == last id of the page, and
-	// the page after the oldest is empty and has no next.
 	last := agDecode[agPage](t, get(t, pathAgent+"?cursor="+oldest, world.tokenB))
 	if len(last.Agents) != 0 || last.Next != "" || strings.TrimSpace(get(t, pathAgent+"?cursor="+oldest, world.tokenB).body) != `{"agents":[]}` {
 		t.Errorf("page after the oldest = %+v", last)
 	}
 }
 
-// TestAgentListWalk walks 7 agents at several limits: every agent exactly once,
-// in order, with next absent on the last page, even while new agents are
-// created between pages (keyset paging neither skips nor repeats).
+// TestAgentListWalk walks 7 agents at several limits: every agent exactly once, in order.
 //
 //nolint:paralleltest // shares one database
 func TestAgentListWalk(t *testing.T) {
@@ -1227,10 +1159,8 @@ func TestAgentListWalk(t *testing.T) {
 				seedAgent(t, idN(agIDPrefix, i), owner, "w"+strconv.Itoa(i))
 			}
 
-			// Someone else's agents interleave in id order and must never show.
 			seedAgent(t, idN(agIDPrefix, 50), world.a.userID, "other")
 
-			// Revoke a couple: revoked rows are paged like any other.
 			seed(t, "UPDATE agents SET revoked_at = 99 WHERE id IN (?, ?)", idN(agIDPrefix, 3), idN(agIDPrefix, 6))
 
 			var seen []string
@@ -1293,9 +1223,8 @@ func TestAgentListWalk(t *testing.T) {
 	}
 }
 
-// TestAgentListWalkWhileCreating: agents created between pages (through the
-// API and seeded while the Worker is idle) never make a page skip or repeat an
-// agent that existed throughout.
+// TestAgentListWalkWhileCreating: agents created between pages never make a page skip
+// or repeat an agent that existed throughout.
 //
 //nolint:paralleltest // shares one database
 func TestAgentListWalkWhileCreating(t *testing.T) {
@@ -1329,8 +1258,6 @@ func TestAgentListWalkWhileCreating(t *testing.T) {
 
 		cursor = page.Next
 
-		// Between pages: one newer agent through the API (id above every cursor),
-		// and a revocation of an agent that is still ahead of the cursor.
 		agMustCreate(t, world.tokenB, "between-"+strconv.Itoa(step))
 
 		if step == 0 {
@@ -1370,8 +1297,7 @@ func agDuplicates(ids []string) string {
 	return ""
 }
 
-// TestAgentGetShapes: GET one by id; a malformed id is 400 invalid_id once the
-// session is verified (a signed-out caller is 401 whatever the id); an unknown
+// TestAgentGetShapes: a malformed id is 400 once the session is verified; an unknown
 // one is 404.
 //
 //nolint:paralleltest // shares one database
@@ -1405,7 +1331,6 @@ func TestAgentGetShapes(t *testing.T) {
 		})
 	}
 
-	// The session is verified before the id is read: 401 signed out, bad id or not.
 	get(t, agItem("nope"), "").expect(t, "bad id signed out", http.StatusUnauthorized, codeUnauthenticated)
 	get(t, agItem(idMissing), "").expect(t, "good id signed out", http.StatusUnauthorized, codeUnauthenticated)
 	del(t, agItem("nope"), "").expect(t, "DELETE bad id signed out", http.StatusUnauthorized, codeUnauthenticated)
@@ -1413,8 +1338,8 @@ func TestAgentGetShapes(t *testing.T) {
 		expect(t, "PATCH bad id signed out", http.StatusUnauthorized, codeUnauthenticated)
 }
 
-// TestAgentRouteMethods: only the declared methods are routed (TinyGo's mux
-// cannot route by method; the boundary does), with an Allow header.
+// TestAgentRouteMethods: only the declared methods are routed (TinyGo's mux cannot
+// route by method; the boundary does), with an Allow header.
 //
 //nolint:paralleltest // shares one database
 func TestAgentRouteMethods(t *testing.T) {
@@ -1446,10 +1371,8 @@ func TestAgentRouteMethods(t *testing.T) {
 
 // ---- ownership confusion ---------------------------------------------------
 
-// TestAgentOwnershipConfusion: B's agent id is 404 agent_not_found for A on
-// GET, PATCH and DELETE, byte-identical to an id that does not exist at all; A
-// cannot rename, revive or revoke it; the list never contains it; and an admin
-// has no extra reach.
+// TestAgentOwnershipConfusion: another user's agent is a 404 byte-identical to a
+// missing one, and an admin has no extra reach.
 //
 //nolint:paralleltest // shares one database
 func TestAgentOwnershipConfusion(t *testing.T) {
@@ -1457,7 +1380,6 @@ func TestAgentOwnershipConfusion(t *testing.T) {
 		t.Run("B is "+roleB, func(t *testing.T) {
 			world := agNewPair(t, roleB)
 
-			// B's agent (active), B's revoked agent, and A's own agent.
 			seedAgent(t, idAgentB, world.b.userID, "theirs")
 			seedAgent(t, idN(agIDPrefix, 7), world.b.userID, "theirs revoked")
 			seed(t, "UPDATE agents SET revoked_at = 4242 WHERE id = ?", idN(agIDPrefix, 7))
@@ -1480,12 +1402,10 @@ func TestAgentOwnershipConfusion(t *testing.T) {
 
 			for _, target := range targets {
 				for _, at := range attempts {
-					// The reference answer: the same request for an id nobody has.
 					missing := send(t, request{method: at.method, path: agItem(idMissing), body: at.body, token: world.tokenA})
 					other := send(t, request{method: at.method, path: agItem(target), body: at.body, token: world.tokenA})
 
 					if strings.Contains(string(at.body), "userId") {
-						// An unknown field is refused by the body check first, in both cases.
 						other.expect(t, "unknown field", http.StatusBadRequest, "unknown_field")
 
 						continue
@@ -1504,7 +1424,6 @@ func TestAgentOwnershipConfusion(t *testing.T) {
 				}
 			}
 
-			// Nothing of B's moved: name, revoked state and keys.
 			if got := agRow(t, idAgentB); got != world.b.userID+"|theirs|"+agScopes+"|NULL|"+scalar(t, "SELECT created_at FROM agents WHERE id = ?", idAgentB) {
 				t.Errorf("B's agent changed: %s", got)
 			}
@@ -1545,10 +1464,8 @@ func TestAgentOwnershipConfusion(t *testing.T) {
 
 // ---- rename ----------------------------------------------------------------
 
-// TestAgentRename: the response is the row as the write left it; same name is
-// fine; names have the same bounds as create and are stored exactly; a revoked
-// agent is 409 agent_revoked and keeps its name; unknown is 404; a missing name
-// is missing_agent_change (a patch with no name and no label to change).
+// TestAgentRename: names have the create's bounds; a revoked agent is a 409 and keeps
+// its name; a patch with no name and no label is refused.
 //
 //nolint:paralleltest,funlen // shares one database; the case table is the test
 func TestAgentRename(t *testing.T) {
@@ -1561,7 +1478,6 @@ func TestAgentRename(t *testing.T) {
 	item := agItem(idAgentA)
 	created := scalar(t, "SELECT created_at FROM agents WHERE id = ?", idAgentA)
 
-	// Happy path: the whole row, other columns untouched.
 	got := patch(t, item, []byte(`{"name":"after"}`), world.tokenB)
 	got.expect(t, "rename", http.StatusOK, "")
 
@@ -1575,14 +1491,11 @@ func TestAgentRename(t *testing.T) {
 		t.Errorf("row = %q after rename", row)
 	}
 
-	// The same name again is fine and idempotent.
 	patch(t, item, []byte(`{"name":"after"}`), world.tokenB).expect(t, "same name", http.StatusOK, "")
 
-	// The key is untouched by a rename.
 	expectCount(t, keyRows+" WHERE k.agent_id = ? AND revoked_at IS NULL AND scope = ?", "1", idAgentA, agScopes)
 
 	for _, c := range agNameCases() {
-		// Only the shapes that mean the same for a patch: the name cases.
 		if c.raw != "" && !strings.HasPrefix(c.raw, `{"name":"`) {
 			continue
 		}
@@ -1621,7 +1534,6 @@ func TestAgentRename(t *testing.T) {
 		})
 	}
 
-	// Shapes of the patch body that are not the create ones.
 	for _, c := range []struct {
 		label, raw, code string
 	}{
@@ -1639,12 +1551,10 @@ func TestAgentRename(t *testing.T) {
 		})
 	}
 
-	// A name error is reported before the agent is looked up: even for an agent
-	// that does not exist, and before ownership is known.
+	// The body is parsed before the agent is looked up, so ownership is not revealed.
 	patch(t, agItem(idMissing), []byte(`{}`), world.tokenB).expect(t, "bad body, missing agent", http.StatusBadRequest, agCodeNoName)
 	patch(t, agItem(idMissing), []byte(`{"name":"x"}`), world.tokenB).expect(t, "missing agent", http.StatusNotFound, agCodeMissing)
 
-	// Revoke it, then rename: 409, and the name is unchanged.
 	del(t, item, world.tokenB).expect(t, "revoke", http.StatusOK, "")
 
 	nameBefore := agNameHex(t, idAgentA)
@@ -1659,7 +1569,6 @@ func TestAgentRename(t *testing.T) {
 		t.Errorf("the refusal echoes the refused name: %s", refused.body)
 	}
 
-	// A bad name on a revoked agent is still the body's error (parsed first).
 	patch(t, item, []byte(`{"name":""}`), world.tokenB).expect(t, "bad name on revoked", http.StatusBadRequest, agCodeBadName)
 
 	expectCount(t, "agents WHERE name = 'revived'", "0")
@@ -1667,9 +1576,8 @@ func TestAgentRename(t *testing.T) {
 
 // ---- revoke ----------------------------------------------------------------
 
-// TestAgentRevoke: revokes the agent and all its keys in one write; siblings and
-// other users are untouched; the row stays; revoking again keeps the first time;
-// unknown and other users' agents are 404.
+// TestAgentRevoke: revokes the agent and all its keys in one write, touching nothing
+// else; revoking again keeps the first time.
 //
 //nolint:paralleltest // shares one database
 func TestAgentRevoke(t *testing.T) {
@@ -1680,8 +1588,6 @@ func TestAgentRevoke(t *testing.T) {
 	seedAgent(t, idAgentB, owner, "spared")
 	seedAgent(t, idN(agIDPrefix, 9), other, "foreign")
 
-	// Several keys on the doomed agent, one with a revocation scheduled later and
-	// one already revoked earlier; one on the sibling; one on the foreign agent.
 	seedAPIKey(t, idN(agKeyPref, 1), owner, idAgentA)
 	seedAPIKey(t, idN(agKeyPref, 2), owner, idAgentA)
 	seedAPIKey(t, idN(agKeyPref, 3), owner, idAgentA)
@@ -1705,20 +1611,17 @@ func TestAgentRevoke(t *testing.T) {
 
 	revokedAt := *view.RevokedAt
 
-	// The row stays, with its other columns intact.
 	if row := agRow(t, idAgentA); !strings.HasPrefix(row, owner+"|doomed|"+agScopes+"|"+strconv.FormatInt(revokedAt, 10)+"|") {
 		t.Errorf("row = %q", row)
 	}
 
-	// All its keys are revoked: a future revocation is brought forward, an
-	// earlier one is kept.
+	// A future scheduled revocation is brought forward; an earlier one is kept.
 	for id, want := range map[string]int64{idN(agKeyPref, 1): revokedAt, idN(agKeyPref, 2): revokedAt, idN(agKeyPref, 3): 1000} {
 		if got := scalar(t, "SELECT revoked_at FROM secrets WHERE id = ?", id); got != strconv.FormatInt(want, 10) {
 			t.Errorf("key %s revoked_at = %s, want %d", id, got, want)
 		}
 	}
 
-	// Nothing else was touched.
 	expectCount(t, "agents WHERE id = ? AND revoked_at IS NULL", "1", idAgentB)
 	expectCount(t, keyRows+" WHERE k.agent_id = ? AND revoked_at IS NULL", "1", idAgentB)
 	expectCount(t, "agents WHERE id = ? AND revoked_at IS NULL", "1", idN(agIDPrefix, 9))
@@ -1726,11 +1629,9 @@ func TestAgentRevoke(t *testing.T) {
 	expectCount(t, "secrets WHERE kind = 'session' AND revoked_at IS NULL", sessions)
 	expectCount(t, "agents", "3")
 
-	// The user's own session is still good.
 	get(t, pathUserInfo, world.tokenB).expect(t, "session after revoking an agent", http.StatusOK, "")
 
-	// Idempotent: revoking again keeps the first time (after a 1-2 s wait the
-	// clock has surely moved on).
+	// Wait so the clock has moved on and a rewrite would show.
 	time.Sleep(1100 * time.Millisecond)
 
 	again := del(t, agItem(idAgentA), world.tokenB)
@@ -1744,37 +1645,31 @@ func TestAgentRevoke(t *testing.T) {
 		t.Errorf("key revoked_at moved on the second revoke: %s", got)
 	}
 
-	// Unknown and other users' agents are 404 with nothing touched.
 	del(t, agItem(idMissing), world.tokenB).expect(t, "unknown", http.StatusNotFound, agCodeMissing)
 	del(t, agItem(idN(agIDPrefix, 9)), world.tokenB).expect(t, "foreign", http.StatusNotFound, agCodeMissing)
 	expectCount(t, "agents WHERE id = ? AND revoked_at IS NULL", "1", idN(agIDPrefix, 9))
 	expectCount(t, keyRows+" WHERE k.agent_id = ? AND revoked_at IS NULL", "1", idN(agIDPrefix, 9))
 
-	// A revoked agent keeps showing in the list and still counts as revoked.
 	list := agDecode[agPage](t, get(t, pathAgent, world.tokenB))
 	if len(list.Agents) != 2 {
 		t.Errorf("list has %d agents, want both of B's (one revoked)", len(list.Agents))
 	}
 }
 
-// TestAgentRevokedKeyIsNotAccepted: an agent's key is accepted as a bearer only
-// while its agent is active. Revoking the agent revokes the key's secret, and
-// the token is then refused everywhere.
+// TestAgentRevokedKeyIsNotAccepted: an agent's key is accepted as a bearer only while
+// its agent is active.
 //
 //nolint:paralleltest // shares one database
 func TestAgentRevokedKeyIsNotAccepted(t *testing.T) {
 	world := agNewPair(t, roleMember)
 	created := agMustCreate(t, world.tokenB, "key holder")
 
-	// Active: it is accepted as a bearer, and only as a bearer: never as the
-	// session cookie.
 	agKeyIsNotACredential(t, world.tokenB, created.Key.Token)
 	scBearer(t, http.MethodGet, pathAgent, nil, created.Key.Token).expect(t, "active key as bearer", http.StatusOK, "")
 
 	del(t, agItem(created.Agent.ID), world.tokenB).expect(t, "revoke", http.StatusOK, "")
 	expectCount(t, "secrets WHERE id = ? AND revoked_at IS NOT NULL", "1", created.Key.ID)
 
-	// Revoked: the secret and its row stay, and the token is refused as a bearer.
 	scBearer(t, http.MethodGet, pathAgent, nil, created.Key.Token).
 		expect(t, "revoked key as bearer", http.StatusUnauthorized, codeUnauthenticated)
 
@@ -1785,9 +1680,8 @@ func TestAgentRevokedKeyIsNotAccepted(t *testing.T) {
 	agKeyIsNotACredential(t, world.tokenB, created.Key.Token)
 }
 
-// TestAgentRevokeRaces: concurrent revokes of one agent are all 200 with one
-// revokedAt; rename racing revoke ends consistent; renames after a revoke are
-// all 409.
+// TestAgentRevokeRaces: concurrent revokes of one agent are all 200 with one revokedAt;
+// rename racing revoke ends consistent.
 //
 //nolint:paralleltest // shares one database
 func TestAgentRevokeRaces(t *testing.T) {
@@ -1841,16 +1735,13 @@ func TestAgentRevokeRaces(t *testing.T) {
 			t.Logf("round %d: %v", round, agTally(replies))
 			agNo5xx(t, "rename vs revoke", replies)
 
-			// The revoke always wins eventually.
 			if scalar(t, "SELECT revoked_at IS NOT NULL FROM agents WHERE id = ?", idAgentA) != "1" {
 				t.Errorf("the agent is not revoked after the race")
 			}
 
 			expectCount(t, keyRows+" WHERE k.agent_id = ? AND revoked_at IS NULL", "0", idAgentA)
 
-			// The stored name is the name of one rename that succeeded BEFORE the
-			// revoke (or the original when none did): a 200 rename is the only way
-			// to a new name, and a 409 rename wrote nothing.
+			// The stored name is that of a rename that succeeded before the revoke.
 			stored := scalar(t, "SELECT name FROM agents WHERE id = ?", idAgentA)
 			winners := map[string]bool{"original": true}
 
@@ -1911,8 +1802,6 @@ func TestAgentRevokeRaces(t *testing.T) {
 
 		agNo5xx(t, "create vs revoke", replies)
 
-		// The revoke frees exactly one slot: at most one create fits, and the cap
-		// is never exceeded.
 		if active := agActiveAgents(t, world.b.userID); active != "25" && active != "24" {
 			t.Errorf("active agents = %s, want 24 or 25", active)
 		}
@@ -1944,16 +1833,14 @@ func mustInt(t *testing.T, s string) int64 {
 
 // ---- revoking a user -------------------------------------------------------
 
-// TestRevokingAUserRevokesTheirAgents: an agent's authority is borrowed from its
-// user, so revoking the account revokes every agent and every agent key, in one
-// write; a refused revocation (the last admin) leaves them untouched; an admin
-// cannot revoke another user's agent through the agent routes.
+// TestRevokingAUserRevokesTheirAgents: an agent's authority is borrowed from its user,
+// so revoking the account revokes every agent and key; a refused revocation leaves
+// them untouched.
 //
 //nolint:paralleltest // shares one database
 func TestRevokingAUserRevokesTheirAgents(t *testing.T) {
 	world := agNewPair(t, roleMember)
 
-	// B has 3 agents (one already revoked at 500), each with a key; A has one.
 	for i := 1; i <= 3; i++ {
 		seedAgent(t, idN(agIDPrefix, i), world.b.userID, "b"+strconv.Itoa(i))
 		seedAPIKey(t, idN(agKeyPref, i), world.b.userID, idN(agIDPrefix, i))
@@ -1963,18 +1850,15 @@ func TestRevokingAUserRevokesTheirAgents(t *testing.T) {
 	seedAgent(t, idN(agIDPrefix, 10), world.a.userID, "a1")
 	seedAPIKey(t, idN(agKeyPref, 10), world.a.userID, idN(agIDPrefix, 10))
 
-	// The last admin cannot be revoked, so neither are their agents.
 	del(t, pathUser+"/"+world.a.userID, world.tokenA).expect(t, "revoke the last admin", http.StatusConflict, "user_last_admin")
 	expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NOT NULL", "0", world.a.userID)
 	expectCount(t, keyRows+" WHERE k.agent_id IS NOT NULL AND k.user_id = ? AND revoked_at IS NOT NULL", "0", world.a.userID)
 
-	// An admin has no reach into another user's agents through /api/agent.
 	get(t, agItem(idN(agIDPrefix, 1)), world.tokenA).expect(t, "admin GET B's agent", http.StatusNotFound, agCodeMissing)
 	del(t, agItem(idN(agIDPrefix, 1)), world.tokenA).expect(t, "admin DELETE B's agent", http.StatusNotFound, agCodeMissing)
 	patch(t, agItem(idN(agIDPrefix, 1)), []byte(`{"name":"admin was here"}`), world.tokenA).
 		expect(t, "admin PATCH B's agent", http.StatusNotFound, agCodeMissing)
 
-	// Revoking B (a member) revokes B's agents and keys, not A's.
 	del(t, pathUser+"/"+world.b.userID, world.tokenA).expect(t, "revoke B", http.StatusOK, "")
 
 	expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NULL", "0", world.b.userID)
@@ -1982,16 +1866,13 @@ func TestRevokingAUserRevokesTheirAgents(t *testing.T) {
 	expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NULL", "1", world.a.userID)
 	expectCount(t, keyRows+" WHERE k.agent_id = ? AND revoked_at IS NULL", "1", idN(agIDPrefix, 10))
 
-	// The agent that was already revoked keeps its earlier time.
 	if got := scalar(t, "SELECT revoked_at FROM agents WHERE id = ?", idN(agIDPrefix, 3)); got != "500" {
 		t.Errorf("an already revoked agent's revoked_at = %s after revoking its user, want 500", got)
 	}
 
-	// B's rows are all still there (revoke, never delete) but B is signed out.
 	expectCount(t, "agents WHERE user_id = ?", "3", world.b.userID)
 	get(t, pathAgent, world.tokenB).expect(t, "B after revocation", http.StatusUnauthorized, codeUnauthenticated)
 
-	// Revoking B again keeps everything; A's agent is still active and listed.
 	del(t, pathUser+"/"+world.b.userID, world.tokenA).expect(t, "revoke B again", http.StatusOK, "")
 	expectCount(t, "agents WHERE user_id = ? AND revoked_at = 500", "1", world.b.userID)
 
@@ -2001,9 +1882,8 @@ func TestRevokingAUserRevokesTheirAgents(t *testing.T) {
 	}
 }
 
-// TestAgentCreateCountsOnlyTheOwnersActive checks that
-// agents: rows of another user, revoked
-// rows and rows of a revoked user are all irrelevant to a user's cap.
+// TestAgentCreateCountsOnlyTheOwnersActive: only the owner's active agents count toward
+// the cap.
 //
 //nolint:paralleltest // shares one database
 func TestAgentCreateCountsOnlyTheOwnersActive(t *testing.T) {
@@ -2013,7 +1893,6 @@ func TestAgentCreateCountsOnlyTheOwnersActive(t *testing.T) {
 	agSeedMany(t, world.b.userID, 101, agMaxAgents)
 	seed(t, "UPDATE agents SET revoked_at = 1 WHERE id = ?", idN(agIDPrefix, 101))
 
-	// A is full, B has 24 active + 1 revoked: B fits exactly one, A none.
 	agCreate(t, world.tokenA, "a over").expect(t, "A at the cap", http.StatusConflict, agCodeLimit)
 	agCreate(t, world.tokenB, "b fits").expect(t, "B with a revoked one", http.StatusCreated, "")
 	agCreate(t, world.tokenB, "b over").expect(t, "B at the cap", http.StatusConflict, agCodeLimit)
@@ -2022,10 +1901,8 @@ func TestAgentCreateCountsOnlyTheOwnersActive(t *testing.T) {
 
 // ---- CORS and CSRF on the agent routes --------------------------------------
 
-// TestAgentCORS: the UI origin may preflight every agent route (and only with
-// the real method), no other origin gets CORS headers, and a cross-origin
-// "simple" write (text/plain) is refused before anything is written, which is
-// the CSRF defence of every unsafe route.
+// TestAgentCORS: only the UI origin gets CORS headers, and a cross-origin "simple"
+// write is refused before anything is written (the CSRF defence of every unsafe route).
 //
 //nolint:paralleltest // shares one database
 func TestAgentCORS(t *testing.T) {
@@ -2058,7 +1935,6 @@ func TestAgentCORS(t *testing.T) {
 				t.Errorf("preflight from %s got CORS headers: %v", foreign, foreignPreflight.header)
 			}
 
-			// An Authorization-style header is not allowed.
 			odd := send(t, request{method: http.MethodOptions, path: rt.path, headers: map[string]string{
 				"Origin": target.origin, "Access-Control-Request-Method": rt.method,
 				"Access-Control-Request-Headers": "authorization",
@@ -2069,8 +1945,6 @@ func TestAgentCORS(t *testing.T) {
 		})
 	}
 
-	// A cross-origin write that a browser may send without a preflight is
-	// refused by the media type, and writes nothing.
 	for _, rt := range []struct {
 		method, path string
 		body         []byte

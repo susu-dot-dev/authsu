@@ -8,22 +8,14 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file is the seam between the kinds of secret in Go and the schema. Each
-// kind has a constant bound as a query argument, and a table whose kind column
-// is fixed to the same text by a CHECK, and whose delete trigger removes only a
-// secret of that kind. Nothing but this test compares the two, and a mismatch
-// shows up only as a foreign key refusing every write of that kind.
-//
-// Like schema_test.go it reads the migration's text and cannot run SQL. What the
-// constraints do when executed (a key row attaching to a session's secret, the
-// cascade through the trigger, a refused delete of an invitation with accounts)
-// is checked by the e2e tests against the real database.
+// This file is the seam between the secret kinds in Go and the schema: each kind's
+// constant must equal the literal its table's CHECK fixes, and its delete trigger
+// must remove only a secret of that kind. Like schema_test.go it reads the
+// migration's text; execution is checked by the e2e tests.
 
-// kindTables is every kind of secret with the table that holds its own row, and
-// the table whose delete trigger removes its secret: its own, except for an
-// access token, which the trigger of its grant removes. D1 refuses a delete
-// whose triggers nest too deep, and a trigger of its own for each of the five
-// kinds is one too many there (see the migration, "Why only four triggers").
+// kindTables is every kind with the table holding its own row and the table whose
+// delete trigger removes its secret. D1 refuses triggers that nest too deep, so
+// an access token's secret is removed by its grant's trigger.
 func kindTables() []struct{ table, kind, trigger string } {
 	return []struct{ table, kind, trigger string }{
 		{table: "invitations", kind: store.KindInvitation, trigger: "invitations"},
@@ -35,10 +27,7 @@ func kindTables() []struct{ table, kind, trigger string } {
 }
 
 // deleteTrigger is the text of the trigger on table that deletes the secrets of
-// the rows deleted with it, as the migration's text reads once its comments are
-// removed and its whitespace collapsed. A grant's trigger deletes its access
-// token's secret too, which is the one thing its table's own row has no trigger
-// for.
+// the rows deleted with it, comments removed and whitespace collapsed.
 func deleteTrigger(table string) string {
 	head := `CREATE TRIGGER ` + table + `_delete_secret AFTER DELETE ON ` + table + ` BEGIN `
 	own := `DELETE FROM secrets WHERE id = OLD.id AND kind = '`
@@ -60,22 +49,16 @@ func deleteTrigger(table string) string {
 	panic("no kind for table " + table)
 }
 
-// tableOAuthGrants is the table whose trigger deletes both OAuth secrets, and
-// tableOAuthAccess the access tokens' table. They are the tables of
-// migrations/0004_oauth_v2.sql, which replaced the two of 0001_schema.sql: the
-// schema is what the migrations leave, so a table that a later migration drops is
-// not one (see schemaAfterDrops).
+// tableOAuthGrants and tableOAuthAccess are the OAuth tables after migration
+// 0004_oauth_v2.sql; a table a later migration drops is not one (see
+// schemaAfterDrops).
 const (
 	tableOAuthGrants = "oauth_grants_v3"
 	tableOAuthAccess = "oauth_access_tokens_v3"
 )
 
-// maxDeleteTriggers is how many triggers that delete a secret D1 lets the schema
-// have: see kindTables.
 const maxDeleteTriggers = 4
 
-// tableBody returns the text of a CREATE TABLE statement's column list, from the
-// migration with comments removed and whitespace collapsed.
 func tableBody(t *testing.T, text, table string) string {
 	t.Helper()
 
@@ -87,11 +70,9 @@ func tableBody(t *testing.T, text, table string) string {
 	return match[1]
 }
 
-// TestKindsMatchTheMigration holds that, for each kind, the Go constant is
-// exactly the literal the kind's table fixes in its DEFAULT and its CHECK, that
-// the table's foreign key to the secret is on the id and the kind together, and
-// that the trigger that deletes the secret with the kind's row deletes only a
-// secret of that kind.
+// TestKindsMatchTheMigration holds that each Go kind constant is the literal its
+// table fixes in DEFAULT and CHECK, the foreign key is on id and kind together,
+// and the delete trigger removes only a secret of that kind.
 func TestKindsMatchTheMigration(t *testing.T) {
 	t.Parallel()
 
@@ -113,8 +94,6 @@ func TestKindsMatchTheMigration(t *testing.T) {
 				t.Errorf("%s is not bound to its secret by the id and the kind together:\n%s", test.table, body)
 			}
 
-			// The trigger that removes the kind's secret deletes only a secret of
-			// that kind, whichever table's trigger it is.
 			if !strings.Contains(text, deleteTrigger(test.trigger)) {
 				t.Errorf("no trigger %q in the migrations", deleteTrigger(test.trigger))
 			}
@@ -127,11 +106,8 @@ func TestKindsMatchTheMigration(t *testing.T) {
 	}
 }
 
-// TestKindsAreTheOnlyOnes holds the table above to the schema: every table that
-// is bound to a secret by a foreign key on the id and the kind is in it, so a new
-// kind of secret cannot be added without its constant being compared here, the
-// kinds are distinct, and the base table itself does not list the values (Go
-// owns that set; each kind's table fixes its own).
+// TestKindsAreTheOnlyOnes: every table bound to a secret by a foreign key on id
+// and kind is in the table above, so a new kind cannot skip the comparison.
 func TestKindsAreTheOnlyOnes(t *testing.T) {
 	t.Parallel()
 
@@ -164,11 +140,9 @@ func TestKindsAreTheOnlyOnes(t *testing.T) {
 	}
 }
 
-// TestSecretSchemaShape holds the parts of the schema that the store's SQL
-// depends on and that no Go value can show: the uniqueness that makes a hash
-// collision and a login replay fail an insert, the NOT NULL columns that turn a
-// conditional insert that matched nothing into a failed batch, and the foreign
-// keys that make deleting an invitation with accounts refuse.
+// TestSecretSchemaShape holds the schema properties the store's SQL depends on
+// that no Go value can show: uniqueness, NOT NULL columns that fail a conditional
+// insert, and foreign keys that refuse deleting an invitation with accounts.
 func TestSecretSchemaShape(t *testing.T) {
 	t.Parallel()
 

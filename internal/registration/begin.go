@@ -15,15 +15,10 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// Error codes the handlers produce. Each failing step has its own, so a log
-// line or an alert names the step. They are stable: clients and dashboards may
-// match on them. The codes of malformed input are input's (invalid_invitation,
-// invalid_name, invalid_email, invalid_org_name), those of a missing configuration are auth's (not_configured)
-// and those of the database are the store's.
+// Error codes the handlers produce. They are stable: clients may match on them.
 const (
-	// CodeInvalidInvitation is also input.CodeInvalidInvitation: a token that
-	// is malformed (400) and a token that is not redeemable (403) are told
-	// apart by the status, and not by anything that reveals why.
+	// CodeInvalidInvitation is shared with a malformed token (400); an
+	// unredeemable one is 403.
 	CodeInvalidInvitation  = input.CodeInvalidInvitation
 	CodeChallengeFailed    = "registration_challenge_failed"
 	CodeInvalidChallenge   = "invalid_challenge"
@@ -32,27 +27,17 @@ const (
 	CodeAcceptFailed       = store.CodeRegistrationAcceptFailed
 )
 
-// beginBody is the body of POST /api/register/begin, as the client sent it.
 type beginBody struct {
-	// InvitationToken is the invitation token. The member keeps its name,
-	// invitationCode, as the clients know it.
 	InvitationToken string `json:"invitationCode"`
-	// Name is the account name. It is the passkey's display name; the passkey's
-	// username is the email address.
+	// Name is the passkey's display name; its username is Email.
 	Name string `json:"name"`
-	// Email is the account's email address. It is the passkey's username in the
-	// creation options. begin also refuses a malformed one before the user's
-	// biometric prompt, and binds it so finish cannot be given another.
+	// Email is the passkey's username.
 	Email string `json:"email"`
-	// OrgName is the optional name of the organization created for the account.
-	// Missing, null and empty all mean the default name, and it is unused when
-	// the invitation names an organization to join.
+	// OrgName is optional; empty means the default name.
 	OrgName string `json:"orgName"`
 }
 
-// ceremony is what begin and finish both bind a challenge to: the invitation
-// being redeemed, the name and email address the account is to have, and the
-// name chosen for the account's organization, if any.
+// ceremony is what begin and finish both bind a challenge to.
 type ceremony struct {
 	token   input.InvitationToken
 	name    input.AccountName
@@ -60,15 +45,12 @@ type ceremony struct {
 	orgName input.OrgNameChoice
 }
 
-// associatedData is what the challenge's tag commits to besides its own bytes.
-// No organization name binds as the empty string, which a chosen name never is.
 func (c ceremony) associatedData() [][]byte {
 	return [][]byte{
 		[]byte(c.token.String()), []byte(c.name.String()), []byte(c.email.String()), []byte(c.orgName.String()),
 	}
 }
 
-// parseCeremony parses the strings every request carries.
 func parseCeremony(rawToken, rawName, rawEmail, rawOrgName string) (ceremony, error) {
 	token, err := input.ParseInvitationToken(rawToken)
 	if err != nil {
@@ -95,10 +77,8 @@ func parseBegin(body beginBody) (ceremony, error) {
 	return parseCeremony(body.InvitationToken, body.Name, body.Email, body.OrgName)
 }
 
-// creationOptions is PublicKeyCredentialCreationOptionsJSON, trimmed to what
-// authsu asks for. Building it by hand keeps the request exactly what the
-// verifier will accept: ES256 only, a discoverable credential, user
-// verification required, and no attestation.
+// creationOptions is PublicKeyCredentialCreationOptionsJSON, trimmed to what the
+// verifier accepts.
 type creationOptions struct {
 	PublicKey publicKeyOptions `json:"publicKey"`
 }
@@ -140,11 +120,8 @@ type authenticatorSelection struct {
 	UserVerification string `json:"userVerification"`
 }
 
-// publicKeyCredentialType is the only credential type WebAuthn defines.
 const publicKeyCredentialType = "public-key"
 
-// algES256 is the COSE identifier of ES256, the only algorithm the verifier
-// accepts.
 const algES256 = -7
 
 // begin answers POST /api/register/begin. It writes nothing.
@@ -162,27 +139,19 @@ func (h *handlers) begin(call *auth.Call) result.Result[httpapi.Response] {
 		Map(func(options creationOptions) httpapi.Response { return httpapi.JSON(http.StatusOK, options) })
 }
 
-// checkInvitation reports an unusable invitation as a client error. The cases
-// a client could otherwise tell apart (unknown, exhausted, revoked, expired) are
-// deliberately one answer. A failing lookup is the store's classified error.
 func (h *handlers) checkInvitation(call *auth.Call, token input.InvitationToken, now time.Time) error {
 	_, err := h.redeemableType(call, token, now)
 
 	return err
 }
 
-// redeemableType is the type of the invitation the token names, or
-// errNotRedeemable.
 func (h *handlers) redeemableType(call *auth.Call, token input.InvitationToken, now time.Time) (string, error) {
 	return redeemable(h.store.RedeemableInvitationType(
 		call.Request.Context, token, input.FirstRunSecret(call.Getenv), now))
 }
 
-// redeemable turns a store lookup of a redeemable invitation, which reports
-// whether the invitation was found as well as any failure, into a value and an
-// error. begin, finish and pre-register all read an invitation this way, so they
-// cannot disagree about what is the one answer to a token that cannot be redeemed.
-// A failing lookup is the store's classified error.
+// redeemable gives begin, finish and pre-register one answer to a token that
+// cannot be redeemed.
 func redeemable[T any](value T, found bool, err error) (T, error) {
 	if err == nil && !found {
 		err = errNotRedeemable()
@@ -191,13 +160,10 @@ func redeemable[T any](value T, found bool, err error) (T, error) {
 	return value, err
 }
 
-// errNotRedeemable is the one answer to a token that cannot be redeemed.
 func errNotRedeemable() *apierr.Error {
 	return apierr.New(apierr.Forbidden, CodeInvalidInvitation, "invitation token is not valid")
 }
 
-// options creates the challenge, whose nonce is the user handle, and returns the
-// creation options that carry both.
 func (h *handlers) options(cfg config.Config, cmd ceremony, now time.Time) (creationOptions, error) {
 	issued, handle, err := challenge.Create(cfg.RegistrationKey, h.entropy, now.Add(ChallengeTTL), cmd.associatedData()...)
 	if err != nil {
@@ -212,7 +178,7 @@ func optionsFor(cfg config.Config, issued, handle []byte, username, displayName 
 		RP:        rpEntity{ID: cfg.RP.ID, Name: cfg.RPName},
 		User:      userEntity{ID: b64(handle), Name: username, DisplayName: displayName},
 		Challenge: b64(issued),
-		// -7 is ES256, the only algorithm the verifier accepts.
+		// ES256 only.
 		PubKeyCredParams: []credParam{{Type: publicKeyCredentialType, Alg: algES256}},
 		Timeout:          ChallengeTTL.Milliseconds(),
 		Attestation:      "none",
@@ -223,7 +189,6 @@ func optionsFor(cfg config.Config, issued, handle []byte, username, displayName 
 	}}
 }
 
-// b64 is unpadded base64url, the WebAuthn JSON encoding of binary values.
 func b64(data []byte) string {
 	return base64.RawURLEncoding.EncodeToString(data)
 }

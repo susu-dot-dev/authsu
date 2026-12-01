@@ -14,15 +14,11 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file extends the seam of schema_test.go to the OAuth tables, with that
-// file's bound table and checks. Every text column of oauth_grants_v3 bounds BYTES
-// and refuses NUL, because SQLite's length() on TEXT stops at the first NUL, and
-// each CHECK is tied to the constant beside the parser of the value that is
-// stored there. The patterns name the table, because oauth_grants_v3.scope has the
-// same CHECK as api_keys.scope with a bound of its own.
+// This file extends schema_test.go's seam to the OAuth tables. Every text column
+// of oauth_grants_v3 bounds BYTES and refuses NUL, because SQLite's length() on
+// TEXT stops at the first NUL. Patterns name the table: oauth_grants_v3.scope has
+// the same CHECK as api_keys.scope with its own bound.
 
-// oauthWorstClientID is the longest ClientID there is: an https URL of exactly
-// input.MaxClientIDBytes.
 func oauthWorstClientID(t *testing.T) input.ClientID {
 	t.Helper()
 
@@ -31,7 +27,6 @@ func oauthWorstClientID(t *testing.T) input.ClientID {
 	return mustClientID(t, prefix+strings.Repeat("a", input.MaxClientIDBytes-len(prefix)), oauthTable)
 }
 
-// oauthWorstRedirectURI is the longest RedirectURI there is.
 func oauthWorstRedirectURI(t *testing.T) input.RedirectURI {
 	t.Helper()
 
@@ -40,7 +35,6 @@ func oauthWorstRedirectURI(t *testing.T) input.RedirectURI {
 	return mustRedirectURI(t, prefix+strings.Repeat("a", input.MaxRedirectURIBytes-len(prefix)))
 }
 
-// oauthWorstClientName is the longest client_name a metadata document can give.
 func oauthWorstClientName(t *testing.T) string {
 	t.Helper()
 
@@ -56,20 +50,16 @@ func oauthWorstClientName(t *testing.T) string {
 	return metadata.Name()
 }
 
-// oauthWorstScope is the longest scope text a grant can store: every scope of the
-// resource, and openid.
 func oauthWorstScope(t *testing.T) input.OAuthScopes {
 	t.Helper()
 
 	return mustOAuthScopes(t, strings.Join(append([]string{input.OpenIDScope}, scopeNamesOf(mustResourceID(t))...), " "))
 }
 
-// scopeNamesOf is every scope a resource defines, as the names a request writes.
 func scopeNamesOf(target input.ResourceID) []string {
 	return namesOf(audience.Allowed(target.Resource()))
 }
 
-// namesOf is scopes as the names a request writes.
 func namesOf(scopes []scope.Scope) []string {
 	names := make([]string, 0, len(scopes))
 
@@ -80,15 +70,12 @@ func namesOf(scopes []scope.Scope) []string {
 	return names
 }
 
-// oauthWorstNonce is the longest Nonce there is.
 func oauthWorstNonce(t *testing.T) input.Nonce {
 	t.Helper()
 
 	return mustNonce(t, strings.Repeat("~", input.MaxNonceBytes))
 }
 
-// oauthWorstGrant is the largest consent a request can carry, with times at the
-// farthest the platform holds exactly.
 func oauthWorstGrant(t *testing.T, farthest time.Time) store.AgentGrant {
 	t.Helper()
 
@@ -101,14 +88,12 @@ func oauthWorstGrant(t *testing.T, farthest time.Time) store.AgentGrant {
 	}
 }
 
-// oauthWorstUserGrant is the largest grant of a trusted client.
 func oauthWorstUserGrant(t *testing.T, farthest time.Time) store.UserGrant {
 	t.Helper()
 
 	return store.UserGrant{GrantRequest: oauthWorstRequest(t, farthest), Trusted: audience.TrustedClients()}
 }
 
-// oauthWorstRequest is what both kinds of grant record, at their largest.
 func oauthWorstRequest(t *testing.T, farthest time.Time) store.GrantRequest {
 	t.Helper()
 
@@ -123,7 +108,6 @@ func oauthWorstRequest(t *testing.T, farthest time.Time) store.GrantRequest {
 	}
 }
 
-// oauthWorstTokens are tokens that expire at the farthest time.
 func oauthWorstTokens(farthest time.Time) store.NewTokens {
 	return store.NewTokens{
 		RefreshHash: hashOf(1), RefreshExpiresAt: farthest, AccessID: "access-id", AccessHash: hashOf(2),
@@ -131,21 +115,16 @@ func oauthWorstTokens(farthest time.Time) store.NewTokens {
 	}
 }
 
-// oauthText is the pattern of the size CHECK of a free-text NOT NULL column of
-// oauth_grants_v3, with its two limits captured.
 func oauthText(column string) string {
 	return fmt.Sprintf(`CREATE TABLE oauth_grants_v3 \(.*? %[1]s TEXT NOT NULL CHECK \(typeof\(%[1]s\) = 'text' `+
 		`AND instr\(%[1]s, char\(0\)\) = 0 AND length\(cast\(%[1]s AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`, column)
 }
 
-// oauthSchemaBounds lists the Go values of the OAuth columns with the CHECK each
-// must fit inside.
 func oauthSchemaBounds(t *testing.T) []bound {
 	t.Helper()
 
-	// The resource server's URL is chosen from a fixed table, so its bound is the
-	// parser's constant, which every entry of both tables must fit (see
-	// TestOAuthBoundsAreMeaningful).
+	// The resource URL's bound is the parser's constant, which every entry of both
+	// tables must fit (see TestOAuthBoundsAreMeaningful).
 	return []bound{
 		{name: "oauth_grants_v3.client_id bytes", pattern: oauthText("client_id"),
 			lowest: 1, highest: len(oauthWorstClientID(t).String()), exact: false},
@@ -157,13 +136,12 @@ func oauthSchemaBounds(t *testing.T) []bound {
 			lowest: 1, highest: input.MaxResourceBytes, exact: false},
 		{name: "oauth_grants_v3.scope bytes", pattern: oauthText("scope"),
 			lowest: 1, highest: input.MaxOAuthScopeBytes, exact: false},
-		// The access token's scope is the grant's, or less, and is bounded as it is.
+		// The access token's scope is bounded as the grant's is.
 		{name: "oauth_access_tokens_v3.scope bytes",
 			pattern: `CREATE TABLE oauth_access_tokens_v3 \(.*? scope TEXT NOT NULL CHECK \(typeof\(scope\) = 'text' ` +
 				`AND instr\(scope, char\(0\)\) = 0 AND length\(cast\(scope AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
 			lowest: 1, highest: input.MaxOAuthScopeBytes, exact: false},
-		// The access token's resource is the grant's, or another of the table's, and
-		// is bounded as the grant's is.
+		// The access token's resource is bounded as the grant's is.
 		{name: "oauth_access_tokens_v3.resource bytes",
 			pattern: `CREATE TABLE oauth_access_tokens_v3 \(.*? resource TEXT NOT NULL CHECK \(typeof\(resource\) = 'text' ` +
 				`AND instr\(resource, char\(0\)\) = 0 AND length\(cast\(resource AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
@@ -186,8 +164,6 @@ func oauthSchemaBounds(t *testing.T) []bound {
 	}
 }
 
-// TestOAuthBoundsFitTheSchema holds that every value Go can send for an OAuth
-// grant fits its CHECK, and that each CHECK is found exactly once.
 func TestOAuthBoundsFitTheSchema(t *testing.T) {
 	t.Parallel()
 
@@ -207,14 +183,12 @@ func TestOAuthBoundsFitTheSchema(t *testing.T) {
 	}
 }
 
-// TestOAuthBoundsAreMeaningful guards the table above against a pattern that
-// matches but proves nothing: each worst case must really be the largest the
-// parser accepts, which is the constant the CHECK is tied to, and one more must
-// be refused.
+// TestOAuthBoundsAreMeaningful guards against a pattern that matches but proves
+// nothing: each worst case must be the largest the parser accepts, and one more
+// must be refused.
 func TestOAuthBoundsAreMeaningful(t *testing.T) {
 	t.Parallel()
 
-	// The worst values are exactly as long as the constants say.
 	for name, got := range map[string][2]int{
 		"client_id":    {len(oauthWorstClientID(t).String()), input.MaxClientIDBytes},
 		"redirect_uri": {len(oauthWorstRedirectURI(t).String()), input.MaxRedirectURIBytes},
@@ -230,8 +204,7 @@ func TestOAuthBoundsAreMeaningful(t *testing.T) {
 		})
 	}
 
-	// A challenge is exactly the column's length whatever the verifier's, so the
-	// column's equality check can hold for every verifier.
+	// A challenge has the column's length whatever the verifier.
 	for name, length := range map[string]int{
 		"shortest verifier": input.MinCodeVerifierLen,
 		"middle verifier":   100,
@@ -248,9 +221,6 @@ func TestOAuthBoundsAreMeaningful(t *testing.T) {
 	}
 }
 
-// TestOAuthBoundsAreEnforcedByTheParsers holds that one byte more than each bound
-// is refused where the value is parsed, and that the NUL the CHECKs refuse is the
-// parsers' refusal too.
 func TestOAuthBoundsAreEnforcedByTheParsers(t *testing.T) {
 	t.Parallel()
 
@@ -296,9 +266,6 @@ func TestOAuthBoundsAreEnforcedByTheParsers(t *testing.T) {
 	}
 }
 
-// TestOAuthStoredTextFitsItsBounds holds that the resource and the scope text,
-// which come from fixed tables and not from a parser of free text, fit the bounds
-// of their columns for every entry of both tables.
 func TestOAuthStoredTextFitsItsBounds(t *testing.T) {
 	t.Parallel()
 
@@ -308,11 +275,8 @@ func TestOAuthStoredTextFitsItsBounds(t *testing.T) {
 				t.Errorf("resource %q is %d bytes, over the bound %d", target, len(target.String()), input.MaxResourceBytes)
 			}
 
-			// What the parser lets a grant store is at most MaxOAuthScopeEntries names
-			// in MaxOAuthScopeBytes bytes; a resource that defines more than that (the
-			// Auth resource does) is asked for a part at a time, and the longest part
-			// the parser accepts fits the column by construction. The App resource
-			// defines few enough that all of its scopes fit at once.
+			// A resource that defines more scopes than one grant may store (the Auth
+			// resource) is asked for a part at a time; the longest part fits by construction.
 			text := input.OpenIDScope + " " + strings.Join(namesOf(audience.Allowed(target)), " ")
 			if target.IsApp() && len(text) > input.MaxOAuthScopeBytes {
 				t.Errorf("the scopes of %q are %d bytes, over the bound %d", target, len(text), input.MaxOAuthScopeBytes)
@@ -321,11 +285,9 @@ func TestOAuthStoredTextFitsItsBounds(t *testing.T) {
 	}
 }
 
-// TestOAuthMigrationShape holds the parts of the schema that the behaviour of the
-// store depends on and that no Go value can show: the uniqueness that makes a
-// consent single use and a grant have one access token, the NOT NULL columns
-// that turn a condition that matched nothing into a failed batch and name why,
-// the cascades, the nullable nonce and the indexes the queries rely on.
+// TestOAuthMigrationShape holds the schema properties the store depends on that
+// no Go value can show: uniqueness, NOT NULL columns that fail a conditional
+// insert, cascades and indexes.
 func TestOAuthMigrationShape(t *testing.T) {
 	t.Parallel()
 
@@ -337,14 +299,12 @@ func TestOAuthMigrationShape(t *testing.T) {
 	}{
 		{name: "a grant's account is NOT NULL and cascades",
 			pattern: `CREATE TABLE oauth_grants_v3 \(.*? user_id TEXT NOT NULL REFERENCES users \(id\) ON DELETE CASCADE,`},
-		// Who holds the grant is a column of its own, and the agent is nullable: a
-		// grant the user holds has none (migrations/0005_oauth_grants_v3.sql).
+		// The agent is nullable: a grant the user holds has none.
 		{name: "a grant says who holds it",
 			pattern: `CREATE TABLE oauth_grants_v3 \(.*? held_by TEXT NOT NULL CHECK \(held_by IN \('user', 'agent'\)\),`},
 		{name: "a grant's agent is nullable and cascades",
 			pattern: `CREATE TABLE oauth_grants_v3 \(.*? agent_id TEXT REFERENCES agents \(id\) ON DELETE CASCADE,`},
-		// The CHECK states the structure and nothing else: it holds no list of
-		// trusted clients, which would need a new table for every client added.
+		// The CHECK states the structure only, with no trusted-client list.
 		// TestGrantHeldByCheck runs it.
 		{name: "a grant held by an agent has one and a grant held by the user has none, by name",
 			pattern: `FOREIGN KEY \(id, kind\) REFERENCES secrets \(id, kind\) ON DELETE CASCADE, ` +
@@ -352,20 +312,18 @@ func TestOAuthMigrationShape(t *testing.T) {
 				`OR \(held_by = 'user' AND agent_id IS NULL\)\) \);`},
 		{name: "auth_time is NOT NULL: no session, no grant",
 			pattern: `CREATE TABLE oauth_grants_v3 \(.*? auth_time INTEGER NOT NULL,`},
-		// A client that is not trusted is read from client_id (the UserGrant's
-		// write leaves it NULL then), which is NOT NULL and comes after user_id
-		// and before auth_time, so the account is reported before the client and
-		// the client before the session. TestGrantRefusalOrderIsTheDatabases runs it.
+		// client_id is NOT NULL and sits between user_id and auth_time, so the account is
+		// reported before the client and the client before the session.
+		// TestGrantRefusalOrderIsTheDatabases runs it.
 		{name: "the user, the client and auth_time are checked in that order",
 			pattern: `CREATE TABLE oauth_grants_v3 \(.*? user_id TEXT NOT NULL .*? client_id TEXT NOT NULL ` +
 				`.*? auth_time INTEGER NOT NULL`},
 		{name: "a consent is used once",
 			pattern: `CREATE TABLE oauth_grants_v3 \(.*? granted_from BLOB NOT NULL UNIQUE CHECK`},
 		{name: "the nonce is nullable", pattern: `CREATE TABLE oauth_grants_v3 \(.*? nonce TEXT CHECK \(nonce IS NULL OR`},
-		// An access token's grant is a key with no action, which its grant's trigger
-		// deletes under (no cascade, no trigger of its own: D1). It is no longer
-		// UNIQUE: a grant has one primary token (exchanged = 0) and any number of
-		// exchanged ones.
+		// An access token's grant has no ON DELETE action; its grant's trigger deletes
+		// it. A grant has one primary token (exchanged = 0) and any number of exchanged
+		// ones.
 		{name: "an access token's grant has no ON DELETE action and the column is not UNIQUE",
 			pattern: `CREATE TABLE oauth_access_tokens_v3 \(.*? grant_id TEXT NOT NULL ` +
 				`REFERENCES oauth_grants_v3 \(id\),`},
@@ -376,9 +334,8 @@ func TestOAuthMigrationShape(t *testing.T) {
 				`CHECK \(exchanged IN \(0, 1\)\),`},
 		{name: "a grant has one primary access token",
 			pattern: `CREATE UNIQUE INDEX oauth_access_primary ON oauth_access_tokens_v3 \(grant_id\) WHERE exchanged = 0;`},
-		// The partial index above serves only the lookups that say exchanged = 0;
-		// every other lookup of a grant's tokens (the grant's delete trigger, the
-		// key's check, the revocations, the supersede) needs this one.
+		// The partial index serves only lookups with exchanged = 0; other lookups of a
+		// grant's tokens need this one.
 		{name: "a grant's access tokens are found by grant, whatever they are",
 			pattern: `CREATE INDEX oauth_access_tokens_v3_grant_id ON oauth_access_tokens_v3 \(grant_id\);`},
 		{name: "a user's grants are listed by id",

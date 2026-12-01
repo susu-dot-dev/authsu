@@ -11,15 +11,10 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// createBody is the body of POST /api/org: a sandbox is the only thing a client
-// can create, so it names only what to call it.
 type createBody struct {
-	// Name is what the sandbox is called.
 	Name string `json:"name"`
 }
 
-// createSandbox answers POST /api/org. The limit and the expiry are the
-// server's, never the request's.
 func (d Deps) createSandbox(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
 
@@ -45,12 +40,10 @@ func (d Deps) createSandbox(call *auth.Call) result.Result[httpapi.Response] {
 type ListResponse struct {
 	Orgs []Org `json:"orgs"`
 
-	// Next is the cursor of the following page, to send as the cursor query
-	// parameter. It is absent on the last page.
+	// Next is the cursor of the following page; absent on the last.
 	Next string `json:"next,omitempty"`
 }
 
-// listOrgs answers GET /api/org.
 func (d Deps) listOrgs(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
 
@@ -70,7 +63,6 @@ func (d Deps) listOrgs(call *auth.Call) result.Result[httpapi.Response] {
 		Map(ok)
 }
 
-// getOrg answers GET /api/org/{id}.
 func (d Deps) getOrg(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
 
@@ -79,12 +71,10 @@ func (d Deps) getOrg(call *auth.Call) result.Result[httpapi.Response] {
 		Map(func(stored store.Org) httpapi.Response { return ok(presentOrg(stored, now)) })
 }
 
-// renameBody is the body of PATCH /api/org/{id}.
 type renameBody struct {
 	Name string `json:"name"`
 }
 
-// renameOrg answers PATCH /api/org/{id}.
 func (d Deps) renameOrg(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
 
@@ -97,8 +87,6 @@ func (d Deps) renameOrg(call *auth.Call) result.Result[httpapi.Response] {
 		Map(func(stored store.Org) httpapi.Response { return ok(presentOrg(stored, now)) })
 }
 
-// deleteSandbox answers DELETE /api/org/{id}: a sandbox is deleted, with what
-// it holds. The response is the sandbox as it was, shown as deleted.
 func (d Deps) deleteSandbox(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
 
@@ -112,8 +100,6 @@ func (d Deps) deleteSandbox(call *auth.Call) result.Result[httpapi.Response] {
 		})
 }
 
-// platformRole is the role the store compares the caller's own with to give the
-// platform administrator's override: the caller's principal decides it
-// (auth.Principal.PlatformRole), so an OAuth access token never has the override, and
-// every store call of this package takes its role from here.
+// platformRole is the role that grants the platform administrator's override;
+// the principal decides it, so an OAuth access token never has it.
 func platformRole(call *auth.Call) string { return call.Principal.PlatformRole() }

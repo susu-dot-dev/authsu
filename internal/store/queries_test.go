@@ -22,18 +22,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file checks every query in the package without naming them: it reads the
-// package's own source and takes each constant whose name ends in "Query".
-// An operation added later is covered as soon as it follows that convention,
-// and a query that does not (named otherwise, or not a constant expression of
-// string literals and other string constants) fails the first test here.
-//
-// A query may be a concatenation of literals and other constants, such as the
-// shared predicate every resolve includes, and it is checked as the text the
-// database receives.
+// This file checks every package constant whose name ends in "Query", as the text the
+// database receives; a query not following that convention fails the first test.
 
-// packageQueries returns the value of every ...Query constant of the package's
-// non-test source files, by name.
 func packageQueries(t *testing.T) map[string]string {
 	t.Helper()
 
@@ -71,8 +62,6 @@ func packageQueries(t *testing.T) map[string]string {
 	return queries
 }
 
-// fileConsts adds the package-level constants of one source file that are given
-// a value, by name.
 func fileConsts(t *testing.T, name string, into map[string]ast.Expr) {
 	t.Helper()
 
@@ -107,10 +96,8 @@ var (
 	errConstCycle  = errors.New("constant refers to itself")
 )
 
-// constText evaluates a constant string expression: string literals, names of
-// other constants of the package, parentheses and "+". Anything else, such as a
-// function call, is refused: the query would then not be text a test can read.
-// seen holds the names being evaluated, to refuse a cycle.
+// constText refuses anything but string literals, package constants, parentheses and "+",
+// so every query is text a test can read.
 func constText(expr ast.Expr, consts map[string]ast.Expr, seen []string) (string, error) {
 	switch node := expr.(type) {
 	case *ast.BasicLit:
@@ -135,7 +122,6 @@ func constText(expr ast.Expr, consts map[string]ast.Expr, seen []string) (string
 	}
 }
 
-// literalText is the value of a string literal.
 func literalText(node *ast.BasicLit) (string, error) {
 	if node.Kind != token.STRING {
 		return "", fmt.Errorf("%w: literal %s", errNotConstant, node.Value)
@@ -149,7 +135,6 @@ func literalText(node *ast.BasicLit) (string, error) {
 	return text, nil
 }
 
-// sumText is the value of the concatenation of two constant strings.
 func sumText(node *ast.BinaryExpr, consts map[string]ast.Expr, seen []string) (string, error) {
 	if node.Op != token.ADD {
 		return "", fmt.Errorf("%w: operator %s", errNotConstant, node.Op)
@@ -168,9 +153,6 @@ func sumText(node *ast.BinaryExpr, consts map[string]ast.Expr, seen []string) (s
 	return left + right, nil
 }
 
-// TestConstText validates the evaluator the query checks rely on, including what
-// it refuses.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestConstText(t *testing.T) {
 	t.Parallel()
@@ -237,8 +219,6 @@ func TestConstText(t *testing.T) {
 	}
 }
 
-// TestQueriesAreFound guards the other tests of this file against passing
-// because they found nothing.
 func TestQueriesAreFound(t *testing.T) {
 	t.Parallel()
 
@@ -273,28 +253,19 @@ func TestQueriesAreFound(t *testing.T) {
 	}
 }
 
-// mayDelete is the one place a row is deleted for real, and the table it may
-// delete from. Accounts, invitations, agents, sessions and keys are revoked and
-// stay, because the audit trail and the single-use guarantees depend on the rows
-// existing (see the migration): a session's replay guard must outlive the
-// session. An agent's labels are different: they are mutable metadata its owner
-// edits, with no authority to record, and removing one deletes its row.
+// mayDelete is the one place a row is deleted for real. Accounts, invitations, agents,
+// sessions and keys are revoked and stay: the audit trail and replay guards need the rows.
 //
 //nolint:gochecknoglobals // a fixed table shared by the tests below
 var mayDelete = map[string]string{
 	"agentLabelRemoveQuery": "agent_labels",
 
-	// Organizations: a sandbox is deleted by hand and is the only organization
-	// ever deleted; a standard organization stays for life. An administrator row
-	// is deleted when its member is demoted. Neither is a record that must
-	// outlive its subject.
+	// A sandbox is the only organization ever deleted; an administrator row goes when its
+	// member is demoted.
 	"deleteSandboxQuery": "orgs",
 	"demoteMemberQuery":  "org_admins",
 }
 
-// TestNoQueryDeletes holds that nothing is ever deleted, except the labels of an
-// agent: and those only by the query named in mayDelete, only from the table it
-// names, and from nothing else in the same statement.
 func TestNoQueryDeletes(t *testing.T) {
 	t.Parallel()
 
@@ -321,8 +292,8 @@ func TestNoQueryDeletes(t *testing.T) {
 		}
 	}
 
-	// The allowance names a query that exists, so it cannot go stale and
-	// silently permit a future query of the same name.
+	// The allowance must name a query that exists, so it cannot go stale and permit a future
+	// query of the same name.
 	for name := range mayDelete {
 		if _, found := packageQueries(t)[name]; !found {
 			t.Errorf("mayDelete names %s, which is not a query", name)
@@ -330,13 +301,9 @@ func TestNoQueryDeletes(t *testing.T) {
 	}
 }
 
-// TestQueriesBindValuesTheCodeOwns holds that the values Go gives meaning to
-// are bound as arguments from their one definition and not repeated as
-// literals in SQL: the invitation type that is redeemable only once, the
-// kind of every secret, the kinds of organization and the roles of an invitation's
-// organization.
-// The schema fixes each kind in a CHECK, which is a different place and is held
-// to the constants by TestKindsMatchTheMigration and TestOrgKindsMatchTheMigration.
+// Values Go gives meaning to are bound as arguments from their one definition, never
+// repeated as SQL literals. The schema fixes each kind in a CHECK, held to the constants by
+// TestKindsMatchTheMigration and TestOrgKindsMatchTheMigration.
 func TestQueriesBindValuesTheCodeOwns(t *testing.T) {
 	t.Parallel()
 
@@ -355,10 +322,8 @@ func TestQueriesBindValuesTheCodeOwns(t *testing.T) {
 	}
 }
 
-// TestQueriesNumberTheirParametersConsistently holds that no query mixes bare
-// and numbered placeholders, which SQLite would number after the highest
-// numbered one and which would silently shift the arguments, and that numbered
-// ones have no gap. A query built from the shared predicate is bare throughout.
+// Mixing bare and numbered placeholders would silently shift the arguments, because SQLite
+// numbers a bare ? after the highest numbered one.
 func TestQueriesNumberTheirParametersConsistently(t *testing.T) {
 	t.Parallel()
 
@@ -370,9 +335,7 @@ func TestQueriesNumberTheirParametersConsistently(t *testing.T) {
 	}
 }
 
-// TestQueryColumnsHaveUniqueNames holds that every column a query returns has
-// a name of its own: a batch returns rows keyed by name, so two columns of the
-// same name collapse into one and the row comes back short.
+// A batch returns rows keyed by name, so two columns of the same name collapse into one.
 func TestQueryColumnsHaveUniqueNames(t *testing.T) {
 	t.Parallel()
 
@@ -398,7 +361,6 @@ func TestQueryColumnsHaveUniqueNames(t *testing.T) {
 	}
 }
 
-// TestColumnParsing validates the loose parser the test above relies on.
 func TestColumnParsing(t *testing.T) {
 	t.Parallel()
 
@@ -461,8 +423,6 @@ func TestColumnParsing(t *testing.T) {
 	}
 }
 
-// columnLists returns the text of each column list a query returns: the list of
-// a query that starts with SELECT, and the list of a RETURNING clause.
 func columnLists(query string) []string {
 	text := strings.Join(strings.Fields(query), " ")
 
@@ -486,8 +446,6 @@ func columnLists(query string) []string {
 	return lists
 }
 
-// topLevelKeyword returns the index of the first occurrence of word outside
-// parentheses and quotes, delimited by non-identifier characters, or -1.
 func topLevelKeyword(text, word string) int {
 	depth := 0
 
@@ -513,7 +471,6 @@ func topLevelKeyword(text, word string) int {
 	return -1
 }
 
-// matchesWord reports whether text has word at i, as a whole word.
 func matchesWord(text string, i int, word string) bool {
 	if len(text)-i < len(word) || !strings.EqualFold(text[i:i+len(word)], word) {
 		return false
@@ -529,8 +486,6 @@ func isIdentifier(char rune) bool {
 	return char == '_' || unicode.IsLetter(char) || unicode.IsDigit(char)
 }
 
-// columnNames returns the name of each column of a list, lower-cased. An item
-// with no name (a star, or an expression without AS) is reported as a problem.
 func columnNames(list string) ([]string, string) {
 	bare := regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$`)
 	alias := regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -561,7 +516,6 @@ func columnNames(list string) ([]string, string) {
 	return names, ""
 }
 
-// splitTopLevel splits a list at the commas outside parentheses and quotes.
 func splitTopLevel(list string) []string {
 	var (
 		items []string
@@ -591,8 +545,6 @@ func splitTopLevel(list string) []string {
 	return append(items, list[start:])
 }
 
-// lastTopLevelAs returns the index of the last AS outside parentheses and
-// quotes, or -1.
 func lastTopLevelAs(item string) int {
 	last, depth := -1, 0
 
@@ -618,7 +570,6 @@ func lastTopLevelAs(item string) int {
 	return last
 }
 
-// placeholder matches a bound parameter: a bare ? or a numbered ?N.
 var placeholder = regexp.MustCompile(`\?(\d*)`)
 
 var (
@@ -626,10 +577,7 @@ var (
 	errPlaceholderGap    = errors.New("numbered placeholders have a gap")
 )
 
-// parameterCount returns how many arguments a query binds. Bare placeholders
-// are counted one by one; numbered ones are one argument per number, and the
-// numbers must be 1 to n with no gap. Mixing the two is refused, since SQLite
-// numbers a bare ? after the highest number seen so far.
+// Numbered placeholders count once per number, and must run 1 to n with no gap.
 func parameterCount(query string) (int, error) {
 	bare, highest := 0, 0
 	seen := map[int]bool{}
@@ -666,8 +614,6 @@ func parameterCount(query string) (int, error) {
 	return highest, nil
 }
 
-// TestParameterCount validates the placeholder counting the checks below rely
-// on.
 func TestParameterCount(t *testing.T) {
 	t.Parallel()
 
@@ -698,10 +644,7 @@ func TestParameterCount(t *testing.T) {
 	}
 }
 
-// checkBatch is checkStatements for queries that number their
-// placeholders: the fake must have seen exactly one batch of the wanted
-// statements, each with the wanted fragments and the exact arguments, and each
-// binding as many arguments as its text has parameters.
+// checkBatch is checkStatements for queries that number their placeholders.
 func checkBatch(t *testing.T, fake *fakeExec, want ...wantStatement) {
 	t.Helper()
 
@@ -734,16 +677,12 @@ func checkBatch(t *testing.T, fake *fakeExec, want ...wantStatement) {
 	}
 }
 
-// errStopRecording ends an operation after the fake has recorded its statements.
 var errStopRecording = errors.New("stop after recording")
 
-// longestLabelOf pads prefix with 'z' to exactly the longest label there is.
 func longestLabelOf(prefix string) string {
 	return prefix + strings.Repeat("z", input.MaxLabelBytes-len(prefix))
 }
 
-// largestPatch is the largest patch a request can carry: a name, and the most
-// labels to remove and to add, each of the longest length.
 func largestPatch(t *testing.T) store.AgentPatch {
 	t.Helper()
 
@@ -759,12 +698,8 @@ func largestPatch(t *testing.T) store.AgentPatch {
 	return store.AgentPatch{Name: &name, Labels: mustAgentLabelPatch(t, added, removed), MaxLabels: 1 << 30}
 }
 
-// operations is every exported method of the Store, each called with the
-// largest values its inputs can carry. The fake it runs over fails the call
-// after recording its statements, which is all the tests below read.
-//
-// A method added to the Store must be added here: TestEveryOperationIsListed
-// fails until it is.
+// A method added to the Store must be added here: TestEveryOperationIsListed fails until it is.
+// The fake fails each call after recording its statements.
 //
 //nolint:funlen // one line per operation; splitting it would only scatter the table
 func operations(t *testing.T) map[string]func(*store.Store) {
@@ -937,8 +872,6 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 	}
 }
 
-// TestEveryOperationIsListed holds the table above to the Store's exported
-// methods, so the tests that read it cannot skip an operation added later.
 func TestEveryOperationIsListed(t *testing.T) {
 	t.Parallel()
 
@@ -956,14 +889,8 @@ func TestEveryOperationIsListed(t *testing.T) {
 	}
 }
 
-// TestEveryArgumentIsPortable holds the seam between the Go values bound to a
-// statement and what D1 receives. The platform port takes nil, integers,
-// floats, text and blobs and nothing else (a time.Time, an int or a bool would
-// be converted, or refused, by whoever happens to implement the port), and an
-// integer travels through JavaScript as a float64, so it must be exactly
-// representable: no larger than 2^53-1 in magnitude, whatever the clock says.
-// Every statement of every operation is held to it, with the largest values the
-// operation's inputs can carry.
+// The platform port takes only nil, integers, floats, text and blobs, and an integer crosses
+// JavaScript as a float64, so it must be at most 2^53-1 in magnitude whatever the clock says.
 func TestEveryArgumentIsPortable(t *testing.T) {
 	t.Parallel()
 

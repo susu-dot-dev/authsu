@@ -17,8 +17,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// The enrollment routes add a passkey to the person who just signed in.
-// Unlike first registration, neither route accepts an address or invitation.
+// The enrollment routes add a passkey to the signed-in account.
 const (
 	PathEnrollBegin  = "/api/account/passkeys/begin"
 	PathEnrollFinish = "/api/account/passkeys/finish"
@@ -34,8 +33,7 @@ type enrollResult struct {
 	Added bool `json:"added"`
 }
 
-// The purpose separates this ceremony from invitation registration. Both the
-// account and its particular interactive session must be the same at finish.
+// enrollmentData binds the challenge to this purpose, account and session.
 func enrollmentData(call *auth.Call, account store.EnrollmentAccount) [][]byte {
 	return [][]byte{
 		[]byte("authsu/add-account-passkey"), []byte(call.Principal.UserID),

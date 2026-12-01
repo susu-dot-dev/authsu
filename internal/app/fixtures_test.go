@@ -33,13 +33,12 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// Deployment configuration the tests run under. The API origin is https, so
-// the session cookie the tests create is the one a deployment issues.
+// Deployment configuration the tests run under. The API origin is https, so the
+// session cookie matches a deployment's.
 const (
 	testSecret = "app-test-secret-0123456789ABCDEFGHIJKLMNOPQRS"
 
-	// testSigningKey is a throwaway RSA 2048 private key in the form
-	// OAUTH_SIGNING_KEY holds: PKCS#8 DER, base64url without padding, one line.
+	// testSigningKey is a throwaway RSA 2048 private key in the OAUTH_SIGNING_KEY form.
 	testSigningKey = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC6ahvNJu31g6Bs" +
 		"JC2aVJBrcyCubvwgl8wYMHW0yV__jUIzhjaDK4h5HDuUPkJV3pF842ynmC0XIawe" +
 		"FiivW6uI-kpesoc2DUWHCoUte81nKEKOjFeu2TvbR7dLZlVt3F4fTsyn2sXfUsHm" +
@@ -74,8 +73,7 @@ const (
 	// adminID and memberID are the accounts the tests sign in as.
 	adminID  = "00000000-0000-7000-8000-0000000000a1"
 	memberID = "00000000-0000-7000-8000-0000000000b2"
-	// someCode is a well-formed invitation token: the prefix, and 43
-	// characters whose last one is canonical.
+	// someCode is a well-formed invitation token.
 	someCode = "susu_inv_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
 	// sessionRowID and keyRowID are the ids of the secrets the tests issue.
 	sessionRowID = "00000000-0000-7000-8000-0000000000d1"
@@ -91,16 +89,14 @@ const (
 const (
 	bodyUnauthenticated = `{"error":{"code":"unauthenticated","message":"not signed in"}}` + "\n"
 	bodyNotFound        = `{"error":{"code":"not_found","message":"no such route"}}` + "\n"
-	// bodyInvalidToken is the 401 of a route in the format of a protected resource
-	// (RFC 6750): UserInfo's.
+	// bodyInvalidToken is the 401 of UserInfo's protected-resource format.
 	bodyInvalidToken = `{"error":"invalid_token","error_description":"not signed in"}` + "\n"
 	// bodyServerError is the 500 of the same format: a defect is a bare server_error.
 	bodyServerError = `{"error":"server_error","error_description":"internal error"}` + "\n"
 	bodyInternal    = `{"error":{"code":"internal","message":"internal error"}}` + "\n"
 )
 
-// Fragments of the statements the credential reads and writes run, which the
-// fake Exec matches the first statement of a call against.
+// Fragments of the statements the fake Exec matches the first statement of a call against.
 const (
 	readSession = "JOIN sessions x"
 	readAPIKey  = "JOIN api_keys k" //nolint:gosec // SQL naming the api_keys table, not a credential
@@ -110,8 +106,7 @@ const (
 // errDB is a cause the fakes inject. It must only ever reach the log.
 var errDB = errors.New("D1_ERROR: database is on fire")
 
-// errUnscripted is what the fake Exec answers a statement the test did not
-// expect, after it has failed the test.
+// errUnscripted is what the fake Exec answers a statement the test did not expect.
 var errUnscripted = errors.New("unscripted Exec call")
 
 // fullEnv is a complete, valid deployment configuration.
@@ -135,18 +130,16 @@ func getenv(env map[string]string) func(string) string {
 
 // step is one scripted answer of the fake Exec.
 type step struct {
-	// match is a fragment the first statement of the call must contain. It
-	// is how a test notices that the app asked something other than it
-	// expected, and not only that it asked.
+	// match is a fragment the first statement of the call must contain, so a test
+	// notices that the app asked something other than it expected.
 	match string
 	// results and err are the answer.
 	results []store.Result
 	err     error
 }
 
-// fakeExec is the database port: it answers each call from the script, in
-// order, and records every call. A call beyond the script, or one whose first
-// statement does not contain the scripted fragment, fails the test.
+// fakeExec is the database port: it answers each call from the script, in order,
+// and fails the test on a call beyond it or one that does not match.
 type fakeExec struct {
 	t      *testing.T
 	script []step
@@ -222,9 +215,7 @@ func newHarness(t *testing.T, env map[string]string, script ...step) *harness {
 
 			harness.logged = append(harness.logged, failure)
 		},
-		// The outbound fetch is the authorization endpoint's alone, and these
-		// tests reach it only with a request that is refused before the fetch, so
-		// a call to it is a test bug.
+		// A call to the outbound fetch is a test bug: these tests only reach requests refused before it.
 		Fetch: func(*http.Request) (*http.Response, error) { return nil, errUnscripted },
 	})
 
@@ -238,8 +229,7 @@ type request struct {
 	body    string
 	headers map[string]string
 	cookies []*http.Cookie
-	// noContentType leaves out the JSON Content-Type the same-origin frontend
-	// sends with every unsafe request.
+	// noContentType leaves out the JSON Content-Type the same-origin frontend sends.
 	noContentType bool
 }
 
@@ -266,8 +256,7 @@ func (h *harness) do(req request) *httptest.ResponseRecorder {
 	return rec
 }
 
-// loggedCodes are the codes of the failures the app logged, in order. A
-// client sees a bare "internal" for a defect; the log has the real code.
+// loggedCodes are the codes of the failures the app logged, in order.
 func (h *harness) loggedCodes() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -287,8 +276,7 @@ type session struct {
 	cookie *http.Cookie
 }
 
-// newSession issues a real session token for userID, as login does, with the
-// real entropy and the fixed id sessionRowID.
+// newSession issues a real session token for userID with the fixed id sessionRowID.
 func newSession(t *testing.T, userID string) session {
 	t.Helper()
 
@@ -303,24 +291,20 @@ func newSession(t *testing.T, userID string) session {
 // agentRowID is an agent id for rows that name one.
 const agentRowID = "00000000-0000-7000-8000-0000000000a1"
 
-// activeSessionStep is the answer to the session lookup of the auth boundary,
-// with the row exactly as D1 returns it: text as string, integers as int64.
+// activeSessionStep is the answer to the session lookup of the auth boundary, as D1 returns it.
 func (s session) activeSessionStep(role string) step {
 	return s.activeSessionRow([]any{s.issued.ID, s.userID, role, s.issued.ExpiresAt.Unix(), ""})
 }
 
-// activeSessionRow is activeSessionStep with a row of the test's own making, to
-// feed the boundary values D1 could produce but should not.
+// activeSessionRow is activeSessionStep with a row of the test's own making.
 func (s session) activeSessionRow(row []any) step {
 	return step{match: readSession, results: []store.Result{{Changes: 0, Rows: [][]any{row}}}, err: nil}
 }
 
-// readProfile is the fragment of UserInfo's read of the account's profile, which
-// follows the session lookup of a request that the cookie authenticates.
+// readProfile is the fragment of UserInfo's read of the account's profile.
 const readProfile = "SELECT profile"
 
-// profileStep is the answer to the profile read: the text of a registered person's
-// profile.
+// profileStep is the answer to the profile read.
 func profileStep() step {
 	return step{
 		match: readProfile, results: rows([]any{`{"name":"` + registeredName + `","email":"` + registeredEmail + `"}`}),
@@ -328,8 +312,7 @@ func profileStep() step {
 	}
 }
 
-// apiKey is an API key a test holds: what IssueAPIKey made and the headers
-// that present it.
+// apiKey is an API key a test holds: the token and the headers that present it.
 type apiKey struct {
 	issued  auth.Issued
 	headers map[string]string
@@ -356,10 +339,7 @@ func authorization(value string) map[string]string {
 // bearer is the headers of a request that presents token as an API key.
 func bearer(token string) map[string]string { return authorization("Bearer " + token) }
 
-// keyStep is the answer to the API key lookup of the auth boundary: the key's
-// own user, role and expiry, the agent it belongs to (or "" for none) with
-// that agent's stored scopes, the key's own scope, and no organization and no
-// sandbox.
+// keyStep is the answer to the API key lookup of the auth boundary.
 func (k apiKey) keyStep(userID, role, agentID, agentScopes, keyScope string) step {
 	return k.keyRow([]any{k.issued.ID, userID, role, k.issued.ExpiresAt.Unix(), agentID, agentScopes, keyScope, "", ""})
 }
@@ -379,14 +359,13 @@ func changes(n int64) []store.Result {
 	return []store.Result{{Changes: n, Rows: nil}}
 }
 
-// requestCookie is a cookie as a browser sends it back: name and value. It
-// carries the attributes the app sets, which a request never reads.
+// requestCookie is a cookie as a browser sends it back: name and value.
 func requestCookie(name, value string) *http.Cookie {
 	return &http.Cookie{Name: name, Value: value, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}
 }
 
-// expect appends answers to the database script, for a test whose later
-// answers depend on what the app wrote earlier in the same test.
+// expect appends answers to the database script, for a test whose later answers
+// depend on what the app wrote earlier.
 func (h *harness) expect(steps ...step) {
 	h.exec.mu.Lock()
 	defer h.exec.mu.Unlock()
@@ -406,18 +385,15 @@ func (h *harness) lastCall() []store.Statement {
 func batchOf(n int) []store.Result { return make([]store.Result, n) }
 
 // createdAgentBatch is the answer of an agent create's batch: the agent insert
-// returns the scope list it stored, its sandbox and its app scopes (RETURNING
-// scopes, sandbox_id, app_scopes, as D1 sends text, NULL and text), and the key's
-// secret and the key's own row return nothing.
+// returns its stored scopes, sandbox and app scopes, as D1 sends them.
 func createdAgentBatch(scopes string) []store.Result {
 	return []store.Result{
 		{Changes: 1, Rows: [][]any{{scopes, nil, "[]"}}}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
 	}
 }
 
-// passkey is a software authenticator: a fresh ES256 key and the credential id
-// it registers under. It builds the requests a browser would send, so a test
-// can run a whole ceremony through the real stack.
+// passkey is a software authenticator that builds the requests a browser would
+// send, so a test can run a whole ceremony through the real stack.
 type passkey struct {
 	priv   *ecdsa.PrivateKey
 	credID []byte
@@ -462,8 +438,7 @@ func unb64(t *testing.T, text string) []byte {
 	return raw
 }
 
-// optionsOf reads the challenge, and the user handle when there is one, out of
-// the options a begin answered.
+// optionsOf reads the challenge, and the user handle when there is one, out of a begin's options.
 func optionsOf(t *testing.T, body []byte) (string, []byte) {
 	t.Helper()
 
@@ -510,8 +485,7 @@ func (p passkey) coseKey(t *testing.T) []byte {
 	return cose
 }
 
-// registrationBody is the finish request a browser sends for challenge, with a
-// "none" attestation.
+// registrationBody is the finish request a browser sends for challenge, with a "none" attestation.
 func (p passkey) registrationBody(t *testing.T, challenge, code, name string) string {
 	t.Helper()
 
@@ -557,8 +531,7 @@ func (p passkey) registrationBody(t *testing.T, challenge, code, name string) st
 	return string(body)
 }
 
-// assertionBody is the login finish request a browser sends for challenge,
-// signed by the passkey, with user presence and verification.
+// assertionBody is the login finish request a browser sends for challenge, signed by the passkey.
 func (p passkey) assertionBody(t *testing.T, challenge string) string {
 	t.Helper()
 
@@ -599,7 +572,7 @@ func (p passkey) assertionBody(t *testing.T, challenge string) string {
 }
 
 // migrationLimit reads the one number a CHECK of the migrations states, by a
-// pattern with a single capture group over their whitespace-collapsed text.
+// pattern with a single capture group.
 func migrationLimit(t *testing.T, pattern string) int {
 	t.Helper()
 

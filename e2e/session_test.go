@@ -3,24 +3,8 @@
 //nolint:goconst,funlen,cyclop,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it, and a test that walks one scenario step by step reads best as one function
 package e2e_test
 
-// session_test.go drives what happens to a session after login, against the
-// real Worker: reading it (the session cookie at GET /oauth/userinfo, which
-// replaced GET /oauth/userinfo), ending it (POST /api/logout), and every way a
-// stored session stops being usable. The lookup and the revocation
-// are SQL (a join of secrets, sessions and users, a conditional UPDATE), so
-// only the real SQLite proves them; the cookie parsing is net/http as TinyGo
-// built it.
-//
-// A session lasts two weeks and is never extended. Real time cannot be waited
-// out, so a test ages a session by rewriting its stored expiry. The token
-// carries nothing, so the stored row is the only place the expiry exists.
-//
-// REVIEW.md categories covered: interleaving (8 concurrent logouts of one
-// session against the one conditional UPDATE), permission confusion (a role
-// change and a revoked account seen on the next request; a session of one
-// account never ending another's), type and bound confusion (cookie header
-// spellings, a revoked_at in the future, expiry boundaries at the second), and
-// input edge cases (the Content-Type of logout, malformed cookies).
+// Sessions after login against the real Worker: reading, logout and every way a stored session stops
+// being usable. Real time cannot be waited out, so tests age a session by rewriting its stored expiry.
 
 import (
 	"encoding/hex"
@@ -31,16 +15,14 @@ import (
 	"time"
 )
 
-// sesStored reads a column of a session's secret row: its expiry, revocation
-// and creation time, which every secret has, and its hash.
+// sesStored reads a column of a session's secret row.
 func sesStored(t *testing.T, column, id string) string {
 	t.Helper()
 
 	return scalar(t, "SELECT "+column+" FROM secrets WHERE id = ?", id)
 }
 
-// profileMember is a member of the account's stored profile, which the claims of
-// UserInfo are read from.
+// profileMember is a member of the account's stored profile.
 func profileMember(t *testing.T, pk passkey, member string) string {
 	t.Helper()
 
@@ -57,8 +39,7 @@ func sesRawGet(t *testing.T, cookie string) reply {
 	return send(t, request{path: pathUserInfo, headers: map[string]string{"Cookie": cookie}})
 }
 
-// sesExpectNotSignedIn requires the one answer UserInfo gives to a request without
-// a session: the RFC 6750 invalid_token, with its challenge.
+// sesExpectNotSignedIn requires the RFC 6750 invalid_token answer UserInfo gives without a session.
 func sesExpectNotSignedIn(t *testing.T, what string, got reply) {
 	t.Helper()
 
@@ -66,16 +47,14 @@ func sesExpectNotSignedIn(t *testing.T, what string, got reply) {
 		`Bearer realm="authsu", error="invalid_token"`)
 }
 
-// sesExpectLogoutNotSignedIn requires the one answer an API route (logout) gives to
-// a request without a session: the API's own envelope, and no challenge.
+// sesExpectLogoutNotSignedIn requires the API envelope logout gives without a session, with no challenge.
 func sesExpectLogoutNotSignedIn(t *testing.T, what string, got reply) {
 	t.Helper()
 
 	sesExpectRefusal(t, what, got, `{"error":{"code":"unauthenticated","message":"not signed in"}}`+"\n", "")
 }
 
-// sesExpectRefusal requires a 401 with exactly this body and WWW-Authenticate, that
-// sets no cookie and is not cached.
+// sesExpectRefusal requires a 401 with exactly this body and WWW-Authenticate, no cookie, and no caching.
 func sesExpectRefusal(t *testing.T, what string, got reply, body, challenge string) {
 	t.Helper()
 
@@ -96,10 +75,8 @@ func sesExpectRefusal(t *testing.T, what string, got reply, body, challenge stri
 	}
 }
 
-// TestSessionRead holds the exact body of GET /oauth/userinfo for a session, the
-// headers, that it never writes, and that the token never appears in it. A session
-// holds openid, profile and email, so every claim is there, and none of authority:
-// no role, no expiry and no capabilities.
+// TestSessionRead holds the exact UserInfo body for a session: identity claims only, no authority,
+// and never the token.
 //
 //nolint:paralleltest // shares one database
 func TestSessionRead(t *testing.T) {
@@ -110,7 +87,6 @@ func TestSessionRead(t *testing.T) {
 	before := sesStored(t, sesSnapshot, id)
 	got := get(t, pathUserInfo, token)
 
-	// Registration gave the account its organization, which the session names.
 	org := scalar(t, "SELECT org_id FROM users WHERE id = ?", pk.userID)
 	if org == "" {
 		t.Fatal("the registered account has no organization")
@@ -175,8 +151,7 @@ func TestSessionRead(t *testing.T) {
 	})
 }
 
-// TestSessionIsNotExtended proves nothing lengthens a session: using it does not
-// move its expiry, and there is no route that creates a replacement.
+// TestSessionIsNotExtended proves using a session does not move its expiry.
 //
 //nolint:paralleltest // shares one database
 func TestSessionIsNotExtended(t *testing.T) {
@@ -203,7 +178,6 @@ func TestSessionIsNotExtended(t *testing.T) {
 
 	expectCount(t, "sessions", "1")
 
-	// There is no refresh: the user signs in again.
 	for _, path := range []string{"/api/refresh", "/api/session/refresh", "/api/token", "/api/session/extend"} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			got := send(t, request{method: method, path: path, token: token})
@@ -224,8 +198,7 @@ func TestSessionIsNotExtended(t *testing.T) {
 	}
 }
 
-// TestSessionAgeing ages a session by rewriting its stored expiry, in both
-// directions around "now".
+// TestSessionAgeing rewrites a session's stored expiry on both sides of "now".
 //
 //nolint:paralleltest // shares one database
 func TestSessionAgeing(t *testing.T) {
@@ -255,7 +228,6 @@ func TestSessionAgeing(t *testing.T) {
 			if tt.want == http.StatusOK {
 				got.expect(t, "GET /oauth/userinfo", http.StatusOK, "")
 
-				// The body carries no expiry: it says who, not for how long.
 				if strings.Contains(got.body, "exp") {
 					t.Errorf("body = %s, want no expiry", got.body)
 				}
@@ -273,9 +245,7 @@ func TestSessionAgeing(t *testing.T) {
 		pk := newAdmin(t)
 		token := login(t, pk)
 
-		// The stored expiry is compared with the Worker's clock in whole
-		// seconds: expires_at > now. Give it two seconds, so the first request
-		// cannot straddle the boundary even on a slow machine.
+		// Compared in whole seconds (expires_at > now): two seconds keep the first request off the boundary.
 		seed(t, "UPDATE secrets SET expires_at = strftime('%s','now') + 2 WHERE id = ?", idOfToken(t, token))
 
 		get(t, pathUserInfo, token).expect(t, "GET /oauth/userinfo with 2s left", http.StatusOK, "")
@@ -286,9 +256,7 @@ func TestSessionAgeing(t *testing.T) {
 	})
 }
 
-// TestSessionStopsWorkingWhenItsRowsAreNotUsable proves the lookup refuses a
-// session the database says is not usable. The token carries nothing, so the
-// stored rows are the only thing that can end it.
+// TestSessionStopsWorkingWhenItsRowsAreNotUsable proves the lookup refuses a session the database says is unusable.
 //
 //nolint:paralleltest // shares one database
 func TestSessionStopsWorkingWhenItsRowsAreNotUsable(t *testing.T) {
@@ -301,25 +269,20 @@ func TestSessionStopsWorkingWhenItsRowsAreNotUsable(t *testing.T) {
 		{"revoked now", "UPDATE secrets SET revoked_at = strftime('%s','now') WHERE id = '{ID}'", false},
 		{"revoked at zero", "UPDATE secrets SET revoked_at = 0 WHERE id = '{ID}'", false},
 		{"revoked at a negative time", "UPDATE secrets SET revoked_at = -5 WHERE id = '{ID}'", false},
-		// A secret is active when revoked_at IS NULL OR revoked_at > now (the
-		// design: revocation is a time, so one scheduled for later is not yet in
-		// force).
+		// Revocation is a time: one scheduled for later is not yet in force.
 		{"revoked in an hour", "UPDATE secrets SET revoked_at = strftime('%s','now') + 3600 WHERE id = '{ID}'", true},
 		{"revoked at the far future", "UPDATE secrets SET revoked_at = 9223372036854775807 WHERE id = '{ID}'", true},
 		{"expired in the database", "UPDATE secrets SET expires_at = strftime('%s','now') - 1 WHERE id = '{ID}'", false},
 		{"deleted: its secret", "DELETE FROM secrets WHERE id = '{ID}'", false},
 		{"deleted: its session row", "DELETE FROM sessions WHERE id = '{ID}'", false},
 		{"its hash changed", "UPDATE secrets SET hash = randomblob(32) WHERE id = '{ID}'", false},
-		// A session is bound to the passkey that made it, so removing the passkey
-		// ends its sessions.
+		// A session is bound to the passkey that made it.
 		{"its passkey deleted", "DELETE FROM credentials WHERE id = '{CRED}'", false},
 		{"its account revoked", "UPDATE users SET revoked_at = strftime('%s','now') WHERE id = '{USER}'", false},
 		{"its account revoked in the future", "UPDATE users SET revoked_at = strftime('%s','now') + 3600 WHERE id = '{USER}'", false},
 		{"its account revoked at zero", "UPDATE users SET revoked_at = 0 WHERE id = '{USER}'", false},
 		{
-			// The account holds its organization and the organization its creator:
-			// the organization goes first, and the account's key to it is checked
-			// when the statements commit.
+			// The account's key to its organization is deferred, so the organization goes first.
 			"its account deleted",
 			"DELETE FROM org_admins WHERE user_id = '{USER}'; " +
 				"DELETE FROM orgs WHERE created_by = '{USER}'; " +
@@ -363,10 +326,7 @@ func TestSessionStopsWorkingWhenItsRowsAreNotUsable(t *testing.T) {
 	}
 }
 
-// TestSessionTokenVerification sends tokens that are wrong in every way a token
-// can be wrong: all must be the same 401, and none may be a 5xx. The malformed
-// ones are refused by the parser before the database is read; the well-formed
-// ones that nothing stores are refused by the lookup.
+// TestSessionTokenVerification sends tokens wrong in every way; all must be the same 401, never a 5xx.
 //
 //nolint:paralleltest // shares one database
 func TestSessionTokenVerification(t *testing.T) {
@@ -377,8 +337,7 @@ func TestSessionTokenVerification(t *testing.T) {
 	prefix := tokenPrefix(tagSession)
 	body := token[len(prefix):]
 
-	// flipFirst changes the first character of the body: still well-formed,
-	// but a different 256-bit value that nothing stores.
+	// flipFirst changes the first character: still well-formed, but nothing stores it.
 	flipFirst := func(s string) string {
 		if s[0] == 'A' {
 			return "B" + s[1:]
@@ -428,20 +387,17 @@ func TestSessionTokenVerification(t *testing.T) {
 		})
 	}
 
-	// None of the bad ones disturbed the real ones.
 	get(t, pathUserInfo, token).expect(t, "the real session afterwards", http.StatusOK, "")
 	get(t, pathUserInfo, other).expect(t, "the other real session afterwards", http.StatusOK, "")
 }
 
-// TestSessionRoleIsLive holds that the role is read on every request: a change
-// of the account's role shows on the next one.
+// TestSessionRoleIsLive holds that a role change shows on the next request.
 //
 //nolint:paralleltest // shares one database
 func TestSessionRoleIsLive(t *testing.T) {
 	pk := newAdmin(t)
 	token := login(t, pk)
 
-	// The role is no claim of UserInfo: it says who, and never what they may do.
 	if got := get(t, pathUserInfo, token).body; strings.Contains(got, "role") || !strings.Contains(got, pk.userID) {
 		t.Fatalf("session = %s, want the user and no role", got)
 	}
@@ -462,14 +418,12 @@ func TestSessionRoleIsLive(t *testing.T) {
 		get(t, pathUser, token).expect(t, "an admin route as "+role, want, "")
 	}
 
-	// The token has no role: an admin route is refused the moment the role goes.
 	setRole(t, pk.userID, roleMember)
 	get(t, pathUser, token).expect(t, "an admin route after demotion", http.StatusForbidden, codeForbidden)
 
 	setRole(t, pk.userID, roleAdmin)
 	get(t, pathUser, token).expect(t, "an admin route after promotion", http.StatusOK, "")
 
-	// A new login of the demoted account says the role it has now.
 	setRole(t, pk.userID, roleMember)
 
 	got := lgLogin(t, pk)
@@ -480,8 +434,7 @@ func TestSessionRoleIsLive(t *testing.T) {
 
 // ---- logout ----------------------------------------------------------------
 
-// sesLogoutCases are the cases of TestLogout, each a subtest over the same
-// account's passkey.
+// sesLogoutCases are the subtests of TestLogout.
 type sesLogoutCases struct{ pk passkey }
 
 // TestLogout walks POST /api/logout against the real Worker.
@@ -521,9 +474,7 @@ func (c sesLogoutCases) sesLogoutRevokesNowAndClearsTheCookieWithTheSameA(t *tes
 		t.Errorf("headers = %v", got.header)
 	}
 
-	// The browser is told to drop the cookie: an empty value that is already
-	// expired, with the attributes the session cookie had (a browser only
-	// replaces a cookie of the same name, path and domain).
+	// A browser only replaces a cookie of the same name, path and domain, so the attributes must match.
 	if len(got.setCookies) != 1 {
 		t.Fatalf("Set-Cookie = %q, want exactly one", got.setCookies)
 	}
@@ -554,14 +505,12 @@ func (c sesLogoutCases) sesLogoutRevokesNowAndClearsTheCookieWithTheSameA(t *tes
 		t.Errorf("clearing cookie has a Domain: %q", got.setCookies[0])
 	}
 
-	// Revoked now, and the row stays: deleting it would reopen replay of the
-	// login that created it.
+	// The row stays: deleting it would reopen replay of the login that created it.
 	revoked := lgUnix(t, sesStored(t, "revoked_at", id))
 	if d := revoked.Sub(started); d < -lgClockSlack || d > lgClockSlack {
 		t.Errorf("revoked_at = %s, want about now", revoked)
 	}
 
-	// Both rows stay, the secret revoked and the session it belongs to.
 	stored := mustSecretOf(t, token)
 	if !stored.revoked || !stored.kindRow || stored.id != id {
 		t.Errorf("after logout the secret is %+v, want revoked with its session row kept", stored)
@@ -571,8 +520,7 @@ func (c sesLogoutCases) sesLogoutRevokesNowAndClearsTheCookieWithTheSameA(t *tes
 
 	sesExpectNotSignedIn(t, "GET /oauth/userinfo after logout", get(t, pathUserInfo, token))
 
-	// Logging out twice is a 401, like any request without a valid session,
-	// and it does not move the revocation time.
+	// A second logout is a 401 and does not move the revocation time.
 	time.Sleep(1100 * time.Millisecond)
 	sesExpectLogoutNotSignedIn(t, "second logout", post(t, pathLogout, nil, token))
 
@@ -657,9 +605,7 @@ func (c sesLogoutCases) sesLogoutOtherMethodsAndABody(t *testing.T) {
 
 	get(t, pathUserInfo, token).expect(t, "the session after wrong methods", http.StatusOK, "")
 
-	// MaxBody 0 means the 1 MiB default, not "no body": a body is read and
-	// ignored. It cannot do anything (no member is decoded), so this pins the
-	// behaviour rather than a security property.
+	// MaxBody 0 means the 1 MiB default, not "no body": a body is read and ignored.
 	post(t, pathLogout, []byte(`{"all":true}`), token).expect(t, "logout with a body", http.StatusNoContent, "")
 	sesExpectNotSignedIn(t, "the session after a logout with a body", get(t, pathUserInfo, token))
 
@@ -677,15 +623,13 @@ func (c sesLogoutCases) sesLogoutOfASessionWhoseRowWasRevokedBySomethingE(t *tes
 
 	sesExpectLogoutNotSignedIn(t, "logout of a revoked session", post(t, pathLogout, nil, token))
 
-	// Its revocation time is the earlier one: logout cannot move it.
+	// Logout cannot move the earlier revocation time.
 	if got := sesStored(t, "strftime('%s','now') - revoked_at", idOfToken(t, token)); got != "100" && got != "101" && got != "102" {
 		t.Errorf("revoked_at moved: now - revoked_at = %s, want about 100", got)
 	}
 }
 
-// TestLogoutRace sends 8 logouts of the same session at once. The revocation is
-// one conditional UPDATE, so exactly one request ends it: one 204, the rest 401,
-// never a 5xx.
+// TestLogoutRace sends 8 logouts of one session at once: one 204, the rest 401, never a 5xx.
 //
 //nolint:paralleltest // shares one database
 func TestLogoutRace(t *testing.T) {
@@ -741,8 +685,7 @@ func TestLogoutRace(t *testing.T) {
 		expectCount(t, "secrets WHERE kind = 'session' AND revoked_at IS NOT NULL", strconv.Itoa(workers))
 	})
 
-	// A session read racing a logout answers 200 or 401, never a 5xx, and after
-	// the logout every read is a 401.
+	// A read racing a logout answers 200 or 401, never a 5xx.
 	t.Run("reads racing a logout", func(t *testing.T) {
 		pk := newAdmin(t)
 		token := login(t, pk)
@@ -767,9 +710,7 @@ func TestLogoutRace(t *testing.T) {
 	})
 }
 
-// TestLoginRowsSurviveLogout holds the rule the design depends on: a revoked
-// session's row stays until it expires, because the unique grant on it is what
-// stops its login being replayed.
+// TestLoginRowsSurviveLogout holds that a revoked session's row stays, because its unique grant stops login replay.
 //
 //nolint:paralleltest // shares one database
 func TestLoginRowsSurviveLogout(t *testing.T) {
@@ -780,8 +721,7 @@ func TestLoginRowsSurviveLogout(t *testing.T) {
 
 	post(t, pathLogout, nil, first.session()).expect(t, "logout", http.StatusNoContent, "")
 
-	// The captured response, replayed after logout and within the challenge
-	// window: if logout had deleted the row, this would create a fresh session.
+	// Replayed after logout within the challenge window: a deleted row would create a fresh session.
 	before := lgSnapshot(t)
 
 	lgRequireRefusal(t, post(t, pathLoginEnd, body, ""))
@@ -798,11 +738,8 @@ func TestLoginRowsSurviveLogout(t *testing.T) {
 
 // ---- the cookie header -----------------------------------------------------
 
-// TestSessionCookieHeader holds how the Worker as built reads the Cookie header:
-// the one __Host-session cookie speaks for the session; two (even if one is
-// empty) make the request ambiguous and are refused whichever copy is good,
-// because choosing one would let whoever controls the other decide which session
-// is meant.
+// TestSessionCookieHeader holds that two session cookies, even if one is empty, are refused
+// whichever copy is good: choosing one would let whoever controls the other decide the session.
 //
 //nolint:paralleltest // shares one database
 func TestSessionCookieHeader(t *testing.T) {
@@ -881,8 +818,7 @@ func TestSessionCookieHeader(t *testing.T) {
 	}
 
 	t.Run("two Cookie header lines", func(t *testing.T) {
-		// Go's client sends the header map as one line; a second line is a
-		// request net/http joins, which must not decide a session either.
+		// Go's client sends the header map as one line; a second line is joined by net/http.
 		got := send(t, request{path: pathUserInfo, headers: map[string]string{"Cookie": mine + ", " + mine}})
 		if got.status == http.StatusOK && !strings.Contains(got.body, pk.userID) {
 			t.Errorf("body = %s", got.body)
@@ -900,7 +836,6 @@ func TestSessionCookieHeader(t *testing.T) {
 	})
 
 	t.Run("the cookie on routes that need no session", func(t *testing.T) {
-		// A garbage or doubled session cookie must not break the open routes.
 		sesGetOpen := send(t, request{path: pathFirstRun, headers: map[string]string{"Cookie": mine + "; " + mine}})
 		if sesGetOpen.status >= 500 {
 			t.Errorf("first-run with two cookies = %d %s", sesGetOpen.status, sesGetOpen.body)
@@ -908,27 +843,9 @@ func TestSessionCookieHeader(t *testing.T) {
 	})
 }
 
-// TestSessionCookieValueIsNotSplitOnCommas would hold that the Worker reads a
-// Cookie header as RFC 6265 does: a comma is part of a cookie value, not a
-// separator. The session token's alphabet has no comma, so a value that contains
-// one is not a token and the request is not signed in.
-//
-// It is skipped because the correct behaviour cannot be asserted on this
-// platform. workerd merges repeated header lines into one ", "-joined string
-// before any script runs, and offers no per-line accessor (Headers.getAll
-// throws for anything but Set-Cookie, and there is no rawHeaders). The
-// workers-go adapter (internal/jshttp.ToHeader) therefore cannot tell
-// "Accept: a, b" (a list, to split) from "Cookie: a=1,2" (one value, not to
-// split) except by a per-header heuristic that is wrong in obscure cases. The
-// observed effect: a __Host-session cookie whose value is "<token>,junk" is read
-// as "<token>" and signs in, which no browser would send and no other parser
-// here would accept. Nothing is bypassed, since the caller already holds the
-// whole token.
-//
-// Upstream analysis of why this cannot be fixed in the adapter:
-// https://github.com/syumai/workers-go/issues/260#issuecomment-6972186016
-// (the issue itself: https://github.com/syumai/workers-go/issues/260).
-// Un-skip this if workerd ever exposes the header lines.
+// TestSessionCookieValueIsNotSplitOnCommas would hold that a comma is part of a cookie value (RFC 6265).
+// It is skipped because workerd merges repeated header lines into one ", "-joined string, so the
+// adapter cannot tell a list from a value. See https://github.com/syumai/workers-go/issues/260.
 //
 //nolint:paralleltest // shares one database
 func TestSessionCookieValueIsNotSplitOnCommas(t *testing.T) {

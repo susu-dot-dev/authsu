@@ -2,52 +2,14 @@
 //
 // Handlers are pure functions from a Request to a Result[Response]: they never
 // see an http.ResponseWriter and never choose a status for a failure.
-// ServeRoutes wraps the handlers of one path as an http.Handler and does
-// everything that touches HTTP, once: method check, reading the request,
-// converting a failure into a status and JSON body, logging it, and writing
-// headers. ServeAny does the same for the catch-all that answers every method.
+// ServeRoutes and ServeAny wrap handlers as an http.Handler and do everything
+// that touches HTTP once: the method check, the Content-Type rule for unsafe
+// methods (the CSRF defence: application/json forces a CORS preflight), body and
+// query limits, panic recovery, and turning a failure into a redacted JSON body
+// that is also logged in full.
 //
-// They are the only places that do this, so the contract holds for every route:
-//
-//   - A route whose method is not GET or HEAD requires the request's
-//     Content-Type to be its declared media type (MethodRoute.Media), even when
-//     the body is empty (415 unsupported_media_type, checked after the method
-//     and before the body is read). The default is application/json. That type
-//     forces a CORS preflight, which fails for every origin but the one CORS
-//     allows, so another site cannot make a browser deliver such a request:
-//     this is the CSRF defence for every unsafe route (see hasMediaType and
-//     CORS).
-//   - The one other media type is application/x-www-form-urlencoded
-//     (MediaForm), for the standard OAuth endpoints. It is CORS-safelisted, so
-//     it gives no CSRF defence: a route may declare it only because a
-//     browser's ambient credentials do not authenticate it (auth.Handler
-//     refuses it on an Authenticated route). Parameters are read with
-//     Request.FormParams, whose rules are in ParseParams.
-//   - A request body is capped at 1 MiB (413 body_too_large), or at a smaller
-//     limit a route asks for (MethodRoute.MaxBody). The same limit bounds the
-//     request's query string (413 query_too_large), so a route that parses it
-//     (Request.QueryParams) reads no more than it does a body.
-//   - A handler runs inside a recover, so a panic still gets the JSON error
-//     contract and a log line, as Internal handler_panic.
-//   - Responses carry Content-Type and Cache-Control: no-store, and the status
-//     is written once. A Status outside 200-599 is an Internal invalid_status
-//     error rather than a panic in net/http.
-//   - A failure is sent as {"error":{"code","message","data?"}}. The logger gets
-//     the request and the full error, cause included. An error that was never
-//     classified, or is Internal, is sent as a bare "internal" with no data, so
-//     causes, SQL and table names never reach a client. A route may declare
-//     the RFC 6749 section 5.2 format instead (MethodRoute.Errors,
-//     ErrorsOAuth): see OAuthError for how a failure maps to it. Failures of
-//     the boundary itself (405, 415, 413) are rendered in the route's format.
-//   - A response is a status and an optional JSON body, or a redirect: a 302 or
-//     303 with a Location and no other 3xx (Response.Location).
-//   - Unknown paths are answered by NotFound registered on "/", so they too use
-//     the JSON envelope.
-//
-// Routes are registered as plain paths, optionally with {name} wildcards
-// (see Request.PathValues): TinyGo's http.ServeMux ignores method-qualified
-// patterns, so ServeRoutes does the method check instead, and lets one path
-// answer several methods, each with its own handler and body limit.
+// Routes are registered as plain paths, because TinyGo's http.ServeMux ignores
+// method-qualified patterns; ServeRoutes dispatches on the method instead.
 package httpapi
 
 import (
@@ -81,26 +43,19 @@ type Request struct {
 	Path   string
 	// Context is cancelled when the client goes away.
 	Context context.Context //nolint:containedctx // a request value is the unit that carries its context
-	// Query holds the URL query parameters, as net/http parses them: leniently,
-	// dropping what it cannot decode. A handler that must be strict reads
-	// RawQuery through QueryParams instead.
+	// Query holds the URL query parameters as net/http parses them, leniently;
+	// use QueryParams for a strict read of RawQuery.
 	Query map[string][]string
-	// RawQuery is the URL's query string exactly as it was sent, still
-	// encoded and without the leading "?". It is at most the route's body
-	// limit long.
+	// RawQuery is the query string as sent, still encoded, without the "?".
 	RawQuery string
-	// PathValues holds the values of the route's path wildcards, by name: for
-	// a route registered as "/x/{id}", PathValues["id"]. It is empty for a route
-	// with none.
+	// PathValues holds the values of the route's path wildcards, by name.
 	PathValues map[string]string
-	// Body is the raw request body, read up to a fixed limit.
+	// Body is the raw request body, read up to the route's limit.
 	Body []byte
 	// Cookies are the request's cookies.
 	Cookies []*http.Cookie
-	// Authorization holds every value of the Authorization header, in order. It
-	// is the one header a handler's boundary reads, so it is the only one
-	// carried: a request that sent the header twice is visible as two values,
-	// which a single string could not show.
+	// Authorization holds every value of the Authorization header, in order, so a
+	// header sent twice is visible.
 	Authorization []string
 }
 
@@ -110,27 +65,19 @@ type Response struct {
 	Status int
 	// Body is marshalled to JSON. Nil means no body.
 	Body any
-	// Location is where a redirect points. It is set exactly when Status is
-	// 302 or 303: any other 3xx, a 302 or 303 without a Location and a
-	// Location on any other status are programming errors, answered as an
-	// Internal invalid_status. It must be printable ASCII with no spaces
-	// (Internal invalid_redirect otherwise), so a value that came from a
-	// client cannot split the header. The handler builds the whole URL: the
-	// boundary neither parses nor rewrites it.
+	// Location is where a redirect points. It is set exactly when Status is 302
+	// or 303, and must be printable ASCII with no spaces; the boundary neither
+	// parses nor rewrites it.
 	Location string
-	// Cookies are sent as Set-Cookie headers. A handler builds each one in
-	// full (name, attributes, expiry), so what a cookie allows is decided in
-	// one place, beside the code that issues it.
+	// Cookies are sent as Set-Cookie headers, each built in full by the handler.
 	Cookies []*http.Cookie
 }
 
 // Handler is a pure request handler.
 type Handler func(Request) result.Result[Response]
 
-// Logger records an error that the boundary is about to turn into a response.
-// It receives the request, so the entry can be tied to a route, and the full
-// error detail, including the cause. The request's Body is not populated when
-// the failure happened before the body was read.
+// Logger records an error that the boundary is about to turn into a response,
+// with the request and the full error, cause included.
 type Logger func(Request, *apierr.Error)
 
 // JSON returns a successful Response carrying body.
@@ -138,10 +85,8 @@ func JSON(status int, body any) Response {
 	return Response{Status: status, Body: body, Cookies: nil, Location: ""}
 }
 
-// Redirect returns a redirect Response. status must be 302 (Found) or 303 (See
-// Other), which is what an authorization server answers with: the client
-// follows it with a GET whatever it sent. It is checked when the response is
-// sent, not here.
+// Redirect returns a redirect Response. status must be 302 or 303; this is
+// checked when the response is sent.
 func Redirect(status int, location string) Response {
 	return Response{Status: status, Body: nil, Cookies: nil, Location: location}
 }
@@ -153,18 +98,15 @@ func (r Response) WithCookies(cookies ...*http.Cookie) Response {
 	return r
 }
 
-// Decode parses the request body as a T. Malformed input is a BadRequest with
-// a code that says what was wrong. Member names must match exactly and appear
-// once, and text must be valid UTF-8 (see checkStrict), so the body means the
-// same thing to every parser. Unknown members are rejected so a typo in a
-// client is not silently ignored.
+// Decode parses the request body as a T. Malformed input is a BadRequest.
+// Unknown and repeated members and invalid UTF-8 are refused, so the body means
+// the same thing to every parser.
 func Decode[T any](req Request) result.Result[T] {
 	return DecodeBody[T](req.Body)
 }
 
-// DecodeBody is Decode for a JSON document that is not a request's body: the
-// same strictness and the same errors. It is for a value a request carries
-// inside its body, such as the params of a JSON-RPC message.
+// DecodeBody is Decode for a JSON document that is not a request's body, such
+// as the params of a JSON-RPC message.
 func DecodeBody[T any](body []byte) result.Result[T] {
 	var out T
 
@@ -193,8 +135,7 @@ func DecodeBody[T any](body []byte) result.Result[T] {
 }
 
 // decodeError classifies a json decoding failure. The descriptions are fixed
-// text: the raw json error can quote client input back, so it stays in the
-// cause.
+// text, because the raw json error can quote client input back.
 func decodeError(err error) *apierr.Error {
 	if errors.Is(err, io.EOF) {
 		return apierr.New(apierr.BadRequest, "empty_body", "request body is empty").WithCause(err)
@@ -221,14 +162,12 @@ func decodeError(err error) *apierr.Error {
 // Media is the Content-Type an unsafe request to a route must carry.
 type Media uint8
 
-// The media types a route may declare. The zero value is JSON, so a route that
-// says nothing keeps the CSRF defence in the package doc.
+// The media types a route may declare. The zero value is JSON.
 const (
 	// MediaJSON is application/json, optionally with charset=utf-8.
 	MediaJSON Media = iota
-	// MediaForm is application/x-www-form-urlencoded, optionally with
-	// charset=utf-8 and with no other parameter. It is for the standard OAuth
-	// endpoints and carries no CSRF defence of its own (see the package doc).
+	// MediaForm is application/x-www-form-urlencoded, for the standard OAuth
+	// endpoints. It is CORS-safelisted, so it gives no CSRF defence.
 	MediaForm
 )
 
@@ -244,18 +183,14 @@ func (m Media) mediaType() string {
 // ErrorFormat is how a route's failures are written.
 type ErrorFormat uint8
 
-// The error formats a route may declare. The zero value is the API's own, so a
-// route that says nothing keeps {"error":{"code","message"}}.
+// The error formats a route may declare. The zero value is the API's own.
 const (
 	// ErrorsAPI is {"error":{"code","message","data?"}}.
 	ErrorsAPI ErrorFormat = iota
-	// ErrorsOAuth is RFC 6749 section 5.2: {"error","error_description"},
-	// with the standard status. See OAuthError.
+	// ErrorsOAuth is RFC 6749 section 5.2: {"error","error_description"}. See OAuthError.
 	ErrorsOAuth
-	// ErrorsBearer is the failure of a protected resource that takes a bearer
-	// token (RFC 6750 section 3): the body of ErrorsOAuth, and a
-	// WWW-Authenticate: Bearer challenge on a 401 or a 403 that names the error.
-	// See BearerError.
+	// ErrorsBearer is the failure of a bearer-token protected resource (RFC 6750):
+	// the body of ErrorsOAuth plus a WWW-Authenticate challenge. See BearerChallenge.
 	ErrorsBearer
 )
 
@@ -263,16 +198,12 @@ const (
 type MethodRoute struct {
 	// Handler answers the method.
 	Handler Handler
-	// MaxBody caps this method's request body, in bytes. Zero or less means
-	// DefaultMaxBody, and a larger value is clamped to it: a route can only
-	// tighten the cap, never raise it. It also caps the query string.
+	// MaxBody caps this method's request body and query string, in bytes. Zero
+	// means DefaultMaxBody, and a larger value is clamped to it.
 	MaxBody int64
-	// Media is the Content-Type an unsafe request must carry. The zero value
-	// is MediaJSON. A GET or HEAD route has no body type, so it is ignored
-	// there.
+	// Media is the Content-Type an unsafe request must carry; ignored for GET and HEAD.
 	Media Media
-	// Errors is the format of this method's failures. The zero value is
-	// ErrorsAPI.
+	// Errors is the format of this method's failures.
 	Errors ErrorFormat
 }
 
@@ -281,8 +212,7 @@ type policy struct {
 	limit  int64
 	media  Media
 	errors ErrorFormat
-	// checkMedia is whether an unsafe request must carry media: true for a
-	// route, false for the catch-all, which accepts every method as it comes.
+	// checkMedia is whether an unsafe request must carry media; false for the catch-all.
 	checkMedia bool
 }
 
@@ -293,27 +223,9 @@ func defaultPolicy(format ErrorFormat) policy {
 
 // ServeRoutes returns the http.Handler for one path that answers several
 // methods, each with its own handler, body limit, media type and error format.
-// The routes map is keyed by method; any other method gets 405 with an Allow
-// header listing the keys, sorted. Every rule in the package doc applies per
-// method, so a method that is not GET or HEAD still requires its route's
-// Content-Type (application/json unless the route declares a form). A request
-// is measured against the body limit of the method it used, so a tight limit
-// on one method does not constrain another. A panic in a handler is recovered
-// and reported as an Internal error.
-//
-// A failure that belongs to the path and not to a method (405, which is
-// answered for a method no route has) is written in the format every method of
-// the path declares, and in the API's format when they differ.
-//
-// wildcards names the {name} wildcards in the path the handler is registered
-// for. net/http can only look a wildcard up by name, not list them, so the
-// caller says which to copy into Request.PathValues.
-//
-// It panics when a route declares a Media or ErrorFormat that does not exist:
-// a route table is fixed in code, so the mistake is found at construction.
-//
-// It exists because TinyGo's http.ServeMux cannot route by method: a path is
-// registered once, and the method is chosen here.
+// Any other method gets 405 with an Allow header. wildcards names the {name}
+// wildcards to copy into Request.PathValues. It panics on a Media or ErrorFormat
+// that does not exist, so the mistake is found at construction.
 func ServeRoutes(logger Logger, wildcards []string, routes map[string]MethodRoute) http.Handler {
 	methods := slices.Sorted(maps.Keys(routes))
 	policies := make(map[string]policy, len(routes))
@@ -344,16 +256,14 @@ func ServeRoutes(logger Logger, wildcards []string, routes map[string]MethodRout
 }
 
 // ServeAny is ServeRoutes for a handler that accepts every method: the
-// catch-all, whose answer to an unknown path does not depend on how it was
-// asked. It has no wildcards, and so no method check and no Content-Type rule.
+// catch-all. It has no method check and no Content-Type rule.
 func ServeAny(logger Logger, handler Handler) http.Handler {
 	return serveWith(nil, nil, ErrorsAPI, func(string) policy { return defaultPolicy(ErrorsAPI) }, logger, handler)
 }
 
-// serveWith implements ServeRoutes and ServeAny for a route whose path has the
-// named wildcards: policyOf returns what is enforced for a method, and
-// pathFormat is the error format of a failure that no method owns. No methods
-// accepts every method.
+// serveWith implements ServeRoutes and ServeAny: policyOf returns what is
+// enforced for a method, and pathFormat is the error format of a failure no
+// method owns. No methods accepts every method.
 func serveWith(
 	methods, wildcards []string, pathFormat ErrorFormat, policyOf func(method string) policy, logger Logger,
 	handler Handler,
@@ -381,8 +291,7 @@ func serveWith(
 		}
 
 		if rule.errors == ErrorsOAuth {
-			// RFC 6749 section 5.1: a response that carries a token must not be
-			// cached. no-store is already set; Pragma is for HTTP/1.0 caches.
+			// no-store is already set; Pragma is for HTTP/1.0 caches (RFC 6749 section 5.1).
 			writer.Header().Set("Pragma", "no-cache")
 		}
 
@@ -410,11 +319,8 @@ func serveWith(
 	})
 }
 
-// precheck is what the boundary refuses before it reads the body: a method no
-// route answers (405), an unsafe request whose Content-Type is not the route's
-// (415) and a query string over the route's limit (413). It returns nil when
-// the request may go on. The catch-all (ServeAny) has no Content-Type rule,
-// which rule.checkMedia says.
+// precheck is what the boundary refuses before it reads the body: 405, 415 and
+// 413 for the query string. It returns nil when the request may go on.
 func precheck(request Request, contentType []string, rule policy, known bool) *apierr.Error {
 	switch {
 	case !known:
@@ -434,8 +340,7 @@ func refuse(writer http.ResponseWriter, logger Logger, req Request, format Error
 	write(writer, logger, req, format, result.Fail[Response](failure))
 }
 
-// pathValues returns the value the mux matched for each named wildcard.
-// A wildcard that matched nothing is absent; the map itself is never nil.
+// pathValues returns the value the mux matched for each named wildcard; the map is never nil.
 func pathValues(req *http.Request, wildcards []string) map[string]string {
 	values := make(map[string]string, len(wildcards))
 
@@ -448,10 +353,8 @@ func pathValues(req *http.Request, wildcards []string) map[string]string {
 	return values
 }
 
-// bodyReadError classifies a failure to read the request body. Only the size
-// cap is the client's doing; any other failure (a dropped connection, a
-// transport fault) is not something the client can fix by changing the
-// request, so it is an Internal error with its own code for the logs.
+// bodyReadError classifies a failure to read the request body. Only the size cap
+// is the client's doing; any other failure is Internal.
 func bodyReadError(err error) *apierr.Error {
 	if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
 		return apierr.New(apierr.PayloadTooLarge, "body_too_large", "request body is too large").WithCause(err)
@@ -460,9 +363,8 @@ func bodyReadError(err error) *apierr.Error {
 	return apierr.New(apierr.Internal, "body_read_failed", "request body could not be read").WithCause(err)
 }
 
-// safely runs handler and converts a panic into a failed Result, so the
-// boundary's error contract (classified, logged, redacted JSON) holds even for
-// a bug such as a nil step in a Result chain.
+// safely runs handler and converts a panic into a failed Result, so the error
+// contract holds even for a bug such as a nil step in a Result chain.
 //
 //nolint:nonamedreturns // recover can only change the result through a named return
 func safely(handler Handler, req Request) (res result.Result[Response]) {
@@ -500,16 +402,11 @@ func write(writer http.ResponseWriter, logger Logger, req Request, format ErrorF
 	failure := apierr.As(err)
 	logger(req, failure)
 
-	// A failure while encoding the success body can only be reported as an
-	// Internal error, and nothing has been written yet because send encodes
-	// before it writes.
+	// Nothing has been written yet because send encodes before it writes.
 	writer.Header().Set("Content-Type", "application/json")
 
 	if format == ErrorsOAuth && failure.Kind == apierr.Unauthorized {
-		// RFC 6749 section 5.2: a 401 invalid_client answers a client that used
-		// the Authorization header with the scheme it may retry with, and the
-		// challenge is harmless to one that sent its secret in the body. The
-		// only scheme the token endpoint accepts is Basic.
+		// The token endpoint accepts only Basic (RFC 6749 section 5.2).
 		writer.Header().Set("WWW-Authenticate", OAuthChallenge)
 	}
 
@@ -521,20 +418,16 @@ func write(writer http.ResponseWriter, logger Logger, req Request, format ErrorF
 	_, _ = writer.Write(failureBody(failure, format))
 }
 
-// FailureBody is the body the API answers a failure with, in its own format:
-// {"error":{"code","message","data?"}} and a newline, an Internal failure
-// reduced to the bare "internal". It is how a feature that carries a refusal
-// somewhere other than a response (an MCP tool's result) says it in the one
-// shape a client already reads.
+// FailureBody is the body the API answers a failure with, in its own format, for
+// a feature that carries a refusal somewhere other than a response (an MCP
+// tool's result).
 func FailureBody(failure *apierr.Error) []byte { return failureBody(failure, ErrorsAPI) }
 
-// failureBody is the body of an error response in format. Something valid is
-// always returned.
+// failureBody is the body of an error response in format.
 func failureBody(failure *apierr.Error, format ErrorFormat) []byte {
 	data, err := marshalFailure(failure, format)
 	if err != nil {
-		// Unreachable for real values; keep the contract that something valid
-		// is always written.
+		// Unreachable for real values.
 		return []byte(`{"error":{"code":"internal","message":"internal error"}}` + "\n")
 	}
 
@@ -586,15 +479,12 @@ func send(writer http.ResponseWriter, resp Response) error {
 	return nil
 }
 
-// errInvalidRedirect is the cause when a handler returns a Location that is not
-// printable ASCII without spaces.
+// errInvalidRedirect is the cause when a handler returns an invalid Location.
 var errInvalidRedirect = errors.New("handler returned an invalid redirect location")
 
-// checkStatus refuses a response whose status and Location do not agree: a
-// status outside 200-599, a 3xx other than a 302 or 303, a 302 or 303 without a
-// Location, a Location on any other status, and a Location that is not
-// printable ASCII without spaces. A handler's mistake is Internal, not a panic
-// in net/http.
+// checkStatus refuses a response whose status and Location do not agree, or
+// whose Location is not printable ASCII without spaces. A handler's mistake is
+// Internal, not a panic in net/http.
 func checkStatus(resp Response) error {
 	redirect := resp.Status == http.StatusFound || resp.Status == http.StatusSeeOther
 	threeXX := resp.Status >= http.StatusMultipleChoices && resp.Status < http.StatusBadRequest
@@ -622,7 +512,7 @@ type errorDetail struct {
 }
 
 // marshalError builds the error body. Internal errors expose neither their
-// description nor their data: both may mention internals.
+// description nor their data.
 func marshalError(failure *apierr.Error) ([]byte, error) {
 	detail := errorDetail{Code: failure.Code, Message: failure.Description, Data: failure.Data}
 	if failure.Kind == apierr.Internal {
@@ -637,15 +527,12 @@ func marshalError(failure *apierr.Error) ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-// NotFound is a Handler that fails with a structured not_found error. Register
-// it for "/" so an unknown path gets the same JSON error shape as every other
-// failure.
+// NotFound is a Handler that fails with a structured not_found error, to register for "/".
 func NotFound(Request) result.Result[Response] {
 	return result.Fail[Response](apierr.New(apierr.NotFound, "not_found", "no such route"))
 }
 
-// safeMethod reports whether method is GET or HEAD, which change nothing and
-// so need no Content-Type.
+// safeMethod reports whether method is GET or HEAD.
 func safeMethod(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead
 }
@@ -657,21 +544,9 @@ const (
 )
 
 // hasMediaType reports whether values, a request's Content-Type header lines,
-// are exactly one line naming media's type, optionally with charset=utf-8
-// (JSON is UTF-8, RFC 8259, and a form body is UTF-8 by RFC 6749 appendix B).
-// Anything else is refused: a missing header, a second line, any other type,
-// any other parameter. The two types share this one rule, so a charset another
-// parser would read differently is never accepted for either.
-//
-// For JSON this is the CSRF defence. application/json is not a CORS-safelisted
-// type, so a browser cannot send it cross-origin without a preflight, and the
-// preflight fails because CORS answers it only for the one allowed origin
-// (the UI), never for another site. HTML forms
-// cannot send it at all. Requiring it on every unsafe request, even one with
-// an empty body, means no other site can make a browser deliver a request this
-// boundary will hand to a handler, whatever the handler does with the body.
-// The form type gives none of that, which is why a route that declares it must
-// not rely on a cookie.
+// are exactly one line naming media's type, optionally with charset=utf-8. For
+// JSON this is the CSRF defence: application/json is not CORS-safelisted, so
+// another site cannot make a browser deliver it.
 func hasMediaType(values []string, media Media) bool {
 	if len(values) != 1 {
 		return false

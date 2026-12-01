@@ -648,11 +648,8 @@ func clientNameCases() map[string]string {
 	}
 }
 
-// TestClientNameIsAnAgentName: every client name that is accepted is accepted as
-// an agent name, unchanged, so a consent that proposes the client's name for the
-// agent it creates never has it refused. A client name is at most 128 bytes
-// and an agent name at most 256 runes, and the agent rule is the looser display
-// rule, so this holds; the test is what keeps it so when either bound moves.
+// TestClientNameIsAnAgentName: consent proposes the client's name for the agent
+// it creates, so every accepted client name must be an accepted agent name.
 func TestClientNameIsAnAgentName(t *testing.T) {
 	t.Parallel()
 

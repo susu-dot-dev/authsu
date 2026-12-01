@@ -11,8 +11,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// badIDs are path values that are not an input.ID, as a client could spell
-// them in a URL.
+// badIDs are path values that are not an input.ID.
 func badIDs() map[string]string {
 	return map[string]string{
 		nameUpper:            strings.ToUpper(itemID),
@@ -36,9 +35,7 @@ func badIDs() map[string]string {
 	}
 }
 
-// idContext is a state of the world in which a bad id is sent, and what the
-// caller is told: the credential is judged before the id, so only a caller who
-// is let in learns that the id is malformed.
+// idContext is a state of the world in which a bad id is sent, and what the caller is told.
 type idContext struct {
 	env     map[string]string
 	cookies cookieFn
@@ -49,8 +46,7 @@ type idContext struct {
 	cause  error
 }
 
-// idContexts are the states of the world a bad id is sent in, each with the
-// answer the credential alone would give.
+// idContexts are the states of the world a bad id is sent in.
 func idContexts() map[string]idContext {
 	return map[string]idContext{
 		"valid session": {
@@ -68,8 +64,7 @@ func idContexts() map[string]idContext {
 			env: nil, cookies: afterStoring(revoked), status: http.StatusUnauthorized, body: bodyUnauthenticated,
 			code: auth.CodeUnauthenticated, cause: nil,
 		},
-		// The credential needs no configuration, so a deployment without it
-		// changes nothing about the answer.
+		// The credential needs no configuration.
 		"no configuration": {
 			env: noSecret(), cookies: valid, status: http.StatusBadRequest, body: bodyInvalidID, code: input.CodeInvalidID,
 			cause: nil,
@@ -81,11 +76,8 @@ func idContexts() map[string]idContext {
 	}
 }
 
-// TestSessionRoutesJudgeTheCredentialBeforeTheID: on a route with a credential, a
-// malformed id never gets an answer of its own before the caller is known: a
-// signed-out caller is 401, an unconfigured deployment is 503, and so on, as it
-// would be for a good id. Only a caller who is let in is told 400 invalid_id.
-// The route does not run either way.
+// TestSessionRoutesJudgeTheCredentialBeforeTheID: a malformed id never gets an
+// answer before the caller is known; only a caller who is let in is told 400 invalid_id.
 func TestSessionRoutesJudgeTheCredentialBeforeTheID(t *testing.T) {
 	t.Parallel()
 
@@ -113,9 +105,7 @@ func TestSessionRoutesJudgeTheCredentialBeforeTheID(t *testing.T) {
 	}
 }
 
-// TestAdminRoutesRefuseAMemberBeforeTheID: a signed-in caller the route's
-// requirement refuses is 403 whatever the id, so a member learns nothing about
-// the id an admin route expects.
+// TestAdminRoutesRefuseAMemberBeforeTheID: a member learns nothing about the id an admin route expects.
 func TestAdminRoutesRefuseAMemberBeforeTheID(t *testing.T) {
 	t.Parallel()
 
@@ -137,8 +127,7 @@ func TestAdminRoutesRefuseAMemberBeforeTheID(t *testing.T) {
 }
 
 // TestPublicRoutesParseTheID: a route without a credential has no caller to
-// judge, so a malformed id is 400 invalid_id there, with no read of the
-// configuration, the cookie or the store.
+// judge, so a malformed id is 400 invalid_id there.
 func TestPublicRoutesParseTheID(t *testing.T) {
 	t.Parallel()
 

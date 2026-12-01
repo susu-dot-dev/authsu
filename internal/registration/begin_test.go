@@ -18,17 +18,14 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// TestBeginSucceeds pins the whole response of a begin, byte for byte: the
-// options a browser is given, and that the challenge is the one the registration
-// key makes for this token and name, expiring after the TTL, with the nonce as the
-// user handle.
+// TestBeginSucceeds pins the whole begin response, including the challenge the registration key makes for this token
+// and name.
 func TestBeginSucceeds(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
 	rec := r.begin(testName)
 
-	// The same challenge, made independently from the same entropy.
 	made, handle, err := challenge.Create(r.config().RegistrationKey, counterEntropy(), r.now.Add(5*time.Minute),
 		registrationAD(testCode, testName, testEmail)...)
 	if err != nil {
@@ -57,14 +54,11 @@ func TestBeginSucceeds(t *testing.T) {
 	}
 }
 
-// emailOfLength returns a well-formed address of exactly n bytes, with the
-// longest local part and domain labels the parser allows, so that only its total
-// length can make it acceptable or not. n must be between 194 and 256.
 func emailOfLength(n int) string {
 	const (
 		local     = 64
 		fullLabel = 63
-		// The local part, "@", two full labels and the two dots between labels.
+		// Local part, "@", two labels, two dots.
 		fixed = local + 1 + 2*fullLabel + 2
 	)
 
@@ -72,9 +66,7 @@ func emailOfLength(n int) string {
 		strings.Repeat("b", fullLabel) + "." + strings.Repeat("c", n-fixed)
 }
 
-// TestBeginAcceptsTheLongestEmail: an address of exactly MaxEmailBytes is
-// accepted at the route, so the bound the parser enforces is the one the
-// profile column was sized for, not a smaller one.
+// TestBeginAcceptsTheLongestEmail: the parser bound must equal the profile column's.
 func TestBeginAcceptsTheLongestEmail(t *testing.T) {
 	t.Parallel()
 
@@ -90,9 +82,7 @@ func TestBeginAcceptsTheLongestEmail(t *testing.T) {
 	}
 }
 
-// TestBeginEchoesTheName: the name is shown by the browser's passkey prompt, so
-// it must come back exactly as it was given as the displayName, for text of any
-// script. The passkey's username is the email address.
+// TestBeginEchoesTheName: the name is shown by the browser prompt, so it must come back exactly, in any script.
 func TestBeginEchoesTheName(t *testing.T) {
 	t.Parallel()
 
@@ -129,11 +119,7 @@ func TestBeginEchoesTheName(t *testing.T) {
 	}
 }
 
-// TestBeginAcceptsEveryFormOfOrgName: the organization name is optional, so a
-// begin with it null and with it empty are accepted and are the same request
-// (the challenge they bind is the one with no organization name), and a chosen
-// name is bound into the challenge exactly as it was sent, at the longest the
-// parser allows in each script.
+// TestBeginAcceptsEveryFormOfOrgName: null and empty are the same request; a chosen name is bound exactly as sent.
 func TestBeginAcceptsEveryFormOfOrgName(t *testing.T) {
 	t.Parallel()
 
@@ -165,8 +151,7 @@ func TestBeginAcceptsEveryFormOfOrgName(t *testing.T) {
 	}
 }
 
-// TestBeginLeavingOutTheOrgName: a client that never heard of the member
-// begins as one that sends it empty.
+// TestBeginLeavingOutTheOrgName: a missing member is the same as an empty one.
 func TestBeginLeavingOutTheOrgName(t *testing.T) {
 	t.Parallel()
 
@@ -191,16 +176,12 @@ func TestBeginLeavingOutTheOrgName(t *testing.T) {
 	}
 }
 
-// TestBeginChallengesAreUnique: WebAuthn needs fresh entropy per challenge, and
-// the nonce (the user handle) is all the entropy a registration challenge has.
-// Many begins for the same token and name, at the same instant, never repeat a
-// challenge or a user handle.
+// TestBeginChallengesAreUnique: the nonce is the only entropy, so no challenge or user handle may repeat.
 func TestBeginChallengesAreUnique(t *testing.T) {
 	t.Parallel()
 
 	const begins = 200
 
-	// The real entropy source: the fixture's counter wraps after a few begins.
 	r := newRig(t)
 	r.entropy = cryptorand.Reader
 	challenges := map[string]bool{}
@@ -221,11 +202,7 @@ func TestBeginChallengesAreUnique(t *testing.T) {
 	}
 }
 
-// TestBeginChallengesRepeatWithoutEntropy proves the uniqueness test above can
-// fail: when the entropy source returns the same bytes every time, two begins
-// do produce the same challenge and the same handle. A change that made the
-// nonce deterministic would therefore be caught by TestBeginChallengesAreUnique
-// and not pass for want of a test that can fail.
+// TestBeginChallengesRepeatWithoutEntropy proves the uniqueness test above can fail.
 func TestBeginChallengesRepeatWithoutEntropy(t *testing.T) {
 	t.Parallel()
 
@@ -239,9 +216,7 @@ func TestBeginChallengesRepeatWithoutEntropy(t *testing.T) {
 	}
 }
 
-// TestBeginChallengeIsBoundAndExpires checks what the issued challenge opens
-// for, through the challenge package: this token and name, only this key, and
-// only until the TTL.
+// TestBeginChallengeIsBoundAndExpires: the challenge opens only for this token and name, this key, until the TTL.
 func TestBeginChallengeIsBoundAndExpires(t *testing.T) {
 	t.Parallel()
 
@@ -293,20 +268,18 @@ func TestBeginChallengeIsBoundAndExpires(t *testing.T) {
 	}
 }
 
-// beginFailure is one way a begin is refused.
 type beginFailure struct {
 	name  string
 	setup func(*rig)
 	body  string
-	// status, response and logged are the answer and the one logged code.
+	// status, response and logged code.
 	status   int
 	response string
 	logged   string
-	// reads is how often the invitation was looked up.
+	// reads counts invitation lookups.
 	reads int
 }
 
-// malformed is a request the decoder or a parser refuses: 400, nothing read.
 func malformed(name, body, code, message string) beginFailure {
 	return beginFailure{
 		name: name, setup: nil, body: body, status: http.StatusBadRequest,
@@ -314,7 +287,6 @@ func malformed(name, body, code, message string) beginFailure {
 	}
 }
 
-// failing is a begin whose invitation lookup ran and then failed in some way.
 func failing(name string, setup func(*rig), status int, response, logged string) beginFailure {
 	return beginFailure{
 		name: name, setup: setup, body: beginJSON(testCode, testName), status: status,
@@ -322,7 +294,6 @@ func failing(name string, setup func(*rig), status int, response, logged string)
 	}
 }
 
-// refusedRequests are the begins refused before the database is read.
 func refusedRequests() []beginFailure {
 	badCode := func(name, body string) beginFailure {
 		return malformed(name, body, codeInvalidInvitation, msgInvalidInvitation)
@@ -355,8 +326,7 @@ func refusedRequests() []beginFailure {
 		badEmail("email with surrounding space", beginJSONWithEmail(testCode, testName, " alice@example.com")),
 		badEmail("email with a control character", beginJSONWithEmail(testCode, testName, "alice@example.com\n")),
 		badEmail("email that is not ASCII", beginJSONWithEmail(testCode, testName, "alic\u00e9@example.com")),
-		// A valid shape in every respect but its length, so only the total bound
-		// can refuse it.
+		// Valid in every respect but total length.
 		badEmail("email one byte over the limit", beginJSONWithEmail(testCode, testName,
 			emailOfLength(input.MaxEmailBytes+1))),
 		malformed("email is not UTF-8",
@@ -368,7 +338,6 @@ func refusedRequests() []beginFailure {
 		badCode("a bad token is reported before a bad name", beginJSON("", "")),
 	}
 
-	// Every kind of malformed token, with a name that is valid.
 	tokens := invalidInvitationTokens()
 	malformedTokens := make([]beginFailure, len(tokens))
 
@@ -379,7 +348,6 @@ func refusedRequests() []beginFailure {
 	return slices.Concat(cases, malformedTokens, refusedEmailMembers(), refusedOrgNames())
 }
 
-// refusedOrgNames are the begins whose organization name is not one.
 func refusedOrgNames() []beginFailure {
 	bad := func(name string, sent any) beginFailure {
 		return malformed(name, beginJSONWithOrg(testName, sent), codeInvalidOrgName, msgInvalidOrgName)
@@ -414,8 +382,6 @@ func refusedOrgNames() []beginFailure {
 	}
 }
 
-// refusedEmailMembers are the begins whose email member is of the wrong JSON
-// type, repeated, or spelled in another case: refused while decoding.
 func refusedEmailMembers() []beginFailure {
 	const (
 		wrongType = "a field has the wrong type"
@@ -439,7 +405,6 @@ func refusedEmailMembers() []beginFailure {
 	}
 }
 
-// refusedByTheDatabase are the begins refused at or after the invitation lookup.
 func refusedByTheDatabase() []beginFailure {
 	return []beginFailure{
 		{
@@ -463,8 +428,7 @@ func refusedByTheDatabase() []beginFailure {
 	}
 }
 
-// TestBeginFailures: every way a begin is refused, with the exact answer and
-// proof of what it did and did not touch.
+// TestBeginFailures: every refusal, with the exact answer and what it touched.
 func TestBeginFailures(t *testing.T) {
 	t.Parallel()
 
@@ -493,9 +457,7 @@ func TestBeginFailures(t *testing.T) {
 	}
 }
 
-// TestBeginNeedsConfiguration: a deployment without usable configuration is the
-// service's fault, so it is 503 with the one code auth gives it, whatever part
-// of the configuration is wrong, and nothing is read from the database.
+// TestBeginNeedsConfiguration: unusable configuration is the service's fault (503), and nothing is read.
 func TestBeginNeedsConfiguration(t *testing.T) {
 	t.Parallel()
 
@@ -528,8 +490,7 @@ func TestBeginNeedsConfiguration(t *testing.T) {
 	}
 }
 
-// TestBeginBodyLimitIsExact: a body of exactly MaxBeginBody bytes is read and
-// answered, one byte more is refused before it is parsed.
+// TestBeginBodyLimitIsExact: exactly MaxBeginBody is read; one byte more is refused before parsing.
 func TestBeginBodyLimitIsExact(t *testing.T) {
 	t.Parallel()
 

@@ -68,8 +68,7 @@ func withCredential(credential auth.Credential) []auth.Route {
 	return spoiled(func(r *auth.Route) { r.Credential = credential })
 }
 
-// withForm is a form route: a POST, which has a body to give a type to, with
-// credential and access as given.
+// withForm is a form route: a POST, which has a body to give a type to.
 func withForm(credential auth.Credential, method string) []auth.Route {
 	return spoiled(func(r *auth.Route) {
 		r.Method, r.Media, r.Credential, r.Access = method, httpapi.MediaForm, credential, accessFor(credential)
@@ -219,10 +218,8 @@ func depProblems() map[string]struct {
 	}
 }
 
-// TestHandlerPanicsOnAProgrammingError: a bad route table or missing
-// dependency is found when the handler is built, never by a request, and the
-// message names what is wrong. Each case changes one thing about a valid
-// declaration.
+// TestHandlerPanicsOnAProgrammingError: a bad route table or missing dependency
+// is found when the handler is built, never by a request.
 func TestHandlerPanicsOnAProgrammingError(t *testing.T) {
 	t.Parallel()
 
@@ -268,8 +265,7 @@ func route(method, path string, credential auth.Credential, maxBody int64) auth.
 	}
 }
 
-// TestHandlerAcceptsEveryValidDeclaration: the counterpart of the panics, so a
-// check that is too strict is found too.
+// TestHandlerAcceptsEveryValidDeclaration is the counterpart of the panics, so a check that is too strict is found too.
 func TestHandlerAcceptsEveryValidDeclaration(t *testing.T) {
 	t.Parallel()
 
@@ -321,8 +317,7 @@ func (r *rig) record(name string) func(*auth.Call) result.Result[httpapi.Respons
 	}
 }
 
-// dispatchTable is a path that answers three methods, and a path that answers
-// one.
+// dispatchTable is a path that answers three methods, and a path that answers one.
 func (r *rig) dispatchTable() []auth.Route {
 	return []auth.Route{
 		r.recording(http.MethodPatch, patternMulti, auth.Authenticated, auth.Open(), "patch"),
@@ -382,9 +377,8 @@ func dispatchCases() map[string]dispatchCase {
 	}
 }
 
-// TestMethodDispatch: one path, several methods. The request's method picks the
-// route; one the path does not have is 405 with the others in Allow, sorted,
-// and nothing else runs: not the credential check, not the store.
+// TestMethodDispatch: the request's method picks the route; one the path does
+// not have is 405 with Allow, and nothing else runs.
 func TestMethodDispatch(t *testing.T) {
 	t.Parallel()
 
@@ -425,8 +419,7 @@ const (
 	overOne = oneMiB + 1
 )
 
-// limitTable is a path whose methods have different body limits, and another
-// path with its own.
+// limitTable is a path whose methods have different body limits, and another path with its own.
 func (r *rig) limitTable() []auth.Route {
 	return []auth.Route{
 		r.limited(http.MethodPost, pathLimits, small, auth.None, "post"),
@@ -475,10 +468,8 @@ func limitCases() map[string]limitCase {
 	}
 }
 
-// TestBodyLimitsArePerMethod: each method of a path is measured against its own
-// limit, a body at the limit is delivered whole and one byte more is 413
-// before the route, the credential check and the store, and a limit on one
-// method does not constrain another.
+// TestBodyLimitsArePerMethod: each method is measured against its own limit, and
+// an oversize body is 413 before the route, the credential check and the store.
 func TestBodyLimitsArePerMethod(t *testing.T) {
 	t.Parallel()
 
@@ -524,8 +515,7 @@ func (tt limitCase) checkRoute(t *testing.T, r *rig, rec *httptest.ResponseRecor
 
 const textPlain = "text/plain"
 
-// TestUnsafeMethodsNeedJSONBeforeAuth: the CSRF rule is httpapi's and holds for
-// every route the boundary registers, before the credential or the store.
+// TestUnsafeMethodsNeedJSONBeforeAuth: the CSRF rule is httpapi's and holds for every registered route.
 func TestUnsafeMethodsNeedJSONBeforeAuth(t *testing.T) {
 	t.Parallel()
 
@@ -563,8 +553,7 @@ func TestUnsafeMethodsNeedJSONBeforeAuth(t *testing.T) {
 				t.Errorf("status = %d, want %d", rec.Code, tt.want)
 			}
 
-			// Refused before the route and before the credential: the store is
-			// never read for a request httpapi turned away.
+			// The store is never read for a request httpapi turned away.
 			if tt.want == http.StatusUnsupportedMediaType && (len(r.ran) != 0 || len(r.creds.calls) != 0) {
 				t.Errorf("route ran %d times, store read %d times", len(r.ran), len(r.creds.calls))
 			}
@@ -572,8 +561,7 @@ func TestUnsafeMethodsNeedJSONBeforeAuth(t *testing.T) {
 	}
 }
 
-// TestUnknownPathsAreTheJSON404: a path no route claims, in any method, is the
-// JSON not_found, without reading the store.
+// TestUnknownPathsAreTheJSON404: a path no route claims is the JSON not_found, without reading the store.
 func TestUnknownPathsAreTheJSON404(t *testing.T) {
 	t.Parallel()
 
@@ -610,9 +598,7 @@ func TestUnknownPathsAreTheJSON404(t *testing.T) {
 	}
 }
 
-// TestARouteMayClaimTheRoot: the catch-all is only a default. A route on "/"
-// answers every path no other route has, by its own rules, and the exact-root
-// pattern does not.
+// TestARouteMayClaimTheRoot: a route on "/" replaces the catch-all and answers every unclaimed path.
 func TestARouteMayClaimTheRoot(t *testing.T) {
 	t.Parallel()
 
@@ -677,9 +663,7 @@ func resultCases() map[string]resultCase {
 	}
 }
 
-// TestHandleResultsReachTheClient: what a route returns is sent by httpapi, so
-// its failures are redacted by the same contract, and the route's cookies are
-// set.
+// TestHandleResultsReachTheClient: a route's failures are redacted by httpapi's contract and its cookies are set.
 func TestHandleResultsReachTheClient(t *testing.T) {
 	t.Parallel()
 

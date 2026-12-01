@@ -10,18 +10,13 @@ import (
 	"time"
 )
 
-// errNetwork is what the fake Doer and the fake bodies fail with.
 var errNetwork = errors.New("dial tcp 10.0.0.1:443: connect: connection refused")
 
-// testURL is the document URL the tests fetch.
 const testURL = "https://client.example/metadata.json"
 
-// body is a response body that records how much was read and that it was
-// closed. source is where the bytes come from.
 type body struct {
 	source io.Reader
-	// ended, when set, is the Done channel of the request, and err reports why.
-	// A read ends with err when it closes, as the platform's body does.
+	// ended, when set, is the request's Done channel; a read then fails with err.
 	ended <-chan struct{}
 	err   func() error
 
@@ -49,8 +44,7 @@ func (b *body) Close() error {
 	return nil
 }
 
-// readWithContext reads from the source on a goroutine and gives up when the
-// context ends, which is what the platform's body does for a stalled stream.
+// readWithContext gives up when the context ends, as the platform's body does.
 func (b *body) readWithContext(p []byte) (int, error) {
 	type outcome struct {
 		n   int
@@ -85,7 +79,6 @@ func (b *body) readSource(p []byte) (int, error) {
 	return n, err //nolint:wrapcheck // a test fake passes its source's outcome through unchanged
 }
 
-// bytesRead is how many bytes the client took from the body.
 func (b *body) bytesRead() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -93,7 +86,6 @@ func (b *body) bytesRead() int {
 	return b.read
 }
 
-// isClosed reports whether Close was called.
 func (b *body) isClosed() bool {
 	select {
 	case <-b.closed:
@@ -103,12 +95,10 @@ func (b *body) isClosed() bool {
 	}
 }
 
-// blockedSource is a source that never produces a byte and never ends.
 type blockedSource struct{}
 
 func (blockedSource) Read([]byte) (int, error) { select {} }
 
-// endless is a reader of an unbounded stream of 'a'.
 type endless struct{}
 
 func (endless) Read(p []byte) (int, error) {
@@ -119,7 +109,6 @@ func (endless) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// brokenAfter serves data and then fails with errNetwork.
 type brokenAfter struct{ data string }
 
 func (b *brokenAfter) Read(p []byte) (int, error) {
@@ -133,7 +122,6 @@ func (b *brokenAfter) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// reply is what the fake Doer answers with.
 type reply struct {
 	status        int
 	contentTypes  []string
@@ -141,7 +129,6 @@ type reply struct {
 	source        io.Reader
 }
 
-// jsonReply is a well-formed 200 answer carrying payload.
 func jsonReply(payload string) reply {
 	return reply{
 		status: http.StatusOK, contentTypes: []string{"application/json"},
@@ -149,11 +136,9 @@ func jsonReply(payload string) reply {
 	}
 }
 
-// fakeDoer answers every request from one scripted behaviour and records the
-// requests it saw and the body it handed out.
 type fakeDoer struct {
 	reply reply
-	// respond, when set, replaces the scripted reply. It may block.
+
 	respond func(*http.Request) (*http.Response, error)
 
 	mu       sync.Mutex
@@ -187,7 +172,6 @@ func (d *fakeDoer) do(req *http.Request) (*http.Response, error) {
 	}, nil
 }
 
-// seen returns the requests received so far.
 func (d *fakeDoer) seen() []*http.Request {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -195,7 +179,6 @@ func (d *fakeDoer) seen() []*http.Request {
 	return append([]*http.Request(nil), d.requests...)
 }
 
-// lastBody is the body of the last scripted reply.
 func (d *fakeDoer) lastBody() *body {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -203,9 +186,7 @@ func (d *fakeDoer) lastBody() *body {
 	return d.body
 }
 
-// blocked is a Doer behaviour that waits for the request's context to end, as
-// the platform's fetch does for a server that never answers, and returns the
-// context's error.
+// blocked waits for the request's context to end, as the platform's fetch does.
 type blocked struct {
 	answer reply
 }
@@ -219,5 +200,4 @@ func (b *blocked) respond(req *http.Request) (*http.Response, error) {
 	return nil, req.Context().Err()
 }
 
-// background is the context every test starts from.
 func background() context.Context { return context.Background() }

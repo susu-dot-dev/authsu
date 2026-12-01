@@ -13,21 +13,10 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 )
 
-// FuzzParseParams holds the properties of ParseParams for every input, whatever
-// it is. The model is the standard library's own decoding of each pair, which is
-// what the rules (see ParseParams) are built from, so the property is that no
-// input makes the parser disagree with it:
-//
-//   - it never panics, and a refusal is a 400 with one of the four codes the rules
-//     name and nothing else;
-//   - a declared name that two pairs decode to is always refused, however the pairs
-//     spell it (percent-encoded, empty-valued, with no "="), and wherever the other
-//     pairs are;
-//   - a pair with a broken escape, in a name or a value, and a pair with no name,
-//     are always refused, recognised or not;
-//   - when the input is accepted, each declared name reads as exactly the decoded
-//     value of its one pair (absent when empty, or when there is no pair), and
-//     that value is valid UTF-8 with no NUL.
+// FuzzParseParams holds the properties of ParseParams for every input, against
+// the standard library's own decoding of each pair: it never panics, a refusal
+// is one of the four codes, a name two pairs decode to is always refused, and an
+// accepted value is the decoded one, valid UTF-8 without NUL.
 func FuzzParseParams(f *testing.F) {
 	for _, tt := range acceptedParams() {
 		f.Add(tt.raw)
@@ -97,8 +86,7 @@ type model struct {
 	// refused is whether some pair has a broken escape or no name.
 	refused bool
 
-	// values are the decoded values of the declared names, one per pair that
-	// names them, in order.
+	// values are the decoded values of the declared names, one per pair that names them.
 	values map[string][]string
 }
 
@@ -135,7 +123,7 @@ func modelOf(raw string) model {
 }
 
 // checkRefusal holds that a refusal is one of the parser's four, and that the
-// input really has what it is refused for, so a valid one is never refused.
+// input really has what it is refused for.
 func checkRefusal(t *testing.T, raw string, err error) {
 	t.Helper()
 

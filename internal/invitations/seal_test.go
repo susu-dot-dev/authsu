@@ -21,7 +21,6 @@ import (
 
 var errSealer = errors.New("the sealer is broken")
 
-// clientPair is the key pair a client makes for one request.
 type clientPair struct {
 	private hpke.PrivateKey
 	// public is the publicKey member's value.
@@ -41,7 +40,6 @@ func newClientPair(t *testing.T) clientPair {
 	return clientPair{private: private, public: base64.RawURLEncoding.EncodeToString(wire)}
 }
 
-// open is what a client does with the sealed member of a response.
 func (c clientPair) open(t *testing.T, sealed string) string {
 	t.Helper()
 
@@ -58,14 +56,12 @@ func (c clientPair) open(t *testing.T, sealed string) string {
 	return string(plain)
 }
 
-// sealBody is a member create carrying publicKey as JSON.
 func sealBody(publicKey string) string {
 	return `{"type":"member","numInvites":1,"publicKey":` + strconv.Quote(publicKey) + `}`
 }
 
 const plainBody = `{"type":"member","numInvites":1}`
 
-// callers send a create with body as an admin session or as an admin's key.
 func callers() map[string]func(h *harness, body string) *httptest.ResponseRecorder {
 	return map[string]func(h *harness, body string) *httptest.ResponseRecorder{
 		"a session": func(h *harness, body string) *httptest.ResponseRecorder {
@@ -80,9 +76,7 @@ func callers() map[string]func(h *harness, body string) *httptest.ResponseRecord
 	}
 }
 
-// TestCreateSealsTheTokenToThePublicKey: the response carries the token sealed
-// to the request's key and nowhere else. The client opens it and gets the token
-// whose hash was stored, and the response holds no trace of it in plaintext.
+// TestCreateSealsTheTokenToThePublicKey: the token appears only sealed; no plaintext trace.
 func TestCreateSealsTheTokenToThePublicKey(t *testing.T) {
 	t.Parallel()
 
@@ -98,7 +92,6 @@ func TestCreateSealsTheTokenToThePublicKey(t *testing.T) {
 				t.Fatalf("status = %d: %s", rec.Code, rec.Body)
 			}
 
-			// The token the routes generated from the harness's entropy.
 			token := codeOf(sequence(0, secret.BodyBytes))
 			if strings.Contains(rec.Body.String(), token) || strings.Contains(rec.Body.String(), `"code"`) {
 				t.Errorf("the response holds the token or a code member: %s", rec.Body)
@@ -125,9 +118,8 @@ func TestCreateSealsTheTokenToThePublicKey(t *testing.T) {
 	}
 }
 
-// TestCreateNeedsAPublicKeyExceptForASession: only a session may be sent the
-// token as it is. A key that sends none, or null, is refused before a token is
-// generated or anything is written.
+// TestCreateNeedsAPublicKeyExceptForASession: a key without a public key is refused before a token
+// is generated.
 func TestCreateNeedsAPublicKeyExceptForASession(t *testing.T) {
 	t.Parallel()
 
@@ -164,8 +156,6 @@ func TestCreateNeedsAPublicKeyExceptForASession(t *testing.T) {
 	}
 }
 
-// TestCreateRefusesAPublicKeyThatIsNotOne: a key of the wrong shape is refused
-// at the parse, whatever the credential, before a token is generated.
 func TestCreateRefusesAPublicKeyThatIsNotOne(t *testing.T) {
 	t.Parallel()
 
@@ -199,9 +189,8 @@ func TestCreateRefusesAPublicKeyThatIsNotOne(t *testing.T) {
 	}
 }
 
-// TestCreateWritesNothingForAKeyItCannotSealTo: a point of low order has the
-// shape of a key and fails in the sealer, as does a sealer that is broken. The
-// seal comes before the write, so nothing was written.
+// TestCreateWritesNothingForAKeyItCannotSealTo: the seal comes before the write, so nothing was
+// written.
 func TestCreateWritesNothingForAKeyItCannotSealTo(t *testing.T) {
 	t.Parallel()
 

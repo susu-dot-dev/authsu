@@ -178,10 +178,8 @@ func revokedMemberJSON(id string, at int64) string {
 		id, orgID, at)
 }
 
-// TestRevokeMember: {id} is the user's id, the response is the member as
-// revoked, and every outcome of the store is its own answer: refusals that tell
-// the caller what they may not do (403), what the state does not allow (409), and
-// the same 404 for a user who does not exist and one the caller may not see.
+// TestRevokeMember: every outcome of the store is its own answer, with the same
+// 404 for a user who does not exist and one the caller may not see.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestRevokeMember(t *testing.T) {

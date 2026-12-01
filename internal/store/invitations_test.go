@@ -16,16 +16,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// invitationID is the id the tests of this file ask for.
 const invitationID = "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b"
 
-// invitationColumns is the number of columns every invitation statement
-// returns (not counting the verdict of an update).
 const invitationColumns = 11
-
-// Parsers for the input types the invitation operations take, which only their
-// parsers can build. They are prefixed because the package's test files share
-// one namespace.
 
 func invID(tb testing.TB) input.ID {
 	tb.Helper()
@@ -71,23 +64,17 @@ func invExpiry(tb testing.TB, unix int64, at time.Time) input.Expiry {
 	return expiry
 }
 
-// invitationRow is the row every invitation statement returns: id, type,
-// label, num_invites, uses, expires_at, revoked_at, created_by, created_at,
-// org_id, org_role. It names no organization.
 func invitationRow() []any {
 	return row(invitationID, "member", "workshop", int64(5), int64(2), int64(1_800_000_000),
 		nil, "admin-1", int64(1_700_000_000), nil, nil)
 }
 
-// namedOrgID is the organization the invitations of these tests name.
 const namedOrgID = "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a99"
 
-// named is an invitation row that names namedOrgID, with role.
 func named(role string) []any {
 	return with(with(invitationRow(), 9, namedOrgID), 10, role)
 }
 
-// wantInvitation is what invitationRow decodes to.
 func wantInvitation() store.Invitation {
 	return store.Invitation{
 		ID: invitationID, Type: "member", Label: "workshop", NumInvites: 5, Uses: 2,
@@ -96,35 +83,23 @@ func wantInvitation() store.Invitation {
 	}
 }
 
-// invitationOp is one operation that returns an invitation row, so the tables
-// that every such operation must pass are written once.
 type invitationOp struct {
 	name string
 
-	// shape turns an invitation row into the row the operation's statement
-	// returns: an update leads its row with the verdict.
 	shape func([]any) []any
 
-	// rejected is the operation's code for a malformed result.
 	rejected string
 
-	// outcome is the batch the operation gets for the rows its row-reading
-	// statement returned: a create and a revoke write first and read last.
 	outcome func(rows ...[]any) outcome
 
-	// notFound is whether a result with no row is ErrNotFound. Creating always
-	// returns the row it inserted, so for it no row is a defect.
+	// Creating always returns the row it inserted, so for it no row is a defect.
 	notFound bool
 
-	// call runs the operation. A list reports its first invitation.
 	call func(*store.Store) (store.Invitation, error)
 }
 
 func asIs(values []any) []any { return values }
 
-// readLast is the outcome of a batch of writes that return nothing followed by
-// a read that returned rows: the batch an invitation create (two writes) and an
-// invitation revoke (one write) run.
 func readLast(writes int) func(rows ...[]any) outcome {
 	return func(rows ...[]any) outcome {
 		results := make([]store.Result, writes+1)
@@ -175,7 +150,6 @@ func invitationOps(t *testing.T) []invitationOp {
 	}
 }
 
-// newInvitation is a valid invitation to create.
 func newInvitation(t *testing.T) store.NewInvitation {
 	t.Helper()
 
@@ -185,12 +159,8 @@ func newInvitation(t *testing.T) store.NewInvitation {
 	}
 }
 
-// invHash is a token hash: 32 bytes.
 func invHash() []byte { return []byte("0123456789abcdef0123456789abcdef") }
 
-// TestInvitationDecoding holds how a returned row becomes an Invitation, for
-// every operation that returns one.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestInvitationDecoding(t *testing.T) {
 	t.Parallel()
@@ -263,9 +233,7 @@ func TestInvitationDecoding(t *testing.T) {
 	}
 }
 
-// TestInvitationDefects holds that a row that is not the invitation row the
-// query promises is a defect, never a partial invitation: an admin must not be
-// shown (or act on) an invitation read from a broken row.
+// A broken row is a defect, never a partial invitation an admin could act on.
 func TestInvitationDefects(t *testing.T) {
 	t.Parallel()
 
@@ -323,9 +291,6 @@ func TestInvitationDefects(t *testing.T) {
 	}
 }
 
-// TestInvitationRowCounts holds how the number of rows a statement returned is
-// read: no row is a missing invitation (or, for a create, a defect), and more
-// than one is a defect, because every statement names one primary key.
 func TestInvitationRowCounts(t *testing.T) {
 	t.Parallel()
 
@@ -376,8 +341,6 @@ func TestInvitationRowCounts(t *testing.T) {
 	}
 }
 
-// TestListInvitations holds the list: every row, in the order the database
-// returned it, and an empty list that is not nil.
 func TestListInvitations(t *testing.T) {
 	t.Parallel()
 
@@ -421,7 +384,6 @@ func TestListInvitations(t *testing.T) {
 				t.Errorf("ids = %v, want %v", ids, test.ids)
 			}
 
-			// A revoked row stays in the list.
 			if len(got) == 3 && got[1].RevokedAt == nil {
 				t.Errorf("revoked invitation lost its revocation: %+v", got[1])
 			}
@@ -429,8 +391,7 @@ func TestListInvitations(t *testing.T) {
 	}
 }
 
-// TestListInvitationsWithADefectiveRow holds that one bad row fails the whole
-// list: a partial list would look like a complete one.
+// One bad row fails the whole list: a partial list would look complete.
 func TestListInvitationsWithADefectiveRow(t *testing.T) {
 	t.Parallel()
 
@@ -445,14 +406,10 @@ func TestListInvitationsWithADefectiveRow(t *testing.T) {
 	}
 }
 
-// withVerdict is the row an update returns: the verdict, then the invitation.
 func withVerdict(verdict any, invitation []any) []any {
 	return append([]any{verdict}, invitation...)
 }
 
-// TestUpdateNumInvitesOutcome holds how the verdict and the row an update
-// returned are read: the verdict is the first column, 1 or 0, and the row comes
-// back either way, so the feature can say why a change did not apply.
 func TestUpdateNumInvitesOutcome(t *testing.T) {
 	t.Parallel()
 
@@ -509,9 +466,7 @@ func TestUpdateNumInvitesOutcome(t *testing.T) {
 	}
 }
 
-// TestUpdateNumInvitesVerdictDefects holds that a verdict that is not exactly 0
-// or 1, or a row that does not lead with one, is a defect: a refusal must not
-// be read as an applied change or the other way around.
+// A refusal must not be read as an applied change or the other way around.
 func TestUpdateNumInvitesVerdictDefects(t *testing.T) {
 	t.Parallel()
 
@@ -549,11 +504,6 @@ func TestUpdateNumInvitesVerdictDefects(t *testing.T) {
 	}
 }
 
-// invitationSelect is the columns of the statement that reads an invitation
-// with its secret and its organization: the invitation's own, the use count
-// (counted in the statement), the secret's expiry, revocation and creation time,
-// and the organization it names and the role in it, a LEFT JOIN so that an
-// invitation that names none is still read.
 const invitationSelect = "SELECT i.id AS id, i.type AS type, i.label AS label, i.num_invites AS num_invites, " +
 	"(SELECT count(*) FROM users u WHERE u.invitation_id = i.id) AS uses, " +
 	"s.expires_at AS expires_at, s.revoked_at AS revoked_at, i.created_by AS created_by, " +
@@ -561,10 +511,6 @@ const invitationSelect = "SELECT i.id AS id, i.type AS type, i.label AS label, i
 	"FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind " +
 	"LEFT JOIN invitation_orgs o ON o.invitation_id = i.id"
 
-// TestListInvitationsStatement pins the list: every invitation (no filter, so
-// revoked ones are included), joined to its secret on the id and the kind,
-// newest first with the id as the tie-break, and a use count that is counted in
-// the statement.
 func TestListInvitationsStatement(t *testing.T) {
 	t.Parallel()
 
@@ -583,8 +529,6 @@ func TestListInvitationsStatement(t *testing.T) {
 	}
 }
 
-// TestGetInvitationStatement pins the read: one invitation by its id, with the
-// columns and joins of the list, and nothing that writes.
 func TestGetInvitationStatement(t *testing.T) {
 	t.Parallel()
 
@@ -603,11 +547,6 @@ func TestGetInvitationStatement(t *testing.T) {
 	})
 }
 
-// TestCreateInvitationStatements pins the batch: the secret, then the
-// invitation's own row, then the read of both, with the arguments in column
-// order. The kind is an argument in both writes, the expiry is always bound (it
-// is NOT NULL on the secret), and what the caller parsed is what is sent.
-//
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestCreateInvitationStatements(t *testing.T) {
 	t.Parallel()
@@ -673,8 +612,7 @@ func TestCreateInvitationStatements(t *testing.T) {
 					args: test.inv,
 				},
 				wantStatement{
-					// The response is the database's view of both rows, read
-					// after the writes in the same batch.
+
 					fragments: []string{invitationSelect + " WHERE i.id = ?"},
 					args:      []any{invitationID},
 				},
@@ -683,9 +621,7 @@ func TestCreateInvitationStatements(t *testing.T) {
 	}
 }
 
-// TestCreateInvitationReturnsTheStoredRow holds that the result is what the
-// database returned and not the caller's copy: the response to a create is the
-// database's view of the row.
+// The response to a create is the database's view of the row, not the caller's copy.
 func TestCreateInvitationReturnsTheStoredRow(t *testing.T) {
 	t.Parallel()
 
@@ -706,7 +642,6 @@ func TestCreateInvitationReturnsTheStoredRow(t *testing.T) {
 	}
 }
 
-// newInvitationOrg is the organization namedOrgID as role, for newInvitation to name.
 func newInvitationOrg(t *testing.T, role string) *store.NewInvitationOrg {
 	t.Helper()
 
@@ -723,12 +658,7 @@ func newInvitationOrg(t *testing.T, role string) *store.NewInvitationOrg {
 	return &store.NewInvitationOrg{OrgID: orgID, Role: parsed}
 }
 
-// TestCreateInvitationWithAnOrgStatements pins the batch of an invitation that
-// names an organization: the secret, the invitation, then the organization, then
-// the read of all of it. What makes it safe is in the statement: the organization
-// is a subselect that must find a standard organization at the write (NULL
-// otherwise, which NOT NULL turns into a failure of the whole batch), the kind is
-// an argument and never a literal, and the time is the invitation's.
+// The organization is a subselect that must find a standard organization at the write.
 func TestCreateInvitationWithAnOrgStatements(t *testing.T) {
 	t.Parallel()
 
@@ -774,8 +704,6 @@ func TestCreateInvitationWithAnOrgStatements(t *testing.T) {
 	}
 }
 
-// TestCreateInvitationWithoutAnOrgWritesNoOrg holds that an invitation that
-// names none sends no statement about one.
 func TestCreateInvitationWithoutAnOrgWritesNoOrg(t *testing.T) {
 	t.Parallel()
 
@@ -795,13 +723,8 @@ func TestCreateInvitationWithoutAnOrgWritesNoOrg(t *testing.T) {
 	}
 }
 
-// TestCreateInvitationWithAnOrgOutcomes holds how the database's refusal of the
-// batch is read. Only the NOT NULL failure of the invitation's organization is
-// the organization being unavailable (a sandbox, or no such organization):
-// it carries ErrInvitationOrgUnavailable and the database's text for the log, and not
-// ErrConflict. Every other constraint failure is a defect, as it is for a create
-// without an organization: the id, the hashes and the invitation are generated, so
-// nothing else in the batch can be the client's doing.
+// Only the NOT NULL failure of the organization is ErrInvitationOrgUnavailable (without
+// ErrConflict); every other constraint failure is a defect, since every value is generated.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestCreateInvitationWithAnOrgOutcomes(t *testing.T) {
@@ -877,21 +800,13 @@ func TestCreateInvitationWithAnOrgOutcomes(t *testing.T) {
 	}
 }
 
-// TestCreateInvitationCreatorOutcomes holds how the database's refusal of the
-// invitation's type, which is NULL when the creator is revoked or gone, is read,
-// with and without an organization named: the NOT NULL failure of
-// invitations.type is ErrAccountRevoked, carrying the database's text for the log
-// and neither ErrConflict (the feature would take it for a client error) nor
-// ErrInvitationOrgUnavailable. A failure of any other column of the invitation is
-// a defect and is never read as a revoked creator, and an organization that
-// cannot be named is still told from one.
+// The NOT NULL failure of invitations.type is ErrAccountRevoked, and neither ErrConflict (the
+// feature would take it for a client error) nor ErrInvitationOrgUnavailable.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestCreateInvitationCreatorOutcomes(t *testing.T) {
 	t.Parallel()
 
-	// what is the outcome wanted: the creator is revoked, the organization cannot
-	// be named, or neither, which is a defect.
 	const (
 		revoked     = "revoked"
 		unavailable = "unavailable"
@@ -955,10 +870,6 @@ func TestCreateInvitationCreatorOutcomes(t *testing.T) {
 	}
 }
 
-// checkCreateRefusal holds what every refused create is: it returns nothing, is
-// never a conflict the feature could mistake for the client's, is classified only
-// when it is a defect, and is ErrAccountRevoked and ErrInvitationOrgUnavailable
-// exactly when it is wanted to be, and never both.
 func checkCreateRefusal(t *testing.T, got store.Invitation, err error, revoked, unavailable bool) {
 	t.Helper()
 
@@ -983,8 +894,6 @@ func checkCreateRefusal(t *testing.T, got store.Invitation, err error, revoked, 
 	}
 }
 
-// TestCreateInvitationWithAnOrgFailures holds the platform failures of the
-// four-statement batch, which are those of any create.
 func TestCreateInvitationWithAnOrgFailures(t *testing.T) {
 	t.Parallel()
 
@@ -1011,13 +920,9 @@ func TestCreateInvitationWithAnOrgFailures(t *testing.T) {
 	}
 }
 
-// TestCreateInvitationWithAnOrgNeedsTheRowBack holds that a create with an organization
-// whose last statement reads no row is a defect, as for a create without one: the
-// row was written by the batch, so it is always read back.
 func TestCreateInvitationWithAnOrgNeedsTheRowBack(t *testing.T) {
 	t.Parallel()
 
-	// The organization's own statement returns no rows, and the read after it does.
 	fake := newFake(readLast(3)())
 
 	invitation := newInvitation(t)
@@ -1028,13 +933,8 @@ func TestCreateInvitationWithAnOrgNeedsTheRowBack(t *testing.T) {
 	checkErr(t, err, defectOf(store.CodeInvitationCreateRejected))
 }
 
-// TestUpdateNumInvitesStatement pins what makes the update safe: the row is
-// matched by id alone, the conditions decide the SET and are repeated as the
-// verdict, the invitation counts as revoked by its secret (which must exist and
-// be of the invitation's kind) only once the secret's revoked_at has come, as the
-// active predicate of every other secret decides it (?4, now), and the
-// parameters are numbered, so the cap is bound twice (?1 the value, ?2 the same
-// value compared with the count).
+// The cap is bound twice (?1 the value, ?2 compared with the count), and the verdict repeats
+// the SET's conditions.
 func TestUpdateNumInvitesStatement(t *testing.T) {
 	t.Parallel()
 
@@ -1077,11 +977,7 @@ func TestUpdateNumInvitesStatement(t *testing.T) {
 	}
 }
 
-// TestRevokeInvitationStatements pins the revocation: the secret's earlier time
-// is kept and a later one brought forward (the min with now), the secret is
-// matched by id and by the invitation kind, an argument, so nothing else's
-// secret can be revoked, and the row is read in the same batch, which tells
-// "already revoked" from "no such invitation".
+// The secret is matched by id and the invitation kind, so nothing else's secret is revoked.
 func TestRevokeInvitationStatements(t *testing.T) {
 	t.Parallel()
 
@@ -1104,9 +1000,6 @@ func TestRevokeInvitationStatements(t *testing.T) {
 	)
 }
 
-// TestRevokeInvitationReturnsTheRowAsLeft holds that a revoke of an invitation
-// that was already revoked is the same answer as a first revoke: the row, with
-// whichever time the write left.
 func TestRevokeInvitationReturnsTheRowAsLeft(t *testing.T) {
 	t.Parallel()
 
@@ -1136,8 +1029,7 @@ func TestRevokeInvitationReturnsTheRowAsLeft(t *testing.T) {
 	}
 }
 
-// TestInvitationQueriesNeverReturnTheToken holds that no statement can return
-// the token's hash: a token is shown once, in the response that created it.
+// A token is shown once, in the response that created it.
 func TestInvitationQueriesNeverReturnTheToken(t *testing.T) {
 	t.Parallel()
 
@@ -1160,9 +1052,6 @@ func TestInvitationQueriesNeverReturnTheToken(t *testing.T) {
 	}
 }
 
-// TestInvitationFailures holds how a failed or malformed batch is reported by
-// each operation. The writes' constraint failures differ from the reads', so
-// they have their own tests below.
 func TestInvitationFailures(t *testing.T) {
 	t.Parallel()
 
@@ -1191,12 +1080,8 @@ func TestInvitationFailures(t *testing.T) {
 	}
 }
 
-// invitationsDescription is the client-safe text of an Unavailable failure.
 const invitationsDescription = "invitations are temporarily unavailable"
 
-// TestRevokeInvitationFailures holds how a failed or malformed batch is
-// reported. The write sets a time and can violate no constraint a client could
-// cause, so a conflict is the schema disagreeing with the code: a defect.
 func TestRevokeInvitationFailures(t *testing.T) {
 	t.Parallel()
 
@@ -1206,10 +1091,7 @@ func TestRevokeInvitationFailures(t *testing.T) {
 		})
 }
 
-// TestCreateInvitationFailures holds how a failed or malformed batch is
-// reported. A UNIQUE collision (the id and the token hash are both generated by
-// the server) and a NOT NULL failure are not the client's to resolve, so unlike
-// other creates they are defects and not conflicts.
+// A UNIQUE or NOT NULL failure is a defect, not a conflict: the values are generated.
 func TestCreateInvitationFailures(t *testing.T) {
 	t.Parallel()
 
@@ -1223,9 +1105,6 @@ func TestCreateInvitationFailures(t *testing.T) {
 			_, err := fake.store().CreateInvitation(context.Background(), newInvitation(t))
 
 			if f.conflict {
-				// A defect, not a conflict. Its text is kept for the log, but the
-				// sentinel is not in the chain, so a feature that matches on it
-				// cannot mistake this for the client's doing.
 				checkErr(t, err, defectOf(store.CodeInvitationCreateRejected))
 
 				if !strings.Contains(err.Error(), f.outcome.err.Error()) {
@@ -1246,8 +1125,6 @@ func TestCreateInvitationFailures(t *testing.T) {
 	}
 }
 
-// TestInvitationCodes pins the wire codes the operations report. Clients and
-// dashboards match on them, so they change only deliberately.
 func TestInvitationCodes(t *testing.T) {
 	t.Parallel()
 

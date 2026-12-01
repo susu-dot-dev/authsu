@@ -4,21 +4,17 @@ import (
 	"context"
 )
 
-// This file exposes the unexported helpers to the external test package. It is
-// compiled only into tests. Each area that adds helpers to test directly should
-// add its own <area>_export_test.go rather than editing this file.
+// This file exposes the unexported helpers to the external test package.
 
 // NewWithMarshal returns a Store whose JSON encoder is marshal.
 func NewWithMarshal(exec Exec, marshal func(any) ([]byte, error)) *Store {
 	return &Store{exec: exec, marshal: marshal}
 }
 
-// helperOp is the operation the exported helpers report their failures as.
 func helperOp() op {
 	return op{failed: HelperFailed, rejected: HelperRejected, description: HelperDescription}
 }
 
-// Codes and description of the operation the helpers below fail as.
 const (
 	HelperFailed      = "helper_failed"
 	HelperRejected    = "helper_rejected"
@@ -33,9 +29,8 @@ func Run(ctx context.Context, s *Store, statements ...Statement) ([]Result, erro
 // ChangedOnce exposes changedOnce.
 func ChangedOnce(res Result) (bool, error) { return changedOnce(helperOp(), res) }
 
-// readKinds returns a reader of one row that applies the named column readers
-// in order and collects what they return. Optional kinds collect nil or the
-// value itself rather than a pointer, so a table can compare them with ==.
+// readKinds applies the named column readers in order; optional kinds collect nil
+// or the value itself, so a table can compare them with ==.
 func readKinds(kinds []string) func(*row) []any {
 	readers := map[string]func(*row) any{
 		"text":    func(r *row) any { return r.text() },

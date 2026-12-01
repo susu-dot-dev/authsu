@@ -87,10 +87,8 @@ func bearerFailureCases() map[string]bearerFailureCase {
 	}
 }
 
-// TestBearerFormatOfEveryFailure: on a route of a protected resource every failure
-// is in the RFC 6749 body, a 401 is invalid_token whatever its own code with the
-// Bearer challenge that names it, a 403 insufficient_scope carries its challenge,
-// and nothing else carries one: a 405 or a 503 is no verdict on the token.
+// TestBearerFormatOfEveryFailure: a 401 is invalid_token with the Bearer
+// challenge, a 403 insufficient_scope carries its own, and nothing else does.
 func TestBearerFormatOfEveryFailure(t *testing.T) {
 	t.Parallel()
 
@@ -116,8 +114,7 @@ func TestBearerFormatOfEveryFailure(t *testing.T) {
 	}
 }
 
-// TestBearerRouteCarriesNoChallengeOnSuccess: a success is plain, and the token
-// endpoint's own format is unchanged by the new one.
+// TestBearerRouteCarriesNoChallengeOnSuccess: a success is plain and the token endpoint's format is unchanged.
 func TestBearerRouteCarriesNoChallengeOnSuccess(t *testing.T) {
 	t.Parallel()
 
@@ -133,9 +130,8 @@ func TestBearerRouteCarriesNoChallengeOnSuccess(t *testing.T) {
 	}
 }
 
-// TestBearerChallengeOfTheBoundaryFailures: the failures the route layer itself
-// makes (a method it does not take, a body too large) are in the same format, and
-// are no verdict on a token, so carry no challenge.
+// TestBearerChallengeOfTheBoundaryFailures: the boundary's own failures are in
+// the same format and carry no challenge, since they are no verdict on a token.
 func TestBearerChallengeOfTheBoundaryFailures(t *testing.T) {
 	t.Parallel()
 
@@ -163,10 +159,8 @@ func splitCORS(allowed string) http.Handler {
 	return httpapi.CORS(func() string { return allowed }, httpapi.CORSPaths{Split: []string{pathUserInfo}}, mux)
 }
 
-// TestCORSSplitResponses: on a split path a request that carries an Authorization
-// header is answered as a public path is (the wildcard, never credentials, for any
-// origin), every other request as the credentialed policy does (the UI's origin with
-// credentials, nothing for a stranger), and every answer varies on Authorization.
+// TestCORSSplitResponses: a request with an Authorization header is answered as
+// a public path, any other as the credentialed policy, and every answer varies on Authorization.
 func TestCORSSplitResponses(t *testing.T) {
 	t.Parallel()
 
@@ -228,11 +222,9 @@ func TestCORSSplitResponses(t *testing.T) {
 	}
 }
 
-// TestCORSSplitPreflight: a preflight that asks to send Authorization is answered
-// for any origin, for GET and POST and Content-Type and Authorization only, with no
-// credentials; one that does not is the credentialed policy's (the UI's origin only,
-// Content-Type only); and one that asks for any other header is refused whichever
-// way it came.
+// TestCORSSplitPreflight: a preflight asking for Authorization is answered for
+// any origin without credentials, one that does not is the credentialed
+// policy's, and one asking for any other header is refused.
 func TestCORSSplitPreflight(t *testing.T) {
 	t.Parallel()
 
@@ -290,8 +282,7 @@ func TestCORSSplitPreflight(t *testing.T) {
 	}
 }
 
-// TestCORSSplitPreflightHeaders holds the exact Allow-Headers of a bearer preflight:
-// what the policy allows, in a fixed order, and none when anything else is asked.
+// TestCORSSplitPreflightHeaders holds the exact Allow-Headers of a bearer preflight.
 func TestCORSSplitPreflightHeaders(t *testing.T) {
 	t.Parallel()
 
@@ -335,9 +326,8 @@ func TestCORSSplitPreflightHeaders(t *testing.T) {
 	}
 }
 
-// TestCORSSplitNeedsNoConfiguration: the bearer branch does not depend on UI_ORIGIN,
-// so UserInfo is served to a token holder on any origin from a deployment with none;
-// the cookie branch then allows nobody.
+// TestCORSSplitNeedsNoConfiguration: the bearer branch does not depend on
+// UI_ORIGIN; the cookie branch then allows nobody.
 func TestCORSSplitNeedsNoConfiguration(t *testing.T) {
 	t.Parallel()
 
@@ -363,8 +353,7 @@ func TestCORSSplitNeedsNoConfiguration(t *testing.T) {
 	}
 }
 
-// TestCORSPathsOverlapPanics: a path in more than one set is a mistake found when the
-// handler is built.
+// TestCORSPathsOverlapPanics: a path in more than one set is found at construction.
 func TestCORSPathsOverlapPanics(t *testing.T) {
 	t.Parallel()
 

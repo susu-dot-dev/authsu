@@ -144,9 +144,7 @@ type scopeCase struct {
 	openid bool
 }
 
-// appScopeCases is the table, against the App resource: Pages and MCP scopes, the
-// claims profile and email, defaulting to the Pages scopes. offline_access is
-// read and dropped.
+// appScopeCases is the table against the App resource.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func appScopeCases() []scopeCase {
@@ -497,12 +495,8 @@ func TestZeroOAuthScopesIsEmpty(t *testing.T) {
 	)
 }
 
-// TestResourceTablesFitTheirBounds: every identifier of both tables fits the
-// bound the schema carries, and the widest request a client can make of either
-// resource (every scope it defines, once, with openid) is either accepted and
-// fits what a grant stores, or is refused for naming more than a request may.
-// A legitimate grant never reaches a CHECK, and a table changed to outgrow the
-// bounds fails here, loudly, and not in a client's login.
+// TestResourceTablesFitTheirBounds: a table that outgrows the schema bounds fails
+// here and not in a client's login.
 func TestResourceTablesFitTheirBounds(t *testing.T) {
 	t.Parallel()
 

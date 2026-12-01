@@ -5,26 +5,16 @@ SHELL := /bin/bash
 
 include tools.env
 
-# Local D1 state (git-ignored via .wrangler). Dev and e2e use different
-# directories so e2e can wipe its own state without touching dev data.
 DEV_STATE := .wrangler/state
-# Origins for `make dev`, passed as --var so they override the deployment's
-# API_ORIGIN and UI_ORIGIN in wrangler.jsonc. The API listens on DEV_PORT; the UI
-# is a separate dev server on DEV_UI_PORT, and UI_ORIGIN is its origin because
-# that is where passkey ceremonies run and what CORS allows (docs/runbook.md,
-# "Frontend on another origin"). The relying party ID is derived from it.
+# --var overrides the origins in wrangler.jsonc; see docs/runbook.md.
 DEV_PORT := 8787
 DEV_UI_PORT := 3000
 DEV_ORIGIN_VARS := --var API_ORIGIN:http://localhost:$(DEV_PORT) --var UI_ORIGIN:http://localhost:$(DEV_UI_PORT)
 
-# E2E uses its own state, never the dev state.
 E2E_STATE := .wrangler/e2e-state
 
-# The wasm is a real file target, so it is built once and shared:
-# `size`, `test-e2e` and CI's downstream jobs all consume the same build/. Make
-# rebuilds it only when a Go source, the module files or the build recipe
-# changed. TinyGo has no incremental compilation, so this is the only way to
-# skip the ~20s compile. Tests, migrations and docs are not inputs.
+# TinyGo has no incremental compilation, so the wasm is a file target that Make
+# rebuilds only when a non-test input changes.
 WASM        := build/app.wasm
 SIZE_REPORT := build/size-full.txt
 WASM_DEPS   := $(shell git ls-files --cached --others --exclude-standard -- \
@@ -56,8 +46,6 @@ check-tools: ## Verify local tool versions match tools.env
 
 # ---- quality ----------------------------------------------------------------
 
-# Go files to format: tracked plus untracked-but-not-ignored, so .gitignore
-# keeps .tools/, node_modules/ and build/ out, and new files are still checked.
 GO_FILES = $$(git ls-files --cached --others --exclude-standard -- '*.go')
 
 .PHONY: fmt
@@ -112,16 +100,12 @@ lint: ## golangci-lint (host, e2e, and the js/wasm entrypoint)
 
 # ---- build / local dev ------------------------------------------------------
 
-# In CI only the `build` job has TinyGo; the jobs that download its artifact set
-# PREBUILT=1 so a stale-looking build/ fails loudly instead of falling through
-# to a TinyGo that is not installed (or silently testing a different binary).
+# PREBUILT=1 (CI jobs without TinyGo) makes a stale build/ fail instead of rebuilding.
 $(WASM): $(WASM_DEPS)
 	@if [ -n "$(PREBUILT)" ]; then \
 	  echo "PREBUILT is set but $(WASM) is missing or older than its sources"; exit 1; fi
 	npm run build
 
-# `-size full` is a second link of the same program, only needed for the size
-# report, so it is a separate target that `size` (and CI's build job) asks for.
 $(SIZE_REPORT): $(WASM_DEPS)
 	@if [ -n "$(PREBUILT)" ]; then \
 	  echo "PREBUILT is set but $(SIZE_REPORT) is missing or older than its sources"; exit 1; fi
@@ -145,9 +129,7 @@ dev: migrate-local ## Run the Worker locally on :8787 (local D1, UI origin on :3
 	npx wrangler dev --local --port $(DEV_PORT) --persist-to $(DEV_STATE) $(DEV_ORIGIN_VARS)
 
 # ---- configuration ----------------------------------------------------------
-# AUTH_HMAC_SECRET, OAUTH_SIGNING_KEY and FIRST_RUN_SECRET (secrets) and API_ORIGIN,
-# UI_ORIGIN (vars).
-# See docs/runbook.md, "Secrets and variables". scripts/config.sh does the work.
+# See docs/runbook.md. scripts/config.sh does the work.
 
 .PHONY: config-get
 config-get: ## Show API_ORIGIN and UI_ORIGIN, whether AUTH_HMAC_SECRET, OAUTH_SIGNING_KEY, FIRST_RUN_SECRET and APP_CLIENT_SECRET are set (never their values)
@@ -180,16 +162,7 @@ config-set-app-client-secret: ## Generate APP_CLIENT_SECRET (app.susu.dev's toke
 	@./scripts/config.sh set-app-client-secret $(ARGS)
 
 # ---- end-to-end tests -------------------------------------------------------
-# Runs the real Worker: the prebuilt wasm under `wrangler dev` (workerd with a
-# simulated D1) on a throwaway state directory and a free port, driven over
-# HTTP. wrangler.e2e.jsonc has no build.command, so wrangler serves exactly the
-# build/ that make produced instead of rebuilding it.
-#
-# The suite is cut into slices that each run on their own Worker and database
-# (docs/TESTING.md, "End-to-end tests"). Locally the harness runs E2E_SHARDS
-# slices (default 2) as parallel processes; E2E_SHARDS=1 runs it all on one
-# Worker. CI runs one slice per job instead: it sets E2E_SHARD_INDEX and
-# E2E_SHARD_TOTAL, which this target passes through to the harness untouched.
+# See docs/TESTING.md. CI sets E2E_SHARD_INDEX and E2E_SHARD_TOTAL, passed through untouched.
 
 .PHONY: test-e2e
 test-e2e: $(WASM) ## End-to-end tests against the built Worker (E2E_SHARDS=n for n parallel Workers, default 2)
@@ -204,7 +177,5 @@ clean: ## Remove build outputs
 .PHONY: check
 check: check-tools fmt-check tidy-check vet lint test coverage ## Fast pre-commit gate (no wasm build, no e2e)
 
-# One build feeds both size and e2e. CI builds it once in a `build`
-# job and hands build/ to the others as an artifact.
 .PHONY: ci
 ci: check size test-e2e ## Everything CI runs

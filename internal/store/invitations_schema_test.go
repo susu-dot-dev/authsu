@@ -11,19 +11,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file is the seam between the invitation columns and the Go bounds that
-// have no regular row in schema_test.go: a CHECK that is only a lower limit, a
-// column with no CHECK at all (whose only bound is that JavaScript holds the
-// value exactly), and the text of a column Go writes a constant to. The label
-// and the token hash are already covered by schemaBounds.
-//
-// Each row reads one declaration out of the migrations (the whitespace-collapsed
-// text, see migrations) with a pattern whose capture groups are the limits it
-// states, and a check that says how Go's range breaks them, or "" if it fits.
-// Every match of the pattern must hold.
+// This file covers the invitation bounds with no regular row in schema_test.go: a lower-limit
+// CHECK, a column with no CHECK, and a constant Go writes.
 
-// invitationBound is one declaration of the invitations table checked against
-// what Go can send.
 type invitationBound struct {
 	name    string
 	pattern string
@@ -34,9 +24,6 @@ func invitationBounds() []invitationBound {
 	return []invitationBound{numInvitesLowerBound(), numInvitesUpperBound(), expiresAtBound(), typeBound()}
 }
 
-// numInvitesLowerBound: the schema refuses num_invites <= 0. Go's smallest
-// value must be above that, and Go must refuse the value the schema's own limit
-// names (the first one the database would refuse).
 func numInvitesLowerBound() invitationBound {
 	return invitationBound{
 		name:    "num_invites has a lower limit below Go's smallest",
@@ -59,9 +46,8 @@ func numInvitesLowerBound() invitationBound {
 	}
 }
 
-// numInvitesUpperBound: there is no upper limit in the schema, and D1 moves
-// integers through JavaScript as float64, so the cap must stay exactly
-// representable.
+// numInvitesUpperBound: D1 moves integers through JavaScript as float64, so the cap must
+// stay exactly representable.
 func numInvitesUpperBound() invitationBound {
 	return invitationBound{
 		name:    "num_invites is an integer column and Go's largest is JavaScript-safe",
@@ -83,10 +69,7 @@ func numInvitesUpperBound() invitationBound {
 	}
 }
 
-// expiresAtBound: secrets.expires_at is NOT NULL and has no CHECK (the pattern
-// needs the comma straight after NOT NULL), so the only bound on it is Go's: no
-// larger than a number JavaScript holds exactly, even for a clock that is far
-// ahead.
+// expiresAtBound: secrets.expires_at has no CHECK, so Go's bound is the only one.
 func expiresAtBound() invitationBound {
 	return invitationBound{
 		name:    "expires_at is an unconstrained integer and Go's largest is JavaScript-safe",
@@ -106,7 +89,6 @@ func expiresAtBound() invitationBound {
 				return "Go accepts an expiry above the JavaScript-safe range"
 			}
 
-			// With the clock of the tests, the farthest expiry is the horizon.
 			farthest := invExpiry(t, now.Add(input.ExpiryHorizon).Unix(), now).Unix()
 			if farthest > input.MaxSafeInteger {
 				return "the farthest expiry is not JavaScript-safe"
@@ -117,7 +99,6 @@ func expiresAtBound() invitationBound {
 	}
 }
 
-// typeBound: the type is written from a Go constant, not parsed from a client.
 func typeBound() invitationBound {
 	return invitationBound{
 		name: "the first-run type fits the type column",
@@ -140,8 +121,6 @@ func typeBound() invitationBound {
 	}
 }
 
-// TestInvitationBoundsFitTheSchema holds that every value the invitation
-// operations can send fits what the invitations table and its secret accept.
 func TestInvitationBoundsFitTheSchema(t *testing.T) {
 	t.Parallel()
 
@@ -176,10 +155,6 @@ func TestInvitationBoundsFitTheSchema(t *testing.T) {
 	}
 }
 
-// TestInvitationStoreSendsNothingLargerThanItsBounds holds that the values the
-// store binds are exactly the parsed ones: the largest cap, the longest label
-// and the farthest expiry reach the statement unchanged, so what the bounds
-// above prove about the parsers holds for what the database receives.
 func TestInvitationStoreSendsNothingLargerThanItsBounds(t *testing.T) {
 	t.Parallel()
 
@@ -197,8 +172,6 @@ func TestInvitationStoreSendsNothingLargerThanItsBounds(t *testing.T) {
 
 	secretArgs, invitationArgs := fake.calls[0][0].Args, fake.calls[0][1].Args
 
-	// The arguments are: id, kind, type, the creator (for the subselect that
-	// tests it is unrevoked), label, num_invites and the creator.
 	if got, _ := invitationArgs[5].(int64); got != input.MaxNumInvites || got > input.MaxSafeInteger {
 		t.Errorf("num_invites = %v", invitationArgs[5])
 	}

@@ -165,9 +165,8 @@ func TestGenerateReaderFailures(t *testing.T) {
 	}
 }
 
-// TestGenerateAcceptsAnExactReader: a reader holding exactly BodyBytes bytes,
-// delivered a byte at a time, is enough. All-ones input encodes to 42 "_"
-// characters and a last one of 0b111100 ("8"): 4 data bits, 2 zero bits.
+// TestGenerateAcceptsAnExactReader: exactly BodyBytes bytes, delivered one at a
+// time, is enough. All-ones input ends in "8": 4 data bits, 2 zero bits.
 func TestGenerateAcceptsAnExactReader(t *testing.T) {
 	t.Parallel()
 
@@ -251,8 +250,7 @@ func TestHashCoversThePrefix(t *testing.T) {
 	}
 }
 
-// TestNoPrefixStartsAnother: a reader that expects one kind refuses every other
-// by its prefix, which only holds if no kind's prefix begins with another's.
+// TestNoPrefixStartsAnother: refusing another kind by prefix only works if no prefix begins with another.
 func TestNoPrefixStartsAnother(t *testing.T) {
 	t.Parallel()
 

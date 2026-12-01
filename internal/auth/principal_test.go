@@ -58,8 +58,7 @@ func sorted(names ...string) []scope.Scope {
 	return list(names...).Expand().Sorted()
 }
 
-// principalCase is a credential to present and the Principal the handler must
-// see for it.
+// principalCase is a credential to present and the Principal the handler must see for it.
 type principalCase struct {
 	name string
 	// present builds the credential on the rig and says what the principal is.
@@ -79,8 +78,7 @@ func sessionPrincipalCase(name, role string) principalCase {
 	}}
 }
 
-// orgSessionPrincipalCase is a stored session of a member of the organization
-// org: the principal carries it, and no sandbox.
+// orgSessionPrincipalCase is a stored session of a member of the organization org.
 func orgSessionPrincipalCase(name, org string) principalCase {
 	return principalCase{name, func(r *rig) (carried, principalWant) {
 		issued := r.sessionFor(roleMember)
@@ -94,8 +92,7 @@ func orgSessionPrincipalCase(name, org string) principalCase {
 	}}
 }
 
-// keyPrincipalCase is a stored API key as spec describes, and the principal it
-// must give.
+// keyPrincipalCase is a stored API key as spec describes, and the principal it must give.
 func keyPrincipalCase(name string, spec bearerSpec, want principalWant) principalCase {
 	return principalCase{name, func(r *rig) (carried, principalWant) {
 		issued := r.apiKey(spec)
@@ -228,8 +225,7 @@ func listPrincipalCases() []principalCase {
 	}
 }
 
-// damagedPrincipalCases are keys whose stored lists are damaged: each reads as
-// empty and grants nothing, and does not make the credential unusable.
+// damagedPrincipalCases are keys whose stored lists are damaged: each reads as empty and grants nothing.
 func damagedPrincipalCases() []principalCase {
 	cases := make([]principalCase, 0, 3*len(damaged()))
 
@@ -254,10 +250,8 @@ func damagedPrincipalCases() []principalCase {
 	return cases
 }
 
-// TestPrincipalIsTheStoredRow: who the caller is comes from the rows the store
-// returned for the credential, read now, and the scope lists are the stored
-// ones exactly as written plus their intersection. A damaged stored list reads
-// as empty and grants nothing.
+// TestPrincipalIsTheStoredRow: who the caller is comes from the stored rows read
+// now, and the scope lists are the stored ones as written plus their intersection.
 func TestPrincipalIsTheStoredRow(t *testing.T) {
 	t.Parallel()
 
@@ -298,10 +292,8 @@ func TestPrincipalIsTheStoredRow(t *testing.T) {
 	}
 }
 
-// TestRoleIsReadLive: the role is the account's now. A demotion takes effect on
-// the next request, and a promotion too, with the same token: nothing about the
-// role is in the token, so none can promote itself, and an admin scope on a
-// member's key grants nothing until the account is promoted.
+// TestRoleIsReadLive: the role is the account's now, so a demotion or promotion
+// takes effect on the next request with the same token.
 func TestRoleIsReadLive(t *testing.T) {
 	t.Parallel()
 
@@ -311,8 +303,7 @@ func TestRoleIsReadLive(t *testing.T) {
 	rec := r.serve(r.standardRoutes(), request{target: pathAdmin, cookies: []*http.Cookie{sessionCookie(issued)}})
 	wantFailure(t, r, rec, http.StatusForbidden, bodyForbidden, auth.CodeForbidden, nil)
 
-	// The same token, when the account is later promoted, is an administrator
-	// without a new token.
+	// The same token is an administrator once the account is promoted.
 	r.setSession(issued, func(row *store.ActiveSession) { row.Role = auth.RoleAdmin })
 
 	rec = r.serve(r.standardRoutes(), request{target: pathAdmin, cookies: []*http.Cookie{sessionCookie(issued)}})
@@ -329,7 +320,7 @@ func TestRoleIsReadLive(t *testing.T) {
 }
 
 // TestNoneRoutesNeverTouchTheCredential: a None route does not read the cookie,
-// the configuration or the store, and its caller has no principal.
+// the configuration or the store.
 func TestNoneRoutesNeverTouchTheCredential(t *testing.T) {
 	t.Parallel()
 
@@ -350,8 +341,7 @@ func TestNoneRoutesNeverTouchTheCredential(t *testing.T) {
 	}
 }
 
-// TestUnauthenticatedIsTheOneAnswer is the exported answer features use when
-// they learn mid-request that the session is gone.
+// TestUnauthenticatedIsTheOneAnswer is the exported answer features use when their session is gone.
 func TestUnauthenticatedIsTheOneAnswer(t *testing.T) {
 	t.Parallel()
 
@@ -380,11 +370,8 @@ func TestUnauthenticatedIsTheOneAnswer(t *testing.T) {
 	}
 }
 
-// TestPlatformRole: the role a store call compares the caller's own with, to give
-// the platform administrator's override, is the platform role for every credential
-// but an OAuth access token, whose user's role (even an administrator's) never
-// carries the override whoever holds its grant: the token is asked as the empty
-// role, which no account has.
+// TestPlatformRole: every credential but an OAuth access token gets the platform
+// role; the token is asked as the empty role, which no account has.
 func TestPlatformRole(t *testing.T) {
 	t.Parallel()
 
@@ -404,9 +391,7 @@ func TestPlatformRole(t *testing.T) {
 		{"no kind", "", auth.RoleAdmin, auth.RoleAdmin},
 	}
 
-	// The override is decided by the kind of credential and by nothing else: not
-	// by who holds the grant, so a token the user holds and one an agent holds
-	// are alike.
+	// The override is decided by the kind of credential alone, not by who holds the grant.
 	for _, agent := range []string{"", agentOne} {
 		for _, test := range tests {
 			t.Run(test.name+" agent "+agent, func(t *testing.T) {

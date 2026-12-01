@@ -3,25 +3,9 @@
 //nolint:goconst,funlen,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// schema_test.go holds the constraints of migrations/0001_schema.sql that
-// belong to the secrets design: the kind a secret has is binding, and a secret
-// and its kind's row are created and removed together.
-//
-// These are schema tests and not behaviour tests, so no request goes to the
-// Worker. They are here, against the real SQLite file the Worker uses with
-// foreign keys on as D1 has them, because the store's unit tests can only parse
-// the migration's text: whether a FOREIGN KEY on (id, kind) refuses a key
-// attached to a session's secret, and whether a trigger fires for a row deleted
-// by a cascade, are facts about SQLite that only running the statements can
-// show. Like the rest of this package they go through db_test.go for every
-// statement, and each test starts from reset.
-//
-// REVIEW.md categories covered: permission confusion (a kind's row cannot be
-// attached to another kind's secret, and no two tables can claim one secret),
-// interleaving's database half (deletes from either side leave no secret
-// without its row and no row without its secret) and type/bound confusion (a
-// hash is exactly 32 bytes of BLOB, never text). The OAuth kinds are held by
-// TestSchemaOAuthGrants and TestSchemaOAuthAccessTokens.
+// Schema tests run against the real SQLite file with foreign keys on, as D1 has
+// them: the store's unit tests can only parse the migration's text. No request
+// goes to the Worker. See docs/secrets_design.md.
 
 import (
 	"encoding/hex"
@@ -44,8 +28,7 @@ func schemaWorld(t *testing.T) {
 		"VALUES (?, randomblob(32), ?, randomblob(77), 0, '{}', strftime('%s','now'))", idN("0f00", 1), idUserB)
 }
 
-// kindRowInserts is the statement that writes a kind's own row for a secret
-// whose id is the first argument, and the kind it must be.
+// kindRowInserts writes a kind's own row for a secret id, and names the kind it must be.
 var kindRowInserts = map[string]struct{ kind, insert string }{ //nolint:gochecknoglobals // a read-only table of statements
 	tableInvitations: {kindInvitation, "INSERT INTO invitations (id, type, label, num_invites) VALUES (?, 'x', '', 1)"},
 	tableSessions: {kindSession, "INSERT INTO sessions (id, user_id, credential_id, granted_from) " +
@@ -53,11 +36,9 @@ var kindRowInserts = map[string]struct{ kind, insert string }{ //nolint:gocheckn
 	tableKeys: {kindAPIKey, "INSERT INTO api_keys (id, user_id, agent_id, name, scope) VALUES (?, '" + idUserB + "', NULL, 'k', '[]')"},
 }
 
-// TestSchemaAKindRowAttachesOnlyToItsOwnKind: each kind's table is bound to its
-// own kind by a foreign key on the id and the kind together. Every table is
-// tried against a secret of every kind, and the row is accepted only under the
-// kind of its own table. In particular an API key cannot be attached to a
-// session's secret, and two tables cannot claim one secret.
+// TestSchemaAKindRowAttachesOnlyToItsOwnKind: a kind's table accepts only a secret of
+// its own kind, so an API key cannot be attached to a session's secret and two
+// tables cannot claim one secret.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaAKindRowAttachesOnlyToItsOwnKind(t *testing.T) {
@@ -85,7 +66,6 @@ func TestSchemaAKindRowAttachesOnlyToItsOwnKind(t *testing.T) {
 		}
 	}
 
-	// A kind's row has at most one row per secret: the id is its primary key.
 	for table, row := range kindRowInserts {
 		t.Run(table+" has one row per secret", func(t *testing.T) {
 			id := secrets[row.kind]
@@ -99,9 +79,8 @@ func TestSchemaAKindRowAttachesOnlyToItsOwnKind(t *testing.T) {
 	}
 }
 
-// TestSchemaTheKindColumnIsFixed: each kind's table fixes its kind column to
-// one literal, so a row cannot claim another kind even where the foreign key
-// would allow it, and a kind's secret still refuses a row of another table.
+// TestSchemaTheKindColumnIsFixed: each kind's table fixes its kind column to one
+// literal, so a row cannot claim another kind even where the foreign key would allow it.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaTheKindColumnIsFixed(t *testing.T) {
@@ -111,7 +90,6 @@ func TestSchemaTheKindColumnIsFixed(t *testing.T) {
 	seedSecret(t, idN("0f20", 2), kindSession, newToken(tagSession))
 	seedSecret(t, idN("0f20", 3), kindInvitation, newToken(tagInvitation))
 
-	// The three statements each write an explicit kind.
 	insertKey := "INSERT INTO api_keys (id, kind, user_id, name, scope) VALUES (?, ?, '" + idUserB + "', 'k', '[]')"
 	insertSession := "INSERT INTO sessions (id, kind, user_id, credential_id, granted_from) " +
 		"VALUES (?, ?, '" + idUserB + "', '" + idN("0f00", 1) + "', randomblob(32))"
@@ -148,16 +126,13 @@ func TestSchemaTheKindColumnIsFixed(t *testing.T) {
 	}
 }
 
-// TestSchemaSecretsAreBounded: the backstop CHECKs of the secrets table and of
-// the columns of the kinds that hold bytes, against the real SQLite. A hash is a
-// BLOB of 32 bytes and nothing else (TEXT would be counted differently), and the
-// hash and the replay guard are unique.
+// TestSchemaSecretsAreBounded: a hash is a BLOB of exactly 32 bytes (TEXT would be
+// counted differently), and the hash and the replay guard are unique.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaSecretsAreBounded(t *testing.T) {
 	schemaWorld(t)
 
-	// A session secret and its row exist already, to collide with.
 	seedSession(t, idN("0f30", 1), idUserB)
 
 	collide := tokenHash(newToken(tagSession))
@@ -205,8 +180,6 @@ func TestSchemaSecretsAreBounded(t *testing.T) {
 	}
 
 	t.Run("a login that was already used", func(t *testing.T) {
-		// granted_from is the replay guard: a second session from the same login
-		// collides, and a value that is not 32 bytes of BLOB is refused.
 		grant := scalar(t, "SELECT hex(granted_from) FROM sessions WHERE id = ?", idN("0f30", 1))
 		if grant == "" {
 			t.Fatal("the seeded session has no grant")
@@ -260,9 +233,8 @@ func TestSchemaSecretsAreBounded(t *testing.T) {
 	})
 }
 
-// TestSchemaUserProfileIsBounded: the CHECK of users.profile, against the real
-// SQLite, is the backstop of the parsers' bounds on the name and the email. It
-// counts characters, not bytes, and accepts only JSON stored as text.
+// TestSchemaUserProfileIsBounded: the profile CHECK backstops the parsers' bounds,
+// counting characters rather than bytes and accepting only JSON stored as text.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaUserProfileIsBounded(t *testing.T) {
@@ -271,15 +243,13 @@ func TestSchemaUserProfileIsBounded(t *testing.T) {
 	const insert = "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at, org_id) " +
 		"VALUES (?, randomblob(16), 'member', ?, ?, 1, (SELECT id FROM orgs LIMIT 1))"
 
-	// padded is a profile whose name member makes it n characters in all.
 	padded := func(filler string, n int) string {
 		const syntax = len(`{"name":""}`)
 
 		return `{"name":"` + strings.Repeat(filler, n-syntax) + `"}`
 	}
 
-	// The worst case the parsers allow: a 128-byte name of angle brackets, each
-	// escaped to six bytes, and a 200-byte email.
+	// A 128-byte name of angle brackets (each escaped to six bytes) and a 200-byte email.
 	worst := `{"name":"` + strings.Repeat(`\u003c`, 128) + `","email":"` + strings.Repeat("e", 200) + `"}`
 
 	tests := []struct {
@@ -312,17 +282,11 @@ func TestSchemaUserProfileIsBounded(t *testing.T) {
 	}
 }
 
-// TestSchemaDeletionGoesBothWays: a secret and its kind's row exist together
-// and are removed together, whichever side the delete starts from, and however
-// far above them it starts. A foreign key cascades from the secret down to its
-// row; a trigger on each kind's table removes the secret when its row goes,
-// which is how a delete of a user, a passkey or an agent reaches the secrets
-// behind the sessions and keys it removes.
+// TestSchemaDeletionGoesBothWays: a secret and its kind's row are removed together,
+// whichever side the delete starts from and however far above them it starts.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaDeletionGoesBothWays(t *testing.T) {
-	// seedSet makes one of each kind of secret, each under a fresh id family, and
-	// returns the ids: invitation (no accounts), session, user key, agent key.
 	type set struct{ invitation, session, key, agentKey, agent string }
 
 	seedSet := func(t *testing.T) set {
@@ -344,7 +308,6 @@ func TestSchemaDeletionGoesBothWays(t *testing.T) {
 		return out
 	}
 
-	// gone says that the secret and the kind's row of each id are both absent.
 	gone := func(t *testing.T, ids ...string) {
 		t.Helper()
 
@@ -357,7 +320,6 @@ func TestSchemaDeletionGoesBothWays(t *testing.T) {
 		}
 	}
 
-	// intact says that the secret and the kind's row of the id are both there.
 	intact := func(t *testing.T, ids ...string) {
 		t.Helper()
 
@@ -413,8 +375,6 @@ func TestSchemaDeletionGoesBothWays(t *testing.T) {
 		expectCount(t, "agents WHERE user_id = ?", "0", idUserB)
 		expectCount(t, "credentials WHERE user_id = ?", "0", idUserB)
 
-		// The invitation does not belong to the user, and the bystander does not
-		// either.
 		intact(t, ids.invitation, idN("0f40", 9), idN("0f40", 10))
 		expectCount(t, "secrets", "4") // both invitations and the bystander's session and key
 
@@ -445,12 +405,10 @@ func TestSchemaDeletionGoesBothWays(t *testing.T) {
 	t.Run("an invitation that has accounts cannot be deleted", func(t *testing.T) {
 		schemaWorld(t)
 
-		// The account of schemaWorld came from idInvitationA.
 		if !refused(t, "DELETE FROM invitations WHERE id = ?", idInvitationA) {
 			t.Error("deleting an invitation with an account was accepted")
 		}
 
-		// Nor from the secret side, whose cascade would reach the invitation.
 		if !refused(t, "DELETE FROM secrets WHERE id = ?", idInvitationA) {
 			t.Error("deleting the secret of an invitation with an account was accepted")
 		}
@@ -480,8 +438,7 @@ func TestSchemaDeletionGoesBothWays(t *testing.T) {
 	})
 }
 
-// oauthSchemaWorld resets the deployment and seeds what a grant needs: schemaWorld
-// and an agent of the account idUserB.
+// oauthSchemaWorld seeds schemaWorld and an agent of the account idUserB.
 func oauthSchemaWorld(t *testing.T) {
 	t.Helper()
 
@@ -489,15 +446,11 @@ func oauthSchemaWorld(t *testing.T) {
 	seedAgent(t, idAgentA, idUserB, "bot")
 }
 
-// insertOAuthGrant is a grant's row with every column given: id, kind, user_id,
-// held_by, agent_id, client_id, client_name, redirect_uri, resource, scope,
-// code_challenge, nonce, auth_time, granted_from.
 const insertOAuthGrant = "INSERT INTO oauth_grants_v3 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
 	"redirect_uri, resource, scope, code_challenge, nonce, auth_time, granted_from) " +
 	"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
-// oauthGrantArgs are the arguments of a well-formed grant, id idN("0f50", 1), for
-// insertOAuthGrant, changed by mutate.
+// oauthGrantArgs are the insertOAuthGrant arguments of a well-formed grant, changed by mutate.
 func oauthGrantArgs(mutate func(args []any)) []any {
 	args := []any{
 		idN("0f50", 1), kindOAuthGrant, idUserB, "agent", idAgentA, "https://client.example/app", "Client",
@@ -510,8 +463,7 @@ func oauthGrantArgs(mutate func(args []any)) []any {
 	return args
 }
 
-// seedOAuthGrant inserts the secret and the row of a grant with the id, for the
-// agent of the account idUserB. Its granted_from is distinct for every id.
+// seedOAuthGrant inserts the secret and the row of a grant for the agent of idUserB.
 func seedOAuthGrant(t *testing.T, id string) {
 	t.Helper()
 
@@ -519,7 +471,6 @@ func seedOAuthGrant(t *testing.T, id string) {
 	seed(t, insertOAuthGrant, oauthGrantArgs(func(a []any) { a[0], a[13] = id, tokenHash(id) })...)
 }
 
-// seedOAuthAccess inserts the secret and the row of the access token of the grant.
 func seedOAuthAccess(t *testing.T, id, grant string) {
 	t.Helper()
 
@@ -528,14 +479,8 @@ func seedOAuthAccess(t *testing.T, id, grant string) {
 		id, grant, "mcp:read", "https://auth.susu.dev/mcp")
 }
 
-// TestSchemaOAuthGrants: the backstop CHECKs of oauth_grants_v3 against the real
-// SQLite, each at its bound and one past it: free text is bounded in bytes and
-// refuses NUL (length() on TEXT stops at one), the challenge is exactly 43
-// characters, the nonce is nullable but never empty, the consent hash is a BLOB
-// of 32 bytes and unique, the user and the session's time are required, and who
-// holds the grant (held_by) agrees with its agent: an agent's grant has one and a
-// user's has none, whichever the client is (the trusted clients are the write's
-// to decide, not the schema's).
+// TestSchemaOAuthGrants: the CHECKs of oauth_grants_v3, each at its bound and one past
+// it. Free text is bounded in bytes and refuses NUL (length() on TEXT stops at one).
 //
 //nolint:paralleltest // shares one database
 func TestSchemaOAuthGrants(t *testing.T) {
@@ -543,7 +488,6 @@ func TestSchemaOAuthGrants(t *testing.T) {
 
 	seedSecret(t, idN("0f50", 1), kindOAuthGrant, newToken("code"))
 
-	// A grant with the same consent hash as the one seeded, to collide with.
 	seedSecret(t, idN("0f50", 2), kindOAuthGrant, newToken("code"))
 	seed(t, insertOAuthGrant, oauthGrantArgs(func(a []any) {
 		a[0], a[13] = idN("0f50", 2), tokenHash(idN("0f50", 2))
@@ -551,7 +495,6 @@ func TestSchemaOAuthGrants(t *testing.T) {
 
 	text := func(column int, value any) []any { return oauthGrantArgs(func(a []any) { a[column] = value }) }
 
-	// The positions of the columns in oauthGrantArgs.
 	const (
 		kind = iota + 1
 		user
@@ -613,9 +556,7 @@ func TestSchemaOAuthGrants(t *testing.T) {
 		{"an account that does not exist", text(user, idMissing), true},
 		{"no agent for a grant an agent holds", text(agent, nil), true},
 		{"an agent that does not exist", text(agent, idMissing), true},
-		// Who holds the grant and its agent agree, for any client: the schema holds
-		// no list of trusted clients, so a user's grant is accepted for a client
-		// that is not one (the write refuses it, not the schema).
+		// The schema holds no list of trusted clients: the write refuses a user's grant for one.
 		{"the user holds it and no agent does",
 			oauthGrantArgs(func(a []any) { a[heldBy], a[agent] = "user", nil }), false},
 		{"the user holds it for a trusted client",
@@ -656,8 +597,8 @@ func TestSchemaOAuthGrants(t *testing.T) {
 	})
 }
 
-// TestSchemaOAuthAccessTokens: a grant has at most one access token, which is a
-// secret of its own kind, and it lives and dies with its grant.
+// TestSchemaOAuthAccessTokens: a grant has at most one access token, a secret of its
+// own kind, which lives and dies with the grant.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaOAuthAccessTokens(t *testing.T) {
@@ -674,7 +615,6 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 
 	const resource = "https://app.susu.dev"
 
-	// row is a token's columns in the order of insert, changed by what is given.
 	row := func(id, kind string, grant, scope, resourceValue, exchanged any) []any {
 		return []any{id, kind, grant, scope, resourceValue, exchanged}
 	}
@@ -712,8 +652,6 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 			{"a token the same row twice", row(idN("0f60", 3), kindOAuthAccess, other, "mcp:read", resource, 1), true},
 		}
 
-		// The token's scope is bounded as the grant's is, in bytes, and is never
-		// empty, NUL-bearing or not text.
 		scope := func(value any) []any { return row(fresh, kindOAuthAccess, other, value, resource, 0) }
 
 		scopeTests := []struct {
@@ -731,7 +669,6 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 			{"a scope that is a BLOB", scope([]byte("mcp:read")), true},
 		}
 
-		// The token's resource is bounded as the grant's is, and is required.
 		target := func(value any) []any { return row(fresh, kindOAuthAccess, other, "mcp:read", value, 0) }
 
 		resourceTests := []struct {
@@ -753,7 +690,6 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 			}
 		}
 
-		// The secret was only there for the rows above, which are all rolled back.
 		seed(t, "DELETE FROM secrets WHERE id = ?", fresh)
 	})
 
@@ -766,11 +702,7 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 		expectNoOrphanSecrets(t)
 	})
 
-	// The row alone has no delete trigger: D1 refuses a delete whose triggers
-	// nest too deep, and a fifth trigger for the fifth kind is one too many (see
-	// the migration, "Why only four triggers"). Its secret is left, inert, with
-	// no row to be an access token with. Nothing deletes the row alone; the
-	// secret's own delete takes the row with it.
+	// D1 refuses a delete whose triggers nest too deep, so this row has no delete trigger.
 	t.Run("deleting the access token's row alone leaves an inert secret", func(t *testing.T) {
 		seedOAuthAccess(t, idN("0f60", 5), grant)
 
@@ -808,9 +740,8 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 	})
 }
 
-// TestSchemaOAuthDeletionCascades: a delete that starts above a grant, an agent's
-// or a user's, removes its grants, their access tokens and the secrets behind
-// them, and no other agent's or user's.
+// TestSchemaOAuthDeletionCascades: deleting an agent or a user removes its grants, their
+// access tokens and the secrets behind them, and no one else's.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaOAuthDeletionCascades(t *testing.T) {
@@ -826,8 +757,6 @@ func TestSchemaOAuthDeletionCascades(t *testing.T) {
 		seedUser(t, idUserC, roleMember)
 		seedAgent(t, idAgentB, idUserC, "other bot")
 
-		// A grant and its access token of the agent idAgentA, and another of
-		// the bystander's agent.
 		seedOAuthGrant(t, idN(agentGrant, 1))
 		seedOAuthAccess(t, idN(agentAccess, 1), idN(agentGrant, 1))
 
@@ -875,13 +804,8 @@ func TestSchemaOAuthDeletionCascades(t *testing.T) {
 	})
 }
 
-// TestSchemaAccessTokensAreFoundByGrantWithoutAScan: no lookup of a grant's access
-// tokens reads the whole table. After 0004 the only index on grant_id was partial
-// (WHERE exchanged = 0), which SQLite uses only for a query that says so, so the
-// grant's delete trigger, the check of the key from a token to its grant, and every
-// revocation that joins grants to their tokens scanned every token. The plan is
-// what shows it, and only the real SQLite has one. The statements are the ones
-// the store runs, restated here so a change to one is a visible test change.
+// TestSchemaAccessTokensAreFoundByGrantWithoutAScan: no lookup of a grant's access tokens
+// scans the table. Only the real SQLite has a query plan; the statements restate the store's.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaAccessTokensAreFoundByGrantWithoutAScan(t *testing.T) {

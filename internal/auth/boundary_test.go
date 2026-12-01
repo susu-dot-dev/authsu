@@ -18,9 +18,8 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// outcome is everything a request to the boundary may do, so each case states
-// all of it: the response, what was logged, whether the route ran, and how
-// often, and of which kind, the credential store was read.
+// outcome is everything a request to the boundary may do: the response, the log,
+// whether the route ran, and how the credential store was read.
 type outcome struct {
 	status int
 	// body is the exact response body.
@@ -29,8 +28,7 @@ type outcome struct {
 	code string
 	// cause is an error the log entry must wrap.
 	cause error
-	// logContains is text that must be in the logged chain: the reason, which
-	// is in the log and never in the response.
+	// logContains is text that must be in the logged chain, never in the response.
 	logContains string
 	// handled is whether the route's Handle ran.
 	handled bool
@@ -47,8 +45,7 @@ func (o outcome) viaKey() outcome {
 	return o
 }
 
-// viaGrant is the outcome for a request whose credential is an OAuth access
-// token.
+// viaGrant is the outcome for a request whose credential is an OAuth access token.
 func (o outcome) viaGrant() outcome {
 	o.kind = auth.KindOAuthAccess
 
@@ -61,8 +58,7 @@ type carried struct {
 	cookies []*http.Cookie
 }
 
-// carryFn builds what a request presents after the rig exists, so it may store
-// credentials and change them.
+// carryFn builds what a request presents after the rig exists.
 type carryFn func(*rig) carried
 
 // cookieFn builds a request's cookies after the rig exists.
@@ -159,8 +155,7 @@ func (c boundaryCase) run(t *testing.T) {
 		t.Errorf("store read %d times, want %d: %v", len(r.creds.calls), c.want.storeCalls, r.creds.calls)
 	}
 
-	// Whatever a request did, the store is only ever asked about the kind the
-	// carrier accepts, at the injected clock.
+	// The store is only asked about the kind the carrier accepts, at the injected clock.
 	for _, call := range r.creds.calls {
 		if call.kind != c.want.kind || !call.now.Equal(r.now) {
 			t.Errorf("store read = %+v, want kind %q at %v", call, c.want.kind, r.now)
@@ -252,8 +247,7 @@ func plain(name, value string) cookieFn {
 	return func(*rig) []*http.Cookie { return []*http.Cookie{requestCookie(name, value)} }
 }
 
-// afterStoring makes a stored session, lets prep change the world, and sends
-// the session's cookie.
+// afterStoring makes a stored session, lets prep change the world, and sends its cookie.
 func afterStoring(prep func(r *rig, issued auth.Issued)) cookieFn {
 	return func(r *rig) []*http.Cookie {
 		issued := r.session()
@@ -263,8 +257,7 @@ func afterStoring(prep func(r *rig, issued auth.Issued)) cookieFn {
 	}
 }
 
-// revoked is a session the store no longer reports: revoked, expired, or its
-// account revoked, which the store reports alike.
+// revoked is a session the store reports as inactive.
 func revoked(r *rig, issued auth.Issued) { r.unstore(issued) }
 
 // failing is a session whose store read fails with err.
@@ -287,8 +280,7 @@ func withRole(role string) cookieFn {
 	return func(r *rig) []*http.Cookie { return []*http.Cookie{sessionCookie(r.sessionFor(role))} }
 }
 
-// unauthenticated is the outcome of every refusal of a credential, after
-// storeCalls reads of a session.
+// unauthenticated is the outcome of every refusal of a credential.
 func unauthenticated(storeCalls int, logContains string) outcome {
 	return outcome{
 		status: http.StatusUnauthorized, body: bodyUnauthenticated, code: auth.CodeUnauthenticated,
@@ -304,8 +296,7 @@ func ok(storeCalls int) outcome {
 	}
 }
 
-// unavailable is the outcome of a failure to resolve, after one read, that says
-// nothing about the token.
+// unavailable is the outcome of a failure to resolve, which says nothing about the token.
 func unavailable(cause error, logContains string) outcome {
 	return outcome{
 		status: http.StatusServiceUnavailable, body: bodyUnavailable, code: store.CodeSessionVerifyFailed,
@@ -421,8 +412,7 @@ func bearerCases() []boundaryCase {
 	}
 }
 
-// bothCarriers: a request that carries a cookie and a bearer token is
-// ambiguous and is refused before either is resolved.
+// bothCarriers: a cookie and a bearer token together are ambiguous and refused.
 func bothCarriers() []boundaryCase {
 	refused := unauthenticated(0, logBoth)
 
@@ -451,8 +441,7 @@ func bothCarriers() []boundaryCase {
 	}
 }
 
-// shapes are the ways a value can fail to be a token of tag. None of them is
-// accepted by the parser, so none costs a store read.
+// shapes are the ways a value can fail to be a token of tag; none costs a store read.
 func shapes(tag secret.Tag) map[string]string {
 	prefix := secret.Prefix(tag)
 	body := strings.Repeat("A", secret.BodyLen)
@@ -482,8 +471,7 @@ func shapes(tag secret.Tag) map[string]string {
 	}
 }
 
-// cookieSafe reports whether value survives being sent as a cookie value
-// unchanged: net/http drops the bytes a cookie value may not hold.
+// cookieSafe reports whether value survives being sent as a cookie value unchanged.
 func cookieSafe(value string) bool {
 	for i := range len(value) {
 		c := value[i]
@@ -495,8 +483,7 @@ func cookieSafe(value string) bool {
 	return true
 }
 
-// shapeCases are values that are not a token of the kind the carrier accepts,
-// in each carrier: always the same 401, with no read of the store.
+// shapeCases are values that are not a token of the kind the carrier accepts: always the same 401, no store read.
 func shapeCases() []boundaryCase {
 	var cases []boundaryCase
 
@@ -513,9 +500,7 @@ func shapeCases() []boundaryCase {
 	}
 
 	for name, value := range shapes(secret.TagOAuthAccess) {
-		// A value that is not a key's shape is refused by the key's parser, unless it
-		// is a malformed access token, which the access token's parser refuses. Both
-		// are the one 401 and cost no read.
+		// A malformed access token is refused by the access token's parser, anything else by the key's.
 		code := input.CodeInvalidAPIKey
 		if strings.HasPrefix(value, secret.Prefix(secret.TagOAuthAccess)) {
 			code = input.CodeInvalidAccessToken
@@ -528,9 +513,7 @@ func shapeCases() []boundaryCase {
 	return cases
 }
 
-// kindCases are tokens of the right shape for another carrier: each carrier
-// accepts exactly one kind, so a wrong-kind token is refused by its parser
-// before the store is read.
+// kindCases are tokens of the right shape for another carrier; each carrier accepts one kind.
 func kindCases() []boundaryCase {
 	sessionToken := func(r *rig) string { return r.session().Token }
 	keyToken := func(r *rig) string { return r.apiKey(bearerSpec{scope: list()}).Token }
@@ -555,8 +538,7 @@ func kindCases() []boundaryCase {
 		row("kind: an API key in the session cookie", pathMe, inCookie(keyToken), wrongForCookie),
 		rowOf("kind: an invitation token as a bearer", pathMe, asBearer(invitation), wrongForBearer),
 		row("kind: an invitation token in the session cookie", pathMe, inCookie(invitation), wrongForCookie),
-		// The same random body under another tag is another token entirely: it
-		// parses as that kind, and the store is asked, and finds nothing.
+		// The same body under another tag is another token: the store is asked and finds nothing.
 		rowOf("kind: a stored session's body under the key tag", pathMe,
 			asBearer(bodyUnder(sessionToken, secret.TagAPIKey)), unauthenticated(1, logNotActive).viaKey()),
 		row("kind: a stored key's body under the session tag", pathMe,
@@ -565,11 +547,8 @@ func kindCases() []boundaryCase {
 			}), unauthenticated(1, logNotActive)),
 	}
 
-	// An OAuth code or refresh token is a bearer secret for the OAuth endpoints
-	// only. Presented to authsu's own API, as a bearer or in the cookie, it is
-	// refused by its shape before the store is read. An access token is the one
-	// OAuth secret the API accepts, and only as a bearer: in the session cookie it
-	// is a wrong kind like any other (grantCases covers it as a bearer).
+	// An OAuth code or refresh token is refused by its shape in any carrier; an
+	// access token is accepted only as a bearer.
 	oauthTags := []secret.Tag{secret.TagOAuthCode, secret.TagOAuthRefresh}
 	cases := make([]boundaryCase, 0, len(base)+2*len(oauthTags)+1)
 	cases = append(cases, base...)
@@ -588,11 +567,8 @@ func kindCases() []boundaryCase {
 	return cases
 }
 
-// inactiveCases are well-formed tokens of the right kind that the store does
-// not report as active. The store owns the predicate (expiry, revocation, the
-// account's and the agent's standing, the kind), so the boundary can only see
-// that nothing was found, and that is always the same 401. Each is read once, at
-// the injected clock.
+// inactiveCases are well-formed tokens the store does not report as active; the
+// boundary can only see that nothing was found, always the same 401.
 func inactiveCases() []boundaryCase {
 	unknownKey := func(r *rig) string { return "Bearer " + r.issueKey().Token }
 	storedKey := func(r *rig) auth.Issued { return r.apiKey(bearerSpec{scope: list(), agent: agentOne}) }
@@ -638,8 +614,7 @@ func internalOutcome() outcome {
 	}
 }
 
-// oursCases are failures of ours: they say nothing about the token, so they are
-// never a 401.
+// oursCases are failures of ours: they say nothing about the token, so never a 401.
 func oursCases() []boundaryCase {
 	return []boundaryCase{
 		row("ours: store failure", pathMe, failing(errDB), unavailable(errDB, "on fire")),
@@ -651,11 +626,7 @@ func oursCases() []boundaryCase {
 	}
 }
 
-// configCases: verifying a credential does not read the deployment's
-// configuration, because a token carries nothing to check against it. A route
-// that needs configuration asks for it itself (Call.Config), and is answered
-// not_configured by its own handler. So the credential's outcome never depends
-// on the deployment's settings.
+// configCases: verifying a credential never reads the deployment's configuration.
 func configCases() []boundaryCase {
 	deployments := map[string]map[string]string{
 		"no secret":           noSecret(),
@@ -684,8 +655,8 @@ func configCases() []boundaryCase {
 	return cases
 }
 
-// requirementCases: a requirement is applied to a verified caller, after the
-// credential, so a caller without one learns nothing about the requirement.
+// requirementCases: a requirement is applied after the credential, so a caller
+// without one learns nothing about the requirement.
 func requirementCases() []boundaryCase {
 	cases := make([]boundaryCase, 0, 12)
 	cases = append(cases,
@@ -726,12 +697,8 @@ func idRouteCases() []boundaryCase {
 	}
 }
 
-// TestBoundaryMatrix is the credential x requirement x outcome table: every
-// way a request can present, or fail to present, a session or an API key,
-// against a route that is open, one that needs a credential, and one that needs
-// an administrator. The route must run only for the cases that pass every
-// check, the store must be read only when the token has parsed as the kind its
-// carrier accepts, and every refusal of a credential is the same 401.
+// TestBoundaryMatrix is the credential x requirement x outcome table. The route
+// runs only when every check passes, and every refusal of a credential is the same 401.
 func TestBoundaryMatrix(t *testing.T) {
 	t.Parallel()
 
@@ -778,9 +745,7 @@ func refusalCases() []boundaryCase {
 	return refusals
 }
 
-// checkRefusal checks that the case is answered with exactly bodyUnauthenticated
-// and nothing else, without running the route or reading the store more than
-// once.
+// checkRefusal checks that the case is answered with exactly bodyUnauthenticated.
 func (c boundaryCase) checkRefusal(t *testing.T) {
 	t.Helper()
 
@@ -805,10 +770,8 @@ func (c boundaryCase) checkRefusal(t *testing.T) {
 	}
 }
 
-// TestEveryRefusalIsTheSameBytes: whatever was wrong with the credential, the
-// client gets the same status, the same body and the same headers, byte for
-// byte, so a response is not an oracle for whether a credential exists, was
-// revoked or expired, or was of the wrong kind. Only a failure of ours differs.
+// TestEveryRefusalIsTheSameBytes: every credential refusal is byte-identical, so
+// a response is no oracle for whether a credential exists or was revoked.
 func TestEveryRefusalIsTheSameBytes(t *testing.T) {
 	t.Parallel()
 
@@ -822,8 +785,7 @@ func TestEveryRefusalIsTheSameBytes(t *testing.T) {
 	}
 }
 
-// TestTheClockIsPassedToTheStore: the store decides what is expired or
-// revoked, and the boundary tells it when "now" is, each request, from Deps.Now.
+// TestTheClockIsPassedToTheStore: the store decides what is expired; the boundary supplies "now".
 func TestTheClockIsPassedToTheStore(t *testing.T) {
 	t.Parallel()
 

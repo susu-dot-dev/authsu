@@ -12,12 +12,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// updateBody is a PATCH body with numInvites n.
 func updateBody(n string) string { return `{"numInvites":` + n + `}` }
 
-// TestUpdateRefusesInvalidInput: every refusal is a 400 before the store is
-// called. A missing numInvites has its own code, so a client that sent nothing
-// is told so and not that zero is out of range.
+// TestUpdateRefusesInvalidInput: a missing numInvites has its own code.
 func TestUpdateRefusesInvalidInput(t *testing.T) {
 	t.Parallel()
 
@@ -65,9 +62,6 @@ func TestUpdateRefusesInvalidInput(t *testing.T) {
 	}
 }
 
-// TestUpdateAppliesTheCapOnTheNamedInvitation: the store receives the id of the
-// path and the parsed cap, at both ends of the range, and the response is the
-// row the write left.
 func TestUpdateAppliesTheCapOnTheNamedInvitation(t *testing.T) {
 	t.Parallel()
 
@@ -115,7 +109,6 @@ func TestUpdateAppliesTheCapOnTheNamedInvitation(t *testing.T) {
 	}
 }
 
-// TestUpdateResponseIsTheWireShape pins the whole body of an applied update.
 func TestUpdateResponseIsTheWireShape(t *testing.T) {
 	t.Parallel()
 
@@ -137,9 +130,8 @@ func TestUpdateResponseIsTheWireShape(t *testing.T) {
 	}
 }
 
-// TestUpdateAppliedIsWhatTheWriteSaid: the route does not second-guess the
-// store's verdict from the row, and presents the row as the write returned it,
-// with the status derived at now.
+// TestUpdateAppliedIsWhatTheWriteSaid: the route does not second-guess the store's verdict from the
+// row.
 func TestUpdateAppliedIsWhatTheWriteSaid(t *testing.T) {
 	t.Parallel()
 
@@ -172,9 +164,7 @@ func TestUpdateAppliedIsWhatTheWriteSaid(t *testing.T) {
 	}
 }
 
-// TestUpdateReportsWhyItDidNotApply: a conditional write that changes nothing is
-// not an error to the store, so the row says why, as of the instant the write
-// ran. A revoked invitation is reported as revoked whatever its uses.
+// TestUpdateReportsWhyItDidNotApply: a revoked invitation is reported as revoked whatever its uses.
 func TestUpdateReportsWhyItDidNotApply(t *testing.T) {
 	t.Parallel()
 
@@ -231,8 +221,6 @@ func TestUpdateReportsWhyItDidNotApply(t *testing.T) {
 	}
 }
 
-// TestUpdateOfAnUnknownInvitationIsNotFound: the store's absence is a 404 under
-// the invitation's own code, however the error is wrapped.
 func TestUpdateOfAnUnknownInvitationIsNotFound(t *testing.T) {
 	t.Parallel()
 
@@ -253,8 +241,6 @@ func TestUpdateOfAnUnknownInvitationIsNotFound(t *testing.T) {
 	}
 }
 
-// TestUpdateFailsWhenTheStoreDoes: the store's classified failure is the
-// response, unchanged.
 func TestUpdateFailsWhenTheStoreDoes(t *testing.T) {
 	t.Parallel()
 

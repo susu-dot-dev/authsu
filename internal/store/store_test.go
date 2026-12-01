@@ -13,19 +13,14 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// helperDefect is the error a helper operation reports for a defect.
 func helperDefect() *wantErr {
 	return &wantErr{kind: apierr.Internal, code: store.HelperRejected, description: internalDescription}
 }
 
-// helperUnavailable is the error a helper operation reports for a failure.
 func helperUnavailable() *wantErr {
 	return &wantErr{kind: apierr.Unavailable, code: store.HelperFailed, description: store.HelperDescription}
 }
 
-// TestClassify holds how a database error becomes a sentinel. The extended
-// code decides it; an unattributed constraint failure is a rejection; anything
-// else is not a constraint at all.
 func TestClassify(t *testing.T) {
 	t.Parallel()
 
@@ -69,7 +64,6 @@ func TestClassify(t *testing.T) {
 				t.Error("the original error is lost")
 			}
 
-			// An error that is not a constraint failure comes back as it was.
 			if !test.conflict && !test.rejected && got.Error() != test.text {
 				t.Errorf("an unclassified error changed to %v", got)
 			}
@@ -86,8 +80,6 @@ func TestClassify(t *testing.T) {
 	})
 }
 
-// TestDecodeRow holds the strict row decoder: each column type, in a row of
-// several, and the rows it accepts. kinds are the column readers, in order.
 func TestDecodeRow(t *testing.T) {
 	t.Parallel()
 
@@ -136,10 +128,7 @@ func TestDecodeRow(t *testing.T) {
 	}
 }
 
-// TestDecodeRowDefects holds every way a row can fail to be what its query
-// promises: a value of the wrong type (a float where an integer is expected,
-// NULL in a NOT NULL column), a value outside its range, and the wrong number
-// of columns. The first defect is the one reported.
+// TestDecodeRowDefects: the first defect of a row is the one reported.
 func TestDecodeRowDefects(t *testing.T) {
 	t.Parallel()
 
@@ -198,8 +187,6 @@ func TestDecodeRowDefects(t *testing.T) {
 	}
 }
 
-// TestOne holds how a statement's rows become one value: none is not found, one
-// is decoded, and more than one or a bad row is a defect.
 func TestOne(t *testing.T) {
 	t.Parallel()
 
@@ -244,8 +231,6 @@ func TestOne(t *testing.T) {
 	}
 }
 
-// TestAll holds how a statement's rows become a list: in order, empty when there
-// are none, and a defect when any row is bad.
 func TestAll(t *testing.T) {
 	t.Parallel()
 
@@ -283,14 +268,10 @@ func TestAll(t *testing.T) {
 	}
 }
 
-// helperStatement is a statement the helper tests run: it has one placeholder.
 func helperStatement() store.Statement {
 	return store.Statement{Query: "SELECT ?", Args: []any{"x"}}
 }
 
-// TestRun holds the shared operation helper against the fake: statements go
-// through as given, results come back positionally, and every failure of the
-// platform is classified.
 func TestRun(t *testing.T) {
 	t.Parallel()
 
@@ -316,7 +297,6 @@ func TestRun(t *testing.T) {
 	})
 }
 
-// TestQueryOne holds the one-row query helper end to end.
 func TestQueryOne(t *testing.T) {
 	t.Parallel()
 
@@ -357,7 +337,6 @@ func TestQueryOne(t *testing.T) {
 	}
 }
 
-// TestQueryAll holds the many-rows query helper end to end.
 func TestQueryAll(t *testing.T) {
 	t.Parallel()
 
@@ -388,7 +367,6 @@ func TestQueryAll(t *testing.T) {
 	}
 }
 
-// TestFind holds the lookup helper: absence is an answer, not an error.
 func TestFind(t *testing.T) {
 	t.Parallel()
 
@@ -420,9 +398,6 @@ func TestFind(t *testing.T) {
 	}
 }
 
-// TestChangedOnce holds how a write's change count becomes an outcome: none is
-// "the condition matched nothing", one is "applied", and anything else cannot
-// come from a statement that names a primary key.
 func TestChangedOnce(t *testing.T) {
 	t.Parallel()
 
@@ -457,8 +432,7 @@ func TestChangedOnce(t *testing.T) {
 	}
 }
 
-// TestStoredLiterals pins the literals that are stored in the database, so
-// changing one would orphan the rows already there.
+// TestStoredLiterals: changing a stored literal would orphan the rows already there.
 func TestStoredLiterals(t *testing.T) {
 	t.Parallel()
 

@@ -3,28 +3,7 @@
 //nolint:goconst,cyclop,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// keys_test.go drives /api/key against the real Worker: the TinyGo wasm, the
-// real D1 driver and the real SQLite the migrations created. The unit tests
-// fake the database, so this file proves what only the real build can:
-//
-//   - the exact response and stored rows of a create (the key's secret and its
-//     own row), that the token is shaped as an API key, stored nowhere but as
-//     its hash, and is accepted as the user's own bearer with the scopes and
-//     lifetime it was given;
-//   - the name, scope and lifetime bounds through the real SQLite CHECKs, and
-//     that a name is stored exactly as it was sent;
-//   - the per-user cap on active keys, counted in the write, under concurrency,
-//     and that revoked and expired keys do not count;
-//   - ownership confusion: another user's key, and an agent's key, are 404 on
-//     every item route and absent from the list, with the stored rows untouched;
-//   - that DELETE never ends the presented key, that revoking twice keeps the
-//     first time, and that a revoked key is refused as a bearer at once.
-//
-// REVIEW.md categories covered: input edge cases (names, JSON shapes, lifetimes,
-// query parameters), interleaving (create vs create at the cap, revoke vs
-// revoke), payload size (name bounds, the 8 KiB body), permission confusion
-// (owner scoping, agents, session-only issuing) and type/bound confusion (runes
-// vs bytes, JSON vs Go vs SQLite).
+// Drives /api/key against the real Worker.
 
 import (
 	"encoding/json"
@@ -48,9 +27,7 @@ const (
 	keyCodeStale   = "key_inactive"
 
 	// keyMax is keys.MaxKeysPerUser.
-	keyMax = 50
-	// keyDay is a day in seconds, and keyDefaultDays and keyMaxDays the default
-	// and the longest lifetime a user may choose.
+	keyMax         = 50
 	keyDay         = 24 * 3600
 	keyDefaultDays = 90
 	keyMaxDays     = 365
@@ -149,8 +126,7 @@ func kSeedMany(t *testing.T, owner string, from, n int) {
 
 // ---- access ----------------------------------------------------------------
 
-// TestKeyRoutesNeedACredential: signed out is 401 on all five routes and writes
-// nothing; any role may use them, since a key is something every user has.
+// TestKeyRoutesNeedACredential: signed out is 401 on all five routes; any role may use them.
 //
 //nolint:paralleltest // shares one database
 func TestKeyRoutesNeedACredential(t *testing.T) {
@@ -187,9 +163,7 @@ func TestKeyRoutesNeedACredential(t *testing.T) {
 	}
 }
 
-// TestKeyIssuingNeedsASession: a key, even one that holds every scope, cannot
-// issue keys: the request is 403 and writes nothing. An agent's key is refused
-// for the same reason. Both can still list.
+// TestKeyIssuingNeedsASession: no key, even one holding every scope, can issue keys.
 //
 //nolint:paralleltest // shares one database
 func TestKeyIssuingNeedsASession(t *testing.T) {
@@ -205,13 +179,11 @@ func TestKeyIssuingNeedsASession(t *testing.T) {
 	send(t, request{method: http.MethodGet, path: pathKey, bearer: created.Token}).
 		expect(t, "a key listing", http.StatusOK, "")
 
-	// An agent of the same user, with every scope on both its row and its key.
 	seedAgent(t, idAgentA, world.b.userID, "bot")
 	agentToken := seedAPIKey(t, idN(keyIDPrefix, 90), world.b.userID, idAgentA)
 	seed(t, "UPDATE agents SET scopes = '[\"default:session\"]' WHERE id = ?", idAgentA)
 	seed(t, "UPDATE api_keys SET scope = '[\"default:session\"]' WHERE id = ?", idN(keyIDPrefix, 90))
 
-	// The seeded agent key is the one new row; issuing adds no other.
 	withAgent := count(t, "api_keys")
 
 	send(t, request{method: http.MethodPost, path: pathKey, body: []byte(`{"name":"child"}`), bearer: agentToken}).
@@ -219,12 +191,8 @@ func TestKeyIssuingNeedsASession(t *testing.T) {
 	expectCount(t, "api_keys", withAgent)
 }
 
-// TestAdminBundleKeyIsGatedByTheRole: a key of the default:admin bundle is
-// accepted at create and stored as written, and it only ever stands in for the
-// administrator's authority. An administrator's key reaches the admin routes
-// (accounts and invitations); a member's key naming the same bundle is refused
-// them by role, whatever the key holds, and the default user bundle does not
-// reach them at all.
+// TestAdminBundleKeyIsGatedByTheRole: a key of the default:admin bundle only ever
+// stands in for the administrator's authority; a member's is refused by role.
 //
 //nolint:paralleltest // shares one database
 func TestAdminBundleKeyIsGatedByTheRole(t *testing.T) {
@@ -253,7 +221,6 @@ func TestAdminBundleKeyIsGatedByTheRole(t *testing.T) {
 			expect(t, "an administrator's default key at "+route.label, http.StatusForbidden, "insufficient_scope")
 	}
 
-	// The bundle is its own name: an unknown spelling of it is still refused.
 	for _, list := range []string{`["default:Admin"]`, `["default:admin "]`, `["DEFAULT:ADMIN"]`} {
 		got := kCreate(t, world.tokenA, `{"name":"x","scopes":`+list+`}`)
 		if got.status != http.StatusBadRequest {
@@ -264,9 +231,8 @@ func TestAdminBundleKeyIsGatedByTheRole(t *testing.T) {
 
 // ---- create ----------------------------------------------------------------
 
-// TestKeyCreateStoresExactlyWhatItReturns: the exact response, the secret and
-// api_keys rows and the token's shape; the token is stored nowhere, is accepted
-// as the user's own bearer with the scopes it was given, and is not a session.
+// TestKeyCreateStoresExactlyWhatItReturns: the token is stored nowhere but as its
+// hash, and is a bearer and not a session.
 //
 //nolint:paralleltest // shares one database
 func TestKeyCreateStoresExactlyWhatItReturns(t *testing.T) {
@@ -309,7 +275,6 @@ func TestKeyCreateStoresExactlyWhatItReturns(t *testing.T) {
 		t.Errorf("row = %q, want %q", got, want)
 	}
 
-	// Accepted as the user's own bearer, and only as one.
 	send(t, request{method: http.MethodGet, path: pathKey, bearer: created.Token}).
 		expect(t, "the new key as a bearer", http.StatusOK, "")
 	send(t, request{method: http.MethodGet, path: pathKey, token: created.Token}).
@@ -317,14 +282,12 @@ func TestKeyCreateStoresExactlyWhatItReturns(t *testing.T) {
 	send(t, request{method: http.MethodGet, path: pathKey, bearer: world.tokenB}).
 		expect(t, "a session as a bearer", http.StatusUnauthorized, codeUnauthenticated)
 
-	// The key was given key:read and agent:read, and nothing else: it cannot rename.
 	send(t, request{method: http.MethodPatch, path: kItem(created.ID), body: []byte(`{"name":"x"}`), bearer: created.Token}).
 		expect(t, "a scope the key lacks", http.StatusForbidden, "insufficient_scope")
 }
 
-// TestKeyCreateDefaults: no scope list is the default user bundle, written out
-// in full; an empty list stays empty and is a key that can use only the routes
-// that need no scope; no lifetime is 90 days.
+// TestKeyCreateDefaults: no scope list is the default user bundle written out; an empty
+// list stays empty; no lifetime is 90 days.
 //
 //nolint:paralleltest // shares one database
 func TestKeyCreateDefaults(t *testing.T) {
@@ -344,7 +307,6 @@ func TestKeyCreateDefaults(t *testing.T) {
 		t.Errorf("an empty list came back as %v", empty.Scopes)
 	}
 
-	// With no scopes at all, even listing keys is refused, and logout is not.
 	send(t, request{method: http.MethodGet, path: pathKey, bearer: empty.Token}).
 		expect(t, "a scopeless key listing", http.StatusForbidden, "insufficient_scope")
 	send(t, request{method: http.MethodPost, path: pathLogout, bearer: empty.Token}).
@@ -352,8 +314,7 @@ func TestKeyCreateDefaults(t *testing.T) {
 	expectCount(t, "secrets WHERE id = ? AND revoked_at IS NOT NULL", "1", empty.ID)
 }
 
-// TestKeyCreateLifetimes: a lifetime of whole days from 1 to 365 is that many
-// days, and is the expiry stored; anything else is a 400 and writes nothing.
+// TestKeyCreateLifetimes: whole days from 1 to 365 are accepted; anything else is a 400.
 //
 //nolint:paralleltest // shares one database
 func TestKeyCreateLifetimes(t *testing.T) {
@@ -392,8 +353,8 @@ func TestKeyCreateLifetimes(t *testing.T) {
 	expectCount(t, "api_keys", before)
 }
 
-// TestKeyCreateRefusesBadScopes: a list that names anything but known scopes and
-// bundles is refused whole, before anything is written.
+// TestKeyCreateRefusesBadScopes: a list naming anything but known scopes and bundles
+// is refused whole.
 //
 //nolint:paralleltest // shares one database
 func TestKeyCreateRefusesBadScopes(t *testing.T) {
@@ -415,9 +376,8 @@ func TestKeyCreateRefusesBadScopes(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestKeyAdminScopesNeedTheRole: a member may list an admin scope on a key, and
-// the key gains nothing from it: the role gates every admin scope whatever a
-// token says. The scope is latent, and works if the user is promoted.
+// TestKeyAdminScopesNeedTheRole: a member's key gains nothing from an admin scope; it
+// is latent and works if the user is promoted.
 //
 //nolint:paralleltest // shares one database
 func TestKeyAdminScopesNeedTheRole(t *testing.T) {
@@ -436,10 +396,8 @@ func TestKeyAdminScopesNeedTheRole(t *testing.T) {
 		expect(t, "the same key after demotion", http.StatusForbidden, codeForbidden)
 }
 
-// TestKeyCreateNames: names go through the real SQLite CHECK. The longest name
-// the parser allows (256 four-byte characters, 1024 bytes) is stored exactly as
-// sent, byte for byte; one more is refused by the parser; and text a name may
-// not hold is refused and writes nothing.
+// TestKeyCreateNames: names go through the real SQLite CHECK; the longest the parser
+// allows is stored byte for byte.
 //
 //nolint:paralleltest // shares one database
 func TestKeyCreateNames(t *testing.T) {
@@ -473,8 +431,7 @@ func TestKeyCreateNames(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestKeyCreateBodies: bodies that are not a request are refused before
-// anything is written, and so are the sizes the cap refuses.
+// TestKeyCreateBodies: bodies that are not a request are refused before anything is written.
 //
 //nolint:paralleltest // shares one database
 func TestKeyCreateBodies(t *testing.T) {
@@ -511,9 +468,8 @@ func codeBadKeyName() string { return keyCodeBadName }
 
 // ---- the cap ---------------------------------------------------------------
 
-// TestKeyCreateLimit: the 51st active key is a 409 whose batch leaves nothing
-// behind; a revoked key and an expired one do not count, and another user's keys
-// are not counted at all; an agent's keys are not the user's own and do not count.
+// TestKeyCreateLimit: the 51st active key is a 409 that leaves nothing behind; revoked,
+// expired, other users' and agents' keys do not count.
 //
 //nolint:paralleltest // shares one database
 func TestKeyCreateLimit(t *testing.T) {
@@ -534,12 +490,10 @@ func TestKeyCreateLimit(t *testing.T) {
 	expectCount(t, "secrets", secrets)
 	expectNoOrphanSecrets(t)
 
-	// Revoking one makes room for exactly one.
 	del(t, kItem(idN(keyIDPrefix, 1)), world.tokenB).expect(t, "revoke one", http.StatusOK, "")
 	kCreate(t, world.tokenB, `{"name":"fits"}`).expect(t, "after a revoke", http.StatusCreated, "")
 	kCreate(t, world.tokenB, `{"name":"does not"}`).expect(t, "at the cap again", http.StatusConflict, keyCodeLimit)
 
-	// An expired key does not count either.
 	seed(t, "UPDATE secrets SET expires_at = strftime('%s','now') - 1 WHERE id = ?", idN(keyIDPrefix, 2))
 	kCreate(t, world.tokenB, `{"name":"after an expiry"}`).expect(t, "after an expiry", http.StatusCreated, "")
 
@@ -547,19 +501,16 @@ func TestKeyCreateLimit(t *testing.T) {
 		t.Errorf("active keys = %s, want %d", got, keyMax)
 	}
 
-	// An agent's keys are not the user's own, so they are not counted.
 	seedAgent(t, idAgentA, owner, "bot")
 	seedAPIKey(t, idN(keyIDPrefix, 900), owner, idAgentA)
 	del(t, kItem(idN(keyIDPrefix, 3)), world.tokenB).expect(t, "revoke another", http.StatusOK, "")
 	kCreate(t, world.tokenB, `{"name":"agent keys do not count"}`).expect(t, "with an agent key", http.StatusCreated, "")
 
-	// The other user is unaffected by B's cap.
 	kCreate(t, world.tokenA, `{"name":"a's"}`).expect(t, "the other user", http.StatusCreated, "")
 }
 
-// TestKeyCreateRaceAtTheLimit: creates racing for the last places under the cap
-// admit exactly as many as there is room for, the rest are 409, there is no 5xx,
-// and no secret is left without its key.
+// TestKeyCreateRaceAtTheLimit: racing creates admit exactly as many as there is room
+// for, with no 5xx and no orphan secret.
 //
 //nolint:paralleltest // shares one database
 func TestKeyCreateRaceAtTheLimit(t *testing.T) {
@@ -585,12 +536,8 @@ func TestKeyCreateRaceAtTheLimit(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestKeyCreateForARevokedOwner: a user revoked after signing in gets no key,
-// not even a secret. The credential no longer resolves, so the request is
-// refused at the boundary (401) before the write. The write's own guard
-// (u.revoked_at IS NULL, which fails the batch whole) is a race with the
-// revocation that cannot be made deterministic here; it is the same mechanism
-// as the cap, which TestKeyCreateRaceAtTheLimit does exercise on real SQLite.
+// TestKeyCreateForARevokedOwner: a revoked user gets no key and no secret. The write's own
+// guard is a race that cannot be made deterministic here.
 //
 //nolint:paralleltest // shares one database
 func TestKeyCreateForARevokedOwner(t *testing.T) {
@@ -611,9 +558,8 @@ func TestKeyCreateForARevokedOwner(t *testing.T) {
 
 // ---- reads -----------------------------------------------------------------
 
-// TestKeyListsHoldOnlyTheCallersOwnKeys: a page is the caller's own keys,
-// revoked and expired ones included with their status, newest first, and holds
-// neither another user's nor an agent's, whatever the cursor.
+// TestKeyListsHoldOnlyTheCallersOwnKeys: a page holds neither another user's nor an
+// agent's keys, whatever the cursor.
 //
 //nolint:paralleltest // shares one database
 func TestKeyListsHoldOnlyTheCallersOwnKeys(t *testing.T) {
@@ -650,15 +596,13 @@ func TestKeyListsHoldOnlyTheCallersOwnKeys(t *testing.T) {
 		}
 	}
 
-	// A cursor at the other user's key still returns only B's own, below it.
 	below := kDecode[kPage](t, get(t, pathKey+"?cursor="+idN(keyIDPrefix, 60), world.tokenB))
 	if len(below.Keys) != len(mine) {
 		t.Errorf("a cursor of another user's key returned %d keys, want %d", len(below.Keys), len(mine))
 	}
 
 	for _, body := range []string{get(t, pathKey, world.tokenB).body, get(t, kItem(mine[0]), world.tokenB).body} {
-		// "agent" alone would match the scope default:agent the seeds carry: an
-		// agent's key is shown by its id, and a key's agent by a member of its own.
+		// "agent" alone would match the default:agent scope the seeds carry.
 		for _, forbidden := range []string{"hash", "susu_", "userId", "agentId", "agent_id", idN(keyIDPrefix, 50)} {
 			if strings.Contains(body, forbidden) {
 				t.Errorf("a read returned %q, which contains %q", body, forbidden)
@@ -721,9 +665,8 @@ func TestKeyListWalk(t *testing.T) {
 
 // ---- ownership -------------------------------------------------------------
 
-// TestKeyOwnershipConfusion: another user's key, an agent's key and a key nobody
-// has are one 404 on every item route, byte for byte, as a member and as an
-// administrator, and nothing is changed. The control is the owner's own request.
+// TestKeyOwnershipConfusion: another user's key, an agent's key and a missing key are
+// one 404 on every item route, byte for byte, for a member and an administrator.
 //
 //nolint:paralleltest // shares one database
 func TestKeyOwnershipConfusion(t *testing.T) {
@@ -774,7 +717,6 @@ func TestKeyOwnershipConfusion(t *testing.T) {
 		t.Errorf("keys changed:\nbefore %s\nafter  %s", before, after)
 	}
 
-	// The control: the owner's own requests work.
 	get(t, kItem(theirs), world.tokenA).expect(t, "owner get", http.StatusOK, "")
 	patch(t, kItem(theirs), []byte(`{"name":"mine"}`), world.tokenA).expect(t, "owner rename", http.StatusOK, "")
 	del(t, kItem(theirs), world.tokenA).expect(t, "owner revoke", http.StatusOK, "")
@@ -782,8 +724,7 @@ func TestKeyOwnershipConfusion(t *testing.T) {
 
 // ---- rename ----------------------------------------------------------------
 
-// TestKeyRename: the name changes and nothing else does; a revoked or expired
-// key is a 409 and is not changed; the bounds are the create's.
+// TestKeyRename: only the name changes; a revoked or expired key is a 409.
 //
 //nolint:paralleltest // shares one database
 func TestKeyRename(t *testing.T) {
@@ -813,11 +754,9 @@ func TestKeyRename(t *testing.T) {
 		t.Errorf("a refused rename changed the row to %q", got)
 	}
 
-	// Revoked: final.
 	del(t, kItem(created.ID), world.tokenB).expect(t, "revoke", http.StatusOK, "")
 	patch(t, kItem(created.ID), []byte(`{"name":"later"}`), world.tokenB).expect(t, "rename revoked", http.StatusConflict, keyCodeStale)
 
-	// Expired: final as well.
 	other := kMustCreate(t, world.tokenB, `{"name":"short"}`)
 	seed(t, "UPDATE secrets SET expires_at = strftime('%s','now') - 1 WHERE id = ?", other.ID)
 	patch(t, kItem(other.ID), []byte(`{"name":"later"}`), world.tokenB).expect(t, "rename expired", http.StatusConflict, keyCodeStale)
@@ -829,8 +768,7 @@ func TestKeyRename(t *testing.T) {
 
 // ---- revoke ----------------------------------------------------------------
 
-// TestKeyRevoke: a revoked key is refused as a bearer at once, its rows stay,
-// revoking twice succeeds and keeps the first time, and only that key ends.
+// TestKeyRevoke: revoking twice succeeds and keeps the first time, and only that key ends.
 //
 //nolint:paralleltest // shares one database
 func TestKeyRevoke(t *testing.T) {
@@ -856,7 +794,6 @@ func TestKeyRevoke(t *testing.T) {
 	send(t, request{method: http.MethodGet, path: pathKey, bearer: target.Token}).
 		expect(t, "revoked as a bearer", http.StatusUnauthorized, codeUnauthenticated)
 
-	// Again, later: the same answer and the first time.
 	seed(t, "UPDATE secrets SET revoked_at = revoked_at - 100 WHERE id = ?", target.ID)
 
 	second := kDecode[kView](t, del(t, kItem(target.ID), world.tokenB))
@@ -864,19 +801,16 @@ func TestKeyRevoke(t *testing.T) {
 		t.Errorf("second revoke = %+v, want the earlier time %d kept", second, *revoked.RevokedAt-100)
 	}
 
-	// A revoked key is still listed and read, as revoked.
 	got := kDecode[kView](t, get(t, kItem(target.ID), world.tokenB))
 	if got.Status != "revoked" {
 		t.Errorf("a revoked key reads as %q", got.Status)
 	}
 
-	// The bystander is untouched.
 	send(t, request{method: http.MethodGet, path: pathKey, bearer: bystander.Token}).
 		expect(t, "bystander", http.StatusOK, "")
 }
 
-// TestKeyRevokeAnExpiredKey: an expired key is revoked like any other, at the
-// time the user ended it, and reads as revoked from then on.
+// TestKeyRevokeAnExpiredKey: an expired key is revoked like any other.
 //
 //nolint:paralleltest // shares one database
 func TestKeyRevokeAnExpiredKey(t *testing.T) {
@@ -895,9 +829,7 @@ func TestKeyRevokeAnExpiredKey(t *testing.T) {
 	expectCount(t, "secrets WHERE id = ? AND revoked_at IS NOT NULL", "1", expired.ID)
 }
 
-// TestKeyScheduledRevocation: a revocation set for later leaves the key active
-// until then, everywhere: it still counts toward the cap, can still be renamed
-// and reads as active, and a DELETE brings the revocation forward to now.
+// TestKeyScheduledRevocation: a revocation set for later leaves the key active until then.
 //
 //nolint:paralleltest // shares one database
 func TestKeyScheduledRevocation(t *testing.T) {
@@ -907,10 +839,8 @@ func TestKeyScheduledRevocation(t *testing.T) {
 	kSeedMany(t, owner, 1, keyMax)
 	seed(t, "UPDATE secrets SET revoked_at = strftime('%s','now') + 3600 WHERE id = ?", idN(keyIDPrefix, 1))
 
-	// Still counted: the owner is at the cap.
 	kCreate(t, world.tokenB, `{"name":"over"}`).expect(t, "at the cap", http.StatusConflict, keyCodeLimit)
 
-	// Still active to read, and renamable.
 	one := kDecode[kView](t, get(t, kItem(idN(keyIDPrefix, 1)), world.tokenB))
 	if one.Status != "active" {
 		t.Errorf("a key revoked for later reads as %q, want active", one.Status)
@@ -919,7 +849,6 @@ func TestKeyScheduledRevocation(t *testing.T) {
 	patch(t, kItem(idN(keyIDPrefix, 1)), []byte(`{"name":"still mine"}`), world.tokenB).
 		expect(t, "rename", http.StatusOK, "")
 
-	// DELETE brings the revocation forward to now.
 	got := kDecode[kView](t, del(t, kItem(idN(keyIDPrefix, 1)), world.tokenB))
 	if got.Status != "revoked" || got.RevokedAt == nil || *got.RevokedAt > time.Now().Unix()+5 {
 		t.Errorf("revoked = %+v, want revoked at about now", got)
@@ -928,9 +857,8 @@ func TestKeyScheduledRevocation(t *testing.T) {
 	kCreate(t, world.tokenB, `{"name":"fits"}`).expect(t, "after the revoke", http.StatusCreated, "")
 }
 
-// TestKeyRevokeNeverEndsThePresentedKey: DELETE of the key a request is made
-// with is a 404 and leaves it active, whatever its scopes, while the same key
-// may revoke another of the user's keys. Ending the credential in use is logout.
+// TestKeyRevokeNeverEndsThePresentedKey: DELETE of the presented key is a 404; ending
+// the credential in use is logout.
 //
 //nolint:paralleltest // shares one database
 func TestKeyRevokeNeverEndsThePresentedKey(t *testing.T) {
@@ -952,8 +880,7 @@ func TestKeyRevokeNeverEndsThePresentedKey(t *testing.T) {
 	expectCount(t, "secrets WHERE id = ? AND revoked_at IS NOT NULL", "1", presented.ID)
 }
 
-// TestKeyRevokeRaces: concurrent revokes of one key are all 200 with one
-// revokedAt, and revoking while creating at the cap ends consistent.
+// TestKeyRevokeRaces: concurrent revokes of one key are all 200 with one revokedAt.
 //
 //nolint:paralleltest // shares one database
 func TestKeyRevokeRaces(t *testing.T) {
@@ -1027,8 +954,7 @@ func TestRevokingAUserEndsTheirKeys(t *testing.T) {
 
 // ---- boundary --------------------------------------------------------------
 
-// TestKeyRouteMethods: the collection answers GET and POST, a key answers GET,
-// PATCH and DELETE, and everything else is refused with the Allow header.
+// TestKeyRouteMethods: other methods are refused with the Allow header.
 //
 //nolint:paralleltest // shares one database
 func TestKeyRouteMethods(t *testing.T) {

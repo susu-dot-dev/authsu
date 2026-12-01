@@ -14,15 +14,11 @@ import (
 	"time"
 )
 
-// maxSeconds is the latest whole second a time.Duration can span from the
-// epoch: the point where expiry clamps.
 const maxSeconds = uint64(math.MaxInt64) / uint64(time.Second)
 
-// expiresAt is a forged challenge's expiry, as it sits in testNow's time frame.
 const expiresAt = testNowSeconds + 300
 
-// TestLayout pins the documented byte layout against an independent builder, so
-// a change to the layout cannot pass unnoticed.
+// TestLayout: pins the byte layout against an independent builder.
 func TestLayout(t *testing.T) {
 	t.Parallel()
 
@@ -53,8 +49,7 @@ func TestLayout(t *testing.T) {
 				t.Errorf("nonce %x is not the entropy, in place at bytes 9..41", nonce)
 			}
 
-			// The prefix is the clear state: version 1, then the expiry as
-			// 8 big-endian bytes (1900000300 = 0x713fb42c).
+			// Clear state: version 1, then the expiry as 8 big-endian bytes.
 			if prefix := hex.EncodeToString(challenge[:9]); prefix != "0100000000713fb42c" {
 				t.Errorf("state prefix = %s", prefix)
 			}
@@ -64,8 +59,6 @@ func TestLayout(t *testing.T) {
 	}
 }
 
-// assertNotContained checks that associated data influences the tag only: it
-// is never in the challenge.
 func assertNotContained(t *testing.T, challenge []byte, data [][]byte) {
 	t.Helper()
 
@@ -76,8 +69,7 @@ func assertNotContained(t *testing.T, challenge []byte, data [][]byte) {
 	}
 }
 
-// TestKnownAnswer pins one complete challenge byte for byte, so the MAC
-// construction (not just the layout of the clear state) cannot drift.
+// TestKnownAnswer: pins one whole challenge so the MAC construction cannot drift.
 func TestKnownAnswer(t *testing.T) {
 	t.Parallel()
 
@@ -91,12 +83,10 @@ func TestKnownAnswer(t *testing.T) {
 	}
 }
 
-// knownAnswer was computed independently of this package (Python hmac and hashlib).
+// knownAnswer was computed independently (Python hmac and hashlib).
 const knownAnswer = "0100000000713fb42c0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20" +
 	"b16b83799d928af80a97e15a068d603c424f81e7eacd11525ec11e086b8cdab0"
 
-// TestAssociatedDataChangesOnlyTheTag: a challenge with and without data
-// shares its state but not its tag.
 func TestAssociatedDataChangesOnlyTheTag(t *testing.T) {
 	t.Parallel()
 
@@ -112,9 +102,8 @@ func TestAssociatedDataChangesOnlyTheTag(t *testing.T) {
 	}
 }
 
-// TestCreateExpiryEncoding: the expiry is a uint64 of whole seconds, rounded
-// down, with times before the epoch stored as zero and nothing signed ever
-// converted.
+// TestCreateExpiryEncoding: the expiry is whole seconds, rounded down; times before the epoch are
+// zero.
 func TestCreateExpiryEncoding(t *testing.T) {
 	t.Parallel()
 
@@ -176,7 +165,7 @@ func TestCreateEntropyFailure(t *testing.T) {
 				t.Fatalf("err = %v, want ErrEntropy wrapping %v", err, tt.cause)
 			}
 
-			// A server fault is not a verdict on anyone's input.
+			// A server fault is not a verdict on input.
 			if errors.Is(err, ErrInvalid) {
 				t.Error("an entropy failure must not wrap ErrInvalid")
 			}
@@ -215,9 +204,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err //nolint:wrapcheck // a test double passes the source's result through unchanged
 }
 
-// TestCreateIsUnique: the nonce is the challenge's only entropy, so two creates
-// with identical inputs but fresh entropy must never produce the same
-// challenge or nonce.
+// TestCreateIsUnique: the nonce is the only entropy.
 func TestCreateIsUnique(t *testing.T) {
 	t.Parallel()
 
@@ -239,8 +226,7 @@ func TestCreateIsUnique(t *testing.T) {
 	}
 }
 
-// The slices a caller gets back share no memory with each other, with the
-// challenge they were taken from, or with the entropy.
+// The returned slices share no memory with each other, the challenge or the entropy.
 
 func TestCreateNonceDoesNotAliasChallenge(t *testing.T) {
 	t.Parallel()
@@ -282,13 +268,11 @@ func TestOpenNonceDoesNotAliasChallenge(t *testing.T) {
 		t.Error("mutating the nonce Open returned changed the challenge")
 	}
 
-	// And the challenge still opens, to the original nonce.
 	again, err := Open(testKey(), challenge, testNow(), testMaxTTL)
 	if err != nil || !bytes.Equal(again, firstNonce()) {
 		t.Errorf("second Open = %x, %v", again, err)
 	}
 
-	// Mutating the challenge afterwards leaves a returned nonce alone.
 	clear(challenge)
 
 	if !bytes.Equal(again, firstNonce()) {
@@ -333,7 +317,6 @@ func TestOpenCallsReturnDistinctMemory(t *testing.T) {
 	}
 }
 
-// openCase is one Open call. A case that wants success leaves cause nil.
 type openCase struct {
 	challenge []byte
 	key       []byte
@@ -343,8 +326,6 @@ type openCase struct {
 	cause     error
 }
 
-// goodOpen is a call that succeeds against valid(t, ad...): a case copies it
-// and breaks one thing.
 func goodOpen(t *testing.T, ad ...[]byte) openCase {
 	t.Helper()
 
@@ -411,8 +392,8 @@ func TestOpenRoundTrip(t *testing.T) {
 	runOpenCases(t, cases)
 }
 
-// TestOpenAssociatedData: the data supplied at Open must be exactly the data
-// supplied at Create: same items, same order, same split, same count.
+// TestOpenAssociatedData: the data at Open must equal the data at Create: items, order, split and
+// count.
 func TestOpenAssociatedData(t *testing.T) {
 	t.Parallel()
 
@@ -469,8 +450,7 @@ func TestOpenAssociatedData(t *testing.T) {
 func TestOpenKey(t *testing.T) {
 	t.Parallel()
 
-	// Every key here is a full-size one: a key of any other length is ErrKey,
-	// not a challenge verdict (TestWrongSizeKeysAreRefused).
+	// Every key here is full size, so a wrong size is not a verdict.
 	tests := map[string]struct {
 		key   []byte
 		cause error
@@ -494,9 +474,6 @@ func TestOpenKey(t *testing.T) {
 	runOpenCases(t, cases)
 }
 
-// wrongSizeKeys are keys that are not KeyLen bytes. HMAC would zero-pad a short
-// one (making an empty key, a short key and the same key with trailing zeros
-// one key) and hash a long one, so none is used.
 func wrongSizeKeys() map[string][]byte {
 	return map[string][]byte{
 		"nil":                      nil,
@@ -512,11 +489,8 @@ func wrongSizeKeys() map[string][]byte {
 	}
 }
 
-// TestWrongSizeKeysAreRefused: a key that is not KeyLen bytes is the server's
-// fault (ErrKey), never a verdict on the challenge (ErrInvalid), and neither
-// Create nor Open signs or verifies with it. Open refuses it before it looks at
-// the challenge, so even a challenge that was made by the zero-padded
-// equivalent of the key does not open.
+// TestWrongSizeKeysAreRefused: a wrong-size key is the server's fault (ErrKey), refused before the
+// challenge is looked at.
 func TestWrongSizeKeysAreRefused(t *testing.T) {
 	t.Parallel()
 
@@ -548,7 +522,6 @@ func TestWrongSizeKeysAreRefused(t *testing.T) {
 	}
 }
 
-// requireKeyRefusal fails the test unless err is ErrKey and nothing else.
 func requireKeyRefusal(t *testing.T, err error) {
 	t.Helper()
 
@@ -557,11 +530,8 @@ func requireKeyRefusal(t *testing.T, err error) {
 	}
 }
 
-// TestZeroPaddedKeyDoesNotOpen pins the property the size rule exists for: a
-// challenge made with a short key does not open with the key a derivation would
-// have to produce, and one made with a full-size key does not open with its
-// short prefix or its zero-padded form (HMAC treats the padded form as the same
-// key, so it is refused by size, not by the tag).
+// TestZeroPaddedKeyDoesNotOpen: HMAC treats a zero-padded key as the same key, so it must be
+// refused by size, not by the tag.
 func TestZeroPaddedKeyDoesNotOpen(t *testing.T) {
 	t.Parallel()
 
@@ -581,7 +551,6 @@ func TestZeroPaddedKeyDoesNotOpen(t *testing.T) {
 	}
 }
 
-// countingEntropy counts reads and supplies zero bytes.
 type countingEntropy struct{ reads int }
 
 func (c *countingEntropy) Read(p []byte) (int, error) {
@@ -590,9 +559,6 @@ func (c *countingEntropy) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// TestOpenRefusesEveryAlteredByte flips each bit position of each byte of a
-// valid challenge. Every single alteration must be refused, whichever part it
-// lands in: the version, the expiry, the nonce or the tag.
 func TestOpenRefusesEveryAlteredByte(t *testing.T) {
 	t.Parallel()
 
@@ -611,9 +577,7 @@ func TestOpenRefusesEveryAlteredByte(t *testing.T) {
 				call := goodOpen(t, data...)
 				call.challenge[index] ^= mask
 
-				// The expiry bytes are the only ones whose alteration could
-				// still verify if the tag were not checked; every alteration
-				// must fail on the version or the tag, never reach the expiry.
+				// A tampered expiry must fail on the version or the tag, never reach the expiry.
 				call.cause = errTag
 				if index == 0 {
 					call.cause = errVersion
@@ -664,8 +628,7 @@ func TestOpenLength(t *testing.T) {
 	runOpenCases(t, cases)
 }
 
-// TestOpenVersion: only version 1 opens, even when the tag is correct for the
-// bytes presented (so a future layout is never read as this one).
+// TestOpenVersion: only version 1 opens, even with a correct tag.
 func TestOpenVersion(t *testing.T) {
 	t.Parallel()
 
@@ -690,9 +653,6 @@ func TestOpenVersion(t *testing.T) {
 	runOpenCases(t, cases)
 }
 
-// TestOpenExpiry exercises every boundary of the validity window with
-// challenges built by hand, so the expiry is exact. The window is
-// (-inf, expires) for now, and expires - now <= maxTTL.
 func TestOpenExpiry(t *testing.T) {
 	t.Parallel()
 
@@ -731,15 +691,14 @@ func TestOpenExpiry(t *testing.T) {
 		"stored as zero":                 expired(at(0, testNow(), ttl)),
 		"stored as one":                  expired(at(1, testNow(), ttl)),
 		"stored as zero, clock at epoch": expired(at(0, time.Unix(0, 0), ttl)),
-		// Whole seconds only: a clock with a fraction is compared exactly.
+		// Whole seconds only.
 		"fractional clock before": at(expiresAt, time.Unix(expiresAt-1, 999_999_999), ttl),
 		"fractional clock after":  expired(at(expiresAt, time.Unix(expiresAt, 1), ttl)),
-		// A huge stored value is unsigned seconds, never a negative number.
+		// A huge value is unsigned seconds, never negative.
 		"sign bit set is far ahead, not negative": future(at(1<<63, testNow(), ttl)),
 		"all ones is far ahead":                   future(at(math.MaxUint64, testNow(), ttl)),
 		"largest signed value is far ahead":       future(at(math.MaxInt64, testNow(), ttl)),
-		// Beyond what a Duration holds the value clamps rather than wraps to a
-		// negative duration, which would read as long expired.
+		// Beyond a Duration the value clamps rather than wrapping negative.
 		"clamped value, one second before it": at(math.MaxUint64, time.Unix(int64(maxSeconds)-1, 0), 10*time.Second),
 		"clamped value, at it":                expired(at(math.MaxUint64, time.Unix(int64(maxSeconds), 0), 10*time.Second)),
 		"clamped value, far ahead of now":     future(at(math.MaxUint64, testNow(), ttl)),
@@ -749,8 +708,6 @@ func TestOpenExpiry(t *testing.T) {
 	runOpenCases(t, cases)
 }
 
-// orderingCase is a challenge that fails one or more checks, and the check
-// that must be the one reported.
 type orderingCase struct {
 	challenge []byte
 	cause     error
@@ -808,9 +765,8 @@ func orderingCases() map[string]orderingCase {
 	}
 }
 
-// TestOpenChecksInOrder: the cheaper and safer checks come first, and an
-// attacker-chosen expiry is never acted on. A challenge that fails several
-// checks is reported by the first.
+// TestOpenChecksInOrder: an attacker-chosen expiry is never acted on: the first failing check is
+// reported.
 func TestOpenChecksInOrder(t *testing.T) {
 	t.Parallel()
 
@@ -826,8 +782,6 @@ func TestOpenChecksInOrder(t *testing.T) {
 	runOpenCases(t, cases)
 }
 
-// TestCreateOpenAcrossTheWindow: what Create writes, Open accepts for exactly
-// the window its expiry defines, including a time with a fraction of a second.
 func TestCreateOpenAcrossTheWindow(t *testing.T) {
 	t.Parallel()
 
@@ -872,10 +826,8 @@ func TestCreateOpenAcrossTheWindow(t *testing.T) {
 	}
 }
 
-// TestAssociatedDataCountChangesMACInput is the structural claim behind the
-// count sensitivity: hashing each item makes it one fixed 32-byte block, so a
-// different item count is a MAC input of a different length. It is checked by
-// building the MAC input independently and by observing that tags differ.
+// TestAssociatedDataCountChangesMACInput: hashing each item makes the item count change the MAC
+// input length.
 func TestAssociatedDataCountChangesMACInput(t *testing.T) {
 	t.Parallel()
 
@@ -907,9 +859,6 @@ func TestAssociatedDataCountChangesMACInput(t *testing.T) {
 	}
 }
 
-// FuzzOpen: arbitrary bytes as the challenge, the key and associated data
-// never panic, never succeed without a valid tag, and fail only with
-// ErrInvalid, or with ErrKey when the key is not KeyLen bytes.
 func FuzzOpen(f *testing.F) {
 	good := forge(testKey(), 1, expiresAt, firstNonce(), []byte("code"), []byte("name"))
 
@@ -935,8 +884,7 @@ func FuzzOpen(f *testing.F) {
 			return
 		}
 
-		// Success is only possible for what the key and data really signed, and
-		// then the nonce is the one in place.
+		// Success is only possible for what the key and data signed.
 		if len(challenge) != Len || !bytes.Equal(nonce, challenge[9:41]) {
 			t.Fatalf("Open accepted %x with nonce %x", challenge, nonce)
 		}

@@ -458,13 +458,8 @@ func (f *fakeStore) reaches(reach store.AgentReach, agent store.Agent) bool {
 	return *agent.SandboxID == reach.Sandbox()
 }
 
-// inherited is the scopes and the sandbox a create writes. For an agent's create
-// they are the creating agent's, read from its row, and the list and sandbox
-// the caller offered are not used; a creating agent that is not the owner's, or
-// is revoked, or whose sandbox has expired, makes the write fail as a conflict.
-// For a user's create they are the ones offered, and a sandbox must be one the
-// user administers that has not expired: otherwise the refusal, which as in the
-// store also carries the conflict.
+// inherited is the scopes and sandbox a create writes: the creating agent's, read
+// from its row, for an agent's create; the ones offered for a user's.
 func (f *fakeStore) inherited(agent store.NewAgent) (string, *string, error) {
 	if agent.CreatedBy == "" {
 		return f.offered(agent)

@@ -20,11 +20,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// Everything this file defines at package level is prefixed "agent" so that it
-// cannot collide with the helpers of another area's test file.
-
 const (
-	// agentLabelsColumn is the labels column every agent statement returns.
 	agentLabelsColumn = "(SELECT json_group_array(label) FROM (SELECT label FROM agent_labels " +
 		"WHERE agent_id = agents.id ORDER BY label)) AS labels"
 
@@ -32,35 +28,25 @@ const (
 	agentOwner        = "user-1"
 	agentTarget       = "01900000-0000-7000-8000-000000000042"
 
-	// agentSandbox and agentOtherSandbox are two sandboxes.
 	agentSandbox      = "01900000-0000-7000-8000-0000000005a1"
 	agentOtherSandbox = "01900000-0000-7000-8000-0000000005a2"
 	agentCursorID     = "01900000-0000-7000-8000-000000000050"
 
-	// agentLargestID is the greatest id an agent can have, in the order the
-	// database sorts text: the first page's cursor must be above it.
+	// agentLargestID is the greatest id an agent can have in the database's text order.
 	agentLargestID = "ffffffff-ffff-ffff-ffff-ffffffffffff"
 )
 
-// agentIDAt returns the canonical id of the n-th agent. A larger n is a later
-// agent and sorts higher.
 func agentIDAt(n int) string { return fmt.Sprintf("01900000-0000-7000-8000-%012d", n) }
 
-// agentRowAt is a returned agent row: id, name, scopes, revoked_at, created_at,
-// labels (the JSON text of an array, as json_group_array returns it),
-// sandbox_id (NULL for an ordinary agent), profile (the JSON text of an object)
-// and app_scopes (the JSON text of an array).
 func agentRowAt(n int) []any {
 	return row(agentIDAt(n), "agent "+strconv.Itoa(n), `["default:agent"]`, nil, int64(1_700_000_000+n), "[]", nil,
 		"{}", "[]")
 }
 
-// agentRow is the row of the agent agentTarget.
 func agentRow() []any {
 	return row(agentTarget, "build bot", `["default:agent"]`, nil, int64(1_700_000_000), "[]", nil, "{}", "[]")
 }
 
-// agentRevokedRow is agentRow once it is revoked.
 func agentRevokedRow() []any { return with(agentRow(), 3, int64(1_700_000_100)) }
 
 func mustAgentName(tb testing.TB, raw string) input.AgentName {
@@ -74,7 +60,6 @@ func mustAgentName(tb testing.TB, raw string) input.AgentName {
 	return name
 }
 
-// mustAgentProfile is the profile with the sprite, which is not "" here.
 func mustAgentProfile(tb testing.TB, sprite string) input.AgentProfile {
 	tb.Helper()
 
@@ -86,7 +71,6 @@ func mustAgentProfile(tb testing.TB, sprite string) input.AgentProfile {
 	return profile
 }
 
-// mustAgentProfilePatch is the profile patch with these members.
 func mustAgentProfilePatch(tb testing.TB, members map[string]*string) input.AgentProfilePatch {
 	tb.Helper()
 
@@ -131,7 +115,6 @@ func mustAgentCursor(tb testing.TB, values ...string) input.Cursor {
 	return cursor
 }
 
-// mustAgentFilter is the list filter that names the label in values, or none.
 func mustAgentFilter(tb testing.TB, values ...string) store.AgentFilter {
 	tb.Helper()
 
@@ -143,7 +126,6 @@ func mustAgentFilter(tb testing.TB, values ...string) store.AgentFilter {
 	return store.AgentFilter{Label: filter, Sandbox: input.SandboxFilter{}}
 }
 
-// mustAgentSandboxFilter is the list filter that names the sandbox in values.
 func mustAgentSandboxFilter(tb testing.TB, values ...string) store.AgentFilter {
 	tb.Helper()
 
@@ -188,15 +170,10 @@ func mustAgentLimit(tb testing.TB, values ...string) input.PageLimit {
 	return limit
 }
 
-// agentRevoked is a batch of the two statements a revoke runs: the first
-// returned rows, and the second changed keys.
 func agentRevoked(keys int64, rows ...[]any) outcome {
 	return outcome{results: []store.Result{{Changes: 0, Rows: rows}, {Changes: keys, Rows: nil}}, err: nil}
 }
 
-// agentWriteFailures is infraFailures for an operation that writes nothing a
-// constraint of the data could refuse (rename and revoke): a conflict is a
-// defect there, and not something for the feature to map.
 func agentWriteFailures(statements int, failed, rejected string) []failure {
 	failures := infraFailures(statements, failed, rejected, agentsUnavailable)
 
@@ -210,24 +187,17 @@ func agentWriteFailures(statements int, failed, rejected string) []failure {
 	return failures
 }
 
-// agentOp is one operation that reads an agent row, for the tables that hold
-// for all of them.
 type agentOp struct {
 	name     string
 	rejected string
 
-	// one is true when the operation reads exactly one row, false for a page.
 	one bool
 
-	// outcome is the batch the operation gets for the rows its first statement
-	// returned.
 	outcome func(rows ...[]any) outcome
 
-	// call runs the operation and returns the agents it read.
 	call func(*store.Store) ([]store.Agent, error)
 }
 
-// agentReadOps are the operations that decode agent rows.
 func agentReadOps(t *testing.T) []agentOp {
 	t.Helper()
 
@@ -256,7 +226,7 @@ func agentReadOps(t *testing.T) []agentOp {
 		},
 		{
 			name: "patch", rejected: store.CodeAgentUpdateRejected, one: true,
-			// A patch of a name and no labels: the rename, then the read.
+
 			outcome: func(rows ...[]any) outcome {
 				return outcome{results: []store.Result{{Changes: 1, Rows: nil}, {Changes: 0, Rows: rows}}, err: nil}
 			},
@@ -276,23 +246,18 @@ func agentReadOps(t *testing.T) []agentOp {
 	}
 }
 
-// agentDecodingCase is a returned row and the agent it decodes to.
 type agentDecodingCase struct {
 	name string
 	row  []any
 	want store.Agent
 }
 
-// agentDecodingCases are the rows TestAgentDecoding reads.
 func agentDecodingCases() []agentDecodingCase {
 	return slices.Concat(agentDecodingBaseCases(), agentDecodingProfileCases(), agentDecodingAppScopeCases())
 }
 
-// agentDecodingAppScopeCases are the rows whose app_scopes is not the empty
-// list. The column is read as a scope list is: leniently, and failing closed, so
-// a damaged value, a name the App resource does not own, or a repeat never
-// widens what the agent has. The expected value is built from its names and not
-// from the reader under test.
+// The column is read leniently, failing closed: a damaged value, an unowned name or a repeat
+// never widens what the agent has. The expected value is built from names, not the reader.
 func agentDecodingAppScopeCases() []agentDecodingCase {
 	cases := []struct {
 		name   string
@@ -335,8 +300,6 @@ func agentDecodingAppScopeCases() []agentDecodingCase {
 	return out
 }
 
-// appScopesNamed is the AppScopes of exactly these names, built through the
-// reader from names written here.
 func appScopesNamed(names ...string) audience.AppScopes {
 	encoded, err := json.Marshal(names)
 	if err != nil {
@@ -346,7 +309,6 @@ func appScopesNamed(names ...string) audience.AppScopes {
 	return audience.ReadAppScopes(string(encoded))
 }
 
-// agentDecodingProfileCases are the rows whose profile is not the empty one.
 func agentDecodingProfileCases() []agentDecodingCase {
 	return []agentDecodingCase{
 		{name: "a profile is kept as the text the database gave", row: with(agentRow(), 7, `{"sprite":"cat"}`),
@@ -411,9 +373,6 @@ func agentDecodingBaseCases() []agentDecodingCase {
 	}
 }
 
-// TestAgentDecoding holds how a returned row becomes an Agent, for every
-// operation that reads one: they share a reader, and a column it reads wrongly
-// would be wrong everywhere.
 func TestAgentDecoding(t *testing.T) {
 	t.Parallel()
 
@@ -435,9 +394,7 @@ func TestAgentDecoding(t *testing.T) {
 	}
 }
 
-// TestAgentDefects holds that a row that is not the agent the statement
-// promises is a defect and not a missing agent or a wrong one: a lookup must
-// not read a broken row as an absent one.
+// A lookup must not read a broken row as an absent one.
 func TestAgentDefects(t *testing.T) {
 	t.Parallel()
 
@@ -460,14 +417,11 @@ func TestAgentDefects(t *testing.T) {
 	}
 }
 
-// agentDefectCase is a row that is not the agent the statement promises.
 type agentDefectCase struct {
 	name string
 	row  []any
 }
 
-// agentDefectCases are the rows TestAgentDefects reads, by what is wrong with
-// them.
 func agentDefectCases() []agentDefectCase {
 	return []agentDefectCase{
 		{name: "profile is NULL", row: with(agentRow(), 7, nil)},
@@ -513,8 +467,6 @@ func agentDefectCases() []agentDefectCase {
 	}
 }
 
-// TestAgentSingleRowDefects holds that more than one row from a statement
-// aimed at one agent is a defect, and no row is the agent not being there.
 func TestAgentSingleRowDefects(t *testing.T) {
 	t.Parallel()
 
@@ -550,25 +502,17 @@ func TestAgentSingleRowDefects(t *testing.T) {
 	}
 }
 
-// agentPagingCase is one page read: how many rows the database gave back for a
-// limit, and the page that makes.
 type agentPagingCase struct {
 	name  string
 	limit input.PageLimit
 
-	// size is the page size the limit stands for, so the statement must ask for
-	// size+1 rows.
 	size int
 
-	// returned is how many rows the database gave back, agents how many of them
-	// are on the page, and next whether the page names a following one.
 	returned int
 	agents   int
 	next     bool
 }
 
-// checkAgentPage asserts the page a read produced: the first agents of the rows,
-// in the database's order, and a cursor that is the id of the last of them.
 func checkAgentPage(t *testing.T, page store.AgentPage, fake *fakeExec, test agentPagingCase) {
 	t.Helper()
 
@@ -585,9 +529,7 @@ func checkAgentPage(t *testing.T, page store.AgentPage, fake *fakeExec, test age
 		pageWant{size: test.size, ids: test.agents, next: test.next})
 }
 
-// TestListAgentsPaging holds how the rows of a page become the page: the query
-// asks for one row more than the page holds, and that extra row only says there
-// is a next page, whose cursor is the last agent that is returned.
+// The extra row only says there is a next page, whose cursor is the last agent returned.
 func TestListAgentsPaging(t *testing.T) {
 	t.Parallel()
 
@@ -610,7 +552,6 @@ func TestListAgentsPaging(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			// Newest first: ids fall down the page.
 			rows := make([][]any, test.returned)
 			for i := range rows {
 				rows[i] = agentRowAt(1000 - i)
@@ -627,9 +568,8 @@ func TestListAgentsPaging(t *testing.T) {
 	}
 }
 
-// TestListAgentsMoreRowsThanAsked holds that a database that returns more rows
-// than the LIMIT it was given is a defect: the page would silently hold agents
-// the cursor does not account for.
+// More rows than the LIMIT is a defect: the page would silently hold agents the cursor does
+// not account for.
 func TestListAgentsMoreRowsThanAsked(t *testing.T) {
 	t.Parallel()
 
@@ -645,7 +585,6 @@ func TestListAgentsMoreRowsThanAsked(t *testing.T) {
 	}
 }
 
-// listStatementCase is one list and the arguments it must bind.
 type listStatementCase struct {
 	name   string
 	reach  store.AgentReach
@@ -654,21 +593,17 @@ type listStatementCase struct {
 
 	filter store.AgentFilter
 
-	// before is the cursor argument, or "" for the first page's bound.
 	before string
 	rows   int64
 
-	// label, mode, confinedTo and sandbox are the arguments the filters and the
-	// reach become: NULL (nil) for none. mode is the reach's: 0 for every agent of
-	// the owner, 1 for one sandbox's (or the ordinary ones'), 2 for the agents of
-	// the sandboxes the owner administers.
+	// label, mode, confinedTo and sandbox are NULL (nil) for none; mode is 0 (all), 1 (one
+	// sandbox's or the ordinary ones') or 2 (sandboxes the owner administers).
 	label      any
 	mode       int64
 	confinedTo any
 	sandbox    any
 }
 
-// listStatementCases are the lists TestListAgentsStatement pins.
 func listStatementCases(t *testing.T) []listStatementCase {
 	t.Helper()
 
@@ -712,11 +647,8 @@ func listStatementCases(t *testing.T) []listStatementCase {
 	}
 }
 
-// TestListAgentsStatement pins the query's guards and its arguments in
-// placeholder order: the owner scopes the page, the cursor is an exclusive
-// upper bound on the id, the first page has a bound above every id, the reach
-// (confined or not, and to which sandbox) is two arguments of its own and the
-// sandbox filter is the last.
+// The owner scopes the page, the cursor is an exclusive upper bound, and the sandbox filter
+// is the last argument.
 func TestListAgentsStatement(t *testing.T) {
 	t.Parallel()
 
@@ -743,14 +675,11 @@ func TestListAgentsStatement(t *testing.T) {
 				fragments: []string{
 					"FROM agents",
 					"WHERE user_id = ?1 AND id < ?2",
-					// The filter is a semi-join on the labels' primary key: one row
-					// per agent however many labels it has, and NULL is no filter.
+
 					"AND (?4 IS NULL OR EXISTS (SELECT 1 FROM agent_labels f WHERE f.agent_id = agents.id AND f.label = ?4))",
-					// The reach: a confined caller matches its own sandbox by IS,
-					// so NULL is the ordinary agents and nothing else; a grant only
-					// agents of a sandbox the owner administers.
+
 					"AND " + reachSQL("?5", "?6", "?8"),
-					// The sandbox filter only narrows.
+
 					"AND (?7 IS NULL OR sandbox_id = ?7)",
 					"ORDER BY id DESC",
 					"LIMIT ?3",
@@ -763,7 +692,6 @@ func TestListAgentsStatement(t *testing.T) {
 	}
 }
 
-// TestListAgentsFailures holds how a failed or malformed batch is reported.
 func TestListAgentsFailures(t *testing.T) {
 	t.Parallel()
 
@@ -774,9 +702,6 @@ func TestListAgentsFailures(t *testing.T) {
 		})
 }
 
-// TestGetAgentStatement pins that the owner and the reach are part of the match,
-// so another user's agent and one outside a sandbox the caller is confined to
-// are not found, and the arguments in order.
 func TestGetAgentStatement(t *testing.T) {
 	t.Parallel()
 
@@ -813,8 +738,7 @@ func TestGetAgentStatement(t *testing.T) {
 	}
 }
 
-// TestAgentReach holds what the reach reports, and that its zero value is no
-// one's: no owner, and not confined, so it can match nothing by accident.
+// The zero value reaches nothing: no owner, and not confined.
 func TestAgentReach(t *testing.T) {
 	t.Parallel()
 
@@ -846,7 +770,6 @@ func TestAgentReach(t *testing.T) {
 	}
 }
 
-// TestGetAgentFailures holds how a failed or malformed batch is reported.
 func TestGetAgentFailures(t *testing.T) {
 	t.Parallel()
 
@@ -856,16 +779,13 @@ func TestGetAgentFailures(t *testing.T) {
 		})
 }
 
-// createAgentCase is a user's create and the batch it writes.
 type createAgentCase struct {
 	name  string
 	agent store.NewAgent
-	// labels are the labels the agent is created with, in the order they are
-	// written.
+
 	labels []string
 }
 
-// createAgentCases are the creates TestCreateAgentStatements pins.
 func createAgentCases(t *testing.T) []createAgentCase {
 	t.Helper()
 
@@ -917,8 +837,6 @@ func createAgentCases(t *testing.T) []createAgentCase {
 	}
 }
 
-// longestLabelSet is the most labels a create may carry, each the longest there
-// is.
 func longestLabelSet() []string {
 	labels := make([]string, input.MaxLabelsPerCreate)
 	for i := range labels {
@@ -928,8 +846,6 @@ func longestLabelSet() []string {
 	return labels
 }
 
-// labelStatements are the statements that give the new agent each of labels, in
-// order.
 func labelStatements(agent string, labels []string) []wantStatement {
 	statements := make([]wantStatement, len(labels))
 	for i, label := range labels {
@@ -939,55 +855,42 @@ func labelStatements(agent string, labels []string) []wantStatement {
 	return statements
 }
 
-// createLabelStatement is the statement that gives the new agent label.
 func createLabelStatement(agent, label string) wantStatement {
 	return wantStatement{
 		fragments: []string{
 			"INSERT INTO agent_labels (agent_id, label)",
-			// The agent id is read from the agent's row: no agent, no id, and the
-			// batch fails as a conflict instead of on the foreign key.
+
 			"VALUES ((SELECT id FROM agents WHERE id = ?1), ?2)",
 		},
 		args: []any{agent, label},
 	}
 }
 
-// appScopesBoundFragment is the app scopes bound as the value of app_scopes,
-// the text both agent inserts share: it is NULL unless there is no bound (?9) or
-// every name of the list (?8) is a name of the bounding agent's own row, which is
-// the owner's and not revoked.
+// appScopesBoundFragment is written out on purpose: it is the text both agent inserts share.
 const appScopesBoundFragment = "CASE WHEN ?9 IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(?8) n " +
 	"WHERE NOT EXISTS (SELECT 1 FROM agents c, json_each(c.app_scopes) h " +
 	"WHERE c.id = ?9 AND c.user_id = ?5 AND c.revoked_at IS NULL AND h.value = n.value)) THEN ?8 END"
 
-// agentInsertFragments are the guards of the insert of a user's agent, which is
-// the same text for an ordinary create, a create in a sandbox and the consent
-// that creates an agent.
 func agentInsertFragments() []string {
 	return []string{
 		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, sandbox_kind, profile, app_scopes)",
-		// The sandbox's condition is the value of sandbox_kind, and the app
-		// scopes' is the value of app_scopes: each is NULL, and so a NOT NULL
-		// failure naming its own column, when its condition does not hold.
+		// The sandbox and app scopes conditions are column values: each is NULL, a NOT NULL failure
+		// naming its own column, when its condition does not hold.
 		"SELECT ?1, u.id, ?2, ?3, ?4, ?10, CASE WHEN ?10 IS NULL THEN ?11 ELSE " +
 			"(SELECT g.kind FROM orgs g JOIN org_admins m ON m.org_id = g.id " +
 			"WHERE g.id = ?10 AND g.kind = ?11 AND g.expires_at > ?4 AND m.user_id = ?5) END, ?7, " +
 			appScopesBoundFragment + " FROM users u",
-		// The owner must be active, read from users, and under the limit:
-		// the count is part of the write.
+
 		"WHERE u.id = ?5 AND u.revoked_at IS NULL",
 		// Agents of a sandbox that has expired as of the write do not count.
 		"AND (SELECT count(*) FROM agents a WHERE a.user_id = u.id AND a.revoked_at IS NULL",
 		"AND (a.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g WHERE g.id = a.sandbox_id AND g.expires_at > ?4))) < ?6",
-		// The stored lists and sandbox come back from the write itself.
+
 		"RETURNING scopes, sandbox_id, app_scopes",
 	}
 }
 
-// createAgentWant is the batch a create must write: the agent, its key's secret,
-// its key, then each label in order. The agent is before the key and the labels
-// because they read its row, and the key follows its secret. There is no guard
-// statement before the agent: its conditions are the values of its own columns.
+// There is no guard statement before the agent: its conditions are its own column values.
 func createAgentWant(test createAgentCase) []wantStatement {
 	agent := test.agent
 
@@ -1015,9 +918,7 @@ func createAgentWant(test createAgentCase) []wantStatement {
 		{
 			fragments: []string{
 				"INSERT INTO api_keys (id, kind, user_id, agent_id, name, scope)",
-				// The key's owner, agent and name are the agent row's, not
-				// arguments: no agent, no owner, and the batch fails, secret
-				// included.
+
 				"(SELECT user_id FROM agents WHERE id = ?3)",
 				"(SELECT id FROM agents WHERE id = ?3)",
 				"(SELECT name FROM agents WHERE id = ?3)",
@@ -1029,10 +930,7 @@ func createAgentWant(test createAgentCase) []wantStatement {
 	return slices.Concat(fixed, labelStatements(agent.ID, test.labels))
 }
 
-// TestCreateAgentStatements pins the batch a create writes: the agent, conditional
-// on its owner and carrying the sandbox's and the app scopes' conditions as the
-// values of its own columns, and the key whose owner is read from the agent's row
-// so that no agent means a failed batch.
+// The key's owner is read from the agent's row, so no agent means a failed batch.
 func TestCreateAgentStatements(t *testing.T) {
 	t.Parallel()
 
@@ -1043,8 +941,6 @@ func TestCreateAgentStatements(t *testing.T) {
 			agent := test.agent
 			inSandbox := agent.Sandbox.String() != ""
 
-			// The agent insert returns the scopes and sandbox it stored, which is
-			// what the caller reports. Here the row holds what was offered.
 			var sandbox any
 			if inSandbox {
 				sandbox = agent.Sandbox.String()
@@ -1062,8 +958,6 @@ func TestCreateAgentStatements(t *testing.T) {
 			want := createAgentWant(test)
 			checkBatch(t, fake, want...)
 
-			// Literals of the kinds are never written: the kind of the agent's
-			// key and of a sandbox are bound.
 			for i, statement := range fake.calls[0] {
 				text := squash(statement.Query)
 				if strings.Contains(text, "'api_key'") || strings.Contains(text, "'sandbox'") {
@@ -1074,14 +968,9 @@ func TestCreateAgentStatements(t *testing.T) {
 	}
 }
 
-// TestSandboxExpiryIsExclusiveAtTheRequestSecond holds that a sandbox is judged
-// by one instant, the second of the request, and that a sandbox whose expiry is
-// that very second has expired: every comparison with expires_at in the create's
-// batch is a strict "expires_at > ?N" against an argument that is the create's
-// time as whole seconds. The sub-second part of the clock is dropped, and so
-// cannot make a sandbox that expires this second stand a moment longer. The
-// real comparison runs only in the end-to-end tests; this pins its operator
-// and the instant it is given.
+// A sandbox expiring at the request's whole second has expired: every expires_at comparison
+// is a strict ">" against the create's time in whole seconds. The real comparison runs in
+// e2e; this pins the operator and the instant.
 func TestSandboxExpiryIsExclusiveAtTheRequestSecond(t *testing.T) {
 	t.Parallel()
 
@@ -1090,15 +979,11 @@ func TestSandboxExpiryIsExclusiveAtTheRequestSecond(t *testing.T) {
 
 	tests := []struct {
 		name string
-		// at is the request's clock reading.
+
 		at      time.Time
 		sandbox string
 		by      string // the creating agent, "" for the user's own create
-		// judged is how many comparisons with an expiry the batch holds: the
-		// agent count of the insert (every create), and its sandbox condition (a
-		// user's create has it in the text of the value of sandbox_kind whether or
-		// not a sandbox is named; a create by an agent reads the creating agent's
-		// sandbox in its WHERE).
+
 		judged int
 	}{
 		{name: "an ordinary create", at: second, judged: 2},
@@ -1146,9 +1031,6 @@ func TestSandboxExpiryIsExclusiveAtTheRequestSecond(t *testing.T) {
 	}
 }
 
-// checkExpiryComparisons checks each comparison with expires_at in a statement:
-// it is a strict ">" against an argument that is at as whole seconds. It returns
-// how many there are.
 func checkExpiryComparisons(t *testing.T, statement store.Statement, expiry *regexp.Regexp, at time.Time) int {
 	t.Helper()
 
@@ -1172,8 +1054,6 @@ func checkExpiryComparisons(t *testing.T, statement store.Statement, expiry *reg
 	return len(matches)
 }
 
-// TestCreateAgentFailures holds that a limit or a revoked owner (conflicts) and
-// every other failure come back as classified.
 func TestCreateAgentFailures(t *testing.T) {
 	t.Parallel()
 
@@ -1186,11 +1066,8 @@ func TestCreateAgentFailures(t *testing.T) {
 		})
 }
 
-// TestCreateAgentWithLabelsFailures: the same failures, for a batch that also
-// writes labels. The batch has a result for each statement, so one too few or
-// too many is a defect whatever the labels, and a NOT NULL failure (the agent
-// was not created, so no statement after it had an agent to name) is still the
-// conflict the feature answers as the limit.
+// A NOT NULL failure (the agent was not created) is still the conflict the feature answers as
+// the limit.
 func TestCreateAgentWithLabelsFailures(t *testing.T) {
 	t.Parallel()
 
@@ -1204,52 +1081,40 @@ func TestCreateAgentWithLabelsFailures(t *testing.T) {
 		})
 }
 
-// agentByAgentInsertFragments are the guards of the insert of an agent that
-// another agent creates.
 func agentByAgentInsertFragments() []string {
 	return []string{
 		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)",
-		// Scopes and sandbox come from the creating agent's row, and the profile
-		// and the app scopes from the request.
+
 		"SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7, " + appScopesBoundFragment + " FROM users u",
-		// It must be the owner's and not revoked.
+
 		"JOIN agents c ON c.user_id = u.id AND c.id = ?3 AND c.revoked_at IS NULL",
 		"WHERE u.id = ?5 AND u.revoked_at IS NULL",
 		// Agents of a sandbox that has expired as of the write do not count.
 		"AND (SELECT count(*) FROM agents a WHERE a.user_id = u.id AND a.revoked_at IS NULL",
 		"AND (a.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g WHERE g.id = a.sandbox_id AND g.expires_at > ?4))) < ?6",
-		// Its sandbox must still stand, when it has one.
+
 		"AND (c.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g",
 		"WHERE g.id = c.sandbox_id AND g.kind = c.sandbox_kind AND g.expires_at > ?4))",
-		// The creating agent's list and sandbox, as the write read them, come back.
+
 		"RETURNING scopes, sandbox_id, app_scopes",
 	}
 }
 
-// TestCreateAgentByAgentStatements pins the batch an agent's create writes. The
-// new agent's scopes are read from the creating agent's row in the write and are
-// not an argument at all, the creating agent must be the owner's and active, and
-// the key's scope is still the one the caller chose (it is checked against the
-// creating key by the feature, which holds the key's list).
+// The new agent's scopes come from the creating agent's row, not an argument.
 func TestCreateAgentByAgentStatements(t *testing.T) {
 	t.Parallel()
 
 	expires := time.Unix(1_707_776_123, 0)
 	agent := store.NewAgent{
 		ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "child"),
-		// A request's idea of the scopes and of the sandbox must never reach the
-		// write.
 		Scopes: `["user:read"]`, KeyScope: `["default:agent"]`, CreatedBy: agentCursorID,
 		Sandbox: mustAgentSandboxID(t, agentOtherSandbox),
-		// The profile is the request's, as the name is, and so are the app scopes,
-		// bounded by the creating agent's own in the value of the app_scopes column.
+
 		Profile:   mustAgentProfile(t, "pixel-cat"),
 		AppScopes: appScopesNamed("pages:read"), AppScopesBoundBy: agentCursorID,
 		MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1), KeyExpiresAt: expires, CreatedAt: now,
 	}
 
-	// The creating agent's row holds other scopes than the request offered, and
-	// the write returns the row's: that is what the caller must report.
 	const creatorScopes = `["default:agent","agent:create"]`
 
 	fake := newFake(createdAgent(row(creatorScopes, agentSandbox, `["pages:read"]`)))
@@ -1299,8 +1164,6 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 	}
 }
 
-// TestCreateAgentByAgentFailures holds that a revoked creating agent, a revoked
-// owner and the limit (conflicts) and every other failure come back classified.
 func TestCreateAgentByAgentFailures(t *testing.T) {
 	t.Parallel()
 
@@ -1314,12 +1177,7 @@ func TestCreateAgentByAgentFailures(t *testing.T) {
 		})
 }
 
-// createdAgent is the outcome of a create batch whose agent insert returned the
-// row it stored (first: its scopes and its sandbox) and whose key insert
-// returned nothing, followed by one result for each label the batch wrote.
 func createdAgent(first []any, labels ...string) outcome {
-	// The agent insert returns its row; every later statement (the key's
-	// secret, the key, then each label) changes one row and returns none.
 	results := make([]store.Result, 0, 1+2+len(labels))
 
 	results = append(results, store.Result{Changes: 1, Rows: [][]any{first}})
@@ -1331,10 +1189,7 @@ func createdAgent(first []any, labels ...string) outcome {
 	return outcome{results: results, err: nil}
 }
 
-// TestCreateAgentResultShape holds that a batch which succeeded without the
-// promised row is a defect, never a missing agent or a made-up scope list: the
-// key insert depends on the agent row, so a result without it means the
-// database did not do what the statements say.
+// A batch that succeeded without the promised row is a defect, never a missing agent.
 func TestCreateAgentResultShape(t *testing.T) {
 	t.Parallel()
 
@@ -1383,8 +1238,6 @@ func TestCreateAgentResultShape(t *testing.T) {
 	}
 }
 
-// TestCreateAgentInASandboxFailures: the same failures for a create that names a
-// sandbox, which has no statement of its own and so the same results to match.
 func TestCreateAgentInASandboxFailures(t *testing.T) {
 	t.Parallel()
 
@@ -1398,8 +1251,6 @@ func TestCreateAgentInASandboxFailures(t *testing.T) {
 		})
 }
 
-// conflictingCreates are the kinds of create, by what they name: a sandbox, and
-// an agent whose app scopes bound the list.
 func conflictingCreates() map[string]func(t *testing.T) store.NewAgent {
 	return map[string]func(t *testing.T) store.NewAgent{
 		"a user's create in a sandbox": func(t *testing.T) store.NewAgent {
@@ -1414,11 +1265,10 @@ func conflictingCreates() map[string]func(t *testing.T) store.NewAgent {
 	}
 }
 
-// conflictCause is a failure of a create's batch and the sentinels it must carry.
 type conflictCause struct {
 	name  string
 	cause error
-	// sandbox and appScopes are the sentinels that must be in the chain.
+
 	sandbox, appScopes bool
 }
 
@@ -1444,14 +1294,9 @@ func conflictCauses() []conflictCause {
 	}
 }
 
-// TestCreateAgentClassifiesItsConflicts: a create fails as a conflict when the
-// owner is at the limit or revoked, or the creating agent is gone, and is told
-// apart from that only by the column the database names: agents.sandbox_kind,
-// the value of the sandbox's condition, is ErrSandboxUnavailable, and
-// agents.app_scopes, the value of the app scopes' bound, is ErrAppScopesExceeded,
-// each keeping the conflict in its chain. A conflict that
-// names another column, or none, is neither, however the create is bounded, and
-// the classification is the store's: the feature decides what the client is told.
+// A create conflicts when the owner is at the limit or revoked, or the creating agent is gone,
+// and is told apart only by the column named: agents.sandbox_kind is ErrSandboxUnavailable and
+// agents.app_scopes is ErrAppScopesExceeded, each keeping the conflict in its chain.
 func TestCreateAgentClassifiesItsConflicts(t *testing.T) {
 	t.Parallel()
 
@@ -1487,12 +1332,8 @@ func TestCreateAgentClassifiesItsConflicts(t *testing.T) {
 	}
 }
 
-// TestCreateAgentHasNoGuards: whatever a create names (a sandbox, a bound on its
-// app scopes, both, neither, an agent as the creator), its batch is the agent
-// insert, the key's secret, the key and the labels, in that order: the
-// conditions on the sandbox and on the app scopes are the values of the insert's
-// own columns, not statements of their own, and the statement that writes the
-// agent is the first.
+// The sandbox and app scopes conditions are the insert's own column values, so the batch is
+// always the agent insert, the key's secret, the key and the labels, agent first.
 func TestCreateAgentHasNoGuards(t *testing.T) {
 	t.Parallel()
 
@@ -1551,7 +1392,6 @@ func TestCreateAgentHasNoGuards(t *testing.T) {
 	}
 }
 
-// labelsJSON is the labels column as json_group_array returns it.
 func labelsJSON(labels ...string) string {
 	encoded, err := json.Marshal(labels)
 	if err != nil {
@@ -1561,8 +1401,6 @@ func labelsJSON(labels ...string) string {
 	return string(encoded)
 }
 
-// patchRead is the one batch of a patch: writes statements that change rows,
-// then the read, whose rows are what the patch returns.
 func patchRead(writes int, rows ...[]any) outcome {
 	results := make([]store.Result, writes+1)
 	results[writes] = store.Result{Changes: 0, Rows: rows}
@@ -1570,9 +1408,7 @@ func patchRead(writes int, rows ...[]any) outcome {
 	return outcome{results: results, err: nil}
 }
 
-// TestPatchAgentOutcomes holds the outcomes of a patch: the row is whatever the
-// closing read saw, so a revoked agent comes back unchanged for the caller to
-// refuse, and no row is a missing agent.
+// A revoked agent comes back unchanged for the caller to refuse.
 func TestPatchAgentOutcomes(t *testing.T) {
 	t.Parallel()
 
@@ -1624,7 +1460,6 @@ func TestPatchAgentOutcomes(t *testing.T) {
 	}
 }
 
-// patchRename is the statement a patch's rename must be.
 func patchRename(name input.AgentName) wantStatement {
 	return wantStatement{
 		fragments: []string{
@@ -1637,12 +1472,11 @@ func patchRename(name input.AgentName) wantStatement {
 	}
 }
 
-// patchProfile is the statement a patch's profile merge must be.
 func patchProfile(profile input.AgentProfilePatch) wantStatement {
 	return wantStatement{
 		fragments: []string{
 			"UPDATE agents",
-			// RFC 7396 inside the UPDATE: no read comes before the merge.
+
 			"SET profile = json_patch(profile, ?1)",
 			// A revoked agent is final.
 			"WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
@@ -1651,21 +1485,19 @@ func patchProfile(profile input.AgentProfilePatch) wantStatement {
 	}
 }
 
-// patchAppScopes is the statement that replaces an agent's app scope list.
 func patchAppScopes(list audience.AppScopes) wantStatement {
 	return wantStatement{
 		fragments: []string{
 			"UPDATE agents",
-			// The list is replaced whole, in the one UPDATE.
+
 			"SET app_scopes = ?1",
-			// A revoked agent is final, and the owner's is the only one matched.
+
 			"WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
 		},
 		args: []any{list.JSON(), agentTarget, agentOwner},
 	}
 }
 
-// patchReadStatement is the closing read of every patch.
 func patchReadStatement() wantStatement {
 	return wantStatement{
 		fragments: []string{
@@ -1677,29 +1509,26 @@ func patchReadStatement() wantStatement {
 	}
 }
 
-// patchRemoval is the statement that removes label.
 func patchRemoval(label string) wantStatement {
 	return wantStatement{
 		fragments: []string{
 			"DELETE FROM agent_labels",
 			"WHERE agent_id = ?1 AND label = ?2",
-			// The guard is in the delete: the owner's, and not revoked.
+
 			"AND EXISTS (SELECT 1 FROM agents a WHERE a.id = ?1 AND a.user_id = ?3 AND a.revoked_at IS NULL)",
 		},
 		args: []any{agentTarget, label, agentOwner},
 	}
 }
 
-// patchAddition is the statement that adds label, for agents of at most limit.
 func patchAddition(label string, limit int64) wantStatement {
 	return wantStatement{
 		fragments: []string{
 			"INSERT INTO agent_labels (agent_id, label)",
-			// A NULL agent_id at the cap is a NOT NULL failure of the batch;
-			// having the label already is never over the cap.
+
 			"SELECT CASE WHEN (SELECT count(*) FROM agent_labels l WHERE l.agent_id = a.id) < ?4",
 			"OR EXISTS (SELECT 1 FROM agent_labels l WHERE l.agent_id = a.id AND l.label = ?2) THEN a.id END, ?2",
-			// Only the owner's active agent: otherwise no row, and no insert.
+
 			"FROM agents a WHERE a.id = ?1 AND a.user_id = ?3 AND a.revoked_at IS NULL",
 			"ON CONFLICT DO NOTHING",
 		},
@@ -1707,10 +1536,7 @@ func patchAddition(label string, limit int64) wantStatement {
 	}
 }
 
-// TestPatchAgentStatements pins the batch a patch writes, in order: the rename,
-// the profile, each removal, each addition, then the read. Every write names the owner and
-// skips a revoked agent in its own text, and the arguments are in placeholder
-// order.
+// Every write names the owner and skips a revoked agent in its own text.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestPatchAgentStatements(t *testing.T) {
@@ -1790,8 +1616,6 @@ func TestPatchAgentStatements(t *testing.T) {
 	}
 }
 
-// TestPatchAgentProfileStatement: a profile patch that is given is one merge of
-// the patch's JSON into the stored profile, with an explicit null for a removal.
 // An empty patch is a write too, which changes nothing.
 func TestPatchAgentProfileStatement(t *testing.T) {
 	t.Parallel()
@@ -1816,9 +1640,7 @@ func TestPatchAgentProfileStatement(t *testing.T) {
 	}
 }
 
-// TestPatchAgentTheLabelCapIsTheCallers: a conflict is the batch refusing a
-// patch that would leave the agent over the limit, and it is returned as the
-// bare sentinel for the feature to name, not classified.
+// The cap's conflict is returned as the bare sentinel for the feature to name.
 func TestPatchAgentTheLabelCapIsTheCallers(t *testing.T) {
 	t.Parallel()
 
@@ -1839,15 +1661,12 @@ func TestPatchAgentTheLabelCapIsTheCallers(t *testing.T) {
 	}
 }
 
-// TestPatchAgentFailures holds how the rest of the failures are reported. A
-// patch of only labels is two statements here (one addition and the read).
 func TestPatchAgentFailures(t *testing.T) {
 	t.Parallel()
 
 	patch := store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, []string{"a"}, nil), MaxLabels: 20}
 
 	for _, f := range infraFailures(2, store.CodeAgentUpdateFailed, store.CodeAgentUpdateRejected, agentsUnavailable) {
-		// A conflict is the label cap, which is the feature's to name.
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -1864,8 +1683,6 @@ func TestPatchAgentFailures(t *testing.T) {
 	}
 }
 
-// TestPatchAgentDefects holds that a closing read that is not exactly one agent
-// is a defect.
 func TestPatchAgentDefects(t *testing.T) {
 	t.Parallel()
 
@@ -1906,13 +1723,12 @@ func TestPatchAgentDefects(t *testing.T) {
 	}
 }
 
-// revokeStatements are the two statements a revoke runs, in order.
 func revokeStatements() []wantStatement {
 	return []wantStatement{
 		{
 			fragments: []string{
 				"UPDATE agents",
-				// An agent already revoked keeps its earlier time.
+
 				"SET revoked_at = COALESCE(revoked_at, ?1)",
 				"WHERE id = ?2 AND user_id = ?3",
 				"RETURNING id, name, scopes, revoked_at, created_at,",
@@ -1922,17 +1738,16 @@ func revokeStatements() []wantStatement {
 		},
 		{
 			fragments: []string{
-				// The secrets of the agent's keys, and of its OAuth grants and their
-				// access tokens, found under the owner as well.
+
 				"UPDATE secrets",
 				"SET revoked_at = ?1",
 				"WHERE id IN (SELECT id FROM api_keys WHERE agent_id = ?2 AND user_id = ?3 " +
 					"UNION ALL SELECT id FROM oauth_grants_v3 WHERE agent_id = ?2 AND user_id = ?3 " +
 					"UNION ALL SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
 					"WHERE g.agent_id = ?2 AND g.user_id = ?3)",
-				// A due revocation keeps its time; a later one is brought forward.
+
 				"AND (revoked_at IS NULL OR revoked_at > ?1)",
-				// Only once the agent is revoked, and only the owner's agent.
+
 				"AND EXISTS (SELECT 1 FROM agents WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NOT NULL)",
 			},
 			args: []any{now.Unix(), agentTarget, agentOwner},
@@ -1940,8 +1755,6 @@ func revokeStatements() []wantStatement {
 	}
 }
 
-// TestRevokeAgent holds the outcomes of a revoke: the row is whatever the first
-// statement left, and the key update that follows is part of the same batch.
 func TestRevokeAgent(t *testing.T) {
 	t.Parallel()
 
@@ -1984,8 +1797,6 @@ func TestRevokeAgent(t *testing.T) {
 	}
 }
 
-// TestRevokeAgentFailures holds that a conflict is as much a defect as a schema
-// rule: a revoke sets nothing the data could collide with.
 func TestRevokeAgentFailures(t *testing.T) {
 	t.Parallel()
 
@@ -2006,8 +1817,6 @@ func TestRevokeAgentFailures(t *testing.T) {
 	}
 }
 
-// TestAgentQueriesAreChecked guards the package-wide query checks against
-// passing because they never saw the agent queries.
 func TestAgentQueriesAreChecked(t *testing.T) {
 	t.Parallel()
 
@@ -2026,10 +1835,8 @@ func TestAgentQueriesAreChecked(t *testing.T) {
 	}
 }
 
-// TestAgentQueriesScopeToTheOwner holds that every statement that reads or
-// changes an agent names the owner in its match, so that an agent of another
-// user can be neither seen nor changed. The key insert is the one exception: its
-// owner is read from the agent's row.
+// An agent of another user must be neither seen nor changed; the key insert reads its owner
+// from the agent's row.
 func TestAgentQueriesScopeToTheOwner(t *testing.T) {
 	t.Parallel()
 
@@ -2046,8 +1853,6 @@ func TestAgentQueriesScopeToTheOwner(t *testing.T) {
 	}
 }
 
-// TestAgentCodes pins the wire codes the operations report. Clients and
-// dashboards match on them, so they change only deliberately.
 func TestAgentCodes(t *testing.T) {
 	t.Parallel()
 
@@ -2071,18 +1876,9 @@ func TestAgentCodes(t *testing.T) {
 	}
 }
 
-// TestAgentsFirstPageSortsAboveEveryID holds the property the first page relies
-// on: its bound is above every id input.ParseID accepts, in the order SQLite
-// compares text (BINARY collation: byte by byte), so `id < bound` is true for
-// every agent and the first page needs no query of its own.
-//
-// An id is 36 characters of [0-9a-f] with dashes at fixed offsets, so the
-// greatest is all 'f' and the least all '0'; the bound is checked against both
-// of those, against ids that differ from the greatest at each position, and
-// against what a change of the id format (upper case, other letters, a longer
-// id) would have to preserve. A format that put a character above 'g' in an id
-// breaks this test, which is the point: it would otherwise silently drop agents
-// from the first page.
+// The first page's bound sorts above every id input.ParseID accepts, in SQLite's BINARY
+// collation, so `id < bound` holds for every agent. A format putting a character above 'g'
+// in an id breaks this test, which would otherwise silently drop agents from the first page.
 func TestAgentsFirstPageSortsAboveEveryID(t *testing.T) {
 	t.Parallel()
 
@@ -2094,8 +1890,6 @@ func TestAgentsFirstPageSortsAboveEveryID(t *testing.T) {
 		"the greatest id but the last digit": "ffffffff-ffff-ffff-ffff-fffffffffffe",
 	}
 
-	// One id for each position that is a digit, with that digit the greatest and
-	// the others the least, and the reverse.
 	for position := range len(agentLargestID) {
 		if agentLargestID[position] == '-' {
 			continue
@@ -2125,13 +1919,11 @@ func TestAgentsFirstPageSortsAboveEveryID(t *testing.T) {
 		})
 	}
 
-	// The bound is not itself an id, so no agent can be the bound.
 	_, err := input.ParseID(store.AgentsFirstPage)
 	if err == nil {
 		t.Errorf("the first page bound %q parses as an id", store.AgentsFirstPage)
 	}
 
-	// Every character an id may hold sorts below the bound's one character.
 	for _, c := range "0123456789abcdef-" {
 		if string(c) >= store.AgentsFirstPage {
 			t.Errorf("id character %q does not sort below %q", c, store.AgentsFirstPage)
@@ -2139,12 +1931,8 @@ func TestAgentsFirstPageSortsAboveEveryID(t *testing.T) {
 	}
 }
 
-// TestAgentReachIsOneRule holds that the list and the read are given the same
-// reach condition: the text each carries, from "(?N = 0" to the end of the
-// administered branch, is the same but for the numbers of its placeholders, so
-// the two statements cannot disagree about what a reach allows. The grant's
-// branch (mode 2) requires the owner to administer the agent's sandbox, in the
-// statement.
+// The list and the read carry the same reach text but for placeholder numbers, so they cannot
+// disagree about what a reach allows.
 func TestAgentReachIsOneRule(t *testing.T) {
 	t.Parallel()
 
@@ -2181,10 +1969,8 @@ func TestAgentReachIsOneRule(t *testing.T) {
 	}
 }
 
-// reachSQL is the reach condition of a statement that binds the mode, the confining
-// sandbox and the sandbox kind at the placeholders given, written out here on
-// purpose: changing what a reach allows is a change to security behaviour, and must
-// change these lines with it.
+// reachSQL is written out on purpose: changing what a reach allows is a security change and
+// must change these lines with it.
 func reachSQL(mode, sandbox, kind string) string {
 	return "(" + mode + " = 0 OR (" + mode + " = 1 AND agents.sandbox_id IS " + sandbox + ") " +
 		"OR (" + mode + " = 2 AND EXISTS (SELECT 1 FROM orgs rg JOIN org_admins ra ON ra.org_id = rg.id " +

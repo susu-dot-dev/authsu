@@ -95,10 +95,7 @@ func anyStrings(value any) []string {
 	return out
 }
 
-// TestGrantView: a grant is shown as the user needs it to recognise it: its id, the
-// agent that holds it, the client it was approved for, the resource and the scopes
-// (the resource's, and whether it also gets an ID token), when it was approved and
-// when it lapses. It carries no token and no hash.
+// TestGrantView: a grant is shown with enough to recognise it and carries no token or hash.
 func TestGrantView(t *testing.T) {
 	t.Parallel()
 
@@ -153,9 +150,8 @@ func wantGrantMembers(t *testing.T, got map[string]any) {
 	}
 }
 
-// listedRig is a rig where userA has three exchanged grants and a code nobody
-// exchanged, and userB has one: and the caller's cookie and the ids of the
-// caller's grants, newest first (the unexchanged code's is the newest).
+// listedRig is a rig where userA has three exchanged grants and one unexchanged code, and
+// userB has one.
 func listedRig(t *testing.T) (*rig, *http.Cookie, []string) {
 	t.Helper()
 
@@ -175,10 +171,7 @@ func listedRig(t *testing.T) (*rig, *http.Cookie, []string) {
 	return r, cookie, listed.ids
 }
 
-// TestGrantList: the page is the caller's grants and only theirs, newest first,
-// revoked ones included; a grant whose code was not exchanged is listed too,
-// because whether a grant has an access token is no part of whether it exists; and
-// the store is asked for the session's user with the page the query names.
+// TestGrantList: only the caller's grants, newest first, revoked and unexchanged included.
 func TestGrantList(t *testing.T) {
 	t.Parallel()
 
@@ -276,10 +269,8 @@ func TestGrantListRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// TestGrantOfAnotherUserIsNotFound: reading or revoking a grant that is another
-// user's, or that does not exist, is one answer, a 404, so a request cannot probe
-// another user's grants; and nothing of the other user's is changed, an
-// unexchanged code included.
+// TestGrantOfAnotherUserIsNotFound: another user's grant and a missing one are the same 404, so
+// grants cannot be probed; nothing of the other user's changes.
 func TestGrantOfAnotherUserIsNotFound(t *testing.T) {
 	t.Parallel()
 
@@ -314,10 +305,7 @@ func TestGrantOfAnotherUserIsNotFound(t *testing.T) {
 	}
 }
 
-// TestGrantOfAnUnexchangedCode: a grant whose code was not exchanged is the user's:
-// they can see it, and they can revoke it, after which its code is refused. A
-// grant does not stop being theirs because nothing has presented its code yet, or
-// because its access token is not there.
+// TestGrantOfAnUnexchangedCode: a grant is the user's to see and revoke before its code is presented.
 func TestGrantOfAnUnexchangedCode(t *testing.T) {
 	t.Parallel()
 
@@ -369,10 +357,8 @@ func TestGrantPathMustBeAnID(t *testing.T) {
 	}
 }
 
-// TestGrantRevoke: revoking a grant ends it and its tokens at once, answers with the
-// grant as the write left it and touches nothing else: another grant of the same
-// user still works. The other is another client's, because a second grant of the
-// same client and resource would have superseded the first.
+// TestGrantRevoke: revoking ends the grant and its tokens and touches no other grant (another
+// client's, since a same-client grant would have superseded it).
 func TestGrantRevoke(t *testing.T) {
 	t.Parallel()
 
@@ -492,10 +478,8 @@ func grantCredentials() map[string]grantCredential {
 	}
 }
 
-// TestGrantCredentials: the grant routes are the user's own. A session and a user's
-// key may read and revoke; an agent may read only with the scope for it and never
-// revoke (agents are peers); a key without the scope may do neither; and an OAuth
-// access token, a refresh token or a code is no credential here.
+// TestGrantCredentials: a session or user key may read and revoke; an agent may read only with
+// the scope and never revoke; OAuth tokens and codes are no credential.
 func TestGrantCredentials(t *testing.T) {
 	t.Parallel()
 

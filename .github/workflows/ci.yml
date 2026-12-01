@@ -1,22 +1,5 @@
-# Security-sensitive project: keep the third-party supply chain minimal. See
-# docs/CI.md ("Continuous integration and supply chain").
-#   - Only actions/* and golangci/golangci-lint-action, each pinned to a full
-#     commit SHA (version in the trailing comment).
-#   - The Worker is built once, in the `build` job, and handed to `size` and
-#     the `e2e` jobs as a workflow artifact. Artifacts are scoped to a single run, so
-#     unlike a cache a pull request cannot plant one for another run to use.
-#   - TinyGo is downloaded from the official release by scripts/install-tinygo.sh
-#     and verified against the SHA-256 pinned in tools.env.
-#   - Go comes from go.mod; Node dependencies from package-lock.json.
-#   - No secrets, read-only token, no deploy step.
-# CI runs the same `make` targets a developer runs locally. `make ci` is the
-# local equivalent of all jobs below; here it is split into parallel jobs, each
-# calling a subset of the same targets, so wall time is the slowest job rather
-# than the sum. Locally `make` shares one build/ between `size` and `test-e2e`;
-# here `build` produces it and the others download it. The e2e suite runs as a
-# matrix of slices, one machine each; locally the same slices are parallel
-# processes on one machine. Toolchain setup lives
-# in .github/actions/setup.
+# Runs the same `make` targets as local development, split into parallel jobs.
+# Supply-chain rules and the artifact hand-off: docs/CI.md.
 name: CI
 
 on:
@@ -56,9 +39,7 @@ jobs:
       - uses: ./.github/actions/setup
       - run: make test coverage
 
-  # The only job that needs TinyGo. Everything TinyGo produces is built here once
-  # (the wasm and its `-size full` report) and shared as the `worker-build`
-  # artifact, so size and e2e start without installing or running it.
+  # The only job with TinyGo; size and e2e consume its `worker-build` artifact.
   build:
     name: Build Worker
     runs-on: ubuntu-24.04
@@ -93,23 +74,15 @@ jobs:
         with:
           name: worker-build
           path: build/
-      # PREBUILT makes make fail rather than rebuild if build/ looks stale (this
-      # job has no TinyGo). Downloaded files are newer than the checkout, so it
-      # normally never triggers.
       - run: make size PREBUILT=1
 
   e2e:
-    # One job per slice of the suite, each on its own machine with its own
-    # Worker and database. The slices are the harness's own (docs/TESTING.md,
-    # "End-to-end tests"): slice `shard` of `total` runs every total-th test, so
-    # `total` below and the number of `shard` entries must agree. The aggregate
-    # `ci` job waits for all of them through `needs: e2e`.
+    # `total` below must equal the number of `shard` entries (docs/TESTING.md).
     name: E2E Shard ${{ matrix.shard }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
-      # Let every slice finish: a failure in one should not hide another's.
       fail-fast: false
       matrix:
         total: [2]
@@ -130,10 +103,7 @@ jobs:
           path: build/
       - run: make test-e2e PREBUILT=1
 
-  # The single required status check on `main`. It depends on every other job,
-  # so adding a job above only requires adding it to `needs` here, not changing
-  # branch protection. `always()` makes it run (and fail) even when a needed job
-  # failed or was cancelled; a skipped job also counts as a failure.
+  # The single required status check on `main`. A skipped job counts as a failure.
   ci:
     name: CI
     if: always()
@@ -143,7 +113,6 @@ jobs:
     steps:
       - name: Require every job to succeed
         env:
-          # Space-separated results of every job in `needs`.
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "results: $RESULTS"

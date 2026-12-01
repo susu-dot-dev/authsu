@@ -14,11 +14,7 @@ import (
 )
 
 // This file is the OAuth access token's half of the organization routes
-// (docs/oauth_design.md): a token reads organizations and the member directory,
-// and creates and deletes sandboxes. A token the user holds is the user; one an
-// agent holds is an agent, and is refused on the two writes, which refuse agents,
-// as an agent's API key is. It drives the real boundary over the real route
-// declarations.
+// (docs/oauth_design.md).
 
 // everyLoginScope is the token text of an OAuth token that holds every authsu
 // scope an app's grant may name for the organization routes and the agent routes.
@@ -41,12 +37,9 @@ type grantCase struct {
 	code   string
 }
 
-// grantCases: the routes an OAuth token may use are permitted when the token and
-// the agent that holds its grant both hold the scope, and lack it when either does
-// not; every other route is refused with the OAuth code, however much the token
-// holds. A route that refuses agents refuses a token an agent holds as it refuses
-// the agent's key, after the scope is judged. A token the user holds has no agent,
-// so only its list judges it, and the same table is run for it (userHeldCases).
+// grantCases: an OAuth route is permitted when the token and the agent that holds
+// its grant both hold the scope; every other route is refused with the OAuth code.
+// The same table is run for a user-held token (userHeldCases).
 func grantCases() []grantCase {
 	generous := grantSpec{scope: everyLoginScope, agentScopes: loginAgent(), role: roleAdmin}
 	lacks := outcome{status: http.StatusForbidden, code: auth.CodeInsufficientScope}
@@ -89,11 +82,8 @@ func grantCases() []grantCase {
 	return slices.Concat(cases, userHeldCases())
 }
 
-// userHeldCases is the same permission table for a token whose grant the user
-// holds (a trusted client's): it has no agent, so no agent list can lack the scope
-// or narrow it, and the token's list alone decides. It is let in on a route that
-// opted in, refused on every other with the OAuth code, and the refusal of agents
-// (WithoutAgents) does not apply to it because it has none: it is the user.
+// userHeldCases is the permission table for a token the user holds: it has no
+// agent, so the token's list alone decides and WithoutAgents does not apply.
 func userHeldCases() []grantCase {
 	generous := grantSpec{scope: everyLoginScope, role: roleAdmin, noAgent: true}
 	lacks := outcome{status: http.StatusForbidden, code: auth.CodeInsufficientScope}
@@ -171,15 +161,9 @@ func TestGrantAtTheCatalog(t *testing.T) {
 	}
 }
 
-// TestGrantActsAsTheUser: an OAuth token that runs a route is the user to the
-// store: it is asked as the token's user, never as the agent, and with NO platform
-// role (an empty one), whatever the user's role is. The platform administrator's
-// override is a power of the user's own session or key; an OAuth token manages
-// only the sandboxes its user administers (auth.Principal.PlatformRole, and the
-// write's own condition, store.platformOverride). The same routes asked with a
-// session or a key pass the platform role, which is how the token's kind is told
-// apart. A token an agent holds reaches the reads this way, and the two writes
-// only when the user holds it (TestGrantHeldByAnAgentIsRefusedWhereAgentsAre).
+// TestGrantActsAsTheUser: an OAuth token is asked of the store as the token's
+// user, never as the agent, and with no platform role whatever the user's role:
+// the platform administrator's override belongs to a session or key.
 func TestGrantActsAsTheUser(t *testing.T) {
 	t.Parallel()
 

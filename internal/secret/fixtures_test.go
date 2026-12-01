@@ -5,9 +5,7 @@ import (
 	"sync"
 )
 
-// countingReader serves an endless, predictable stream (byte i of the stream
-// is byte(i)) and records how much was read, so a test can tell that a caller
-// took exactly what it needs and no more.
+// countingReader serves an endless stream (byte i is byte(i)) and records how much was read.
 type countingReader struct {
 	mu   sync.Mutex
 	read int
@@ -26,7 +24,6 @@ func (r *countingReader) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// total is how many bytes have been read.
 func (r *countingReader) total() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -34,16 +31,13 @@ func (r *countingReader) total() int {
 	return r.read
 }
 
-// errBoom is a distinct error for failingReader to return.
 type fixtureError string
 
 func (e fixtureError) Error() string { return string(e) }
 
 const errBoom = fixtureError("entropy source failed")
 
-// failingReader returns data bytes and then fails with err (io.EOF when err is
-// nil), so it models both a short read and a broken source. Each call returns
-// at most one byte, which also exercises that Generate keeps reading.
+// failingReader returns data and then fails with err (io.EOF when nil), one byte per call.
 type failingReader struct {
 	data []byte
 	err  error

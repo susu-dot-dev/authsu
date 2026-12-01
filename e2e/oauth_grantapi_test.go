@@ -3,15 +3,9 @@
 //nolint:goconst,funlen,cyclop,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// oauth_grantapi_test.go: an OAuth access token for the Auth resource used as a
-// credential at authsu's own API (docs/oauth_design.md), through the real Worker
-// and database. The token comes from a grant created for authsu's own API: a
-// trusted client's, which the user holds, or an ordinary client's, which an agent
-// holds. What happens at the API is the same kind of credential either way (it is
-// judged like an API key: by its own scope list, narrowed by its agent's when one
-// holds the grant), and the difference is the one the grant's holder makes: a
-// token the user holds is the user on a route that refuses agents, and one an
-// agent holds is an agent there.
+// oauth_grantapi_test.go: an OAuth access token used as a credential at authsu's own API,
+// held either by the user (trusted client) or by an agent (ordinary client).
+// See docs/oauth_design.md.
 
 import (
 	"net/http"
@@ -21,17 +15,13 @@ import (
 	"testing"
 )
 
-// grantScopesAsked is every authsu scope the sandbox flow needs, asked for at
-// sign-in.
+// grantScopesAsked is every authsu scope the sandbox flow needs.
 const grantScopesAsked = "openid profile sandbox:create sandbox:revoke org:read agent:create agent:read"
 
-// codeGrantRefused is what the boundary says to an OAuth token on a route that has
-// not opted in to it.
+// codeGrantRefused is the error for an OAuth token on a route that does not accept it.
 const codeGrantRefused = "oauth_not_accepted"
 
-// grantToken signs the holder in to the trusted client for authsu's own API,
-// asking for scopes, and exchanges the code. The grant is the user's own (the
-// trusted client's), so the token is the user's: it has no agent.
+// grantToken signs the holder in to the trusted client and returns a user-held access token.
 func grantToken(t *testing.T, client *oauthClient, session, scopes string) string {
 	t.Helper()
 
@@ -49,12 +39,8 @@ func grantToken(t *testing.T, client *oauthClient, session, scopes string) strin
 	return issued.AccessToken
 }
 
-// agentHeldToken signs the holder in to an ordinary client for authsu's own API,
-// asking for grantScopesAsked, and approving with a new agent that holds
-// agentScopes. The grant is the agent's, so the token is the agent's: it has the
-// agent's list as a ceiling, and an agent is refused where agents are. The ordinary client is bound
-// by the third-party ceiling: it can ask for no admin, key or grant scope. It returns
-// the access token and the id of the agent that holds the grant.
+// agentHeldToken signs the holder in to an ordinary client, approving with a new agent that holds
+// agentScopes. It returns the access token and the id of the agent that holds the grant.
 func agentHeldToken(t *testing.T, session string, agentScopes []string) (string, string) {
 	t.Helper()
 
@@ -68,7 +54,7 @@ func agentHeldToken(t *testing.T, session string, agentScopes []string) (string,
 	code := redirect.Query().Get("code")
 	expectToken(t, code, tagOAuthCode)
 
-	// The grant's id is read from the code before the exchange, which spends the code.
+	// Read before the exchange, which spends the code.
 	agent := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", idOfToken(t, code))
 
 	issued := mustTokens(t, (approved{client: client, pkce: pair, query: query, code: code}).exchange(t))
@@ -77,16 +63,14 @@ func agentHeldToken(t *testing.T, session string, agentScopes []string) (string,
 	return issued.AccessToken, agent
 }
 
-// asGrant sends method path with body, authorized by the access token as a bearer.
+// asGrant sends the request with the access token as bearer.
 func asGrant(t *testing.T, token, method, path string, body []byte) reply {
 	t.Helper()
 
 	return send(t, request{method: method, path: path, body: body, bearer: token})
 }
 
-// TestGrantManagesSandboxes is the Pages story end to end: sign in, create a
-// sandbox, create an agent in it, list, read, delete the sandbox. Every step is
-// the one token, a trusted client's, which the user holds.
+// TestGrantManagesSandboxes is the sandbox story end to end with one user-held token.
 //
 //nolint:paralleltest // shares one database
 func TestGrantManagesSandboxes(t *testing.T) {
@@ -94,8 +78,6 @@ func TestGrantManagesSandboxes(t *testing.T) {
 	client := firstPartyClient(t)
 	token := grantToken(t, client, holder.session, grantScopesAsked)
 
-	// Create a sandbox: the token is the user's (no agent holds it), so the refusal
-	// of agents does not apply here, and the sandbox is the user's.
 	made := asGrant(t, token, http.MethodPost, pathOrg, orgCreateBody(t, "Scratch"))
 	made.expect(t, "create sandbox", http.StatusCreated, "")
 
@@ -108,7 +90,6 @@ func TestGrantManagesSandboxes(t *testing.T) {
 		t.Errorf("the user administers the new sandbox %s times, want once", got)
 	}
 
-	// Read it, and list: the list is the user's own organizations.
 	asGrant(t, token, http.MethodGet, orgItem(sandbox.ID), nil).expect(t, "get sandbox", http.StatusOK, "")
 
 	listed := asGrant(t, token, http.MethodGet, pathOrg, nil)
@@ -118,8 +99,7 @@ func TestGrantManagesSandboxes(t *testing.T) {
 		t.Errorf("list = %s, want the sandbox and the user's own organization", listed.body)
 	}
 
-	// Create an agent in it. The key comes back sealed (a grant is not a session);
-	// send opens it as a client does, so the plain token is read from the reply.
+	// The key comes back sealed; send opens it as a client does.
 	body := mustJSON(t, map[string]any{
 		"name": "box", "sandboxId": sandbox.ID, "scopes": []string{"agent:read"}, "keyScopes": []string{"agent:read"},
 	})
@@ -135,18 +115,14 @@ func TestGrantManagesSandboxes(t *testing.T) {
 
 	expectToken(t, agent.Key.Token, tagAPIKey)
 
-	// The key was returned sealed: asked for as the wire, the response has no token.
 	raw := sendRaw(t, request{method: http.MethodPost, path: pathAgent, bearer: token,
 		body: mustJSON(t, map[string]any{"name": "unsealed", "sandboxId": sandbox.ID})})
 	raw.expect(t, "create agent without a public key", http.StatusBadRequest, "public_key_required")
 
-	// The agent is the user's own and is created in the sandbox: no agent holds the
-	// grant, so there is none to copy.
 	if got := scalar(t, "SELECT sandbox_id || '|' || user_id FROM agents WHERE id = ?", agent.Agent.ID); got != sandbox.ID+"|"+holder.userID {
 		t.Errorf("the agent row = %q, want the sandbox and the user", got)
 	}
 
-	// List and read agents: the user's own, the sandbox's included.
 	page := orgDecode[sbPage](t, asGrant(t, token, http.MethodGet, pathAgent, nil))
 	if !slices.Contains(sbIDs(page), agent.Agent.ID) {
 		t.Errorf("agents = %v, want the sandbox agent among them", sbIDs(page))
@@ -154,7 +130,6 @@ func TestGrantManagesSandboxes(t *testing.T) {
 
 	asGrant(t, token, http.MethodGet, pathAgent+"/"+agent.Agent.ID, nil).expect(t, "get sandbox agent", http.StatusOK, "")
 
-	// Delete the sandbox: it and the agent in it go, with the agent's key.
 	asGrant(t, token, http.MethodDelete, orgItem(sandbox.ID), nil).expect(t, "delete sandbox", http.StatusOK, "")
 
 	if got := count(t, "orgs WHERE id = ?", sandbox.ID); got != "0" {
@@ -168,10 +143,8 @@ func TestGrantManagesSandboxes(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestGrantRefusedWhereItIsNotAccepted: the same token that manages sandboxes is
-// refused, with the OAuth code and nothing done, on every other route: the
-// session-only POST /api/key, and PATCH and DELETE of an agent among them. An
-// agent-held token is refused alike.
+// TestGrantRefusedWhereItIsNotAccepted: the token that manages sandboxes is refused, and nothing
+// is done, on every route that has not opted in to OAuth, whoever holds it.
 //
 //nolint:paralleltest // shares one database
 func TestGrantRefusedWhereItIsNotAccepted(t *testing.T) {
@@ -219,7 +192,6 @@ func TestGrantRefusedWhereItIsNotAccepted(t *testing.T) {
 		}
 	}
 
-	// Nothing was done: the agent, the member and the sandbox are as they were.
 	if got := scalar(t, "SELECT name || '|' || ifnull(revoked_at, 'NULL') FROM agents WHERE id = ?", idN("d500", 1)); got != "mine|NULL" {
 		t.Errorf("the agent = %q, want it unchanged", got)
 	}
@@ -229,10 +201,8 @@ func TestGrantRefusedWhereItIsNotAccepted(t *testing.T) {
 	}
 }
 
-// TestGrantCreateAgentBounds: through the real write, an OAuth token creates
-// agents only in a sandbox the user administers, with lists inside its own. A
-// token the user holds is bounded by its own list alone. A token an agent holds is
-// bounded by the agent's list too, which is read live and is the primary ceiling.
+// TestGrantCreateAgentBounds: a user-held token creates agents only in a sandbox the user
+// administers, with scope lists inside the token's own.
 //
 //nolint:paralleltest // shares one database
 func TestGrantCreateAgentBounds(t *testing.T) {
@@ -260,7 +230,6 @@ func TestGrantCreateAgentBounds(t *testing.T) {
 	create(map[string]any{"name": "wide key", "sandboxId": sandbox, "keyScopes": []string{"default:session"}}).
 		expect(t, "a key list beyond the token's", http.StatusForbidden, "oauth_scopes_exceeded")
 
-	// No agent narrows the token, so the default is the token's own list.
 	whole := orgDecode[sbCreated](t, create(map[string]any{"name": "ok", "sandboxId": sandbox}))
 	if strings.Join(whole.Agent.Scopes, ",") != "sandbox:create,agent:create,agent:read" ||
 		strings.Join(whole.Key.Scopes, ",") != "sandbox:create,agent:create,agent:read" {
@@ -272,11 +241,8 @@ func TestGrantCreateAgentBounds(t *testing.T) {
 	}
 }
 
-// TestGrantHeldByAnAgentIsBoundedByTheAgent: a token an agent holds is judged by
-// its own list narrowed by the agent's, read at every request, and an agent is
-// refused where agents are (creating and deleting a sandbox) as an agent's API key
-// is. The agent creates agents in a sandbox the user administers, with lists inside
-// both of its own.
+// TestGrantHeldByAnAgentIsBoundedByTheAgent: an agent-held token is judged by its own list
+// narrowed by the agent's (read live), and is refused where agents are, as an agent's key is.
 //
 //nolint:paralleltest // shares one database
 func TestGrantHeldByAnAgentIsBoundedByTheAgent(t *testing.T) {
@@ -293,8 +259,6 @@ func TestGrantHeldByAnAgentIsBoundedByTheAgent(t *testing.T) {
 		return asGrant(t, held, http.MethodPost, pathAgent, mustJSON(t, members))
 	}
 
-	// The token and the agent both hold the scopes, and an agent is still refused
-	// where agents are: the same token held by the user is let in.
 	asGrant(t, held, http.MethodPost, pathOrg, orgCreateBody(t, "Scratch")).
 		expect(t, "an agent's token creating a sandbox", http.StatusForbidden, "forbidden")
 	asGrant(t, held, http.MethodDelete, orgItem(idN(sandbox, 1)), nil).
@@ -304,8 +268,7 @@ func TestGrantHeldByAnAgentIsBoundedByTheAgent(t *testing.T) {
 		t.Errorf("the sandbox = %s rows, want it still there", got)
 	}
 
-	// org:update is a scope of the Auth resource the agent holds (below) but the token
-	// never asked for.
+	// org:update is held by the agent but was never asked for by the token.
 	create(map[string]any{"name": "wide", "sandboxId": idN(sandbox, 1), "scopes": []string{"org:update"}}).
 		expect(t, "an agent list beyond the token's", http.StatusForbidden, "oauth_scopes_exceeded")
 
@@ -314,9 +277,7 @@ func TestGrantHeldByAnAgentIsBoundedByTheAgent(t *testing.T) {
 		t.Errorf("the default lists = %v, want the intersection of the token and the agent", whole.Agent.Scopes)
 	}
 
-	// The agent's list is the primary ceiling and is read live: cut behind the
-	// Worker's back to two names (the token still holds every one it asked for), a
-	// create asks for lists inside it only.
+	// The agent's list is read live: cutting it behind the Worker's back narrows the token.
 	seed(t, "UPDATE agents SET scopes = ? WHERE id = ?", `["agent:create","agent:read"]`, agent)
 
 	create(map[string]any{"name": "beyond the agent", "sandboxId": idN(sandbox, 1), "scopes": []string{"org:read"}}).
@@ -329,15 +290,12 @@ func TestGrantHeldByAnAgentIsBoundedByTheAgent(t *testing.T) {
 		t.Errorf("the default lists = %v and %v, want the intersection of the token and the agent", narrow.Agent.Scopes, narrow.Key.Scopes)
 	}
 
-	// An agent with nothing allows only nothing: not even the route's own scope,
-	// which the boundary refuses first.
 	seed(t, "UPDATE agents SET scopes = '[]' WHERE id = ?", agent)
 	create(map[string]any{"name": "empty agent", "sandboxId": idN(sandbox, 1)}).
 		expect(t, "an agent whose list is empty", http.StatusForbidden, "insufficient_scope")
 }
 
-// TestGrantNeedsTheScopes: the token holds only what the sign-in asked for, and
-// each route needs its own: a sign-in without a scope is told it lacks it.
+// TestGrantNeedsTheScopes: a token holds only what the sign-in asked for.
 //
 //nolint:paralleltest // shares one database
 func TestGrantNeedsTheScopes(t *testing.T) {
@@ -352,9 +310,8 @@ func TestGrantNeedsTheScopes(t *testing.T) {
 		expect(t, "list agents without agent:read", http.StatusForbidden, "insufficient_scope")
 }
 
-// TestAgentKeyIsRefusedWhereTheUsersTokenIsLetIn: an agent's API key, with every
-// scope the user's token has, is refused at creating and deleting a sandbox: what
-// lets the user's token through is that no agent holds it.
+// TestAgentKeyIsRefusedWhereTheUsersTokenIsLetIn: an agent's key with the same scopes is refused
+// where the user's token is let in, because no agent holds the user's token.
 //
 //nolint:paralleltest // shares one database
 func TestAgentKeyIsRefusedWhereTheUsersTokenIsLetIn(t *testing.T) {
@@ -379,12 +336,8 @@ func TestAgentKeyIsRefusedWhereTheUsersTokenIsLetIn(t *testing.T) {
 	}
 }
 
-// TestGrantOfAPlatformAdministratorManagesOnlyTheirOwnSandboxes: the platform
-// administrator's override belongs to a session and a key, and an OAuth token of
-// the same user does not have it. Through the real write, the admin user's token
-// lists, reads and deletes the sandboxes the user administers, and for another
-// user's sandbox every one of them is a 404 and changes nothing, while the same
-// user's session, which has the override, still reaches it.
+// TestGrantOfAPlatformAdministratorManagesOnlyTheirOwnSandboxes: the platform administrator's
+// override belongs to a session and a key, never to an OAuth token of the same user.
 //
 //nolint:paralleltest // shares one database
 func TestGrantOfAPlatformAdministratorManagesOnlyTheirOwnSandboxes(t *testing.T) {
@@ -413,8 +366,6 @@ func TestGrantOfAPlatformAdministratorManagesOnlyTheirOwnSandboxes(t *testing.T)
 	}
 	before := digest()
 
-	// The list holds the user's own sandbox and organization, and never the other
-	// user's sandbox or organization, which a platform administrator's session lists.
 	listed := asGrant(t, token, http.MethodGet, pathOrg, nil)
 	listed.expect(t, "list orgs", http.StatusOK, "")
 
@@ -428,7 +379,6 @@ func TestGrantOfAPlatformAdministratorManagesOnlyTheirOwnSandboxes(t *testing.T)
 		}
 	}
 
-	// Another user's sandbox and organization: not found, read and delete alike.
 	for _, foreign := range []string{theirs, orgMembership(t, other)} {
 		asGrant(t, token, http.MethodGet, orgItem(foreign), nil).
 			expect(t, "get a foreign org through the grant", http.StatusNotFound, "org_not_found")
@@ -440,10 +390,8 @@ func TestGrantOfAPlatformAdministratorManagesOnlyTheirOwnSandboxes(t *testing.T)
 		t.Errorf("the grant changed what was not its user's:\n before %s\n after  %s", before, after)
 	}
 
-	// The same user's session is a platform administrator's and does reach it.
 	get(t, orgItem(theirs), holder.session).expect(t, "get it by session", http.StatusOK, "")
 
-	// And the user's own sandbox still works through the grant, with what it holds.
 	asGrant(t, token, http.MethodGet, orgItem(mine), nil).expect(t, "get own sandbox", http.StatusOK, "")
 	asGrant(t, token, http.MethodDelete, orgItem(mine), nil).expect(t, "delete own sandbox", http.StatusOK, "")
 
@@ -458,12 +406,8 @@ func TestGrantOfAPlatformAdministratorManagesOnlyTheirOwnSandboxes(t *testing.T)
 	expectNoOrphanSecrets(t)
 }
 
-// TestGrantReachesOnlyAgentsOfSandboxesTheUserAdministers: an OAuth token manages
-// the user's sandboxes, so through the real statements it lists and reads the
-// agents of the sandboxes the user administers and nothing else of the user's: not
-// an ordinary agent (with its name, labels and scopes), not the agent that holds
-// the token itself, and not an agent of a sandbox the user no longer administers.
-// It is the same for a token the user holds and one an agent holds.
+// TestGrantReachesOnlyAgentsOfSandboxesTheUserAdministers: a token reaches the agents of
+// sandboxes the user administers and no other agent of the user's, whoever holds the token.
 //
 //nolint:paralleltest // shares one database
 func TestGrantReachesOnlyAgentsOfSandboxesTheUserAdministers(t *testing.T) {
@@ -482,8 +426,7 @@ func TestGrantReachesOnlyAgentsOfSandboxesTheUserAdministers(t *testing.T) {
 	sbSeedAgent(t, inMine, holder.userID, "in mine", mine)
 	sbSeedAgent(t, inDemoted, holder.userID, "in demoted", demoted)
 
-	// The administration of one sandbox passes to another user: the agent stays the
-	// user's, in a sandbox they do not administer.
+	// The agent stays the user's, in a sandbox they no longer administer.
 	seed(t, "UPDATE org_admins SET user_id = ? WHERE org_id = ?", other, demoted)
 
 	userHeld := grantToken(t, client, holder.session, grantScopesAsked)
@@ -507,39 +450,27 @@ func TestGrantReachesOnlyAgentsOfSandboxesTheUserAdministers(t *testing.T) {
 		}
 	}
 
-	// The user's own session still sees them all.
 	if got := sbIDs(orgDecode[sbPage](t, get(t, pathAgent+"?limit=100", holder.session))); !slices.Contains(got, ordinary) || !slices.Contains(got, inDemoted) {
 		t.Errorf("the session lists %v, want every agent of the user", got)
 	}
 }
 
-// grantLiveness is one way an access token is, or stops being, good at authsu's
-// own API: a change made behind the Worker's back after the token was issued (an
-// UPDATE, whose arguments are named by what they stand for), and the answer to GET
-// /api/org and GET /api/agent it must then get. The token is for authsu's own API,
-// and its grant is held by an administrator user or, when the case is agentOnly, by
-// an agent.
+// grantLiveness is a change made behind the Worker's back after the token was issued, and the
+// answer the API must then give.
 type grantLiveness struct {
 	name string
-	// agentOnly is a case about the agent that holds the grant, so only a token an
-	// agent holds is run through it: a grant the user holds has none.
+	// agentOnly cases run only for a token an agent holds.
 	agentOnly bool
-	// update is the statement run after the token was issued, with "?" where an id
-	// of the world goes: each of args is "grant", "access" (the access token's
-	// secret), "agent", "user" or "sandbox". Empty is no change.
+	// update has "?" where each of args goes: "grant", "access", "agent", "user" or "sandbox".
 	update string
 	args   []string
-	// mcp makes the token one of the MCP resource's, live at its own resource.
-	mcp bool
-	// status and code are the answer at both routes.
+	// mcp makes the token one of the MCP resource's.
+	mcp    bool
 	status int
 	code   string
 }
 
-// grantLivenessCases are the states the resolver reads live, each tested through
-// the real statement: the token is refused, with the same 401, whichever way it
-// is dead, and a grant whose user is no longer an administrator is no more than a
-// member's.
+// grantLivenessCases are the states the resolver reads live; every way a token is dead gets the same 401.
 func grantLivenessCases() []grantLiveness {
 	const (
 		expireAccess = "UPDATE secrets SET expires_at = strftime('%s','now') + ? WHERE id = ?"
@@ -562,8 +493,7 @@ func grantLivenessCases() []grantLiveness {
 		{name: "a live token", status: http.StatusOK},
 		dead("the access token's secret is revoked", revoke, "access"),
 		dead("the grant's secret is revoked", revoke, "grant"),
-		// The expiry compares strictly, on the access token's secret and the grant's:
-		// a token that expires this very second is over, and one 30 seconds on is live.
+		// Expiry compares strictly: a token expiring this very second is over.
 		dead("the access token has expired", expireAccess, "-1", "access"),
 		dead("the access token expires this second", expireAccess, "0", "access"),
 		{name: "the access token expires in 30 seconds", update: expireAccess, args: []string{"30", "access"}, status: http.StatusOK},
@@ -574,7 +504,6 @@ func grantLivenessCases() []grantLiveness {
 		agentDead("the agent is revoked", "UPDATE agents SET revoked_at = 5 WHERE id = ?", "agent"),
 		agentDead("the agent is in a sandbox", "UPDATE agents SET sandbox_id = ? WHERE id = ?", "sandbox", "agent"),
 		dead("the token is for another resource", "UPDATE oauth_access_tokens_v3 SET resource = '"+oauthResource+"' WHERE grant_id = ?", "grant"),
-		// The role is read now: a demoted administrator is a member from the next request on.
 		{name: "the user was demoted from administrator", update: "UPDATE users SET role = '" + roleMember + "' WHERE id = ?",
 			args: []string{"user"}, status: http.StatusOK},
 		{name: "the token of an MCP resource, live at its own resource", mcp: true,
@@ -582,10 +511,8 @@ func grantLivenessCases() []grantLiveness {
 	}
 }
 
-// TestGrantLivenessAtTheAPI: every way an access token can stop being good is read
-// from the database on the request, through the real statement, and answered as
-// any bad credential is, at a route that takes an OAuth token and at one that
-// lists. Each case runs for a token the user holds and for one an agent holds.
+// TestGrantLivenessAtTheAPI: every way an access token can stop being good is read from the
+// database on the request and answered as any bad credential is.
 //
 //nolint:paralleltest // shares one database
 func TestGrantLivenessAtTheAPI(t *testing.T) {
@@ -657,10 +584,8 @@ func grantLivenessCase(t *testing.T, client *oauthClient, test grantLiveness, ag
 	}
 }
 
-// TestGrantRoleIsReadLive: a user demoted from administrator is a member to the
-// next request of a token they already hold, and a member promoted is no
-// administrator through one either: nothing about the role is in the token, and
-// an OAuth token never carries the administrator's override in any case.
+// TestGrantRoleIsReadLive: nothing about the role is in the token, and an OAuth token never
+// carries the administrator's override whatever the role.
 //
 //nolint:paralleltest // shares one database
 func TestGrantRoleIsReadLive(t *testing.T) {
@@ -679,11 +604,8 @@ func TestGrantRoleIsReadLive(t *testing.T) {
 	}
 }
 
-// TestGrantAtTheAgentLimitRacesASignIn: a user with exactly one place left has a
-// grant create an agent in a sandbox, and the same user's session create an
-// ordinary agent, together, for the last place. Exactly one gets it, the other is
-// told the limit as a conflict and not an error, the user is never over the
-// limit, and no secret is left without its row.
+// TestGrantAtTheAgentLimitRacesASignIn: a grant and a session race for the user's last agent
+// place. Exactly one wins; the other gets a limit conflict, not an error.
 //
 //nolint:paralleltest // shares one database
 func TestGrantAtTheAgentLimitRacesASignIn(t *testing.T) {
@@ -691,13 +613,10 @@ func TestGrantAtTheAgentLimitRacesASignIn(t *testing.T) {
 	client := firstPartyClient(t)
 
 	for round := range oaRaceRounds {
-		// Each round signs in afresh: the reset below removes the user's agents, and
-		// the grant is the user's own and has to be made again for a clean round.
 		token := grantToken(t, client, holder.session, grantScopesAsked)
 		sandbox := orgDecode[orgView](t, asGrant(t, token, http.MethodPost, pathOrg, orgCreateBody(t, "Full "+strconv.Itoa(round)))).ID
 
-		// Every place but one is taken: no agent holds the token, so every place the
-		// user does not already use is seeded.
+		// Leave exactly one place.
 		active := atoiOf(t, count(t, "agents WHERE revoked_at IS NULL AND user_id = ?", holder.userID))
 		for i := range maxAgents - 1 - active {
 			seedAgent(t, idN("d5f1", round*100+i+1), holder.userID, "bulk")
@@ -726,13 +645,11 @@ func TestGrantAtTheAgentLimitRacesASignIn(t *testing.T) {
 
 		expectNoOrphanSecrets(t)
 
-		// Reset for the next round: the user's agents go, with their keys (the
-		// cascades and the delete triggers remove the secrets behind them).
 		seed(t, "DELETE FROM agents WHERE user_id = ?", holder.userID)
 	}
 }
 
-// atoiOf is a count read from the database, as a number.
+// atoiOf parses a count read from the database.
 func atoiOf(t *testing.T, text string) int {
 	t.Helper()
 
@@ -744,11 +661,8 @@ func atoiOf(t *testing.T, text string) int {
 	return n
 }
 
-// TestGrantSupersededWhileRefreshing: the first-party client signs in again (the
-// newer consent is exchanged, which ends the older grant) while the older grant's
-// refresh token is being used, together. Whichever wins, the older grant ends up
-// ended (its refresh token and access token both dead afterwards), the newer one
-// is untouched and works at the API, and nothing is a 5xx or an orphan.
+// TestGrantSupersededWhileRefreshing: exchanging a newer consent (which ends the older grant)
+// races a refresh of the older grant. Whichever wins, the older grant ends dead and the newer lives.
 //
 //nolint:paralleltest // shares one database
 func TestGrantSupersededWhileRefreshing(t *testing.T) {
@@ -788,7 +702,6 @@ func TestGrantSupersededWhileRefreshing(t *testing.T) {
 
 		newerTokens := mustTokens(t, replies[1])
 
-		// The older grant is ended whichever came first: nothing the refresh handed out lives on.
 		if got := revokedAtOf(t, olderID); got == supersedeNull {
 			t.Errorf("round %d: the older grant was not ended", round)
 		}

@@ -1,14 +1,11 @@
 //go:build e2e
 
-//nolint:goconst,funlen,cyclop,maintidx,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
+//nolint:goconst,funlen,cyclop,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// oauth_fetch_test.go: the Worker's outbound fetch of a client's metadata document
-// under workerd, which is where TinyGo's net/http, the platform's fetch and the
-// Worker's own timeout meet. A request to /oauth/authorize makes the Worker fetch
-// the document at the client_id, and each case here serves the document
-// differently. A document that cannot be used must end in the UI's error page, and
-// never in a redirect to the client, whatever the other server did.
+// The Worker's outbound fetch of a client's metadata document under workerd, where
+// TinyGo's net/http, the platform's fetch and the Worker's own timeout meet. See
+// docs/oauth_design.md.
 
 import (
 	"bytes"
@@ -93,12 +90,8 @@ func oaPadded(c *oauthClient, size int) []byte {
 	return append(doc, bytes.Repeat([]byte(" "), size-len(doc))...)
 }
 
-// TestOAuthClientDocuments: the documents a client can serve, and what the Worker
-// makes of each. The Worker's fetch is GET only, follows no redirect, accepts only
-// a 200 with a JSON content type of at most 5 KiB, and the document must be the
-// client_id's own with a client_name and valid redirect_uris. Every refusal is the
-// UI's error page, with invalid_client for a client that is wrong and
-// temporarily_unavailable for one that could not be reached.
+// TestOAuthClientDocuments: a document that cannot be used ends in the UI's error page,
+// never in a redirect to the client, whatever the other server did.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthClientDocuments(t *testing.T) {
@@ -287,12 +280,10 @@ func TestOAuthClientDocuments(t *testing.T) {
 				t.Errorf("outcome = %s %q (%d %s), want %s %q", outcome.kind, outcome.code, got.status, got.location(), wantKind, tt.want)
 			}
 
-			// Whatever the other server did, the person is never sent to the client.
 			if strings.HasPrefix(got.location(), client.redirect) {
 				t.Errorf("redirected to the client: %s", got.location())
 			}
 
-			// A redirect is not followed: the target was never asked for.
 			for _, req := range client.seen() {
 				if req.URL.Path != "/client.json" {
 					t.Errorf("the Worker also requested %s", req.URL.Path)
@@ -302,10 +293,8 @@ func TestOAuthClientDocuments(t *testing.T) {
 	}
 }
 
-// TestOAuthClientFetchRequest: what the Worker sends to a client's server, and
-// what it does not. The request is a plain GET for JSON. It carries neither the
-// user's cookie nor any Authorization header of the request that caused it, so a
-// client_id cannot be used to harvest them.
+// TestOAuthClientFetchRequest: the fetch carries neither the user's cookie nor any
+// Authorization header, so a client_id cannot be used to harvest them.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthClientFetchRequest(t *testing.T) {
@@ -348,8 +337,7 @@ func TestOAuthClientFetchRequest(t *testing.T) {
 	}
 }
 
-// TestOAuthClientFetchUnreachable: a client_id whose server is not listening is a
-// failure of the client to answer, which the person may try again: not an
+// TestOAuthClientFetchUnreachable: a server that is not listening is retryable, not an
 // invalid client.
 //
 //nolint:paralleltest // shares one database
@@ -370,13 +358,9 @@ func TestOAuthClientFetchUnreachable(t *testing.T) {
 	}
 }
 
-// TestOAuthClientFetchTimeout: the Worker gives up on a client that does not answer
-// within 5 seconds. The platform sets no time limit on a subrequest, so this is the
-// one check that the request's deadline aborts the subrequest, and a pending body
-// read, under workerd. The two slow clients, one that never sends a header and one that
-// stops in the middle of the body, run together to cost one wait. An
-// authorization request writes nothing, so the test needs no database state and
-// runs with the other parallel tests.
+// TestOAuthClientFetchTimeout: the platform sets no time limit on a subrequest, so this
+// checks that the request's deadline aborts the subrequest and a pending body read
+// under workerd. Both slow clients run together to cost one wait.
 func TestOAuthClientFetchTimeout(t *testing.T) {
 	t.Parallel()
 
@@ -428,8 +412,6 @@ func TestOAuthClientFetchTimeout(t *testing.T) {
 				t.Errorf("a client that stalls = %s %q (%s), want the UI's temporarily_unavailable", outcome.kind, outcome.code, got.location())
 			}
 
-			// The answer comes at the Worker's 5 s, not at the other server's 20 s and
-			// not at once.
 			if elapsed < wait-time.Second || elapsed > wait+4*time.Second {
 				t.Errorf("answered after %s, want about %s", elapsed, wait)
 			}
@@ -439,23 +421,18 @@ func TestOAuthClientFetchTimeout(t *testing.T) {
 	}
 }
 
-// TestOAuthLoopbackRedirects: a client that lists a loopback redirect URI may use
-// it on any port, and the loopback hosts are distinct from one another: localhost,
-// 127.0.0.1 and [::1] never stand for each other, and nothing that merely looks
-// like one is one. The code is sent to the URI the request named, and it is spent
-// only at that exact URI.
+// TestOAuthLoopbackRedirects: a loopback redirect URI may use any port, but the loopback
+// hosts never stand for each other and the code is spent only at the exact URI asked.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthLoopbackRedirects(t *testing.T) {
 	holder := newOAuthHolder(t)
 
 	for _, tt := range []struct {
-		name string
-		// listed is the host the document lists, with a port that is not used.
+		name   string
 		listed string
-		// asked is the redirect URI of the request.
-		asked string
-		want  string // "consent" or a UI error code
+		asked  string
+		want   string // "consent" or a UI error code
 	}{
 		{"localhost on another port", "http://localhost:1/callback", "http://localhost:49999/callback", "consent"},
 		{"localhost with no port", "http://localhost/callback", "http://localhost:49999/callback", "consent"},
@@ -488,7 +465,6 @@ func TestOAuthLoopbackRedirects(t *testing.T) {
 					t.Fatalf("outcome = %s %q, want the consent page", outcome.kind, outcome.code)
 				}
 
-				// The code goes to the URI that was asked for, and is spent there only.
 				pending := outcome.params.Get("request")
 				redirect := consentRedirect(t, consent(t, holder.session, pending, true, newAgentChoice("loopback "+tt.name)))
 				code := redirect.Query().Get("code")
@@ -498,8 +474,6 @@ func TestOAuthLoopbackRedirects(t *testing.T) {
 					t.Errorf("the code was sent to %s, want %s", redirect, tt.asked)
 				}
 
-				// The exchange names the same URI, and a client that names another is
-				// told the code does not match.
 				a := approved{client: client, pkce: pair, code: code}
 
 				form := a.codeForm()

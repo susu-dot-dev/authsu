@@ -40,10 +40,8 @@ func consentJSON(t *testing.T, members map[string]any) string {
 	return string(body)
 }
 
-// approval is the body of an approval that creates an agent named name, which
-// the user gives every app scope: the flows that use it go on to introspect
-// tokens of the app, and an agent with no app scopes holds nothing at the app.
-// The approvals whose point is the agent's contents say it themselves (newAgent).
+// approval is an approval creating an agent with every app scope, because an agent with none
+// holds nothing at the app.
 func approval(t *testing.T, text, name string) string {
 	t.Helper()
 
@@ -130,9 +128,8 @@ type approved struct {
 	wantRedir string
 }
 
-// wantNewAgent checks a grant that creates the agent named name with the name
-// alone chosen: the default agent list (what an agent a user creates is given
-// when it names none, scope.DefaultAgentList) and the empty profile.
+// wantNewAgent checks a grant creating an agent with the name alone chosen: the default list
+// and empty profile.
 func wantNewAgent(name string) func(*testing.T, grantData) {
 	return wantChosenAgent(name, []string{scope.DefaultAgent}, "{}")
 }
@@ -146,16 +143,13 @@ func wantNoScopesAgent(name string) func(*testing.T, grantData) {
 // wantMaxActive is the per-user agent limit every new agent is written with.
 const wantMaxActive = 25
 
-// wantChosenAgent checks a grant that creates the agent named name with the
-// scopes and the profile JSON given, at most wantMaxActive agents. Never what the
-// request approved: consent does not write the list.
+// wantChosenAgent checks a grant creating an agent with the given scopes and profile.
 func wantChosenAgent(name string, scopes []string, profile string) func(*testing.T, grantData) {
 	return wantChosenAgentWithApps(name, scopes, profile, []string{})
 }
 
-// wantChosenAgentWithApps is wantChosenAgent with the app scopes the user chose:
-// exactly the list, and the empty list (never a default)
-// when they chose none.
+// wantChosenAgentWithApps adds the app scopes chosen; none chosen is the empty list, never a
+// default.
 func wantChosenAgentWithApps(
 	name string, scopes []string, profile string, appScopes []string,
 ) func(*testing.T, grantData) {
@@ -172,9 +166,8 @@ func wantChosenAgentWithApps(
 	}
 }
 
-// chosenAgentApprovals are the approvals that choose more than the new agent's
-// name: its profile and its scopes, which are written as given. Absent scopes
-// (missing or null) are the default agent list; an explicit [] is kept empty.
+// chosenAgentApprovals choose the new agent's profile and scopes; absent scopes are the default
+// list and an explicit [] stays empty.
 func chosenAgentApprovals() map[string]approved {
 	const defaults = "pages:read pages:write"
 
@@ -214,10 +207,8 @@ func chosenAgentApprovals() map[string]approved {
 	}
 }
 
-// appScopeApprovals are the approvals that choose the new agent's app scopes. They
-// are apart from its authsu scopes, never defaulted (absent, null and [] are all
-// none), and not bounded by what the request asked the grant for (the user may
-// give their new agent any app scopes).
+// appScopeApprovals choose the new agent's app scopes: never defaulted, and not bounded by what
+// the request asked.
 func appScopeApprovals() map[string]approved {
 	const defaults = "pages:read pages:write"
 
@@ -310,11 +301,8 @@ func approvals() map[string]approved {
 	return cases
 }
 
-// TestConsentApproves: an approval issues the code and writes the grant with
-// what the user approved, from the pending request and never the body, who
-// approved, from the session, and the guards: the hash of the sealed request, the
-// code's hash and expiry. The answer is the client's redirect URI with the code,
-// the state and the issuer.
+// TestConsentApproves: the grant records what the pending request approved (never the body),
+// the session that approved, and the guards.
 func TestConsentApproves(t *testing.T) {
 	t.Parallel()
 
@@ -406,12 +394,8 @@ func wantGrant(t *testing.T, g grantData, want grantWant) {
 	}
 }
 
-// TestConsentKeepsTheReplayGuardAsLongAsTheRequestLives: the grant row's hash of the
-// sealed request is the guard against a replay, and the row may be removed once its
-// secret has expired. The code is only good for a minute, so the secret must not
-// expire with it: it is kept for PendingLifetime from consent, which is no earlier
-// than the sealed request's own expiry however late in its life the approval is
-// given, and the exchange write is told the code's real life separately.
+// TestConsentKeepsTheReplayGuardAsLongAsTheRequestLives: the row guarding replay must outlive the
+// sealed request, not the code's one minute, or a replay creates a second grant.
 func TestConsentKeepsTheReplayGuardAsLongAsTheRequestLives(t *testing.T) {
 	t.Parallel()
 
@@ -609,9 +593,7 @@ func shapeCases(t *testing.T, text string) map[string]bodyCase {
 			body: bodies(map[string]any{"approve": true, "agent": "A"}), wantCode: "invalid_field_type",
 		},
 
-		// Consent never edits an existing agent's lists, and appScopes is a member of
-		// agent.new only: beside agent.id, or alone, it is refused with the consent's
-		// own code and not as an unknown member.
+		// appScopes is a member of agent.new only; beside agent.id it has its own code.
 		"app scopes beside an existing agent's id": invalid(approving(map[string]any{
 			"id": agentA1, "appScopes": []string{"pages:read"},
 		})),
@@ -703,9 +685,8 @@ func memberCases(t *testing.T, text string) map[string]bodyCase {
 	}
 }
 
-// TestConsentBody: the body is an answer or it is refused before the pending
-// request is read, and nothing is written. An approval chooses exactly one agent
-// and a refusal none; every member is held to its type and its parser.
+// TestConsentBody: a malformed answer is refused before the pending request is read, and
+// nothing is written.
 func TestConsentBody(t *testing.T) {
 	t.Parallel()
 
@@ -798,10 +779,8 @@ func credentialCases(body string) map[string]credentialCase {
 	}
 }
 
-// TestConsentCredentials: consent is a person's: only a session answers it. An
-// API key of a user or of an agent is a valid credential and is 403, and no
-// credential, a bad one, and both together are 401, all by the boundary before
-// the body is read, whatever the body is, and nothing is written.
+// TestConsentCredentials: only a session answers consent; the boundary refuses everything else
+// before the body is read.
 func TestConsentCredentials(t *testing.T) {
 	t.Parallel()
 
@@ -828,9 +807,7 @@ func TestConsentCredentials(t *testing.T) {
 	}
 }
 
-// TestConsentMediaType: consent takes JSON only: a form, text or no type at all
-// is 415 before any credential is read, which is what keeps a cross-site form
-// from approving anything.
+// TestConsentMediaType: JSON only, so a cross-site form cannot approve anything.
 func TestConsentMediaType(t *testing.T) {
 	t.Parallel()
 
@@ -857,10 +834,8 @@ func TestConsentMediaType(t *testing.T) {
 	}
 }
 
-// TestConsentPendingRequestMustBeOurs: the request is opened before anything is
-// written, and one that is forged, expired, of another purpose or unparseable is
-// the same 400 as on the read, and writes nothing, for a refusal as for an
-// approval.
+// TestConsentPendingRequestMustBeOurs: a forged, expired or foreign request is the same 400 as
+// on the read, and writes nothing.
 func TestConsentPendingRequestMustBeOurs(t *testing.T) {
 	t.Parallel()
 
@@ -921,9 +896,7 @@ func TestConsentPendingRequestMustBeOurs(t *testing.T) {
 	}
 }
 
-// refusedCase is an approval that the write refuses, and what the client is told.
-// kinds lists the kinds of client it applies to: a refusal about an agent has no
-// meaning for the trusted client, whose grant names none.
+// refusedCase is an approval the write refuses; kinds says which clients it applies to.
 type refusedCase struct {
 	kinds      []clientKind
 	setup      func(r *rig, session, text string)
@@ -936,10 +909,7 @@ type refusedCase struct {
 // appliesTo reports whether the case is a refusal for the kind of client.
 func (c refusedCase) appliesTo(kind clientKind) bool { return slices.Contains(c.kinds, kind) }
 
-// refusals are the writes that are refused. The trusted client is held to the
-// same answers as any other for what its approval shares with an ordinary one
-// (the account, the session, the replay, a failure of the database), and has no
-// agent to refuse.
+// refusals are the refused writes; the trusted client has no agent to refuse.
 func refusals() map[string]refusedCase {
 	trusted, ordinary := kinds()[0], kinds()[1]
 	either := []clientKind{trusted, ordinary}
@@ -1003,9 +973,7 @@ func refusals() map[string]refusedCase {
 	}
 }
 
-// pendingOf is a sealed request of the kind of client, and the body that approves
-// it with the agent given (the trusted client's names none, so the agent is
-// dropped for it).
+// pendingOf is a sealed request of the client kind with an approval body for the agent given.
 func (r *rig) pendingOf(kind clientKind, agent map[string]any) (string, string) {
 	r.t.Helper()
 
@@ -1020,11 +988,8 @@ func (r *rig) pendingOf(kind clientKind, agent map[string]any) (string, string) 
 	return text, consentJSON(r.t, map[string]any{"request": text, "approve": true, "agent": agent})
 }
 
-// TestConsentStoreRefusals: each of the write's refusals is its own answer, for
-// the trusted client as for an ordinary one, and nothing a client could tell
-// apart reveals more than the write knew: another user's agent, a revoked one
-// and one that does not exist are the same 404. Whatever is refused writes no
-// grant and asks the write exactly once.
+// TestConsentStoreRefusals: each refusal is its own answer, and another user's, a revoked and a
+// missing agent are the same 404, so a request cannot probe agents.
 func TestConsentStoreRefusals(t *testing.T) {
 	t.Parallel()
 
@@ -1081,10 +1046,7 @@ func (c refusedCase) check(t *testing.T, r *rig, kind clientKind, rec *httptest.
 	}
 }
 
-// TestConsentIsSingleUse: the same approval submitted twice creates one grant, for
-// the trusted client (whose grant has no agent) as for an ordinary one (whose
-// grant creates one agent), and the second is a 409 that says so, from the same
-// session or another.
+// TestConsentIsSingleUse: the same approval twice creates one grant, and the second is a 409.
 func TestConsentIsSingleUse(t *testing.T) {
 	t.Parallel()
 
@@ -1156,10 +1118,8 @@ func TestConsentOfTwoRequests(t *testing.T) {
 	}
 }
 
-// TestConsentWhoApproves: the grant is the session's user's, and the session
-// that presented is the one recorded, whoever's request it was: the pending
-// request names no user, so another signed-in person can approve a link they
-// were sent and the grant is theirs, with their own agents only.
+// TestConsentWhoApproves: the pending request names no user, so whoever approves it owns the
+// grant, with their own agents only.
 func TestConsentWhoApproves(t *testing.T) {
 	t.Parallel()
 
@@ -1188,9 +1148,7 @@ func TestConsentWhoApproves(t *testing.T) {
 	}
 }
 
-// TestConsentIssueFailure: an authorization code that cannot be issued (the
-// entropy source failed) is a server fault before anything is written, and the
-// cause is only in the log.
+// TestConsentIssueFailure: an unissuable code is a server fault before anything is written.
 func TestConsentIssueFailure(t *testing.T) {
 	t.Parallel()
 
@@ -1215,9 +1173,7 @@ func TestConsentIssueFailure(t *testing.T) {
 	}
 }
 
-// TestConsentBodyBound: the body cap leaves room for the largest sealed request
-// and an agent name of the widest escaped characters, and a body over it is 413
-// before anything is read.
+// TestConsentBodyBound: the cap fits the largest sealed request and widest escaped agent name.
 func TestConsentBodyBound(t *testing.T) {
 	t.Parallel()
 
@@ -1226,10 +1182,7 @@ func TestConsentBodyBound(t *testing.T) {
 
 	largest := sealed(t, r, nil, time.Minute, []byte(strings.Repeat("x", challenge.MaxPayloadLen)))
 
-	// The widest name the wire can carry writes every character as a surrogate
-	// pair escape, 12 bytes each. Beside it the widest legitimate profile (the
-	// longest sprite) and scopes (every known name once, which the parser
-	// accepts and bounds) are the most the rest of the agent adds.
+	// The widest name writes every character as a 12-byte surrogate pair escape.
 	escaped := strings.Repeat(`\ud83d\ude00`, input.MaxAgentNameRunes)
 
 	names := make([]string, 0, len(scope.Scopes()))

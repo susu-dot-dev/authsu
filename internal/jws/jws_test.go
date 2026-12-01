@@ -20,8 +20,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/jws"
 )
 
-// splitToken splits a compact JWS into its three parts and decodes each with
-// the strict base64url decoder, so padding or another alphabet fails.
+// splitToken decodes each part strictly, so padding or another alphabet fails.
 func splitToken(t *testing.T, token string) [3][]byte {
 	t.Helper()
 
@@ -48,8 +47,6 @@ func splitToken(t *testing.T, token string) [3][]byte {
 	return decoded
 }
 
-// signed signs the standard claims and returns the token with its parts
-// decoded.
 func signed(t *testing.T, claims idTokenClaims) (string, [3][]byte) {
 	t.Helper()
 
@@ -61,8 +58,6 @@ func signed(t *testing.T, claims idTokenClaims) (string, [3][]byte) {
 	return token, splitToken(t, token)
 }
 
-// verifies reports whether the standard library accepts the signature of a
-// token's first two parts.
 func verifies(t *testing.T, token string) bool {
 	t.Helper()
 
@@ -77,9 +72,7 @@ func verifies(t *testing.T, token string) bool {
 	return rsa.VerifyPKCS1v15(&testKey(t).PublicKey, crypto.SHA256, digest[:], signature) == nil
 }
 
-// TestSignIsVerifiedByTheStandardLibrary is the differential test: the token is
-// taken apart and checked with the standard library alone, never with this
-// package.
+// TestSignIsVerifiedByTheStandardLibrary checks the token with the standard library alone.
 func TestSignIsVerifiedByTheStandardLibrary(t *testing.T) {
 	t.Parallel()
 
@@ -94,8 +87,6 @@ func TestSignIsVerifiedByTheStandardLibrary(t *testing.T) {
 	}
 }
 
-// TestSignedPartsDecode: the header and claims decode, with encoding/json, to
-// what was signed, escapes included.
 func TestSignedPartsDecode(t *testing.T) {
 	t.Parallel()
 
@@ -126,8 +117,7 @@ func TestSignedPartsDecode(t *testing.T) {
 	}
 }
 
-// TestVerificationIsReal: a changed payload, header or signature fails the same
-// check, so the test above proves something.
+// TestVerificationIsReal: a changed part fails the check, so the test above proves something.
 func TestVerificationIsReal(t *testing.T) {
 	t.Parallel()
 
@@ -153,8 +143,6 @@ func splitReplace(token string, index int, value string) string {
 	return strings.Join(parts, ".")
 }
 
-// TestSignIsDeterministic: PKCS #1 v1.5 has no randomness, so the same inputs
-// give the same token, and a changed claim, key ID or key changes it.
 func TestSignIsDeterministic(t *testing.T) {
 	t.Parallel()
 
@@ -181,8 +169,7 @@ func TestSignIsDeterministic(t *testing.T) {
 	}
 }
 
-// TestHeaderBytesAreConstant: the header is these bytes and no others, for any
-// key ID, so no caller choice can alter "alg" or "typ" or add a member.
+// TestHeaderBytesAreConstant: no caller choice can alter "alg" or "typ" or add a header member.
 func TestHeaderBytesAreConstant(t *testing.T) {
 	t.Parallel()
 
@@ -215,10 +202,7 @@ func TestHeaderBytesAreConstant(t *testing.T) {
 	}
 }
 
-// TestSignRefuses: every number is an integer within 2^53-1, a JWT's claims are
-// a JSON object, whatever encoding/json refuses is refused, a key ID is
-// base64url only (so it cannot inject into the header), and no key or a key the
-// algorithm cannot sign with is an error, never a panic or a partial token.
+// TestSignRefuses: every refusal is an error, never a panic or a partial token.
 func TestSignRefuses(t *testing.T) {
 	t.Parallel()
 
@@ -243,7 +227,6 @@ func TestSignRefuses(t *testing.T) {
 	}
 }
 
-// productionFiles parses the package's non-test source files.
 func productionFiles(t *testing.T, mode parser.Mode) (*token.FileSet, []*ast.File) {
 	t.Helper()
 
@@ -277,9 +260,7 @@ func productionFiles(t *testing.T, mode parser.Mode) (*token.FileSet, []*ast.Fil
 	return fset, files
 }
 
-// TestTheExportedAPIIsExactlySign reads the package's own source: the only
-// exported identifier is Sign, so there is no parse, verify, decode or claims
-// type to extend into one.
+// TestTheExportedAPIIsExactlySign: there is no parse or verify API to extend.
 func TestTheExportedAPIIsExactlySign(t *testing.T) {
 	t.Parallel()
 
@@ -300,8 +281,7 @@ func TestTheExportedAPIIsExactlySign(t *testing.T) {
 	}
 }
 
-// TestThePackageCommentCarriesTheWarning: the warning is in the package
-// documentation, word for word.
+// TestThePackageCommentCarriesTheWarning: the do-not-extend warning stays in the package doc.
 func TestThePackageCommentCarriesTheWarning(t *testing.T) {
 	t.Parallel()
 
@@ -338,8 +318,6 @@ func TestNoJWTLibrary(t *testing.T) {
 	}
 }
 
-// exportedNames lists the exported identifiers a declaration introduces,
-// including exported methods and fields of declared types.
 func exportedNames(decl ast.Decl) []string {
 	var names []string
 

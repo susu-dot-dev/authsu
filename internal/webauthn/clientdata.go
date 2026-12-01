@@ -11,11 +11,9 @@ import (
 	"strings"
 )
 
-// MaxClientDataJSON caps clientDataJSON before it is parsed. A real one is
-// about 150 bytes plus the challenge; it is client-supplied, so it is bounded.
+// MaxClientDataJSON caps clientDataJSON before it is parsed.
 const MaxClientDataJSON = 2048
 
-// The clientData types of the two ceremonies (section 5.8.1).
 const (
 	createType = "webauthn.create"
 	getType    = "webauthn.get"
@@ -32,31 +30,18 @@ var (
 )
 
 // ParseClientData verifies clientDataJSON for a registration at rp and returns
-// the challenge bytes the browser echoed, plus the SHA-256 of the JSON (the
-// client data hash, which an attestation signature would cover).
-//
-// The challenge is not compared here: the caller owns challenge semantics (our
-// challenges are signed, not stored). It is returned decoded, from the browser
-// as it ran the ceremony, which is the only copy of the challenge that is bound
-// to the authenticator's response.
-//
-// The document is read strictly. encoding/json would match member names
-// case-insensitively and keep the last of a repeated name, so a document could
-// mean one thing to the browser and another to us. Instead names are matched
-// exactly, a repeated name is an error, and so is a name that differs from a
-// member we read only in case (see rejectCaseVariants).
+// the decoded challenge the browser echoed, plus the SHA-256 of the JSON. The
+// caller compares the challenge. The document is read strictly: names match
+// exactly and repeated or case-variant names are errors.
 func ParseClientData(raw []byte, rp RelyingParty) ([]byte, [sha256.Size]byte, error) {
 	return parseClientData(raw, rp, createType)
 }
 
-// ParseAssertionClientData is ParseClientData for a login: the same strict
-// reading and the same checks, with the ceremony type webauthn.get. The hash it
-// returns is the one the assertion signature covers.
+// ParseAssertionClientData is ParseClientData for a login (type webauthn.get).
 func ParseAssertionClientData(raw []byte, rp RelyingParty) ([]byte, [sha256.Size]byte, error) {
 	return parseClientData(raw, rp, getType)
 }
 
-// parseClientData implements both, for the ceremony type want.
 func parseClientData(raw []byte, rp RelyingParty, want string) ([]byte, [sha256.Size]byte, error) {
 	var zero [sha256.Size]byte
 
@@ -87,23 +72,13 @@ func parseClientData(raw []byte, rp RelyingParty, want string) ([]byte, [sha256.
 	return challenge, sha256.Sum256(raw), nil
 }
 
-// checkedMembers are the clientDataJSON members this package reads.
 func checkedMembers() [5]string {
 	return [...]string{"type", "challenge", "origin", "crossOrigin", "topOrigin"}
 }
 
-// rejectCaseVariants refuses a member whose name is not one we read but
-// case-folds to one, such as "ORIGIN" or "Type". JSON names are case sensitive,
-// so to us such a member is unknown, and unknown members are otherwise ignored
-// (section 5.8.1 lets clients add members). But encoding/json, which
-// go-webauthn and most Go code read client data with, folds case and keeps the
-// last match, so it would take its value for the real member: a document whose
-// origin, type or cross-origin state two parsers disagree about. No browser
-// writes one, so it is refused rather than interpreted.
-//
-// strings.EqualFold applies Unicode simple folding, which includes the Kelvin
-// sign (folds to "k") and the long s (folds to "s") that encoding/json also
-// folds, so it refuses at least everything encoding/json would match.
+// rejectCaseVariants refuses a member such as "ORIGIN" that case-folds to one we
+// read: encoding/json would fold it, so two parsers could disagree about the
+// document. strings.EqualFold covers everything encoding/json folds.
 func rejectCaseVariants(members map[string]json.RawMessage) error {
 	for name := range members {
 		for _, checked := range checkedMembers() {
@@ -122,8 +97,6 @@ var (
 	errEmptyChal   = errors.New("empty challenge")
 )
 
-// checkCeremony requires a ceremony of type want from exactly our origin, made
-// outside any cross-origin context.
 func checkCeremony(members map[string]json.RawMessage, rp RelyingParty, want string) error {
 	typ, err := requiredString(members, "type")
 	if err != nil {
@@ -139,9 +112,7 @@ func checkCeremony(members map[string]json.RawMessage, rp RelyingParty, want str
 		return err
 	}
 
-	// Origin is compared exactly, as a whole string: the browser writes the
-	// serialized origin, so there is nothing to normalise, and a looser match
-	// (prefix, suffix, parsed host) is how origin checks get bypassed.
+	// Compared exactly: a looser match is how origin checks get bypassed.
 	if subtle.ConstantTimeCompare([]byte(origin), []byte(rp.Origin)) != 1 {
 		return fmt.Errorf("%w: %q", errWrongOrigin, origin)
 	}
@@ -149,16 +120,13 @@ func checkCeremony(members map[string]json.RawMessage, rp RelyingParty, want str
 	return rejectCrossOrigin(members)
 }
 
-// echoedChallenge returns the decoded challenge the browser echoed.
 func echoedChallenge(members map[string]json.RawMessage) ([]byte, error) {
 	encoded, err := requiredString(members, "challenge")
 	if err != nil {
 		return nil, err
 	}
 
-	// Section 7.1 step 8 compares C.challenge with the base64url encoding of
-	// the challenge; strict decoding gives that encoding exactly one
-	// spelling, so comparing the decoded bytes is the same comparison.
+	// Strict decoding gives one spelling, so comparing decoded bytes is exact.
 	challenge, err := decodeBase64URL(encoded)
 	if err != nil {
 		return nil, fmt.Errorf("challenge: %w", err)
@@ -171,8 +139,8 @@ func echoedChallenge(members map[string]json.RawMessage) ([]byte, error) {
 	return challenge, nil
 }
 
-// strictObject decodes a JSON object into its members, left undecoded. It
-// rejects a repeated member name and anything after the object.
+// strictObject decodes a JSON object into its members, rejecting a repeated name
+// and trailing data.
 func strictObject(raw []byte) (map[string]json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 
@@ -193,8 +161,6 @@ func strictObject(raw []byte) (map[string]json.RawMessage, error) {
 			return nil, fmt.Errorf("read key: %w", err)
 		}
 
-		// The decoder yields a string here: a non-string key is a syntax
-		// error it has already reported.
 		name, _ := key.(string)
 
 		var value json.RawMessage
@@ -211,7 +177,6 @@ func strictObject(raw []byte) (map[string]json.RawMessage, error) {
 		members[name] = value
 	}
 
-	// Consume the closing brace, then require the input to end.
 	_, err = decoder.Token()
 	if err != nil {
 		return nil, fmt.Errorf("read close: %w", err)
@@ -225,8 +190,7 @@ func strictObject(raw []byte) (map[string]json.RawMessage, error) {
 	return members, nil
 }
 
-// requiredString returns the string member name. null is not a string:
-// encoding/json would decode it as a no-op and leave "".
+// requiredString returns the string member name; null is not a string.
 func requiredString(members map[string]json.RawMessage, name string) (string, error) {
 	value, ok := members[name]
 	if !ok {
@@ -243,11 +207,8 @@ func requiredString(members map[string]json.RawMessage, name string) (string, er
 	return *out, nil
 }
 
-// rejectCrossOrigin refuses a ceremony made from a cross-origin context.
-// crossOrigin is optional, and false means same-origin, so only true is
-// refused; but when present it must be a boolean, and null is not one
-// (encoding/json would read it as false). topOrigin only accompanies a
-// cross-origin context and is refused whenever present.
+// rejectCrossOrigin refuses crossOrigin true, a non-boolean crossOrigin, and any
+// topOrigin.
 func rejectCrossOrigin(members map[string]json.RawMessage) error {
 	if value, ok := members["crossOrigin"]; ok {
 		var cross *bool

@@ -17,18 +17,11 @@ import (
 )
 
 // This file holds an OAuth access token as a credential of authsu's own API
-// (docs/permissions_design.md): how a bearer token is told to be one, who it
-// speaks for, and that a route accepts it only by opting in. The store's own
-// conditions (a revoked grant, an expired token, a sandboxed agent, a token of
-// another resource) are not run here: the store's tests hold the statement's text
-// (one shared constant for introspection and resolution) and its arguments, and
-// the e2e tests (TestGrantLivenessAtTheAPI) run it against the real database.
-// Here the fake reports what the store would, and the boundary is held to
-// resolving and narrowing what it is given.
+// (docs/permissions_design.md). The store's own conditions are run by its tests
+// and e2e; here the fake reports what the store would.
 
 // grantRoutes is a route table where each route declares one access rule, so a
-// request's outcome shows exactly which rule it met. A route accepts a grant
-// only where its name says so.
+// request's outcome shows which rule it met.
 func (r *rig) grantRoutes() []auth.Route {
 	declare := func(path string, access auth.Access) auth.Route {
 		return r.getRoute(path, auth.Authenticated, access)
@@ -54,15 +47,13 @@ func (r *rig) grantRoutes() []auth.Route {
 		declare("/grant-no-agents", auth.Needs(scope.AgentRead).FromOAuth().WithoutAgents()),
 		declare("/grant-sessions", auth.Open().FromOAuth().Sessions()),
 		declare("/grant-sandbox", auth.Open().FromOAuth().InSandbox()),
-		// Opted in and refusing agents: an OAuth token the user holds has no agent
-		// and passes, one an agent holds is an agent and does not.
+		// An OAuth token the user holds has no agent and passes; one an agent holds does not.
 		declare("/grant-sandbox-create", auth.Needs(scope.SandboxCreate).WithoutAgents().FromOAuth()),
 		declare("/grant-no-agents-sessions", auth.Open().WithoutAgents().FromOAuth().Sessions()),
 	}
 }
 
-// grantAccessCase is one row of the permission table for an OAuth grant: the
-// token as stored, the route, and the answer.
+// grantAccessCase is one row of the permission table for an OAuth grant.
 type grantAccessCase struct {
 	name string
 	spec grantSpec
@@ -91,8 +82,7 @@ func grantAt(name, tokenScope, agentList, path string, want scopedOutcome) grant
 }
 
 // grantRefusalCases: a grant is refused on every route that has not opted in,
-// whatever the route's access reads and whatever the grant and its agent hold,
-// and with its own code and not another check's.
+// with its own code and not another check's.
 func grantRefusalCases() []grantAccessCase {
 	generous := grantSpec{scope: "agent:read agent:create org:read", role: auth.RoleAdmin, agentScopes: grantAgentList()}
 	empty := grantSpec{scope: "profile", agentScopes: none}
@@ -113,8 +103,7 @@ func grantRefusalCases() []grantAccessCase {
 	return cases
 }
 
-// intersectionCases: on a route that opted in, the grant is judged as an API key
-// is: its own list, narrowed by the agent's.
+// intersectionCases: on a route that opted in, the grant is judged as an API key is.
 func intersectionCases() []grantAccessCase {
 	const read, create = "/grant-agent-read", "/grant-agent-create"
 
@@ -136,8 +125,8 @@ func intersectionCases() []grantAccessCase {
 	}
 }
 
-// damagedAgentCases: an agent's stored list that is not a list of names grants
-// nothing, and does not make the credential unusable.
+// damagedAgentCases: an agent's damaged stored list grants nothing and does not
+// make the credential unusable.
 func damagedAgentCases() []grantAccessCase {
 	cases := make([]grantAccessCase, 0, len(damaged()))
 
@@ -149,8 +138,7 @@ func damagedAgentCases() []grantAccessCase {
 		grantAt("an agent list that is damaged still opens an open route", tokenAll, "not json", "/grant-open", allowed))
 }
 
-// scopeTextCases: names the Auth resource does not define are no part of the
-// token's list, however the stored text is spelled.
+// scopeTextCases: names the Auth resource does not define are no part of the token's list.
 func scopeTextCases() []grantAccessCase {
 	const read = "/grant-agent-read"
 
@@ -177,8 +165,7 @@ func scopeTextCases() []grantAccessCase {
 	}
 }
 
-// roleCases: the role gates admin scopes, so neither list can grant what the
-// role does not; and the other checks of an opted-in route still apply.
+// roleCases: the role gates admin scopes, so neither list can grant what the role does not.
 func roleCases() []grantAccessCase {
 	session := bundleList(scope.DefaultSession)
 	adminToken := func(tokenScope string) grantSpec {
@@ -208,9 +195,8 @@ func roleCases() []grantAccessCase {
 	}
 }
 
-// userHeldCases: a grant the user holds (a trusted client's) has no agent, so
-// no agent list narrows it and the refusal of agents does not apply to it: it is
-// judged by its own list and the role alone, on a route that opted in.
+// userHeldCases: a grant the user holds has no agent, so no agent list narrows it
+// and the refusal of agents does not apply.
 func userHeldCases() []grantAccessCase {
 	const read, create = "/grant-agent-read", "/grant-agent-create"
 
@@ -236,9 +222,7 @@ func userHeldCases() []grantAccessCase {
 	}
 }
 
-// TestGrantAccessMatrix is the permission table for an OAuth grant: a grant is
-// refused wherever a route has not opted in, and judged like an API key where it
-// has. It drives the real boundary, with the real route declarations.
+// TestGrantAccessMatrix is the permission table for an OAuth grant, driving the real boundary.
 func TestGrantAccessMatrix(t *testing.T) {
 	t.Parallel()
 
@@ -271,9 +255,7 @@ func TestGrantAccessMatrix(t *testing.T) {
 }
 
 // TestGrantIsRefusedWhateverElseIsWrongWithTheRequest: the grant's refusal comes
-// first, before the sandbox, the role, the scope, the session and the agents, so
-// the answer does not depend on anything else about the caller, and the path id
-// is not read.
+// first, so the answer does not depend on anything else about the caller.
 func TestGrantIsRefusedWhateverElseIsWrongWithTheRequest(t *testing.T) {
 	t.Parallel()
 
@@ -306,8 +288,7 @@ type accessOrderCase struct {
 
 const grantRefusalText = "an OAuth access token may not be used here"
 
-// grantOrderCases are callers of KindOAuthAccess that fail several checks, so the
-// first of them is what they are told.
+// grantOrderCases are callers of KindOAuthAccess that fail several checks.
 func grantOrderCases() []accessOrderCase {
 	everything := auth.Needs(scope.UserRead).Sessions().WithoutAgents()
 	grantOf := func(role string) auth.Principal {
@@ -339,9 +320,7 @@ func grantOrderCases() []accessOrderCase {
 	}
 }
 
-// TestAccessOrderWithGrants pins where the grant's check is among the others, on
-// a Principal built by hand, so it decides what a caller who fails several is
-// told: the grant first.
+// TestAccessOrderWithGrants pins that the grant's check comes first.
 func TestAccessOrderWithGrants(t *testing.T) {
 	t.Parallel()
 
@@ -362,23 +341,16 @@ func TestAccessOrderWithGrants(t *testing.T) {
 	}
 }
 
-// kindAt is the outcome of one credential at one route: the credential built on a
-// rig, and the outcome the declaration and the credential decide.
+// kindAt is the outcome of one credential at one route.
 type kindAt struct {
 	credential string
 	build      credentialFn
 	want       scopedOutcome
 }
 
-// everyKind builds the table of one route: each of the credentials a request may
-// present, with the outcome the route's declaration must give it. An exchanged
-// token is a row of the grant it was issued from, with that grant's agent, and the
-// boundary reads it exactly as any other OAuth access token (the store has already
-// checked it is for the Auth resource), so it is the same two rows as an ordinary
-// token, named for what they are. It is written out per route and never computed
-// from the declaration, so the table states the rule independently of the code. A
-// session is admitted at every route of the table: it is a person, and no route
-// of it refuses one.
+// everyKind builds the table of one route: each credential a request may present,
+// with the outcome the route's declaration must give it. It is written out per
+// route, not computed from the declaration, so the table states the rule independently of the code.
 func everyKind(byUserKey, byAgentKey, userHeld, agentHeld scopedOutcome) []kindAt {
 	oauthOf := func(noAgent bool) credentialFn {
 		return func(r *rig) (string, *http.Cookie) {
@@ -399,13 +371,8 @@ func everyKind(byUserKey, byAgentKey, userHeld, agentHeld scopedOutcome) []kindA
 	}
 }
 
-// TestCredentialKindsAtRoutesThatRefuseAgents is the permission-confusion table of
-// this boundary: every kind of credential against routes that refuse agents, with
-// and without taking OAuth tokens, and one that is for sessions. What decides is
-// what the credential is and whether an agent holds it: an agent's credential of any
-// kind is refused where agents are, a user's of any kind is admitted, an OAuth token
-// included where the route takes OAuth tokens, and an OAuth token is refused first
-// where the route does not.
+// TestCredentialKindsAtRoutesThatRefuseAgents is the permission-confusion table:
+// what decides is what the credential is and whether an agent holds it.
 func TestCredentialKindsAtRoutesThatRefuseAgents(t *testing.T) {
 	t.Parallel()
 
@@ -417,8 +384,7 @@ func TestCredentialKindsAtRoutesThatRefuseAgents(t *testing.T) {
 		{"/grant-sandbox-create", everyKind(allowed, forbiddenAccess, allowed, forbiddenAccess)},
 		// And is for sessions only: nothing but a session passes.
 		{"/grant-no-agents-sessions", everyKind(forbiddenAccess, forbiddenAccess, forbiddenAccess, forbiddenAccess)},
-		// Refuses agents and does not take OAuth: an OAuth token never gets as far as
-		// the agent check, whoever holds it.
+		// An OAuth token never gets as far as the agent check on a route that does not take OAuth.
 		{"/open-no-agents", everyKind(allowed, forbiddenAccess, oauthRefused, oauthRefused)},
 		// Allows agents and takes OAuth: every credential passes.
 		{"/grant-agent-read", everyKind(allowed, allowed, allowed, allowed)},
@@ -441,8 +407,7 @@ func TestCredentialKindsAtRoutesThatRefuseAgents(t *testing.T) {
 	}
 }
 
-// TestFromOAuthIsOnlyAboutOAuth: the builder returns a copy that sets only
-// its own flag, so a shared base cannot be changed by deriving from it.
+// TestFromOAuthIsOnlyAboutOAuth: the builder returns a copy, so a shared base cannot be changed.
 func TestFromOAuthIsOnlyAboutOAuth(t *testing.T) {
 	t.Parallel()
 
@@ -460,9 +425,7 @@ func TestFromOAuthIsOnlyAboutOAuth(t *testing.T) {
 }
 
 // TestNoAgentsIsAboutTheAgentNotTheKind: on a route that refuses agents and takes
-// OAuth, a principal is refused exactly when an agent holds its credential,
-// whatever the kind: the user's own session and key and an OAuth token the user
-// holds pass, an agent's key and an OAuth token an agent holds do not.
+// OAuth, a principal is refused exactly when an agent holds its credential.
 func TestNoAgentsIsAboutTheAgentNotTheKind(t *testing.T) {
 	t.Parallel()
 
@@ -514,8 +477,7 @@ func TestNoAgentsIsAboutTheAgentNotTheKind(t *testing.T) {
 	}
 }
 
-// TestFromOAuthIsDeclared: an Access that opts in is no less declared than one
-// that does not, and the order of the builders does not matter.
+// TestFromOAuthIsDeclared: an Access that opts in is declared, whatever the builder order.
 func TestFromOAuthIsDeclared(t *testing.T) {
 	t.Parallel()
 
@@ -531,8 +493,7 @@ func TestFromOAuthIsDeclared(t *testing.T) {
 	}
 }
 
-// TestSessionsAndKeysNeverMeetTheOAuthCheck: a session and a key are admitted by
-// a route that is not for grants, as they always were.
+// TestSessionsAndKeysNeverMeetTheOAuthCheck: a session and a key are admitted by a route that is not for grants.
 func TestSessionsAndKeysNeverMeetTheOAuthCheck(t *testing.T) {
 	t.Parallel()
 
@@ -546,9 +507,7 @@ func TestSessionsAndKeysNeverMeetTheOAuthCheck(t *testing.T) {
 	}
 }
 
-// grantCases: the bearer token of an OAuth grant, in every shape, at the
-// boundary. A token that parses as an access token is resolved as a grant and
-// nothing else; every other value is refused by the key's parser, as before.
+// grantCases: the bearer token of an OAuth grant, in every shape, at the boundary.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func grantCases() []boundaryCase {
@@ -559,14 +518,10 @@ func grantCases() []boundaryCase {
 	around := func(before, after string) carryFn {
 		return header(func(r *rig) string { return before + token(r) + after })
 	}
-	// A value that does not start with the access prefix as it is written (a space
-	// before it) is not an access token to the boundary, and is refused by the key's
-	// parser, as every other value is; one that does, and is malformed, is refused by
-	// the access token's.
+	// A value with a space before the access prefix is refused by the key's parser.
 	parseKey := unauthenticated(0, input.CodeInvalidAPIKey).viaKey()
 	parseAccess := unauthenticated(0, input.CodeInvalidAccessToken).viaGrant().withCalls(0)
-	// A header that is not a Bearer is refused before the tag is read, so no kind
-	// was asked for: the kind of the read is the zero one, and there is none.
+	// A header that is not a Bearer is refused before the tag is read, so no kind was asked for.
 	notBearer := unauthenticated(0, logNotBearer).viaKey()
 	gone := unauthenticated(1, logNotActive).viaGrant()
 	failed := unavailable(errDB, "on fire").viaGrant()
@@ -601,10 +556,8 @@ func grantCases() []boundaryCase {
 
 			return carried{headers: []string{bearer(issued)}}
 		}, gone),
-		// A token of the Pages app is the app's credential and no credential of authsu's
-		// API: the store finds a token only for the Auth resource, so it is answered
-		// exactly as a token that does not exist, whatever it holds and whether or not
-		// it is live, and a route is never reached.
+		// A token for the app resource is answered exactly as a token that does
+		// not exist: a different answer would tell a caller the token is live.
 		rowOf("grant: a token for the app resource is not found", "/grant-agent-read", func(r *rig) carried {
 			issued := r.grant(grantSpec{scope: "pages:read", agentScopes: grantAgentList(), resource: audience.ProductionApp})
 
@@ -636,8 +589,7 @@ func (o outcome) withCalls(n int) outcome {
 	return o
 }
 
-// grantBothCarriers: a request that carries a cookie and an access token is as
-// ambiguous as one with a key, and is refused before either is resolved.
+// grantBothCarriers: a cookie and an access token together are ambiguous and refused.
 func grantBothCarriers() []boundaryCase {
 	token := func(r *rig) string {
 		return "Bearer " + r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList()}).Token
@@ -662,9 +614,7 @@ func grantBothCarriers() []boundaryCase {
 	}
 }
 
-// grantKindCases: the bearer header is told what it holds by its tag, and a
-// token of another kind is never resolved as a grant, nor a grant's body as
-// another kind.
+// grantKindCases: a token of another kind is never resolved as a grant, nor a grant's body as another kind.
 func grantKindCases() []boundaryCase {
 	asBearer := func(token func(*rig) string) carryFn {
 		return header(func(r *rig) string { return "Bearer " + token(r) })
@@ -680,8 +630,7 @@ func grantKindCases() []boundaryCase {
 	parseKey := unauthenticated(0, input.CodeInvalidAPIKey).viaKey()
 
 	return []boundaryCase{
-		// A refresh token, a code, a session and an invitation are bearer secrets of
-		// other places: the key's parser refuses each before the store is read.
+		// Other bearer secrets are refused by the key's parser before the store is read.
 		rowOf("kind: a refresh token as a bearer", "/grant-agent-read",
 			asBearer(func(r *rig) string { return r.foreign(secret.TagOAuthRefresh) }), parseKey),
 		rowOf("kind: a code as a bearer", "/grant-agent-read",
@@ -694,12 +643,10 @@ func grantKindCases() []boundaryCase {
 			asBearer(under(secret.TagSession)), parseKey),
 		rowOf("kind: an invitation with a stored access token's body", "/grant-agent-read",
 			asBearer(under(secret.TagInvitation)), parseKey),
-		// The same body under the key tag is another token: it parses as a key, is
-		// asked of the store as a key, and is found nothing.
+		// The same body under the key tag is another token, found nothing.
 		rowOf("kind: a stored access token's body under the key tag", "/grant-agent-read",
 			asBearer(under(secret.TagAPIKey)), unauthenticated(1, logNotActive).viaKey()),
-		// A stored key's body under the access token tag is a grant lookup, and finds
-		// nothing: the kinds are different hashes.
+		// A stored key's body under the access tag is a grant lookup that finds nothing.
 		rowOf("kind: a stored key's body under the access tag", "/grant-agent-read",
 			asBearer(func(r *rig) string {
 				return secret.Prefix(secret.TagOAuthAccess) +
@@ -721,8 +668,7 @@ func grantKindCases() []boundaryCase {
 	}
 }
 
-// TestGrantBearerMatrix is the table of what a bearer token that is, or is meant
-// to be, an OAuth access token does at the boundary.
+// TestGrantBearerMatrix is the table of what a bearer OAuth access token does at the boundary.
 func TestGrantBearerMatrix(t *testing.T) {
 	t.Parallel()
 
@@ -762,8 +708,7 @@ func TestGrantBearerMatrix(t *testing.T) {
 	}
 }
 
-// TestGrantRefusalsAreTheSameBytesAsEveryOther: whatever was wrong with an access
-// token, the client gets the same 401, byte for byte, as for a session or a key.
+// TestGrantRefusalsAreTheSameBytesAsEveryOther: the same 401, byte for byte, as for a session or a key.
 func TestGrantRefusalsAreTheSameBytesAsEveryOther(t *testing.T) {
 	t.Parallel()
 
@@ -797,13 +742,12 @@ type grantPrincipalCase struct {
 	name string
 	spec grantSpec
 	want principalWant
-	// noAgent is a grant the user holds: the principal has no agent id and no
-	// agent list.
+	// noAgent is a grant the user holds: no agent id and no agent list.
 	noAgent bool
 }
 
-// principalOf is a case: a token with this scope text and agent list (stored),
-// and the lists the principal must carry and what is effective, for a member.
+// principalOf is a case: a token with this scope text and agent list, and the
+// lists the principal must carry.
 func principalOf(name, tokenScope, agentList string, credential, agent, effective []string) grantPrincipalCase {
 	return grantPrincipalCase{
 		name: name, spec: grantSpec{scope: tokenScope, agentScopes: agentList},
@@ -812,8 +756,7 @@ func principalOf(name, tokenScope, agentList string, credential, agent, effectiv
 }
 
 // grantPrincipalCases: the credential's list is the authsu names of the token's
-// scope that the Auth resource defines, and everything else about who the
-// token speaks for is the stored row's.
+// scope that the Auth resource defines.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func grantPrincipalCases() []grantPrincipalCase {
@@ -827,8 +770,7 @@ func grantPrincipalCases() []grantPrincipalCase {
 	admin.spec.role, admin.spec.org = auth.RoleAdmin, orgOne
 	admin.want.role, admin.want.orgID = auth.RoleAdmin, orgOne
 
-	// A grant the user holds has no agent: the principal has no agent id and no
-	// agent list, so nothing narrows the token's own list, which is all it is.
+	// A grant the user holds has no agent, so nothing narrows the token's own list.
 	userHeld := principalOf("a grant the user holds has no agent and no agent list",
 		"openid profile agent:read org:read", "", just("agent:read", "org:read"), just(), just("agent:read", "org:read"))
 	userHeld.spec.noAgent, userHeld.noAgent = true, true
@@ -857,11 +799,8 @@ func grantPrincipalCases() []grantPrincipalCase {
 			just("agent:read"), allNames, just("agent:read")),
 		principalOf("an empty stored scope is an empty list", "", agentAll, just(), allNames, just()),
 
-		// How the stored text is cut into names (oauthScope) is pinned here, as the
-		// resolver will meet it. The text always comes from input.OAuthScopes, whose
-		// names are separated by one space, so these are damaged values: each fails
-		// closed (a name is kept only if it is spelled exactly as the allowlist
-		// spells it, and anything else is no name) and never widens.
+		// The stored text always comes from input.OAuthScopes, so these are damaged
+		// values: each fails closed and never widens.
 		principalOf("tokenisation: doubled spaces drop the empty names between, keep the rest",
 			"agent:read  agent:create", agentAll, just("agent:read", "agent:create"), allNames, just("agent:read", "agent:create")),
 		principalOf("tokenisation: many spaces", "agent:read     org:read", agentAll,
@@ -894,7 +833,7 @@ func grantPrincipalCases() []grantPrincipalCase {
 }
 
 // TestOAuthPrincipal: who an access token speaks for is the stored row, read now,
-// and its permissions are those of a key: its own list, narrowed by the agent's.
+// with the permissions of a key.
 func TestOAuthPrincipal(t *testing.T) {
 	t.Parallel()
 
@@ -931,12 +870,8 @@ func TestOAuthPrincipal(t *testing.T) {
 	}
 }
 
-// TestGrantSandboxIsTheRows: the principal's sandbox is the stored row's, and not
-// assumed to be none. The statement admits no sandboxed agent, so this is a
-// defence against its being relaxed: a grant whose row carried a sandbox is
-// confined by the boundary like any sandboxed agent, refused on a route that has
-// not opted in to sandboxes, and carrying the sandbox on one that has, and is
-// never silently the user's whole reach.
+// TestGrantSandboxIsTheRows: the principal's sandbox is the stored row's. The
+// store admits no sandboxed agent, so this guards against its being relaxed.
 func TestGrantSandboxIsTheRows(t *testing.T) {
 	t.Parallel()
 
@@ -978,8 +913,7 @@ func TestGrantSandboxIsTheRows(t *testing.T) {
 	}
 }
 
-// resourceTables are the deployments' API_ORIGINs and the Auth and App resource the
-// table each selects names. The App resource is what a token must not be for.
+// resourceTables are the deployments' API_ORIGINs and the Auth and App resources each table names.
 func resourceTables() map[string]struct {
 	env       map[string]string
 	want, app string
@@ -1008,10 +942,7 @@ func resourceTables() map[string]struct {
 	}
 }
 
-// TestGrantAsksTheAuthResourceOfTheDeployment: the one resource a grant is looked
-// up for is the Auth resource of the table API_ORIGIN selects. A token for any
-// other resource, this deployment's own App resource and the other deployment's
-// resources alike, is found nothing.
+// TestGrantAsksTheAuthResourceOfTheDeployment: a token for any other resource is found nothing.
 func TestGrantAsksTheAuthResourceOfTheDeployment(t *testing.T) {
 	t.Parallel()
 
@@ -1031,8 +962,7 @@ func TestGrantAsksTheAuthResourceOfTheDeployment(t *testing.T) {
 				t.Errorf("store reads = %+v, want one for the resource %s", r.creds.calls, tt.want)
 			}
 
-			// A token of any other resource is found nothing: the deployment's own App
-			// resource included.
+			// A token of any other resource is found nothing.
 			for _, other := range []string{
 				audience.ProductionAuth, audience.DevelopmentAuth, audience.ProductionApp, audience.DevelopmentApp,
 			} {
@@ -1052,9 +982,8 @@ func TestGrantAsksTheAuthResourceOfTheDeployment(t *testing.T) {
 	}
 }
 
-// TestGrantIsReadLiveEveryRequest: the grant's scope, the agent's list and the
-// role are the store's at each request, so a change to any of them takes effect
-// on the next request with the same token, and nothing is remembered.
+// TestGrantIsReadLiveEveryRequest: a change to the grant's scope, the agent's
+// list or the role takes effect on the next request with the same token.
 func TestGrantIsReadLiveEveryRequest(t *testing.T) {
 	t.Parallel()
 
@@ -1104,9 +1033,7 @@ func TestGrantIsReadLiveEveryRequest(t *testing.T) {
 	}
 }
 
-// TestGrantIsNotASession: a grant never passes where a session is needed, for
-// every route shape, even one that opts in to grants, and the principal's kind
-// is the grant's whatever the stored row says.
+// TestGrantIsNotASession: a grant never passes where a session is needed, and its kind is the grant's.
 func TestGrantIsNotASession(t *testing.T) {
 	t.Parallel()
 
@@ -1122,10 +1049,8 @@ func TestGrantIsNotASession(t *testing.T) {
 	}
 }
 
-// TestGrantNeedsADeploymentWithAnAuthResource: a grant is looked up only for the
-// Auth resource of the deployment. A boundary built with a resource table that
-// has none resolves nothing, and is a refusal like any inactive credential, never
-// a crash and never a different answer.
+// TestGrantNeedsADeploymentWithAnAuthResource: a table with no Auth resource
+// resolves nothing and is a refusal, never a crash.
 func TestGrantNeedsADeploymentWithAnAuthResource(t *testing.T) {
 	t.Parallel()
 
@@ -1150,9 +1075,7 @@ func TestGrantNeedsADeploymentWithAnAuthResource(t *testing.T) {
 	}
 }
 
-// TestSessionsAndKeysNeverAskForTheResourceTable: only a request that presents an
-// access token reads API_ORIGIN or the resource table, so a session or a key is
-// resolved as it always was, whatever the deployment's origin says.
+// TestSessionsAndKeysNeverAskForTheResourceTable: only an access token reads API_ORIGIN or the resource table.
 func TestSessionsAndKeysNeverAskForTheResourceTable(t *testing.T) {
 	t.Parallel()
 
@@ -1184,9 +1107,7 @@ func TestSessionsAndKeysNeverAskForTheResourceTable(t *testing.T) {
 	}
 }
 
-// TestGrantDependenciesAreRequired: a boundary built without the resource
-// selector panics when it is built, like every other missing dependency, and not
-// when the first grant arrives.
+// TestGrantDependenciesAreRequired: a missing resource selector panics at construction.
 func TestGrantDependenciesAreRequired(t *testing.T) {
 	t.Parallel()
 
@@ -1203,8 +1124,7 @@ func TestGrantDependenciesAreRequired(t *testing.T) {
 	auth.Handler(r.grantRoutes(), deps)
 }
 
-// TestOAuthKindIsTheStoresKind: the kind a grant's principal carries is the one
-// the store records for an access token, so the two cannot drift.
+// TestOAuthKindIsTheStoresKind: the kind a grant's principal carries is the store's, so the two cannot drift.
 func TestOAuthKindIsTheStoresKind(t *testing.T) {
 	t.Parallel()
 

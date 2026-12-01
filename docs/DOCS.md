@@ -58,14 +58,27 @@ These are the things that made the old documents unmaintainable. None of them is
 
 ## Comments in code
 
-The same rule applies. A comment explains **why** the code is as it is, when that is not evident, and never narrates what the next line does.
+Most code needs no comment. A comment is for the exceptional case where the code does not straightforwardly say what is happening, and **a paragraph of comment is a flag**: it means the content is in the wrong place. Ask what the comment is for, and move it there.
 
-- **Godoc states the contract**: what a caller may rely on, the invariant, the failure the caller must handle. It does not repeat the name, and it does not describe the implementation or enumerate cases the tests cover.
-- **A package comment is the package's one place for its overview**, and is the pointer to the design document for rationale. It is not a duplicate of the design document and not a route table that restates the registered routes.
-- **No history in comments.** "This used to…", "after the refactor…", "no longer" describe the commit, not the code.
-- **A comment is not a changelog and not a review thread.** Do not record why you changed your mind, what a reviewer said, or what a test caught.
-- **Do not cite a document by section.** Say "see `docs/oauth_design.md`" at most. A section reference is a link that rots and encourages the document to grow a numbered structure to support it.
-- **If a comment needs more than a short paragraph, the code is the problem.** Extract a function with a name that says it, or split the type, before adding a long explanation.
+| The comment exists to... | It belongs in |
+|---|---|
+| Record a design decision or its rationale | The design doc. The code carries at most a one-line pointer: `// See docs/oauth_design.md.` |
+| Justify a technical choice (why this loop, this query shape, this type) | Nowhere. Make the code speak: a better name, a smaller function, a named constant, a type that cannot be misused. |
+| Pin a behaviour (an edge case, a race, a refusal, a regression) | The test that pins it, as a short note on why that behaviour matters. |
+| Explain something surprising that the code cannot show (a platform quirk, a workaround, an ordering that looks wrong but is required) | A short comment on that line, stating the constraint. This is the legitimate use. |
+
+What remains is godoc:
+
+- **Godoc states the contract in a sentence or two**: what a caller may rely on, and the failure a caller must handle. It does not repeat the name, enumerate the cases the tests cover, list error codes or status codes, or describe the implementation.
+- **A package comment is a short overview** (a few sentences) naming what the package is for and pointing at the design document. It is never a route table, a list of files, or a restatement of the design document.
+- **Unexported identifiers and obvious fields get no comment.** A field named `ExpiresAt` does not need one.
+- **No history.** "This used to…", "after the refactor…", "no longer", "now" describe the commit, not the code.
+- **No changelog or review thread.** Do not record why you changed your mind, what a reviewer said, or what a test caught.
+- **No section citations.** Say "see `docs/oauth_design.md`" at most.
+- **No standards citations as decoration.** Name an RFC section only where the line implements a rule that is not obvious from the code.
+- **A SQL comment in a migration or store query says what is not visible from the SQL**, such as a condition that must stay in the write and why removing it would be a security bug. It does not narrate each clause.
+
+As a budget, a function or type comment is rarely more than three lines, a package comment rarely more than ten, and a comment of six lines or more should be rare enough to review individually.
 
 ## Checking a change
 

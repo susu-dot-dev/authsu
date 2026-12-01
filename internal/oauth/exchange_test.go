@@ -1,10 +1,7 @@
 //nolint:goconst // table-driven tests repeat case names and inputs on purpose; a constant per row would hide the table
 package oauth_test
 
-// exchange_test.go drives the RFC 8693 token exchange (exchange.go) through the
-// real route boundary: POST /oauth/token with the token exchange grant type, over
-// the fake store and a user's real app-resource token, issued by the trusted
-// client's login through the routes.
+// exchange_test.go drives the token exchange through the real route boundary.
 
 import (
 	"encoding/base64"
@@ -123,10 +120,8 @@ func wantExchange(t *testing.T, rec *httptest.ResponseRecorder, scopes string) s
 	return token
 }
 
-// TestExchangeSucceeds: the app, with its secret, a live login token, the right
-// audience and no scope, is issued a 5-minute access token of the login's grant for
-// authsu's own API, with the allow-list as its scope, and nothing else; the user's
-// token is left as it was.
+// TestExchangeSucceeds: the app gets a 5-minute access token of the login's grant for authsu's
+// own API with the allow-list as scope; the user's token is untouched.
 func TestExchangeSucceeds(t *testing.T) {
 	t.Parallel()
 
@@ -145,9 +140,7 @@ func TestExchangeSucceeds(t *testing.T) {
 		t.Errorf("token = %+v", issued)
 	}
 
-	// The scope is the whole scope of the response, the OpenID Connect names
-	// included: what the token may do at authsu's API is decided where it is used,
-	// from the names that are authsu's own.
+	// The scope is the response's whole scope; what it may do is decided where it is used.
 	if issued.Scope.String() != allowedScopes {
 		t.Errorf("the token's scope = %s", issued.Scope)
 	}
@@ -190,9 +183,8 @@ func TestExchangeBasicAuthentication(t *testing.T) {
 	wantExchange(t, r.post(form, basic(audience.AppClientID, testAppSecret)), allowedScopes)
 }
 
-// TestExchangeBasicSecretIsDecoded: the secret of a Basic header is
-// form-urlencoded before it is joined (RFC 6749 section 2.3.1), so one with
-// characters the encoding changes is compared after decoding.
+// TestExchangeBasicSecretIsDecoded: a Basic secret is form-urlencoded before joining (RFC 6749
+// section 2.3.1), so it is compared after decoding.
 func TestExchangeBasicSecretIsDecoded(t *testing.T) {
 	t.Parallel()
 
@@ -211,9 +203,8 @@ func TestExchangeBasicSecretIsDecoded(t *testing.T) {
 	wantOAuthError(t, r.post(form, raw), http.StatusUnauthorized, codeInvalidClient)
 }
 
-// TestExchangeBasicIdIsFormDecoded pins that the id of a Basic header is
-// form-urlencoded like the secret (RFC 6749 section 2.3.1), so a percent-encoded
-// spelling of the same id is the same id, and nothing else decodes into it.
+// TestExchangeBasicIdIsFormDecoded: the Basic id is decoded like the secret, and nothing else
+// decodes into it.
 func TestExchangeBasicIdIsFormDecoded(t *testing.T) {
 	t.Parallel()
 
@@ -230,12 +221,8 @@ func TestExchangeBasicIdIsFormDecoded(t *testing.T) {
 	wantOAuthError(t, r.post(form, another), http.StatusUnauthorized, codeInvalidClient)
 }
 
-// TestAppClientIDIsNotTheCodeFlowClient: the app has two clients, and neither is
-// the other's. The exchange's is the confidential name oauth.AppClientID, and the
-// metadata URL of the code flow's (audience.ProductionClientID) is refused at the
-// exchange (clientAuthenticationFailures, "another client"). Here the other
-// direction: the confidential name is no client of the code or refresh grants,
-// so a secret holder cannot use the exchange's identity for them.
+// TestAppClientIDIsNotTheCodeFlowClient: the confidential name is no client of the code or refresh
+// grants, so a secret holder cannot use it for them.
 func TestAppClientIDIsNotTheCodeFlowClient(t *testing.T) {
 	t.Parallel()
 
@@ -260,10 +247,8 @@ func TestAppClientIDIsNotTheCodeFlowClient(t *testing.T) {
 	wantTokens(t, r.postForm(oauth.PathToken, plain))
 }
 
-// TestExchangeRefusesRepeatedParameters: every parameter of the exchange, the
-// ones only it reads included, is refused when repeated. This is
-// invalid_request and not invalid_client, because the form is read before the
-// client is authenticated, and nothing is written.
+// TestExchangeRefusesRepeatedParameters: a repeat is invalid_request, not invalid_client, because
+// the form is read before the client is authenticated.
 func TestExchangeRefusesRepeatedParameters(t *testing.T) {
 	t.Parallel()
 
@@ -290,10 +275,8 @@ func TestExchangeRefusesRepeatedParameters(t *testing.T) {
 	})
 }
 
-// TestExchangeOversizedRequests: a request over the token endpoint's cap is
-// refused by the boundary whichever parameter is large, before the client is
-// authenticated and with nothing written, and a value that fits the cap but not
-// its type is refused as that parameter is.
+// TestExchangeOversizedRequests: the boundary refuses an oversized request before the client is
+// authenticated, and nothing is written.
 func TestExchangeOversizedRequests(t *testing.T) {
 	t.Parallel()
 
@@ -419,9 +402,8 @@ func clientAuthenticationFailures() map[string]clientFailure {
 	}
 }
 
-// TestExchangeClientAuthentication: every way the client can fail to authenticate
-// is the one invalid_client with 401, learns nothing, reads nothing else of the
-// request and writes nothing.
+// TestExchangeClientAuthentication: every failure is the one 401 invalid_client, learns nothing
+// and writes nothing.
 func TestExchangeClientAuthentication(t *testing.T) {
 	t.Parallel()
 
@@ -471,9 +453,8 @@ func dropAll(names ...string) func(url.Values) {
 	}
 }
 
-// TestExchangeRefusesTwoAuthorizationHeaders: a request that sends the header
-// twice is one whose credential cannot be read, and the secret in either is no
-// proof.
+// TestExchangeRefusesTwoAuthorizationHeaders: a credential sent twice cannot be read, and the
+// secret in either is no proof.
 func TestExchangeRefusesTwoAuthorizationHeaders(t *testing.T) {
 	t.Parallel()
 
@@ -493,9 +474,8 @@ func TestExchangeRefusesTwoAuthorizationHeaders(t *testing.T) {
 	wantChallenge(t, rec)
 }
 
-// TestExchangeBasicCredentialsThatAreNotEncodedAreNotTheApp: a Basic credential
-// whose parts are not validly form-urlencoded is read as written, which is not the
-// app's id.
+// TestExchangeBasicCredentialsThatAreNotEncodedAreNotTheApp: parts not validly encoded are read as
+// written, which is not the app's id.
 func TestExchangeBasicCredentialsThatAreNotEncodedAreNotTheApp(t *testing.T) {
 	t.Parallel()
 
@@ -510,9 +490,8 @@ func TestExchangeBasicCredentialsThatAreNotEncodedAreNotTheApp(t *testing.T) {
 	wantOAuthError(t, r.post(form, badSecret), http.StatusUnauthorized, codeInvalidClient)
 }
 
-// TestExchangeWithoutAResourceTable: a deployment whose table has no resources
-// names no audience the exchange could issue for, so the audience is refused
-// (invalid_target) before any subject is read.
+// TestExchangeWithoutAResourceTable: a table with no resources names no audience, so it is
+// invalid_target before any subject is read.
 func TestExchangeWithoutAResourceTable(t *testing.T) {
 	t.Parallel()
 
@@ -526,9 +505,8 @@ func TestExchangeWithoutAResourceTable(t *testing.T) {
 	}
 }
 
-// TestExchangeClientIsAuthenticatedBeforeTheRequestIsRead: a bad secret is
-// invalid_client whatever else is wrong with the request, so the secret cannot
-// be tried against the rest of the checks, and a good secret does not hide them.
+// TestExchangeClientIsAuthenticatedBeforeTheRequestIsRead: a bad secret is invalid_client whatever
+// else is wrong, so it cannot be tried against the other checks.
 func TestExchangeClientIsAuthenticatedBeforeTheRequestIsRead(t *testing.T) {
 	t.Parallel()
 
@@ -542,13 +520,8 @@ func TestExchangeClientIsAuthenticatedBeforeTheRequestIsRead(t *testing.T) {
 	wantOAuthError(t, r.post(form, ""), http.StatusUnauthorized, codeInvalidClient)
 }
 
-// TestExchangeSecretIsComparedInConstantTime: the comparison does not stop at the
-// first differing byte. Timing cannot be asserted in a unit test, so the property
-// is held as the thing that produces it: secrets that share a prefix of every
-// length with the real one, and ones of every length, are all refused alike and
-// the real one accepted, which a prefix comparison or a length check that
-// returned early would also do, so the source is read as well (exchange.go,
-// sameSecret: crypto/subtle over the SHA-256 of both sides).
+// TestExchangeSecretIsComparedInConstantTime: timing cannot be asserted, so secrets sharing every
+// prefix length, and every length, are refused alike and the real one accepted.
 func TestExchangeSecretIsComparedInConstantTime(t *testing.T) {
 	t.Parallel()
 
@@ -566,9 +539,8 @@ func TestExchangeSecretIsComparedInConstantTime(t *testing.T) {
 	wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
 }
 
-// TestExchangeDeploymentWithoutASecret: a deployment whose APP_CLIENT_SECRET is
-// missing or not a secret answers the exchange, and only it, with a 503, and
-// never accepts an empty or short secret in its place.
+// TestExchangeDeploymentWithoutASecret: a missing or invalid secret is a 503 on this grant alone,
+// and never accepts an empty or short secret.
 func TestExchangeDeploymentWithoutASecret(t *testing.T) {
 	t.Parallel()
 
@@ -752,9 +724,8 @@ func TestExchangeScopes(t *testing.T) {
 	}
 }
 
-// TestExchangeAllowList holds the allow-list: what it is, that every name is a
-// scope of the Auth resource and none of the App's, and that it never holds a
-// scope that creates, changes or revokes.
+// TestExchangeAllowList: every name is a scope of Auth and none of the App's, and none creates,
+// changes or revokes.
 func TestExchangeAllowList(t *testing.T) {
 	t.Parallel()
 
@@ -838,9 +809,8 @@ func TestExchangeSubjectParameters(t *testing.T) {
 	})
 }
 
-// TestExchangeRefusesTheAssertion: a client_assertion needs its type and the type
-// its assertion, the two cannot name different tokens, and the assertion is an
-// access token like the subject.
+// TestExchangeRefusesTheAssertion: client_assertion needs its type and the same token as
+// subject_token, and is an access token.
 func TestExchangeRefusesTheAssertion(t *testing.T) {
 	t.Parallel()
 
@@ -878,9 +848,7 @@ func TestExchangeRefusesTheAssertion(t *testing.T) {
 	})
 }
 
-// subjectEnding is a way a subject token stops being exchangeable, as a change to
-// the world, and which kinds of grant it applies to: one the user holds (no agent)
-// and one an agent holds.
+// subjectEnding is a way a subject stops being exchangeable, and which grant kinds it applies to.
 type subjectEnding struct {
 	undo        func(*exchangeRig, *grantRow)
 	user, agent bool
@@ -945,11 +913,8 @@ func subjectHolders() map[string]func(*testing.T) *exchangeRig {
 	}
 }
 
-// TestExchangeSubjectMustBeLive: a subject token that is revoked, expired, or
-// whose grant, account or agent is gone, is an invalid_grant, and nothing is
-// written; the answer is the same for all of them. It is run for the grant the
-// user holds (the trusted client's, which has no agent) and for one an agent holds,
-// so each ending of the subject is held for both.
+// TestExchangeSubjectMustBeLive: a dead subject is invalid_grant and writes nothing, for a grant
+// the user holds and one an agent holds.
 func TestExchangeSubjectMustBeLive(t *testing.T) {
 	t.Parallel()
 
@@ -975,12 +940,8 @@ func TestExchangeSubjectMustBeLive(t *testing.T) {
 	}
 }
 
-// TestExchangeSubjectAudience: the subject token must be for the App resource, the
-// resource of the grant the Pages app holds. A token of the Auth resource is not a
-// subject (invalid_grant), whoever holds the grant and however it was issued, and
-// one of the App resource is accepted, whichever kind of grant holds it. The
-// audience is the token's own resource, which for a grant's own token is the
-// grant's.
+// TestExchangeSubjectAudience: the subject must be for the App resource; an Auth token is
+// invalid_grant whoever holds the grant.
 func TestExchangeSubjectAudience(t *testing.T) {
 	t.Parallel()
 
@@ -1027,11 +988,8 @@ func TestExchangeSubjectAudience(t *testing.T) {
 	})
 }
 
-// TestExchangeIssuedTokenAudience: the token an exchange issues is for authsu's own
-// API and for nothing else: it is never the subject's resource, it is not an
-// introspected token of the app, and it resolves at authsu's own API. It is the
-// same token at every one of those: its own resource decides, whatever its grant
-// is for.
+// TestExchangeIssuedTokenAudience: the issued token is for authsu's own API only: not the
+// subject's resource, not introspectable by the app, resolvable at the API.
 func TestExchangeIssuedTokenAudience(t *testing.T) {
 	t.Parallel()
 
@@ -1050,9 +1008,7 @@ func TestExchangeIssuedTokenAudience(t *testing.T) {
 		t.Error("the exchanged token is active for the app resource")
 	}
 
-	// It is a token of authsu's own API, which introspection (the app's) does not
-	// answer for: it is live at the API, which is where it is good, and no more than
-	// that to the app.
+	// Live at the API, but the app's introspection does not answer for it.
 	if !r.activeAt(issued, authResourceURL) {
 		t.Error("the exchanged token is not live at authsu's own API")
 	}
@@ -1067,9 +1023,8 @@ func TestExchangeIssuedTokenAudience(t *testing.T) {
 	// that are authsu's own.
 	wantProbes(t, r.rig, issued, []string{string(scope.OrgRead), string(scope.DirectoryRead)}, "", "")
 
-	// The subject is for the app, and is no credential of authsu's API: every probe
-	// is refused as unauthenticated, exactly as a token that does not exist, never
-	// as lacking a scope (which would say it is live) and never as allowed.
+	// The subject is no credential of the API: refused as unauthenticated, never as lacking a
+	// scope, which would say it is live.
 	for _, probe := range []string{string(scope.OrgRead), string(scope.DirectoryRead), string(scope.AgentRead)} {
 		rec := r.serve(request{
 			method: http.MethodGet, target: "/probe/" + probe, contentType: "-", authorization: "Bearer " + r.subject,
@@ -1081,10 +1036,8 @@ func TestExchangeIssuedTokenAudience(t *testing.T) {
 	}
 }
 
-// TestExchangedTokenCannotBeExchangedAgain: only the grant's own (primary) access
-// token is a subject, so the token an exchange issued is not one: chaining would
-// extend the reach of a token that only had to be exchanged once. It is
-// invalid_grant, as for a token that does not exist, and nothing is written.
+// TestExchangedTokenCannotBeExchangedAgain: only the grant's primary token is a subject, so a
+// chain cannot extend a token's reach.
 func TestExchangedTokenCannotBeExchangedAgain(t *testing.T) {
 	t.Parallel()
 
@@ -1120,9 +1073,8 @@ func TestExchangeOfAGrantTheUserHolds(t *testing.T) {
 	}
 }
 
-// TestExchangeOfAnAgentsGrant: a subject token of an ordinary client's grant for
-// the app resource, which an agent holds, is exchanged as well: the exchange does
-// not ask who the client was, and the token is of that grant, so of its agent.
+// TestExchangeOfAnAgentsGrant: the exchange does not ask who the client was; the token is of
+// the grant, so of its agent.
 func TestExchangeOfAnAgentsGrant(t *testing.T) {
 	t.Parallel()
 
@@ -1196,9 +1148,8 @@ func TestExchangeStoreFailures(t *testing.T) {
 	})
 }
 
-// TestExchangeIsOnlyOnTheTokenEndpoint: the exchange is a grant type of the token
-// endpoint, which declares a form and the OAuth error format, and it is
-// advertised in the metadata with the others.
+// TestExchangeIsOnlyOnTheTokenEndpoint: it is a grant type of the token endpoint and is
+// advertised in the metadata.
 func TestExchangeIsOnlyOnTheTokenEndpoint(t *testing.T) {
 	t.Parallel()
 
@@ -1243,16 +1194,9 @@ func TestExchangeLogsHoldNoSecrets(t *testing.T) {
 	}
 }
 
-// TestExchangedTokenIsBoundedByTheAgent holds the ceiling of an exchanged token at
-// the real boundary: the token's own list is what the exchange issued, and what it
-// may do at authsu's API is that list narrowed by the agent's list as it is now,
-// and by the user's role. The token is resolved as the store resolves an access
-// token (its own scope, and its grant's agent's list), and sent to routes that need
-// each scope the allow-list names and some that it does not. The agent is cut after
-// the exchange, and the token loses what it lost, though its own list still names
-// it. The subject is an ordinary client's token for the app resource, which an
-// agent holds: any client's grant for the app may be exchanged, and the agent bounds
-// what comes of it.
+// TestExchangedTokenIsBoundedByTheAgent: at the real boundary an exchanged token is its own list
+// narrowed by the agent's current list and the user's role; cutting the agent after the
+// exchange removes what it lost.
 func TestExchangedTokenIsBoundedByTheAgent(t *testing.T) {
 	t.Parallel()
 
@@ -1361,10 +1305,7 @@ func scopeResponse(ask string) string {
 	return ask
 }
 
-// exchangedRig is an exchange rig of a grant an ordinary client holds, with its own
-// token exchanged: the token's life is then followed through what ends a grant, a
-// token, a refresh and an agent. The client's own tokens are the ones the exchange's
-// subject belongs to.
+// exchangedRig is a rig of an ordinary client's grant with its own token exchanged.
 type exchangedRig struct {
 	*exchangeRig
 
@@ -1419,11 +1360,8 @@ func (e *exchangedRig) activeForAuth() bool {
 	return e.activeAt(e.issued, authResourceURL)
 }
 
-// TestExchangedTokenDiesWithItsGrant: everything that ends the grant ends the token
-// an exchange issued from it, at authsu's API and at introspection alike, though the
-// token's own row and secret are not touched by it: it is live only while its grant
-// is. It is held for each way a grant ends, and for the one that is not the grant's
-// (the token's own expiry).
+// TestExchangedTokenDiesWithItsGrant: everything that ends the grant ends the exchanged token, at
+// the API and at introspection, though its own row is untouched.
 func TestExchangedTokenDiesWithItsGrant(t *testing.T) {
 	t.Parallel()
 
@@ -1476,10 +1414,8 @@ func TestExchangedTokenDiesWithItsGrant(t *testing.T) {
 	}
 }
 
-// TestRevokingAnExchangedTokenRevokesOnlyIt: the client that holds the grant may
-// revoke a token an exchange issued as it may any access token (RFC 7009), and that
-// revokes that token only: the grant's own token, its refresh token and every other
-// exchanged token stay. Another client's revocation of it finds nothing.
+// TestRevokingAnExchangedTokenRevokesOnlyIt: the holder may revoke it as any access token, and that
+// revokes it alone; another client finds nothing.
 func TestRevokingAnExchangedTokenRevokesOnlyIt(t *testing.T) {
 	t.Parallel()
 
@@ -1505,9 +1441,8 @@ func TestRevokingAnExchangedTokenRevokesOnlyIt(t *testing.T) {
 	}
 }
 
-// TestRefreshLeavesExchangedTokensAlone: a refresh replaces the grant's own access
-// token in place and touches no token an exchange issued: each lives until the grant
-// ends or its own five minutes are over, whatever the refresh did to the grant's.
+// TestRefreshLeavesExchangedTokensAlone: a refresh replaces the grant's own token and touches no
+// exchanged token.
 func TestRefreshLeavesExchangedTokensAlone(t *testing.T) {
 	t.Parallel()
 
@@ -1546,10 +1481,8 @@ func TestRefreshLeavesExchangedTokensAlone(t *testing.T) {
 	wantOAuthError(t, r.post(form, ""), http.StatusBadRequest, codeInvalidGrant)
 }
 
-// TestExchangedTokenInterleavings: the token is checked at each request, so a
-// revocation that comes between the exchange and its use, or between two uses, ends
-// it at the next one, and one that comes before the exchange issues nothing: the
-// exchange and its use are each a read of what is live at that instant.
+// TestExchangedTokenInterleavings: the token is checked at each request, so a revocation between
+// exchange and use ends it at the next one.
 func TestExchangedTokenInterleavings(t *testing.T) {
 	t.Parallel()
 
@@ -1594,10 +1527,8 @@ func TestExchangedTokenInterleavings(t *testing.T) {
 	})
 }
 
-// clientAccept is one way the app client authenticates that is accepted: the secret
-// the deployment is configured with ("" for the usual one), an edit of the valid
-// form (which carries the secret in its body), and the Authorization header sent
-// with it.
+// clientAccept is one accepted way the app authenticates: configured secret, a form edit, and
+// the Authorization header.
 type clientAccept struct {
 	secret        string
 	edit          func(url.Values)
@@ -1612,16 +1543,8 @@ func basicWith(scheme, text string) string {
 	return scheme + " " + base64.StdEncoding.EncodeToString([]byte(text))
 }
 
-// clientAuthenticationSuccesses are the edge cases of client authentication that
-// are accepted, and the same for the token exchange and for introspection, which
-// share one implementation (authenticateApp): a row that one accepted and the
-// other refused would be a divergence the shared code is there to prevent.
-//
-// The rules they pin are RFC 6749 section 2.3.1's and RFC 7235's: the scheme is
-// matched without regard to case; the id and the secret of a Basic credential are
-// form-urlencoded before they are joined, so "+" is a space and a percent escape
-// is its byte, and only the first colon separates them, so a secret may hold one;
-// and a secret in the body is read as sent.
+// clientAuthenticationSuccesses are the accepted edge cases, run against exchange and
+// introspection, which share authenticateApp so cannot diverge.
 func clientAuthenticationSuccesses() map[string]clientAccept {
 	noIDs := dropAll("client_secret", "client_id")
 	plain := testAppSecret
@@ -1663,9 +1586,7 @@ func clientAuthenticationSuccesses() map[string]clientAccept {
 	}
 }
 
-// clientRefusals are the edge cases that are refused and are not in
-// clientAuthenticationFailures (which is about the secret and the id): the form
-// of the Basic credential. Each is the one invalid_client.
+// clientRefusals are the refused edge cases about the Basic credential's form.
 func clientRefusals() map[string]clientFailure {
 	noIDs := dropAll("client_secret", "client_id")
 	plain := testAppSecret
@@ -1693,19 +1614,14 @@ func clientRefusals() map[string]clientFailure {
 		"basic with an empty secret":      header(basicRaw(id + ":")),
 		"basic with no colon":             header(basicRaw(id + plain)),
 		"basic with an empty header body": header("Basic "),
-		// An Authorization header that is only a space is a header, not an absent one,
-		// and a body secret beside it is two ways to authenticate (a header with no
-		// value at all is TestAnEmptyAuthorizationHeaderIsAHeader).
+		// A blank header is a header, not an absent one, so a body secret beside it is two ways.
 		"a blank Authorization and a body secret": {authorization: " "},
 		"a scheme of another length":              header(basicWith("Basicx", id+":"+plain)),
 		"a tab after the scheme":                  header("Basic\t" + basicRaw(id + ":" + plain)[len("Basic "):]),
 	}
 }
 
-// bothEndpoints are the two endpoints that authenticate the app client, each as a
-// function that sends a form and an Authorization header to it, and the valid form
-// of each: the exchange's, which has the secret in its body, and introspection's,
-// which asks about the subject's own token.
+// bothEndpoints are the two endpoints that authenticate the app, with a valid form for each.
 type endpoint struct {
 	send func(*exchangeRig, url.Values, string) *httptest.ResponseRecorder
 	form func(*exchangeRig) url.Values
@@ -1731,11 +1647,8 @@ func bothEndpoints() map[string]endpoint {
 	}
 }
 
-// TestClientAuthenticationIsTheSameAtBothEndpoints runs every accepted and every
-// refused way of authenticating against both endpoints that authenticate the app
-// client, the token exchange and introspection, in one table: they share
-// authenticateApp, and this holds that they cannot disagree about who the client
-// is.
+// TestClientAuthenticationIsTheSameAtBothEndpoints: both endpoints share authenticateApp, so they
+// cannot disagree about who the client is.
 func TestClientAuthenticationIsTheSameAtBothEndpoints(t *testing.T) {
 	t.Parallel()
 
@@ -1779,9 +1692,7 @@ func TestClientAuthenticationIsTheSameAtBothEndpoints(t *testing.T) {
 	}
 }
 
-// apply sets up the rig and the form for the accepted way: the secret the
-// deployment is configured with, which a case that has no edit sends in the body,
-// and the edit.
+// apply sets up the rig and form for an accepted way.
 func (c clientAccept) apply(r *exchangeRig, form url.Values) {
 	if c.secret != "" {
 		r.env["APP_CLIENT_SECRET"] = c.secret
@@ -1796,11 +1707,8 @@ func (c clientAccept) apply(r *exchangeRig, form url.Values) {
 	}
 }
 
-// TestAnEmptyAuthorizationHeaderIsAHeader: an Authorization header that is present
-// with no value is a credential that was sent and cannot be read, not the absence
-// of one, at both endpoints that authenticate the client. With the secret in the
-// body as well it is two ways to authenticate, and with none it is no secret: both
-// are the one invalid_client, never the body's secret taken alone.
+// TestAnEmptyAuthorizationHeaderIsAHeader: a present, empty header is a credential that cannot be
+// read, never the body's secret taken alone.
 func TestAnEmptyAuthorizationHeaderIsAHeader(t *testing.T) {
 	t.Parallel()
 

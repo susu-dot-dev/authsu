@@ -88,10 +88,8 @@ func revocations() map[string]revocation {
 	}
 }
 
-// TestRevokeTokens: a client revokes a token it holds. A refresh token takes its
-// grant and its access token with it; an access token revokes only itself, so the
-// client can refresh. The store is given the token, the client and the instant. A
-// token under another client's id revokes nothing, and the client is not told.
+// TestRevokeTokens: a refresh token takes its grant with it; an access token revokes only itself;
+// another client's token revokes nothing and the client is not told.
 func TestRevokeTokens(t *testing.T) {
 	t.Parallel()
 
@@ -153,10 +151,8 @@ func notOurs() map[string]string {
 	}
 }
 
-// TestRevokeIsTheSameForEveryTokenThatIsNotOurs: a token that is not a refresh or an
-// access token (a code, a session, an API key, an invitation, anything that is not
-// well-formed) is answered exactly as a revoked one is, and nothing is written: the
-// endpoint is no oracle (RFC 7009 section 2.2).
+// TestRevokeIsTheSameForEveryTokenThatIsNotOurs: a token not ours is answered like a revoked one
+// and nothing is written, so there is no oracle (RFC 7009 section 2.2).
 func TestRevokeIsTheSameForEveryTokenThatIsNotOurs(t *testing.T) {
 	t.Parallel()
 

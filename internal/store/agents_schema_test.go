@@ -10,81 +10,62 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/input"
 )
 
-// This file extends the seam of schema_test.go to the agent columns, with that
-// file's bound table and checks. agents.name, agents.scopes and api_keys.scope bound BYTES and
-// refuse NUL, because SQLite's length() on TEXT stops at the first NUL.
+// agents.name, agents.scopes and api_keys.scope bound BYTES and refuse NUL, because SQLite's
+// length() on TEXT stops at the first NUL.
 
-// agentDefaultScopes is the shape of the scope list every agent is created
-// with (the agents feature's default bundle). Go chooses it, so it is not an
-// input, but it is written to two columns whose CHECK it must fit.
 const agentDefaultScopes = "default:agent"
 
-// agentWorstName is the longest AgentName by bytes: the most runes the parser
-// allows, each of the longest UTF-8 form.
 func agentWorstName(t *testing.T) input.AgentName {
 	t.Helper()
 
 	return mustAgentName(t, strings.Repeat("\U00010000", input.MaxAgentNameRunes))
 }
 
-// keyWorstName is the longest KeyName by bytes: the most runes the parser
-// allows, each of the longest UTF-8 form.
 func keyWorstName(t *testing.T) input.KeyName {
 	t.Helper()
 
 	return mustKeyName(t, strings.Repeat("\U00010000", input.MaxKeyNameRunes))
 }
 
-// agentSchemaBounds lists the agent columns' Go values with the CHECK each must
-// fit inside.
 func agentSchemaBounds(t *testing.T) []bound {
 	t.Helper()
 
 	name := agentWorstName(t)
 
-	// column is the start of a size CHECK of free text, so that a pattern matches
-	// only the one column it names.
 	column := func(name string) string {
 		return fmt.Sprintf(`CHECK \(typeof\(%[1]s\) = 'text' AND instr\(%[1]s, char\(0\)\) = 0 AND `, name)
 	}
 
 	return []bound{
-		// agents.name and api_keys.name have the same CHECK, so each pattern names the
-		// column that follows it: the agent's scopes, and the key's scope.
+
+		// agents.name and api_keys.name share a CHECK, so each pattern names the column after it.
 		{name: "agents.name bytes",
 			pattern: column("name") + `length\(cast\(name AS BLOB\)\) BETWEEN (\d+) AND (\d+)\), scopes TEXT`,
 			lowest:  1, highest: len(name.String()), exact: false},
-		// The scope lists are Go's to size: a ScopeList's stored form is at most
-		// input.MaxScopeListJSONBytes, and at least "[]".
+		// A ScopeList's stored form is at most input.MaxScopeListJSONBytes, and at least "[]".
 		{name: "agents.scopes bytes",
 			pattern: column("scopes") + `length\(cast\(scopes AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
 			lowest:  len("[]"), highest: input.MaxScopeListJSONBytes, exact: false},
-		// A key's name has the agent name's rule: the most runes, each the longest.
+		// A key's name has the agent name's rule.
 		{name: "api_keys.name bytes",
 			pattern: column("name") + `length\(cast\(name AS BLOB\)\) BETWEEN (\d+) AND (\d+)\), scope TEXT`,
 			lowest:  1, highest: len(keyWorstName(t).String()), exact: false},
-		// The pattern ends at the key's foreign key: oauth_grants_v3.scope has a CHECK of
-		// the same shape, with its own bound (oauthSchemaBounds).
+		// The pattern ends at the key's foreign key: oauth_grants_v3.scope has a similar CHECK.
 		{name: "api_keys.scope bytes",
 			pattern: column("scope") + `length\(cast\(scope AS BLOB\)\) BETWEEN (\d+) AND (\d+)\), FOREIGN KEY`,
 			lowest:  len("[]"), highest: input.MaxScopeListJSONBytes, exact: false},
-		// agents.profile is added by its own migration. The largest profile Go
-		// writes is the longest sprite (input.AgentProfile), and the smallest is
-		// "{}".
+		// The largest profile is the longest sprite; the smallest is "{}".
 		{name: "agents.profile characters",
 			pattern: `ALTER TABLE agents ADD COLUMN profile TEXT NOT NULL DEFAULT '\{\}' ` +
 				`CHECK \(typeof\(profile\) = 'text' AND json_valid\(profile\) AND length\(profile\) <= (\d+)\)`,
 			lowest: len("{}"), highest: input.MaxAgentProfileBytes, exact: false},
-		// The longest label is exactly the CHECK's upper bound, and the
-		// shortest its lower: a label's alphabet is ASCII, so bytes are
-		// characters.
+		// A label's alphabet is ASCII, so bytes are characters.
 		{name: "agent_labels.label bytes", pattern: column("label") +
 			`length\(cast\(label AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
 			lowest: 1, highest: len(worstLabel(t)), exact: false},
 	}
 }
 
-// worstLabel is the longest Label by bytes.
 func worstLabel(t *testing.T) string {
 	t.Helper()
 
@@ -96,8 +77,6 @@ func worstLabel(t *testing.T) string {
 	return label.String()
 }
 
-// TestAgentBoundsFitTheSchema holds that every value Go can send for an agent
-// fits its CHECK.
 func TestAgentBoundsFitTheSchema(t *testing.T) {
 	t.Parallel()
 
@@ -117,9 +96,6 @@ func TestAgentBoundsFitTheSchema(t *testing.T) {
 	}
 }
 
-// TestAgentBoundsAreMeaningful guards the table above against a pattern that
-// matches but proves nothing: the worst name must really be the largest, and
-// the parser must really refuse the NUL the CHECK refuses.
 func TestAgentBoundsAreMeaningful(t *testing.T) {
 	t.Parallel()
 
@@ -147,9 +123,6 @@ func TestAgentBoundsAreMeaningful(t *testing.T) {
 	}
 }
 
-// TestLabelBoundsAreMeaningful guards the label row above against a pattern that
-// matches but proves nothing: the worst label must really be the largest the
-// parser accepts, and the CHECK's refusal of NUL must be the parser's too.
 func TestLabelBoundsAreMeaningful(t *testing.T) {
 	t.Parallel()
 
@@ -162,8 +135,6 @@ func TestLabelBoundsAreMeaningful(t *testing.T) {
 		t.Error("a label one byte over the maximum was accepted")
 	}
 
-	// An accepted label is ASCII, so no character is wider than a byte and the
-	// byte bound is the character bound.
 	for _, raw := range []string{"a", "z", "0", "9", ".", "_", "-", "az09._-"} {
 		label, parseErr := input.ParseLabel(raw)
 		if parseErr != nil || utf8.RuneCountInString(label.String()) != len(label.String()) {
@@ -180,10 +151,6 @@ func TestLabelBoundsAreMeaningful(t *testing.T) {
 	}
 }
 
-// TestLabelMigrationShape holds the parts of the schema that the behaviour of the
-// store depends on and that no Go value can show: the primary key that makes a
-// label a member of a set (an add's ON CONFLICT target, and the filter's
-// probe), and the cascade from the agent.
 func TestLabelMigrationShape(t *testing.T) {
 	t.Parallel()
 
@@ -213,10 +180,6 @@ func TestLabelMigrationShape(t *testing.T) {
 	}
 }
 
-// TestLargestPatchIsLargest guards the "largest values" that
-// TestEveryArgumentIsPortable runs PatchAgent with: every label of it must be
-// exactly the longest there is, and there must be the most a request may carry,
-// or the test would prove less than it says.
 func TestLargestPatchIsLargest(t *testing.T) {
 	t.Parallel()
 

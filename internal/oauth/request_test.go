@@ -102,11 +102,8 @@ func requestViews() map[string]requestView {
 	}
 }
 
-// TestRequestView: what the consent screen is shown for a pending request,
-// exactly: the client's name beside the hosts this server checked (the host of
-// the client_id and of the redirect URI, with a loopback's port), the resource,
-// the resource's scopes in the client's order apart from openid, and when the
-// request lapses. It needs no credential and sets no cookie.
+// TestRequestView: the consent screen shows the client's name beside the hosts this server
+// checked; no credential, no cookie.
 func TestRequestView(t *testing.T) {
 	t.Parallel()
 
@@ -140,9 +137,7 @@ func TestRequestView(t *testing.T) {
 	}
 }
 
-// TestRequestNeedsNoCredential: the view is the same for a request that carries
-// a session, a bad cookie, or a bad Authorization header, because the route
-// never reads them.
+// TestRequestNeedsNoCredential: the route never reads a session, cookie or Authorization header.
 //
 //nolint:tparallel // the rows share one rig, whose fake store appends to its call record unguarded
 func TestRequestNeedsNoCredential(t *testing.T) {
@@ -204,9 +199,8 @@ func TestRequestParameter(t *testing.T) {
 	}
 }
 
-// TestRequestMalformedText: text that is not exactly what the authorization
-// endpoint sent is refused, before it is opened where its length or spelling
-// says it cannot be.
+// TestRequestMalformedText: text that is not exactly what authorize sent is refused before it is
+// opened.
 func TestRequestMalformedText(t *testing.T) {
 	t.Parallel()
 
@@ -253,9 +247,8 @@ func TestRequestMalformedText(t *testing.T) {
 	}
 }
 
-// TestRequestTamperedOrTruncated: no change to the sealed value, whichever byte
-// it is in, and no cut of it, opens: a forged request is the same 400 as every
-// other that cannot be used.
+// TestRequestTamperedOrTruncated: no changed byte or cut opens, with the same 400 as any unusable
+// request.
 func TestRequestTamperedOrTruncated(t *testing.T) {
 	t.Parallel()
 
@@ -290,9 +283,8 @@ func TestRequestTamperedOrTruncated(t *testing.T) {
 	}
 }
 
-// TestRequestExpiry: a request opens until the second it lapses, and not at it
-// or after, and one that claims to live longer than PendingLifetime is refused
-// even with a valid signature.
+// TestRequestExpiry: a request opens until the second it lapses, and one claiming a longer life
+// than PendingLifetime is refused despite a valid signature.
 func TestRequestExpiry(t *testing.T) {
 	t.Parallel()
 
@@ -344,10 +336,8 @@ func TestRequestExpiry(t *testing.T) {
 	}
 }
 
-// TestRequestOfAnotherPurpose: a value that was signed for something else is not
-// a pending request, even when the lengths and the tag would line up: a login or
-// a registration challenge, a sealed payload under another derived key, and a
-// sealed payload under a key that is not the deployment's.
+// TestRequestOfAnotherPurpose: a value signed for something else is not a pending request, even
+// when lengths and tag line up.
 func TestRequestOfAnotherPurpose(t *testing.T) {
 	t.Parallel()
 
@@ -411,11 +401,8 @@ func encodeFields(t *testing.T, fields map[string]any) []byte {
 	return out
 }
 
-// TestRequestWithAPayloadThatDoesNotParse: a payload that is validly signed and
-// has not expired is still read member by member through the parsers, so one that
-// this version of the service would not have written, another version's or one
-// with a defect, is refused and not trusted because it is signed. Every member is held
-// to its parser, and the payload to its shape.
+// TestRequestWithAPayloadThatDoesNotParse: a signed, unexpired payload is still parsed member by
+// member, so one this version would not write is refused.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestRequestWithAPayloadThatDoesNotParse(t *testing.T) {
@@ -529,10 +516,8 @@ func TestRequestWithAPayloadThatDoesNotParse(t *testing.T) {
 	}
 }
 
-// TestRequestFitsTheBounds: a sealed value of the largest size challenge allows
-// is read, as far as its payload, and refused there and not for its size, and
-// one a byte longer is refused before it is decoded: the route's query bound
-// leaves room for every request that can be sealed.
+// TestRequestFitsTheBounds: the largest sealed value is refused for its payload and not its size,
+// and one byte more before decoding.
 func TestRequestFitsTheBounds(t *testing.T) {
 	t.Parallel()
 

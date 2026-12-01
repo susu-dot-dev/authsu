@@ -9,10 +9,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/login"
 )
 
-// TestRoutesDeclarations is the permission-confusion test: login happens before
-// there is a session, so both routes must be open (auth.None) and must not carry
-// a requirement, and each carries the body limit its request can legitimately
-// need.
+// TestRoutesDeclarations: login happens before there is a session, so both routes must be open with no requirement.
 func TestRoutesDeclarations(t *testing.T) {
 	t.Parallel()
 
@@ -62,8 +59,7 @@ func TestRoutesDeclarations(t *testing.T) {
 	}
 }
 
-// TestRoutesPanicOnMissingDependency: the wiring is fixed in code, so a missing
-// dependency is found by the first test or start, and never by a request.
+// TestRoutesPanicOnMissingDependency: a missing dependency is found at start, never by a request.
 func TestRoutesPanicOnMissingDependency(t *testing.T) {
 	t.Parallel()
 
@@ -101,9 +97,7 @@ func TestRoutesPanicOnMissingDependency(t *testing.T) {
 	}
 }
 
-// TestRoutesAreServedByTheBoundary pins what the boundary does for these
-// routes before the handlers run: the method and the content type, each as its
-// own answer, with the store untouched.
+// TestRoutesAreServedByTheBoundary pins the boundary's method and content type answers, with the store untouched.
 func TestRoutesAreServedByTheBoundary(t *testing.T) {
 	t.Parallel()
 
@@ -167,10 +161,8 @@ func TestRoutesAreServedByTheBoundary(t *testing.T) {
 	}
 }
 
-// TestSessionCookiesAreIgnored: an open route never reads the cookie or the credential
-// store, so a request that carries a session cookie, valid or not, is answered
-// as one without. (noCredentials fails the test if the store is read.) In particular a
-// caller who already has a session can log in again, and gets a new one.
+// TestSessionCookiesAreIgnored: an open route never reads the cookie or credential store (noCredentials fails if it
+// does), so a caller with a session can log in again.
 func TestSessionCookiesAreIgnored(t *testing.T) {
 	t.Parallel()
 

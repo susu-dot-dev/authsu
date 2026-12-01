@@ -24,18 +24,11 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/users"
 )
 
-// This file is the package's one fixtures file: the fakes of the account store
-// and of the credential store, and the rig that builds the real boundary around
-// the routes under test.
-
-// The real *store.Store is what runs in production, so it must satisfy the
-// interfaces the routes and the boundary use.
 var (
 	_ users.Store           = (*store.Store)(nil)
 	_ auth.CredentialReader = (*store.Store)(nil)
 )
 
-// Causes the tests inject. They are only ever in the log, never in a response.
 var (
 	errDB = errors.New("the database is on fire")
 	errIO = errors.New("something nobody classified")
@@ -45,18 +38,15 @@ const (
 	roleMember = "member"
 	roleAdmin  = auth.RoleAdmin
 
-	// adminID is the account that signs in. targetID is the account acted on.
 	adminID  = "01890000-0000-7000-8000-000000000001"
 	targetID = "01890000-0000-7000-8000-0000000000aa"
-	// otherID is an account that no request here names as the caller.
+	// otherID is never named as the caller.
 	otherID = "01890000-0000-7000-8000-0000000000cc"
 	// invitationID is the invitation every account came from.
 	invitationID = "01890000-0000-7000-8000-0000000000bb"
 
 	profileAda = `{"name":"Ada"}`
 
-	// sessionBody is a canonical token body (43 base64url characters, the last
-	// with its two unused low bits zero) that no issued session has.
 	sessionBody = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefA"
 
 	collection = "/api/user"
@@ -69,12 +59,10 @@ const (
 	internalBody    = `{"error":{"code":"internal","message":"internal error"}}` + "\n"
 )
 
-// errorBody is the exact body of a failure with this code and message.
 func errorBody(code, message string) string {
 	return `{"error":{"code":"` + code + `","message":"` + message + `"}}` + "\n"
 }
 
-// Exact bodies of the failures the boundary and the routes produce.
 const (
 	bodyUnauthenticated = `{"error":{"code":"unauthenticated","message":"not signed in"}}` + "\n"
 	bodyForbidden       = `{"error":{"code":"forbidden","message":"administrator access is required"}}` + "\n"
@@ -89,7 +77,6 @@ const (
 	bodyTooLarge = `{"error":{"code":"body_too_large","message":"request body is too large"}}` + "\n"
 )
 
-// The operations the fake store records.
 const (
 	opList   = "list"
 	opGet    = "get"
@@ -97,36 +84,27 @@ const (
 	opSelf   = "self"
 )
 
-// unavailable is the failure the store reports for a database that is down: 503
-// under the operation's code, with the driver error as the cause.
 func unavailable(code string) *apierr.Error {
 	return apierr.New(apierr.Unavailable, code, unavailableText).WithCause(errDB)
 }
 
-// rejected is the failure the store reports for a defect: 500 under the
-// operation's code.
 func rejected(code string) *apierr.Error {
 	return apierr.New(apierr.Internal, code, "internal error").WithCause(errDB)
 }
 
-// bodyUnavailable is the exact body of unavailable(code).
 func bodyUnavailable(code string) string { return errorBody(code, unavailableText) }
 
-// storeCall is one call to the account store.
 type storeCall struct {
 	op     string
 	id     string
 	caller string
 	role   string
 	now    time.Time
-	// cursor and limit are the page window of a list: the cursor is "" for the
-	// first page and the limit is the page size.
+	// cursor and limit are the list's page window.
 	cursor string
 	limit  int
 }
 
-// fakeStore is the account store with a programmable outcome per operation. It
-// records every call.
 type fakeStore struct {
 	users   store.UserPage
 	listErr error
@@ -165,16 +143,11 @@ func (f *fakeStore) RevokeUser(
 	return f.revoked, f.revokeErr
 }
 
-// fakeCredentials is the credential store the boundary verifies sessions
-// against: the active sessions the database would hold, by token, as the store
-// reports them after applying its own active predicate (the SQL runs only in
-// e2e). It records every read, so a test can assert that a refused request cost
-// none.
 type fakeCredentials struct {
 	rows map[string]store.ActiveSession
-	// err, when set, is what every read fails with.
+	// err, when set, fails every read.
 	err error
-	// reads is how many times the store was asked to resolve a credential.
+	// reads counts credential resolutions.
 	reads int
 }
 
@@ -192,8 +165,6 @@ func (f *fakeCredentials) ResolveSession(
 	return row, ok, nil
 }
 
-// ResolveAPIKey finds no key: these routes are exercised through sessions, and
-// a key presented to them is unknown.
 func (f *fakeCredentials) ResolveAPIKey(
 	context.Context, input.APIKeyToken, time.Time,
 ) (store.ActiveAPIKey, bool, error) {
@@ -202,7 +173,6 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return store.ActiveAPIKey{}, false, f.err
 }
 
-// ResolveAPIAccessToken finds no grant, as ResolveAPIKey finds no key.
 func (f *fakeCredentials) ResolveAPIAccessToken(
 	context.Context, input.AccessToken, input.ResourceID, time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
@@ -211,7 +181,6 @@ func (f *fakeCredentials) ResolveAPIAccessToken(
 	return store.ActiveOAuthAccess{}, false, f.err
 }
 
-// ResolveAccessToken finds no token, as ResolveAPIAccessToken does.
 func (f *fakeCredentials) ResolveAccessToken(
 	context.Context, input.AccessToken, time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
@@ -220,8 +189,6 @@ func (f *fakeCredentials) ResolveAccessToken(
 	return store.ActiveOAuthAccess{}, false, f.err
 }
 
-// sequence is deterministic entropy: each read returns bytes that differ from
-// every other read's, so each issued token is distinct.
 type sequence struct{ reads uint64 }
 
 func (s *sequence) Read(p []byte) (int, error) {
@@ -232,25 +199,21 @@ func (s *sequence) Read(p []byte) (int, error) {
 	return copy(p, sum[:]), nil
 }
 
-// rig is one deployment under test: the real boundary over the account routes
-// and the fakes.
 type rig struct {
 	t     *testing.T
 	store *fakeStore
 	creds *fakeCredentials
-	// now is the clock of both the boundary and the routes.
+	// now is the clock of the boundary and the routes.
 	now     time.Time
 	entropy *sequence
 	ids     int
-	// logged records every error the boundary turned into a response.
+	// logged is every error the boundary turned into a response.
 	logged  []*apierr.Error
 	handler http.Handler
 }
 
-// log records an error the boundary or a handler logged.
 func (r *rig) log(_ httpapi.Request, failure *apierr.Error) { r.logged = append(r.logged, failure) }
 
-// newID is the id source sessions are issued with: distinct UUID-shaped values.
 func (r *rig) newID() string {
 	r.ids++
 
@@ -290,9 +253,6 @@ func newRig(t *testing.T) *rig {
 	return rg
 }
 
-// signIn issues a real session token for owner, whose account has role, stores
-// its row as the credential store would report it, and returns the cookie a
-// browser sends back.
 func (r *rig) signIn(owner, role string) *http.Cookie {
 	r.t.Helper()
 
@@ -308,15 +268,11 @@ func (r *rig) signIn(owner, role string) *http.Cookie {
 	return sessionCookie(issued.Token)
 }
 
-// sessionCookie is the session cookie as a browser returns it: only a name and a
-// value.
 func sessionCookie(value string) *http.Cookie {
 	//nolint:gosec // a request cookie carries no attributes; G124 is about Set-Cookie
 	return &http.Cookie{Name: auth.CookieName, Value: value}
 }
 
-// as sends method and target as the account the cookie signs in, or with no
-// cookie when it is nil.
 func (r *rig) as(cookie *http.Cookie, method, target string) *httptest.ResponseRecorder {
 	r.t.Helper()
 
@@ -328,7 +284,6 @@ func (r *rig) as(cookie *http.Cookie, method, target string) *httptest.ResponseR
 	return r.do(req)
 }
 
-// request is one request to send.
 type request struct {
 	method, target, body string
 	// contentType defaults to application/json; "-" sends none.
@@ -336,7 +291,6 @@ type request struct {
 	cookies     []*http.Cookie
 }
 
-// do sends req through the boundary.
 func (r *rig) do(req request) *httptest.ResponseRecorder {
 	r.t.Helper()
 
@@ -360,18 +314,15 @@ func (r *rig) do(req request) *httptest.ResponseRecorder {
 	return rec
 }
 
-// route is one of the routes, as a client calls it.
 type route struct {
 	name   string
 	method string
-	// target is the request target; item routes are called for targetID.
+	// target is the request target; item routes use targetID.
 	target string
 	// op is the store operation the route calls.
 	op string
 }
 
-// routes are the routes in the order Routes declares them, called for targetID.
-// The caller's own account is asked for by name, so it has no id.
 func routes() []route {
 	return []route{
 		{name: opList, method: http.MethodGet, target: collection, op: opList},
@@ -381,7 +332,6 @@ func routes() []route {
 	}
 }
 
-// routeNamed returns the route called name.
 func routeNamed(name string) route {
 	for _, rt := range routes() {
 		if rt.name == name {
@@ -392,7 +342,6 @@ func routeNamed(name string) route {
 	panic("no route named " + name)
 }
 
-// userRow is the stored account id, as an active member with a profile.
 func userRow(id string) store.User {
 	return store.User{
 		ID: id, Role: roleMember, InvitationID: invitationID, Profile: profileAda,
@@ -400,7 +349,6 @@ func userRow(id string) store.User {
 	}
 }
 
-// userJSON is the exact JSON of an account as an admin sees it.
 func userJSON(id, role, profile, status string, revoked *int64, created string) string {
 	out := `{"id":"` + id + `","role":"` + role + `","invitationId":"` + invitationID + `","profile":` + profile +
 		`,"status":"` + status + `"`
@@ -412,8 +360,6 @@ func userJSON(id, role, profile, status string, revoked *int64, created string) 
 	return out + `,"createdAt":` + created + `}`
 }
 
-// userPageJSON is the exact JSON of a page of accounts, with a next cursor when
-// next is not empty.
 func userPageJSON(next string, users ...string) string {
 	out := `{"users":[` + strings.Join(users, ",") + `]`
 	if next != "" {
@@ -423,7 +369,6 @@ func userPageJSON(next string, users ...string) string {
 	return out + `}`
 }
 
-// itoa formats an integer the way JSON writes it.
 func itoa(n int64) string {
 	data, err := json.Marshal(n)
 	if err != nil {
@@ -433,7 +378,6 @@ func itoa(n int64) string {
 	return string(data)
 }
 
-// wantCalls checks the store calls the fake recorded, by value.
 func wantCalls(t *testing.T, got, want []storeCall) {
 	t.Helper()
 
@@ -452,22 +396,16 @@ func wantCalls(t *testing.T, got, want []storeCall) {
 	}
 }
 
-// equal reports whether two calls are the same, comparing the times as instants.
 func (c storeCall) equal(other storeCall) bool {
 	return c.now.Equal(other.now) && c.withoutTime() == other.withoutTime()
 }
 
-// withoutTime is the call with its time zeroed, so the rest can be compared as
-// a value.
 func (c storeCall) withoutTime() storeCall {
 	c.now = time.Time{}
 
 	return c
 }
 
-// wantResponse checks the status, the exact body and the headers every
-// response carries, that nothing was set as a cookie, and the code that was
-// logged (none for a success).
 func wantResponse(t *testing.T, r *rig, rec *httptest.ResponseRecorder, status int, body, logged string) {
 	t.Helper()
 
@@ -486,8 +424,6 @@ func wantResponse(t *testing.T, r *rig, rec *httptest.ResponseRecorder, status i
 	wantLogged(t, r, logged)
 }
 
-// wantLogged checks that the boundary logged exactly one error, with this code,
-// or none when code is "".
 func wantLogged(t *testing.T, r *rig, code string) {
 	t.Helper()
 
@@ -501,9 +437,6 @@ func wantLogged(t *testing.T, r *rig, code string) {
 	}
 }
 
-// wantNoHandle fails when a success body carries the user handle under any
-// spelling, or any member beyond the account's view. body is a list response
-// or one account.
 func wantNoHandle(t *testing.T, body string) {
 	t.Helper()
 
@@ -543,8 +476,6 @@ func wantNoHandle(t *testing.T, body string) {
 	}
 }
 
-// wantViewMembers fails when an account's view has a member beyond the ones an
-// administrator is shown.
 func wantViewMembers(t *testing.T, view json.RawMessage) {
 	t.Helper()
 
@@ -564,46 +495,38 @@ func wantViewMembers(t *testing.T, view json.RawMessage) {
 	}
 }
 
-// clockAt is the time the revoke tests run at: it has nanoseconds and is not in
-// UTC, so a store that is handed anything but this instant is visible.
+// clockAt has nanoseconds and is not UTC, so a store handed any other instant is visible.
 //
 //nolint:gochecknoglobals // a fixed clock shared by the table tests
 var clockAt = time.Date(2026, time.November, 17, 12, 30, 45, 123_456_789, time.FixedZone("test", 5*60*60))
 
-// getCall is the call of a read of one account: it has no role and no time.
 func getCall(id string) storeCall {
 	return storeCall{op: opGet, id: id, caller: "", role: "", now: time.Time{}, cursor: "", limit: 0}
 }
 
-// listCall is the call of a list for a page window.
 func listCall(cursor string, limit int) storeCall {
 	return storeCall{op: opList, id: "", caller: "", role: "", now: time.Time{}, cursor: cursor, limit: limit}
 }
 
-// revokeCall is the call a revocation of id makes at clockAt.
 func revokeCall(id string) storeCall {
 	return storeCall{op: opRevoke, id: id, caller: adminID, role: auth.RoleAdmin, now: clockAt, cursor: "", limit: 0}
 }
 
-// outcomeCase is one request to a route, with the store programmed to answer it
-// and what the client and the store must see.
 type outcomeCase struct {
 	name string
-	// target overrides the route's request target, for a query string.
+	// target overrides the route's target, for a query string.
 	target string
 	// program sets the store's outcomes; the clock is clockAt.
 	program func(*fakeStore)
 	status  int
 	// body is the exact response body.
 	body string
-	// logged is the code of the error the boundary logged, "" for a success.
+	// logged is the logged error code, "" for a success.
 	logged string
 	// calls are the store calls that must have been made, in order.
 	calls []storeCall
 }
 
-// runOutcomes signs in as an administrator and sends the route's request once
-// per case.
 func runOutcomes(t *testing.T, rt route, cases []outcomeCase) {
 	t.Helper()
 

@@ -11,16 +11,12 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// preRegisterJSON is the body of a pre-register request for code.
 func preRegisterJSON(code string) string {
 	return mustJSON(jsonBody{memberCode: code})
 }
 
-// TestPreRegisterTellsWhatTheInvitationOffers: a redeemable invitation is
-// answered with the organization it names, by name and role and never by id, or
-// with null when it names none, so the client knows whether the person is joining
-// an organization or creating one. It reads once, at the clock, writes nothing,
-// and logs nothing.
+// TestPreRegisterTellsWhatTheInvitationOffers: the organization is shown by name and role, never by id, or null when
+// none.
 func TestPreRegisterTellsWhatTheInvitationOffers(t *testing.T) {
 	t.Parallel()
 
@@ -70,9 +66,8 @@ func TestPreRegisterTellsWhatTheInvitationOffers(t *testing.T) {
 	}
 }
 
-// TestPreRegisterOffersTheFirstRunSecretToTheStore: the configured first-run
-// secret is handed to the store as begin hands it, so the first administrator,
-// whose invitation is not stored yet, is answered too.
+// TestPreRegisterOffersTheFirstRunSecretToTheStore: the first administrator's invitation is not stored yet, so the
+// secret is handed to the store as begin does.
 func TestPreRegisterOffersTheFirstRunSecretToTheStore(t *testing.T) {
 	t.Parallel()
 
@@ -88,7 +83,6 @@ func TestPreRegisterOffersTheFirstRunSecretToTheStore(t *testing.T) {
 	}
 }
 
-// preRegisterFailure is one way a pre-register is refused.
 type preRegisterFailure struct {
 	name     string
 	body     string
@@ -134,8 +128,6 @@ func preRegisterFailures() []preRegisterFailure {
 	for _, bad := range invalidInvitationTokens() {
 		failure := badCode("invalid token: "+bad.name, preRegisterJSON(bad.value))
 
-		// A token longer than the body cap is refused for its size, before it is
-		// parsed.
 		if len(failure.body) > registration.MaxPreRegisterBody {
 			failure = refused("invalid token: "+bad.name, failure.body, "body_too_large", msgBodyTooLarge)
 			failure.status = http.StatusRequestEntityTooLarge
@@ -162,8 +154,6 @@ func preRegisterFailures() []preRegisterFailure {
 	)
 }
 
-// databaseFailure is a pre-register whose offer lookup fails with a classified
-// error.
 func databaseFailure(name string, kind apierr.Kind, code string, status int, response string) preRegisterFailure {
 	return preRegisterFailure{
 		name: name, body: preRegisterJSON(testCode),
@@ -172,9 +162,7 @@ func databaseFailure(name string, kind apierr.Kind, code string, status int, res
 	}
 }
 
-// TestPreRegisterFailures: every way a pre-register is refused, with the exact
-// answer and proof of what it did and did not read. An invitation that cannot be
-// redeemed is the same answer as begin's, whatever the reason.
+// TestPreRegisterFailures: every refusal, with the exact answer and what it read.
 func TestPreRegisterFailures(t *testing.T) {
 	t.Parallel()
 
@@ -203,10 +191,7 @@ func TestPreRegisterFailures(t *testing.T) {
 	}
 }
 
-// TestPreRegisterAnswersLikeBeginForAnUnusableToken: a token that cannot be
-// redeemed is told apart from a malformed one only by status and is the same
-// bytes at begin and at pre-register, so pre-register is no better an oracle for
-// invitations than begin is.
+// TestPreRegisterAnswersLikeBeginForAnUnusableToken: the same bytes as begin, so pre-register is no better an oracle.
 func TestPreRegisterAnswersLikeBeginForAnUnusableToken(t *testing.T) {
 	t.Parallel()
 
@@ -221,9 +206,7 @@ func TestPreRegisterAnswersLikeBeginForAnUnusableToken(t *testing.T) {
 	}
 }
 
-// TestPreRegisterNeedsNoConfiguration: unlike begin, pre-register creates no
-// challenge, so a deployment without usable configuration still answers it, from
-// the database alone.
+// TestPreRegisterNeedsNoConfiguration: it creates no challenge, so it answers without usable configuration.
 func TestPreRegisterNeedsNoConfiguration(t *testing.T) {
 	t.Parallel()
 
@@ -235,8 +218,7 @@ func TestPreRegisterNeedsNoConfiguration(t *testing.T) {
 	}
 }
 
-// TestPreRegisterBodyLimitIsExact: a body of exactly MaxPreRegisterBody bytes is
-// read and answered, one byte more is refused before it is parsed.
+// TestPreRegisterBodyLimitIsExact: exactly the limit is read; one byte more is refused before parsing.
 func TestPreRegisterBodyLimitIsExact(t *testing.T) {
 	t.Parallel()
 

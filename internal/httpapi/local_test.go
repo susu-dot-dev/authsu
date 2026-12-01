@@ -37,9 +37,8 @@ func wasSeen(r *http.Request) seen {
 	}
 }
 
-// TestLocalCarriesExactlyWhatTheCallerPassed: the method, path and
-// Authorization values reach the handler, the Content-Type is JSON, and nothing
-// else is on the request. Its answer is the status and body the handler wrote.
+// TestLocalCarriesExactlyWhatTheCallerPassed: nothing but the method, path and
+// Authorization values reaches the handler, with a JSON Content-Type.
 func TestLocalCarriesExactlyWhatTheCallerPassed(t *testing.T) {
 	t.Parallel()
 
@@ -85,9 +84,8 @@ func TestLocalCarriesExactlyWhatTheCallerPassed(t *testing.T) {
 	}
 }
 
-// TestLocalRunsTheRealBoundary: a route behind ServeRoutes gets the same
-// checks as one reached over the network, so a wrong method is refused in its
-// own format and the body the route reads is the one passed.
+// TestLocalRunsTheRealBoundary: a route behind ServeRoutes gets the same checks
+// as one reached over the network.
 func TestLocalRunsTheRealBoundary(t *testing.T) {
 	t.Parallel()
 
@@ -107,9 +105,8 @@ func TestLocalRunsTheRealBoundary(t *testing.T) {
 	}
 }
 
-// TestLocalDefaultsToOKAndRefusesAnUnbuildableRequest: a handler that writes
-// nothing is a 200 with no body, and a method that is not a request is a
-// classified Internal error, not a panic.
+// TestLocalDefaultsToOKAndRefusesAnUnbuildableRequest: an unbuildable request is
+// a classified Internal error, not a panic.
 func TestLocalDefaultsToOKAndRefusesAnUnbuildableRequest(t *testing.T) {
 	t.Parallel()
 

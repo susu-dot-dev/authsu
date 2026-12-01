@@ -30,9 +30,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// *store.Store is what runs in production, so it must satisfy the interface the
-// boundary resolves credentials through. CredentialReader has no write method,
-// which is how the tests know the boundary cannot write.
+// *store.Store is what runs in production, so it must satisfy the boundary's interface.
 var _ auth.CredentialReader = (*store.Store)(nil)
 
 // Causes the tests inject. They are only ever in the log, never in a response.
@@ -43,8 +41,7 @@ var (
 
 const (
 	testSecret = "auth-test-secret-0123456789ABCDEFGHIJKLMNOPQ"
-	// authResourceURI is the Auth resource of the production table, which the rig's
-	// API_ORIGIN selects: the one resource whose tokens authsu's API accepts.
+	// authResourceURI is the Auth resource of the production table, which the rig's API_ORIGIN selects.
 	authResourceURI = audience.ProductionAuth
 	apiOrigin       = "https://auth.example.com"
 	uiOrigin        = "https://example.com"
@@ -74,8 +71,7 @@ const (
 	patternItem     = "/items/{id}"
 )
 
-// The answers a client is given: the status text is part of the contract. A
-// response carries a code and the fixed message, and never a cause.
+// The answers a client is given: the status text is part of the contract.
 const (
 	bodyUnauthenticated = `{"error":{"code":"unauthenticated","message":"not signed in"}}` + "\n"
 	bodyForbidden       = `{"error":{"code":"forbidden","message":"administrator access is required"}}` + "\n"
@@ -96,26 +92,22 @@ func errorBody(code, message string) string {
 	return `{"error":{"code":"` + code + `","message":"` + message + `"}}` + "\n"
 }
 
-// credentialCall is one read of the credential store: which kind was asked for,
-// the token's text, and the time the boundary passed.
+// credentialCall is one read of the credential store.
 type credentialCall struct {
 	kind  string
 	token string
 	now   time.Time
-	// resource is the resource a grant was asked for (the Auth resource), "" for a
-	// session, a key and a read of a token of any resource (UserInfo's).
+	// resource is the resource a grant was asked for, "" for other reads.
 	resource string
 }
 
-// fakeCredentials is the credential store: active sessions and keys by the
-// token that names them, as the store reports them after applying its own
-// active predicate (the SQL runs only in e2e), with a programmable failure. It
-// records every call, so a test can assert that a refused request cost no read.
+// fakeCredentials is the credential store: active sessions and keys by token, as
+// the store reports them after its own active predicate (the SQL runs only in
+// e2e). It records every call, so a test can assert a refused request cost no read.
 type fakeCredentials struct {
 	sessions map[string]store.ActiveSession
 	keys     map[string]store.ActiveAPIKey
-	// grants are active access tokens by the token that names them, as the
-	// store reports them for the resource they were stored for.
+	// grants are active access tokens by the token that names them.
 	grants map[string]fakeGrant
 	// err, when set, is returned by every read.
 	err error
@@ -130,17 +122,14 @@ func newFakeCredentials() *fakeCredentials {
 	}
 }
 
-// fakeGrant is an active access token and the resource it is for (its own, as
-// the row records it). The real store finds a token at the API only if its
-// resource is the one it is asked for, so the fake does too; UserInfo's read finds
-// it whatever the resource.
+// fakeGrant is an active access token and the resource it is for. Like the real
+// store, the API read finds it only for that resource and UserInfo's for any.
 type fakeGrant struct {
 	row      store.ActiveOAuthAccess
 	resource string
 }
 
-// ResolveSession answers for an active session, honouring a cancelled request
-// as the real store does.
+// ResolveSession answers for an active session, honouring a cancelled request.
 func (f *fakeCredentials) ResolveSession(
 	ctx context.Context, token input.SessionToken, now time.Time,
 ) (store.ActiveSession, bool, error) {
@@ -172,10 +161,7 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row, found, nil
 }
 
-// ResolveAPIAccessToken answers for an active access token whose own resource is exactly
-// the one asked about (the Auth resource), as the store does (an access token of
-// another resource, the App resource's included, is not found), honouring a
-// cancelled request.
+// ResolveAPIAccessToken answers for an active access token whose resource is exactly the one asked about.
 func (f *fakeCredentials) ResolveAPIAccessToken(
 	ctx context.Context, token input.AccessToken, login input.ResourceID, now time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
@@ -196,9 +182,7 @@ func (f *fakeCredentials) ResolveAPIAccessToken(
 	return held.row, true, nil
 }
 
-// ResolveAccessToken answers for an active access token whatever resource it is
-// for, as the store does for UserInfo, honouring a cancelled request. It is
-// recorded like the other reads, with no resource.
+// ResolveAccessToken answers for an active access token whatever resource it is for.
 func (f *fakeCredentials) ResolveAccessToken(
 	ctx context.Context, token input.AccessToken, now time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
@@ -231,8 +215,7 @@ func (f *fakeCredentials) failure(ctx context.Context) error {
 	return nil
 }
 
-// sequence is a deterministic source of entropy: each read returns bytes that
-// differ from every other read's, so issued tokens are distinct.
+// sequence is a deterministic source of entropy, so issued tokens are distinct.
 type sequence struct{ reads uint64 }
 
 func (s *sequence) Read(p []byte) (int, error) {
@@ -244,8 +227,7 @@ func (s *sequence) Read(p []byte) (int, error) {
 }
 
 // rig is one deployment under test: the real boundary over a fake credential
-// store, a route that records whether and how it ran, and the errors the
-// boundary logged.
+// store, and a route that records whether and how it ran.
 type rig struct {
 	t       *testing.T
 	creds   *fakeCredentials
@@ -300,8 +282,7 @@ func (r *rig) deps() auth.Deps {
 	}
 }
 
-// newID is the id source the rig issues secrets with: distinct UUID-shaped
-// values.
+// newID is the id source the rig issues secrets with.
 func (r *rig) newID() string {
 	r.ids++
 
@@ -315,9 +296,7 @@ func (r *rig) capture(call *auth.Call) result.Result[httpapi.Response] {
 	return result.Ok(httpapi.JSON(http.StatusOK, map[string]bool{"ok": true}))
 }
 
-// accessFor is the access a test route declares by default for a credential:
-// none for a None route (which has no caller to ask about) and Open() for an
-// Authenticated one.
+// accessFor is the access a test route declares by default for a credential.
 func accessFor(credential auth.Credential) auth.Access {
 	if credential == auth.Authenticated {
 		return auth.Open()
@@ -326,8 +305,7 @@ func accessFor(credential auth.Credential) auth.Access {
 	return auth.Access{}
 }
 
-// getRoute builds a GET route that records its calls. A None route has no
-// access, and an Authenticated one declares access.
+// getRoute builds a GET route that records its calls.
 func (r *rig) getRoute(path string, credential auth.Credential, access auth.Access) auth.Route {
 	return auth.Route{
 		Method: http.MethodGet, Path: path, MaxBody: 0, Credential: credential, Access: access, Handle: r.capture,
@@ -413,8 +391,7 @@ func requestCookie(name, value string) *http.Cookie {
 	return &http.Cookie{Name: name, Value: value}
 }
 
-// sessionCookie is the session cookie of an issued session as the browser
-// sends it back.
+// sessionCookie is the session cookie of an issued session as the browser sends it back.
 func sessionCookie(issued auth.Issued) *http.Cookie {
 	return requestCookie(auth.CookieName, issued.Token)
 }
@@ -458,8 +435,7 @@ func (r *rig) foreign(tag secret.Tag) string {
 	return token
 }
 
-// sessionFor issues a session for the standard user and stores its row as
-// active, as login and the store would, with the given role.
+// sessionFor issues a session for the standard user and stores its row as active.
 func (r *rig) sessionFor(role string) auth.Issued {
 	r.t.Helper()
 
@@ -475,9 +451,7 @@ func (r *rig) sessionFor(role string) auth.Issued {
 // session is a stored session of the standard user, an administrator.
 func (r *rig) session() auth.Issued { return r.sessionFor(auth.RoleAdmin) }
 
-// unstore makes a session or key inactive, as a revocation, an expiry or a
-// revoked account or agent does: the store reports nothing active, and that is
-// all the boundary learns.
+// unstore makes a session or key inactive, as a revocation or expiry does.
 func (r *rig) unstore(issued auth.Issued) {
 	delete(r.creds.sessions, issued.Token)
 	delete(r.creds.keys, issued.Token)
@@ -491,13 +465,11 @@ func (r *rig) setSession(issued auth.Issued, change func(*store.ActiveSession)) 
 	r.creds.sessions[issued.Token] = row
 }
 
-// bearerSpec describes an API key to issue and store, for the tests of the
-// bearer credential and of scopes.
+// bearerSpec describes an API key to issue and store.
 type bearerSpec struct {
 	// scope is the key's own scope list, stored as its JSON.
 	scope scope.List
-	// stored, when set, is the key's stored scope text as it is, whatever scope
-	// says: how a damaged value is put in the row.
+	// stored is the key's stored scope text as is, to put a damaged value in the row.
 	stored *string
 	// role is the owner's role in the stored row.
 	role string
@@ -518,8 +490,7 @@ func (s bearerSpec) withStoredScope(text string) bearerSpec {
 	return s
 }
 
-// apiKey issues an API key as spec describes, stores its row as the store would
-// return it, and returns it.
+// apiKey issues an API key as spec describes and stores its row.
 func (r *rig) apiKey(spec bearerSpec) auth.Issued {
 	r.t.Helper()
 
@@ -544,8 +515,7 @@ func (r *rig) apiKey(spec bearerSpec) auth.Issued {
 	return issued
 }
 
-// grantSpec describes an OAuth access token to issue and store, for the tests of
-// the grant credential.
+// grantSpec describes an OAuth access token to issue and store.
 type grantSpec struct {
 	// scope is the access token's own scope text, as stored, space-delimited.
 	scope string
@@ -555,20 +525,15 @@ type grantSpec struct {
 	agentScopes string
 	// org is the owner's organization in the stored row, "" for none.
 	org string
-	// resource is the resource the grant is for; "" is the deployment's Auth
-	// resource.
+	// resource is the resource the grant is for; "" is the deployment's Auth resource.
 	resource string
-	// noAgent is a grant the user holds: no agent holds it, so its row has no
-	// agent id and no agent list.
+	// noAgent is a grant the user holds: no agent id and no agent list.
 	noAgent bool
-	// sandbox is the sandbox of the agent in the stored row, "" for none. The real
-	// statement admits no sandboxed agent, so it is "" in practice; a row that
-	// carried one must be confined as any sandboxed agent is.
+	// sandbox is the sandbox of the agent in the stored row, "" for none.
 	sandbox string
 }
 
-// issueAccessToken issues an access token as the OAuth endpoints do, from the
-// rig's entropy.
+// issueAccessToken issues an access token as the OAuth endpoints do.
 func (r *rig) issueAccessToken() auth.Issued {
 	r.t.Helper()
 
@@ -580,8 +545,7 @@ func (r *rig) issueAccessToken() auth.Issued {
 	return issued
 }
 
-// grant issues an access token as spec describes, stores its row as the store
-// would return it, and returns it. The agent is always agentOne's.
+// grant issues an access token as spec describes and stores its row. The agent is always agentOne's.
 func (r *rig) grant(spec grantSpec) auth.Issued {
 	r.t.Helper()
 
@@ -612,9 +576,8 @@ func (r *rig) grant(spec grantSpec) auth.Issued {
 	return issued
 }
 
-// wantFailure checks the status and the exact body of a failure response, that
-// the failure was logged once under code, and that the cause (when given) is in
-// the log and so not in the body.
+// wantFailure checks the status and body of a failure response and that it was
+// logged once under code, with the cause in the log and not the body.
 func wantFailure(t *testing.T, r *rig, rec *httptest.ResponseRecorder, status int, body, code string, cause error) {
 	t.Helper()
 
@@ -643,10 +606,9 @@ func wantFailure(t *testing.T, r *rig, rec *httptest.ResponseRecorder, status in
 	}
 }
 
-// migrationLimits reads the numbers a CHECK of the migrations states, by a
-// pattern whose capture groups are the numbers, over the migrations' text with
-// whitespace collapsed. A pattern that matches nothing fails the test, so a
-// reworded migration is noticed.
+// migrationLimits reads the numbers a CHECK of the migrations states by a
+// pattern whose capture groups are the numbers; a pattern that matches nothing
+// fails the test, so a reworded migration is noticed.
 func migrationLimits(t *testing.T, pattern string) []int {
 	t.Helper()
 
@@ -695,8 +657,7 @@ func (r *rig) serveWith(
 	return r.serveCtx(routes, target, carried{headers: authorization, cookies: cookies}, false)
 }
 
-// serveCtx sends a GET of target presenting what a request carries, from a
-// client that has already gone away when cancelled.
+// serveCtx sends a GET of target from a client that has gone away when cancelled.
 func (r *rig) serveCtx(
 	routes []auth.Route, target string, presented carried, cancelled bool,
 ) *httptest.ResponseRecorder {
@@ -728,8 +689,7 @@ func (r *rig) serveCtx(
 	return rec
 }
 
-// serveWithDepsCarried is serveWith over a boundary built with deps, which a test
-// edits to change what the boundary is wired to.
+// serveWithDepsCarried is serveWith over a boundary built with deps.
 func (r *rig) serveWithDepsCarried(
 	deps auth.Deps, routes []auth.Route, target string, authorization []string, cookies []*http.Cookie,
 ) *httptest.ResponseRecorder {

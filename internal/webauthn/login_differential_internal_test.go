@@ -11,16 +11,6 @@ import (
 	"testing"
 )
 
-// This file pins how the login verifier treats input that go-webauthn reads
-// differently, and the properties the signature check is relied on for. It came
-// out of a security review of the login verifier against go-webauthn's
-// ValidatePasskeyLogin; each case notes where the library differs. The
-// signature covers clientDataJSON and authenticator data, so a parsing
-// difference there can only be exploited by whoever holds the private key; the
-// cases matter because they are what a second parser (a proxy, a log pipeline,
-// a future library swap) would read differently.
-
-// ecdsaSignature is the ASN.1 shape of an ECDSA signature.
 type ecdsaSignature struct {
 	R, S *big.Int
 }
@@ -49,13 +39,9 @@ func marshalSignature(tb testing.TB, r, s *big.Int) []byte {
 	return out
 }
 
-// curveOrder is n, the order of P-256.
 func curveOrder() *big.Int { return elliptic.P256().Params().N }
 
-// TestVerifyAssertionRefusesScalarsOutOfRange covers signatures whose integers
-// are not in [1, n-1]. They are well-formed DER, so only the verifier's range
-// check refuses them; a verifier without one is open to the classic r = 0 or
-// s = 0 forgeries.
+// TestVerifyAssertionRefusesScalarsOutOfRange: only the verifier's range check refuses r = 0 or s = 0.
 func TestVerifyAssertionRefusesScalarsOutOfRange(t *testing.T) {
 	t.Parallel()
 
@@ -91,12 +77,8 @@ func TestVerifyAssertionRefusesScalarsOutOfRange(t *testing.T) {
 	}
 }
 
-// TestVerifyAssertionAcceptsHighS pins a deliberate choice: (r, n-s) is a
-// second valid signature for every (r, s), and it is accepted, as go-webauthn
-// accepts it. A captured response can therefore be resent with different
-// signature bytes, so single use must not be keyed on the signature. It is not:
-// the session row records the challenge (see internal/login), and the e2e
-// suite replays a malleated signature to prove it.
+// TestVerifyAssertionAcceptsHighS: (r, n-s) is accepted, so single use must not be keyed on the
+// signature; e2e replays a malleated signature.
 func TestVerifyAssertionAcceptsHighS(t *testing.T) {
 	t.Parallel()
 
@@ -113,7 +95,6 @@ func TestVerifyAssertionAcceptsHighS(t *testing.T) {
 	}
 }
 
-// editEncoded decodes a base64url member, applies edit, and re-encodes it.
 func editEncoded(tb testing.TB, encoded *string, edit func([]byte) []byte) {
 	tb.Helper()
 
@@ -125,10 +106,8 @@ func editEncoded(tb testing.TB, encoded *string, edit func([]byte) []byte) {
 	*encoded = base64.RawURLEncoding.EncodeToString(edit(raw))
 }
 
-// TestVerifyAssertionSignatureCoversEveryAuthDataBit flips each bit of the 37
-// bytes of authenticator data after signing. Every flip must be refused. The
-// counter bytes pass every other check, so for them the signature is the only
-// thing that can refuse, which proves it covers the bytes as sent.
+// TestVerifyAssertionSignatureCoversEveryAuthDataBit: the counter bytes pass every other check, so
+// the signature alone must refuse them.
 func TestVerifyAssertionSignatureCoversEveryAuthDataBit(t *testing.T) {
 	t.Parallel()
 
@@ -158,11 +137,8 @@ func TestVerifyAssertionSignatureCoversEveryAuthDataBit(t *testing.T) {
 	}
 }
 
-// TestVerifyAssertionHashesClientDataAsSent covers clientDataJSON edited after
-// signing into a document every JSON parser reads identically: whitespace, an
-// escape, member order. The signature covers the bytes, not the meaning, so
-// each must fail at the signature (a verifier that re-serialised the document
-// before hashing would accept them).
+// TestVerifyAssertionHashesClientDataAsSent: the signature covers bytes, not meaning, so a
+// re-serialised document must fail.
 func TestVerifyAssertionHashesClientDataAsSent(t *testing.T) {
 	t.Parallel()
 
@@ -197,7 +173,6 @@ func TestVerifyAssertionHashesClientDataAsSent(t *testing.T) {
 	}
 }
 
-// assertionRejection is one assertion edit and the sentinel it must fail with.
 type assertionRejection struct {
 	edit func(*assertionCase)
 	want error
@@ -221,10 +196,8 @@ func runAssertionRejections(t *testing.T, tests map[string]assertionRejection) {
 	}
 }
 
-// TestVerifyAssertionRefusesWhatTheLibraryAccepts lists assertions go-webauthn's
-// ValidatePasskeyLogin accepts (checked against the cloned library with the
-// default configuration, one origin and user verification required) and this
-// verifier refuses. None is something a conforming browser writes.
+// TestVerifyAssertionRefusesWhatTheLibraryAccepts: assertions go-webauthn's ValidatePasskeyLogin
+// accepts that this verifier refuses.
 func TestVerifyAssertionRefusesWhatTheLibraryAccepts(t *testing.T) {
 	t.Parallel()
 
@@ -238,22 +211,21 @@ func TestVerifyAssertionRefusesWhatTheLibraryAccepts(t *testing.T) {
 	}
 
 	runAssertionRejections(t, map[string]assertionRejection{
-		// The library matches names case-insensitively (encoding/json).
+		// go-webauthn matches names case-insensitively.
 		"Type in another case": {edit: client(`"Type":"webauthn.get"`, challenge, originMember), want: ErrClientData},
-		// The library keeps the last of a repeated name.
+		// go-webauthn keeps the last of a repeated name.
 		"origin repeated, evil first": {
 			edit: client(get, challenge, `"origin":"https://evil.example"`, originMember), want: ErrClientData,
 		},
-		// The library compares scheme and host only, case-insensitively, with
-		// the default port normalised away.
+		// go-webauthn compares scheme and host only, with the default port normalised away.
 		"origin host in upper case": {edit: origin("https://AUTH.EXAMPLE.COM"), want: ErrClientData},
 		"origin with :443":          {edit: origin(testOrigin + ":443"), want: ErrClientData},
 		"origin with a path":        {edit: origin(testOrigin + "/evil"), want: ErrClientData},
 		"origin with userinfo":      {edit: origin("https://evil.example@auth.example.com"), want: ErrClientData},
-		// The library reads null as false and ignores an empty topOrigin.
+		// go-webauthn reads null as false and ignores an empty topOrigin.
 		"crossOrigin null": {edit: client(get, challenge, originMember, `"crossOrigin":null`), want: ErrClientData},
 		"topOrigin empty":  {edit: client(get, challenge, originMember, `"topOrigin":""`), want: ErrClientData},
-		// The library ignores reserved bits and accepts extension data.
+		// go-webauthn ignores reserved bits and accepts extension data.
 		"RFU1 set": {edit: func(c *assertionCase) { c.flags |= 0x02 }, want: ErrAuthData},
 		"RFU2 set": {edit: func(c *assertionCase) { c.flags |= 0x20 }, want: ErrAuthData},
 		"extension data": {
@@ -266,13 +238,11 @@ func TestVerifyAssertionRefusesWhatTheLibraryAccepts(t *testing.T) {
 	})
 }
 
-// TestVerifyAssertionRefusesEncodingsTheLibraryAccepts is the same for the
-// base64url members. The library strips "=" from rawId and userHandle, decodes
-// without Strict (so unused bits are ignored), and its decoder skips CR and LF.
+// TestVerifyAssertionRefusesEncodingsTheLibraryAccepts: the same for the base64url members.
 func TestVerifyAssertionRefusesEncodingsTheLibraryAccepts(t *testing.T) {
 	t.Parallel()
 
-	// longID has a length whose encoding leaves unused bits.
+	// longID's encoding leaves unused bits.
 	longID := []byte("credential-id-0123456789!")
 	edited := func(edit func(*Assertion)) func(*assertionCase) {
 		return func(c *assertionCase) {
@@ -297,13 +267,8 @@ func TestVerifyAssertionRefusesEncodingsTheLibraryAccepts(t *testing.T) {
 	})
 }
 
-// TestVerifyAssertionRefusesCaseVariantMembers covers clientDataJSON members
-// whose names differ from a checked member only in case. JSON names are case
-// sensitive, so to a strict reader they are unknown members; but
-// go-webauthn's encoding/json folds case and keeps the last, so it reads the
-// attacker's value from each of these. A document that two parsers read as
-// different origins, types or cross-origin states must be refused, not
-// interpreted: no browser writes one.
+// TestVerifyAssertionRefusesCaseVariantMembers: a document two parsers read as different origins,
+// types or cross-origin states must be refused.
 func TestVerifyAssertionRefusesCaseVariantMembers(t *testing.T) {
 	t.Parallel()
 
@@ -317,7 +282,7 @@ func TestVerifyAssertionRefusesCaseVariantMembers(t *testing.T) {
 		"crossorigin true":           with(`"crossorigin":true`),
 		"Challenge naming another":   with(`"Challenge":"AAAA"`),
 		"TopOrigin present":          with(`"TopOrigin":"https://evil.example"`),
-		// encoding/json also folds U+017F (long s) to "s".
+		// encoding/json also folds U+017F (long s).
 		"crossOrigin with a long s": with("\"cro\u017fsOrigin\":true"),
 		"long s escaped in JSON":    with(`"cro\u017fsOrigin":true`),
 	}
@@ -337,13 +302,8 @@ func TestVerifyAssertionRefusesCaseVariantMembers(t *testing.T) {
 	}
 }
 
-// TestVerifyAssertionBindingIsByLookup pins what the signature does not cover:
-// the credential id and the user handle. Neither is signed (section 6.3.3 signs
-// authenticator data and the client data hash only), so the verifier proves
-// "this response was signed by the key stored for the row the caller looked
-// up", and the user handle check is a consistency check against that row, not
-// a proof. The same signed bytes verify under any credential id and handle the
-// caller pairs with that key.
+// TestVerifyAssertionBindingIsByLookup: the credential id and user handle are not signed; the
+// verifier proves the response was signed by the key of the row the caller looked up.
 func TestVerifyAssertionBindingIsByLookup(t *testing.T) {
 	t.Parallel()
 

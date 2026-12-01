@@ -3,13 +3,9 @@
 //nolint:goconst,funlen,cyclop,gocognit,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// oauth_race_test.go: interleavings of concurrent requests against the real D1
-// (docs/TESTING.md): requests are prepared, released together, and awaited, and the
-// database is read back afterwards. Each test states the invariant that must hold
-// whichever request wins, and repeats its race in rounds so that more than one
-// ordering is exercised. Which request wins is never asserted, only what holds
-// after: exactly one winner where one is meant, the database consistent, and no
-// 5xx, which would be a lost race reported as a defect.
+// oauth_race_test.go: concurrent requests against the real D1. Each race repeats in rounds
+// so more than one ordering is exercised; which request wins is never asserted, only the
+// invariant that holds after, and that no loser is a 5xx.
 
 import (
 	"net/http"
@@ -20,8 +16,7 @@ import (
 	"testing"
 )
 
-// oaRace runs n calls together, released by one channel, and returns their
-// replies in call order.
+// oaRace runs n calls released together by one channel and returns their replies in call order.
 func oaRace(n int, call func(i int) reply) []reply {
 	replies := make([]reply, n)
 	start := make(chan struct{})
@@ -88,9 +83,7 @@ func oaWinners(replies []reply) []reply {
 // oaRaceRounds is how many times each race is run.
 const oaRaceRounds = 5
 
-// TestOAuthRaceSameCode: the same authorization code exchanged by several
-// requests at once. Exactly one succeeds, the rest are invalid_grant, and the
-// grant ends with one refresh token and one access token.
+// TestOAuthRaceSameCode: exactly one of several simultaneous exchanges of one code succeeds.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthRaceSameCode(t *testing.T) {
@@ -120,7 +113,6 @@ func TestOAuthRaceSameCode(t *testing.T) {
 			t.Errorf("round %d: the winner's access token is not active", round)
 		}
 
-		// One refresh token under the grant's id, and one access token.
 		if secret := mustSecretOf(t, won.RefreshToken); secret.id != grant || secret.revoked {
 			t.Errorf("round %d: the winner's refresh token = %+v, want the live secret of grant %s", round, secret, grant)
 		}
@@ -133,10 +125,8 @@ func TestOAuthRaceSameCode(t *testing.T) {
 	}
 }
 
-// TestOAuthRaceSameRefreshToken: the same refresh token presented by several
-// requests at once, rounds in a row. Exactly one rotates it, and only the
-// winner's tokens work afterwards: the grant still has one access token, which is
-// the winner's.
+// TestOAuthRaceSameRefreshToken: exactly one of several simultaneous refreshes rotates the
+// token, and only the winner's tokens work afterwards.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthRaceSameRefreshToken(t *testing.T) {
@@ -178,10 +168,8 @@ func TestOAuthRaceSameRefreshToken(t *testing.T) {
 	}
 }
 
-// TestOAuthRaceConsentSubmittedTwice: one pending request approved by many
-// requests at once, with the same answer and with different ones. One grant and at
-// most one agent exist afterwards, and an agent that belongs to a losing consent
-// does not.
+// TestOAuthRaceConsentSubmittedTwice: one pending request answered by many simultaneous
+// consents leaves one grant, and no agent belonging to a losing consent.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthRaceConsentSubmittedTwice(t *testing.T) {
@@ -238,8 +226,6 @@ func TestOAuthRaceConsentSubmittedTwice(t *testing.T) {
 			expectCount(t, tableOAuthGrants, strconv.Itoa(round+1))
 			expectCount(t, "secrets WHERE kind = ?", strconv.Itoa(round+1), kindOAuthGrant)
 
-			// Every agent but the seeded one belongs to a grant: a consent that
-			// lost took its agent with it.
 			expectCount(t, "agents WHERE id != ? AND id NOT IN (SELECT agent_id FROM oauth_grants_v3)", "0", idAgentA)
 			expectNoOrphanSecrets(t)
 		}
@@ -264,17 +250,14 @@ func TestOAuthRaceConsentSubmittedTwice(t *testing.T) {
 	})
 }
 
-// TestOAuthRaceConsentAgentLimit: consents that each create an agent, released
-// together against a user near the limit of 25 active agents, and against direct
-// agent creation, which shares the limit. No more than 25 ever exist, every
-// success has its grant and every grant its agent.
+// TestOAuthRaceConsentAgentLimit: consents that create agents race each other and direct agent
+// creation for the shared limit, which is never exceeded.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthRaceConsentAgentLimit(t *testing.T) {
 	for _, tt := range []struct {
 		name string
-		// have is how many active agents the user has; consents and creates are
-		// the numbers of each kind of request.
+		// have is the user's active agents; consents and creates are the numbers of requests.
 		have, consents, creates int
 	}{
 		{"one place left", maxAgents - 1, 6, 0},
@@ -321,9 +304,7 @@ func TestOAuthRaceConsentAgentLimit(t *testing.T) {
 
 			t.Logf("%s: %d consents granted, %d direct creates, of %v", tt.name, granted, created, oaTally(replies))
 
-			// The user ends with exactly the agents the successes made, never more
-			// than the limit, and with the limit's worth if there was demand for it:
-			// a request is not refused while there is room.
+			// A request is not refused while there is room.
 			want := min(maxAgents, tt.have+tt.consents+tt.creates)
 
 			expectCount(t, "agents WHERE user_id = ? AND revoked_at IS NULL", strconv.Itoa(want), holder.userID)
@@ -340,10 +321,8 @@ func TestOAuthRaceConsentAgentLimit(t *testing.T) {
 	}
 }
 
-// TestOAuthRaceAgentRevoked: the agent a grant is bound to is revoked between
-// consent and exchange, and while the exchange runs. The exchange then fails with
-// invalid_grant, or, if it won the race, whatever it issued is dead the moment the
-// revocation lands.
+// TestOAuthRaceAgentRevoked: the grant's agent is revoked between consent and exchange, and
+// during it. The exchange fails, or whatever it issued is dead once the revocation lands.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthRaceAgentRevoked(t *testing.T) {
@@ -413,13 +392,12 @@ func TestOAuthRaceAgentRevoked(t *testing.T) {
 	})
 }
 
-// TestOAuthRaceUserRevoked: the user is revoked while a refresh, an exchange or a
-// consent is in flight. Whatever the grant issued before the revocation is dead
-// once it has landed, and nothing can be exchanged or refreshed afterwards.
+// TestOAuthRaceUserRevoked: a user revoked while a refresh, exchange or consent is in flight
+// leaves nothing live once the revocation lands.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthRaceUserRevoked(t *testing.T) {
-	// holder is the administrator, who revokes; each round has its own member.
+	// The administrator revokes; each round has its own member.
 	holder := newOAuthHolder(t)
 
 	member := func(round int) (string, string) {
@@ -501,7 +479,6 @@ func TestOAuthRaceUserRevoked(t *testing.T) {
 			oaNo5xx(t, "a consent or a revocation", replies)
 
 			if replies[0].status == http.StatusOK {
-				// A code issued around a revocation is no good afterwards.
 				code := consentRedirect(t, replies[0]).Query().Get("code")
 				(approved{client: client, pkce: pair, code: code}).exchange(t).expectOAuth(t, "a code issued to a revoked user", http.StatusBadRequest, "invalid_grant")
 			} else {
@@ -511,10 +488,8 @@ func TestOAuthRaceUserRevoked(t *testing.T) {
 	})
 }
 
-// TestOAuthRaceGrantRevokedDuringUse: a grant revoked while it is being
-// introspected, refreshed, or exchanged. Every answer is a clean answer (active or
-// not, never an error), and after the revocation has been answered nothing the
-// grant issued is live.
+// TestOAuthRaceGrantRevokedDuringUse: a grant revoked during introspection, refresh or
+// exchange gives clean answers, and afterwards nothing it issued is live.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthRaceGrantRevokedDuringUse(t *testing.T) {
@@ -596,12 +571,9 @@ func TestOAuthRaceGrantRevokedDuringUse(t *testing.T) {
 	})
 }
 
-// TestOAuthRaceIntrospectionDuringARefresh: a refresh replaces the access token
-// while it is being introspected. Whichever introspection lands before or after,
-// each answer is a clean active or inactive one, and once the refresh has been
-// answered the old access token is inactive and the new one active: the two are
-// never both live. Introspections are sent both before and after the refresh is
-// released so that both orders are exercised, and are read once more after it.
+// TestOAuthRaceIntrospectionDuringARefresh: once a refresh is answered the old access token is
+// inactive and the new one active, never both live. Introspections are released both before
+// and after the refresh so that both orders are exercised.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthRaceIntrospectionDuringARefresh(t *testing.T) {
@@ -639,7 +611,6 @@ func TestOAuthRaceIntrospectionDuringARefresh(t *testing.T) {
 				continue
 			}
 
-			// Active (before the refresh) or exactly inactive (after): nothing else.
 			if body := strings.TrimSpace(r.body); body != `{"active":false}` && !strings.Contains(body, `"active":true`) {
 				t.Errorf("round %d: an introspection answered %s", round, body)
 			}
@@ -656,19 +627,10 @@ func TestOAuthRaceIntrospectionDuringARefresh(t *testing.T) {
 	}
 }
 
-// TestOAuthRaceClientRevocationDuringUse: the client revokes a token while it is
-// refreshed. Revocation is answered 200 whichever way the race goes, never an
-// error, and the token that was presented is dead afterwards.
-//
-// What it does not promise is the design's stated limit (docs/oauth_design.md,
-// "no history of old hashes is kept"): revoking a refresh token finds the grant by
-// the token's hash, so a revocation that lands after a refresh has rotated that
-// token matches nothing, is still answered 200, and leaves the grant the new token
-// belongs to live. The test therefore holds the two outcomes apart. Where the
-// revocation won, everything is dead and the refresh is refused. Where a refresh
-// won first, its tokens are a consistent live pair (the new refresh token rotates
-// once more, and its access token is introspected active), and that grant is then
-// ended by the revocation of the new token, which is how a client really cleans up.
+// TestOAuthRaceClientRevocationDuringUse: revocation is answered 200 whichever way the race
+// goes. A revocation landing after a refresh rotated the token matches nothing (see
+// docs/oauth_design.md), so the outcomes are held apart: the revocation won and everything is
+// dead, or a refresh won and the client ends the grant by revoking the new token.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthRaceClientRevocationDuringUse(t *testing.T) {
@@ -697,21 +659,16 @@ func TestOAuthRaceClientRevocationDuringUse(t *testing.T) {
 				t.Errorf("round %d: %d refreshes of one token succeeded", round, len(winners))
 			}
 
-			// The token that was presented is spent, by the revocation or by the
-			// refresh that won, and the access token it was issued with is dead.
 			issued.a.refresh(t, issued.tokens.RefreshToken).
 				expectOAuth(t, "the refresh token that was presented", http.StatusBadRequest, "invalid_grant")
 			expectInactive(t, "the access token that was presented", issued.tokens.AccessToken)
 
 			switch len(winners) {
 			case 0:
-				// The revocation won: the grant is dead, and a refresh was refused.
 				for _, r := range replies[:3] {
 					r.expectOAuth(t, "a refresh that lost to the revocation", http.StatusBadRequest, "invalid_grant")
 				}
 			case 1:
-				// A refresh won first: its pair is live and consistent, and the client
-				// ends the grant by revoking the token it now holds.
 				won := mustTokens(t, winners[0])
 
 				if got, _ := introspect(t, won.AccessToken); got.Active {
@@ -741,8 +698,7 @@ func TestOAuthRaceClientRevocationDuringUse(t *testing.T) {
 			oaNo5xx(t, "a refresh or the revocation", replies)
 			replies[3].expect(t, "the revocation", http.StatusOK, "")
 
-			// Revoking an access token leaves the grant and its refresh token, so
-			// exactly one refresh rotates it whether it ran before or after.
+			// Revoking an access token leaves the refresh token, so one refresh always rotates it.
 			if winners := oaWinners(replies[:3]); len(winners) != 1 {
 				t.Errorf("round %d: %d refreshes succeeded, want exactly one", round, len(winners))
 			}
@@ -754,9 +710,8 @@ func TestOAuthRaceClientRevocationDuringUse(t *testing.T) {
 	})
 }
 
-// oaIssueScoped is oaIssue for a grant of the scope only, so that a refresh can
-// ask for more than the grant holds (mcp:write is a scope of the resource, so the
-// request parses, and it is the write that refuses it).
+// oaIssueScoped is oaIssue for a grant of the scope only, so that a refresh can ask for more
+// than the grant holds.
 func oaIssueScoped(t *testing.T, session, name, scope string) oaIssued {
 	t.Helper()
 
@@ -767,13 +722,9 @@ func oaIssueScoped(t *testing.T, session, name, scope string) oaIssued {
 	return oaIssued{a: a, tokens: a.mustExchange(t), grant: grant}
 }
 
-// TestOAuthRaceRefreshesAskingForDifferentScopes: one refresh token, of a grant
-// that holds mcp:read only, presented by several requests at once, some asking
-// for mcp:write as well and some for what the grant holds. Exactly one rotates the
-// token. The others are refused as invalid_grant (the token was spent) or
-// invalid_scope (they asked for too much and were refused with the token unspent),
-// and none is an error. A request that asked for too much never succeeds, and
-// when only such requests are made the token is not spent by them.
+// TestOAuthRaceRefreshesAskingForDifferentScopes: of simultaneous refreshes, some asking for
+// more than the grant holds, exactly one rotates the token. An over-asking refresh never
+// succeeds and, when alone, does not spend the token.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthRaceRefreshesAskingForDifferentScopes(t *testing.T) {

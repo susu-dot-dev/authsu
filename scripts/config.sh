@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Helpers to read and write the deployment configuration: the AUTH_HMAC_SECRET
-# and OAUTH_SIGNING_KEY secrets and the API_ORIGIN and UI_ORIGIN vars. See docs/runbook.md
-# ("Secrets and variables") for how they are stored and why. Run through
-# `make config-*`; see `make help`.
+# Reads and writes the deployment secrets and vars. See docs/runbook.md. Run
+# through `make config-*`.
 #
 #   config.sh get                      show every value and where it is stored
 #   config.sh set-vars API UI          write API_ORIGIN and UI_ORIGIN into wrangler.jsonc
@@ -25,13 +23,9 @@
 #                                      OAUTH_SIGNING_KEY, FIRST_RUN_SECRET and
 #                                      APP_CLIENT_SECRET, unless it already exists
 #
-# A secret is never printed, never put on a command line (where `ps` shows it)
-# and never written to disk unless --local says so. Cloudflare cannot return a
-# secret's value once set, so `get` can only say whether it exists.
-#
-# OAUTH_SIGNING_KEY is the base64url (RFC 4648 section 5, no padding) of the
-# key's PKCS#8 DER encoding, on one line. It is generated and piped through
-# openssl, so the key never touches a file or a command line.
+# A secret is never put on a command line (where `ps` shows it) or written to
+# disk unless --local says so. OAUTH_SIGNING_KEY is base64url (no padding) PKCS#8
+# DER on one line.
 #
 # Env:
 #   WRANGLER_CONFIG  config file holding the vars (default wrangler.jsonc)
@@ -50,18 +44,14 @@ FIRST_RUN=FIRST_RUN_SECRET
 APP_CLIENT=APP_CLIENT_SECRET
 VARS=(API_ORIGIN UI_ORIGIN)
 
-# Registration refuses a secret shorter than this (registration.MinSecretLen).
+# Must match registration.MinSecretLen.
 MIN_SECRET_LEN=32
-# 32 random bytes is 43 base64url characters.
 SECRET_BYTES=32
 
-# The signing key is an RSA key of this many bits (oauth accepts 2048 to 4096).
 SIGNING_KEY_BITS=2048
-# A 2048-bit PKCS#8 key is 1218 bytes of DER, 1624 base64url characters. Anything
-# shorter than this is not a key, whatever openssl printed.
+# A 2048-bit PKCS#8 key is 1624 base64url characters; shorter is not a key.
 MIN_SIGNING_KEY_LEN=1000
 
-# TMP_FILE is the scratch file of set_local, removed on every exit path.
 TMP_FILE=
 trap '[ -z "$TMP_FILE" ] || rm -f "$TMP_FILE"' EXIT
 
@@ -72,15 +62,12 @@ usage() {
   exit "${1:-2}"
 }
 
-# var_get NAME -> prints the value of a var in $CONFIG, or nothing if unset.
-# The file is JSONC, but the vars are single-line `"NAME": "value"` entries, so
-# a line match is enough and avoids a JSONC parser dependency.
+# Vars are single-line entries in JSONC, so a line match avoids a JSONC parser.
 var_get() {
   local name=$1
   sed -n -E "s/^[[:space:]]*\"$name\":[[:space:]]*\"(.*)\",?[[:space:]]*\$/\1/p" "$CONFIG" | head -n1
 }
 
-# json_escape VALUE -> VALUE escaped for use inside a JSON string.
 json_escape() {
   local s=$1
   s=${s//\\/\\\\}
@@ -88,7 +75,6 @@ json_escape() {
   printf '%s' "$s"
 }
 
-# sed_escape VALUE -> VALUE escaped for the replacement side of s|...|...|.
 sed_escape() {
   local s=$1
   s=${s//\\/\\\\}
@@ -97,9 +83,6 @@ sed_escape() {
   printf '%s' "$s"
 }
 
-# var_set NAME VALUE -> rewrites the existing entry in place, keeping comments,
-# indentation and the trailing comma. Fails if the entry is not there, rather
-# than guessing where to add one.
 var_set() {
   local name=$1 value=$2 escaped tmp
   [ -n "$(var_get "$name")" ] || [ -n "$(grep -E "^[[:space:]]*\"$name\":" "$CONFIG" || true)" ] ||
@@ -111,9 +94,7 @@ var_set() {
   rm -f "$tmp"
 }
 
-# validate_origin NAME VALUE: the same rule as deploy.ParseOrigin: a scheme and a
-# host with an optional numeric port and nothing else, lower case, https for any
-# host and plain http for localhost only.
+# Must agree with deploy.ParseOrigin.
 validate_origin() {
   local name=$1 value=$2
   case $value in
@@ -128,7 +109,6 @@ validate_origin() {
     *[[:space:]]*) die "$name must not contain whitespace: $value" ;;
     *[A-Z]*) die "$name must be lower case, as a browser sends it: $value" ;;
   esac
-  # After the scheme, a colon introduces the port, which must be digits.
   local authority=${value#*://}
   if [[ $authority == *:* ]]; then
     case ${authority#*:} in
@@ -137,18 +117,15 @@ validate_origin() {
   fi
 }
 
-# host_of ORIGIN -> the hostname of an origin, without scheme or port. This is
-# the relying party ID the Worker derives from UI_ORIGIN.
+# The relying party ID the Worker derives from UI_ORIGIN.
 host_of() {
   local h=${1#*://}
   printf '%s' "${h%%:*}"
 }
 
-# SECRET_LIST caches `wrangler secret list` so `get` asks Cloudflare once.
 SECRET_LIST=
 
-# secret_present NAME -> 0 when the Worker has the secret, 1 when it does not,
-# 2 when wrangler could not list secrets.
+# Returns 0 when set, 1 when not, 2 when wrangler could not list secrets.
 secret_present() {
   local name=$1
   if [ -z "$SECRET_LIST" ]; then
@@ -157,7 +134,6 @@ secret_present() {
   printf '%s' "$SECRET_LIST" | grep -q "\"name\": *\"$name\""
 }
 
-# report_secret NAME HINT -> one line of `get` about a secret on Cloudflare.
 report_secret() {
   local name=$1 hint=$2
   if secret_present "$name"; then
@@ -210,7 +186,6 @@ cmd_set_vars() {
   validate_origin API_ORIGIN "$api"
   validate_origin UI_ORIGIN "$ui"
 
-  # The relying party ID is the UI origin's host, and a passkey is bound to it.
   local current current_id id
   current="$(var_get UI_ORIGIN)"
   id="$(host_of "$ui")"
@@ -230,7 +205,6 @@ cmd_set_vars() {
 
 generate_secret() {
   command -v openssl >/dev/null || die "openssl is required to generate a secret (or use --stdin)"
-  # base64url, no padding: safe in a dotenv file and in a shell.
   openssl rand -base64 "$SECRET_BYTES" | tr '+/' '-_' | tr -d '=\n'
 }
 
@@ -261,16 +235,14 @@ cmd_set_secret() {
     die "$SECRET is already set. Replacing it invalidates every registration begun but not finished, and anything else signed with a key derived from it. Re-run with CONFIRM_SECRET_ROTATE=1 if that is intended."
   fi
 
-  # The value goes over stdin, so it is never in argv or the process list.
+  # Over stdin, so the value is never in argv.
   printf '%s\n' "$value" | $WRANGLER secret put "$SECRET"
   echo "$SECRET uploaded. Setting a secret deploys a new version of the Worker."
 }
 
 generate_signing_key() {
   command -v openssl >/dev/null || die "openssl is required to generate a signing key"
-  # Piped end to end: the key is in no file and on no command line. genpkey and
-  # pkcs8 -topk8 -nocrypt agree on PKCS#8 PrivateKeyInfo across OpenSSL and
-  # LibreSSL; base64url without padding or line breaks, as the Worker reads it.
+  # genpkey plus pkcs8 -topk8 -nocrypt yields PKCS#8 on both OpenSSL and LibreSSL.
   openssl genpkey -algorithm RSA -pkeyopt "rsa_keygen_bits:$SIGNING_KEY_BITS" 2>/dev/null |
     openssl pkcs8 -topk8 -nocrypt -outform DER |
     openssl base64 -A | tr '+/' '-_' | tr -d '=\n'
@@ -297,21 +269,17 @@ cmd_set_signing_key() {
     die "$SIGNING_KEY is already set. Replacing it invalidates every ID token already issued, because the published key that verifies them is gone. Re-run with CONFIRM_SIGNING_KEY_ROTATE=1 if that is intended."
   fi
 
-  # The key goes over stdin, so it is never in argv or the process list.
+  # Over stdin, so the value is never in argv.
   printf '%s\n' "$value" | $WRANGLER secret put "$SIGNING_KEY"
   echo "$SIGNING_KEY uploaded. Setting a secret deploys a new version of the Worker."
 }
 
-# generate_first_run_secret prints a complete invitation token: "susu_inv_" and
-# the same 43 base64url characters a secret has (input.ParseInvitationToken).
+# A complete invitation token (input.ParseInvitationToken).
 generate_first_run_secret() {
   printf 'susu_inv_%s' "$(generate_secret)"
 }
 
-# cmd_set_first_run_secret generates FIRST_RUN_SECRET and uploads it. Unlike the
-# other secrets it is printed, once and only after the upload succeeded, because
-# it is the invitation token the owner registers the first admin with and
-# Cloudflare cannot return it. With --local it goes to $DEV_VARS, which holds it.
+# Unlike the other secrets this is printed, once, after the upload succeeds.
 cmd_set_first_run_secret() {
   local target=remote arg value
   for arg in "$@"; do
@@ -332,7 +300,7 @@ cmd_set_first_run_secret() {
     die "$FIRST_RUN is already set. A value set after the first registration does nothing, and one set before it replaces the token you registered with. Re-run with CONFIRM_FIRST_RUN_ROTATE=1 if that is intended."
   fi
 
-  # The value goes over stdin, so it is never in argv or the process list.
+  # Over stdin, so the value is never in argv.
   printf '%s\n' "$value" | $WRANGLER secret put "$FIRST_RUN"
   echo "$FIRST_RUN uploaded. Setting a secret deploys a new version of the Worker."
   echo
@@ -340,11 +308,7 @@ cmd_set_first_run_secret() {
   echo "  $value"
 }
 
-# cmd_set_app_client_secret generates APP_CLIENT_SECRET and uploads it. It is the
-# secret app.susu.dev authenticates its token exchange and introspection with, so the same value
-# must be set on that side: it is printed once, after the upload succeeds, for
-# that, because Cloudflare cannot return it. With --local it goes to $DEV_VARS
-# and is not printed.
+# Printed once, after the upload succeeds, so app.susu.dev can be given it.
 cmd_set_app_client_secret() {
   local target=remote arg value
   for arg in "$@"; do
@@ -365,7 +329,7 @@ cmd_set_app_client_secret() {
     die "$APP_CLIENT is already set. Replacing it stops app.susu.dev exchanging and introspecting tokens until it is given the new value. Re-run with CONFIRM_APP_CLIENT_ROTATE=1 if that is intended."
   fi
 
-  # The value goes over stdin, so it is never in argv or the process list.
+  # Over stdin, so the value is never in argv.
   printf '%s\n' "$value" | $WRANGLER secret put "$APP_CLIENT"
   echo "$APP_CLIENT uploaded. Setting a secret deploys a new version of the Worker."
   echo
@@ -373,9 +337,7 @@ cmd_set_app_client_secret() {
   echo "  $value"
 }
 
-# set_local NAME VALUE CONFIRM_VAR -> writes NAME into $DEV_VARS, replacing a
-# line already there and leaving every other line alone. The file is created
-# 0600. An existing NAME is replaced only when the variable CONFIRM_VAR is set.
+# An existing NAME is replaced only when the variable CONFIRM_VAR is set.
 set_local() {
   local name=$1 value=$2 confirm=$3
   if [ -f "$DEV_VARS" ] && grep -q -E "^$name=" "$DEV_VARS" && [ -z "${!confirm:-}" ]; then
@@ -391,9 +353,6 @@ set_local() {
   echo "$name written to $DEV_VARS (git-ignored)."
 }
 
-# cmd_setup_local creates $DEV_VARS with every variable `make dev` needs, when
-# the file does not exist. An existing file is left alone, whatever it holds:
-# delete it to start over.
 cmd_setup_local() {
   if [ -f "$DEV_VARS" ]; then
     echo "$DEV_VARS already exists; leaving it alone (delete it to regenerate)."
@@ -404,8 +363,6 @@ cmd_setup_local() {
     return
   fi
 
-  # FIRST_RUN_SECRET is a complete invitation token: "susu_inv_" and the same
-  # 43 base64url characters a secret has (input.ParseInvitationToken).
   local hmac first key app
   hmac="$(generate_secret)"
   first="$(generate_first_run_secret)"

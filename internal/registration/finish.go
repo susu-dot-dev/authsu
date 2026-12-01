@@ -18,10 +18,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/webauthn"
 )
 
-// finishBody is the body of POST /api/register/finish, as the client sent it.
-// The invitation token (member invitationCode), the name, the email address and
-// the optional organization name are sent again because the challenge is bound
-// to them.
+// finishBody repeats begin's members because the challenge is bound to them.
 type finishBody struct {
 	InvitationToken string         `json:"invitationCode"`
 	Name            string         `json:"name"`
@@ -30,35 +27,25 @@ type finishBody struct {
 	Credential      credentialBody `json:"credential"`
 }
 
-// credentialBody is PublicKeyCredential.toJSON() for a registration
-// (RegistrationResponseJSON, WebAuthn section 5.1), so a frontend can post
-// what the browser produced without editing it.
+// credentialBody is RegistrationResponseJSON, as the browser produces it.
 type credentialBody struct {
 	ID       string          `json:"id"`
 	RawID    string          `json:"rawId"`
 	Type     string          `json:"type"`
 	Response attestationBody `json:"response"`
-	// AuthenticatorAttachment is the client's description of the
-	// authenticator. It is unverified and not used.
+	// AuthenticatorAttachment is unverified and unused.
 	AuthenticatorAttachment string `json:"authenticatorAttachment"`
-	// ClientExtensionResults are the client extension outputs. We request no
-	// extensions, so any output is unsolicited and refused.
+	// ClientExtensionResults must be empty: no extensions are requested.
 	ClientExtensionResults map[string]json.RawMessage `json:"clientExtensionResults"`
 }
 
 // attestationBody is AuthenticatorAttestationResponseJSON. authenticatorData,
-// publicKey and publicKeyAlgorithm are copies of what attestationObject holds
-// (section 5.2.1.1). They are accepted and ignored: everything is read from
-// attestationObject alone, so a copy that disagrees cannot change what is
-// verified or stored.
+// publicKey and publicKeyAlgorithm are accepted and ignored: everything is read
+// from attestationObject.
 type attestationBody struct {
-	// The member name is fixed by the WebAuthn specification.
 	ClientDataJSON    string `json:"clientDataJSON"` //nolint:tagliatelle // WebAuthn names this member clientDataJSON
 	AttestationObject string `json:"attestationObject"`
-	// Transports is bounded while the body is still being checked, so an
-	// oversized list is refused before it is allocated. The bound is the same
-	// as the one webauthn.Verify enforces (webauthn.MaxTransports); a test
-	// holds the two equal from the outside.
+	// The maxitems bound must equal webauthn.MaxTransports.
 	Transports         []string `json:"transports"         maxitems:"100"`
 	AuthenticatorData  string   `json:"authenticatorData"`
 	PublicKey          string   `json:"publicKey"`
@@ -71,8 +58,6 @@ type FinishResponse struct {
 	Role   string `json:"role"`
 }
 
-// finishCommand is a parsed finish request: the typed ceremony and the
-// credential, whose members are checked by the webauthn verifier.
 type finishCommand struct {
 	ceremony
 
@@ -87,13 +72,11 @@ func parseFinish(body finishBody) (finishCommand, error) {
 
 // verified is a registration whose passkey and challenge have been checked.
 type verified struct {
-	// handle is the user handle the challenge carried.
 	handle     []byte
 	challenge  []byte
 	credential webauthn.Credential
 }
 
-// authorized adds what the invitation allows.
 type authorized struct {
 	verified
 
@@ -101,10 +84,7 @@ type authorized struct {
 	role           string
 }
 
-// descConflict is what a client is told when the write refuses the
-// registration. It is the same text for a used-up invitation and a replay: the
-// database reports one conflict, and the client could not act on the
-// difference.
+// descConflict is the one text for a used-up invitation and a replay.
 const descConflict = "registration could not be completed: " +
 	"the invitation was already used or this registration was already submitted"
 
@@ -114,10 +94,8 @@ var (
 	errUnknownRole           = errors.New("invitation type has no role")
 )
 
-// finish answers POST /api/register/finish. Order matters: everything that can
-// be refused without touching the database is refused first (the envelope, the
-// passkey and the challenge), then the invitation is read, and only then is
-// anything written.
+// finish answers POST /api/register/finish. Whatever can be refused without the
+// database is refused before the invitation is read and anything is written.
 func (h *handlers) finish(call *auth.Call) result.Result[httpapi.Response] {
 	now := h.now()
 
@@ -135,8 +113,6 @@ func (h *handlers) finish(call *auth.Call) result.Result[httpapi.Response] {
 		Map(func(out FinishResponse) httpapi.Response { return httpapi.JSON(http.StatusCreated, out) })
 }
 
-// verifyCeremony checks the credential's envelope, the passkey and the
-// challenge, none of which needs the database.
 func verifyCeremony(cfg config.Config, credential credentialBody, now time.Time, ad ...[]byte) (verified, error) {
 	err := checkEnvelope(credential)
 	if err != nil {
@@ -168,10 +144,6 @@ func verifyCeremony(cfg config.Config, credential credentialBody, now time.Time,
 	return verified{handle: handle, challenge: passkey.Challenge, credential: passkey.Credential}, nil
 }
 
-// checkEnvelope checks the members of the credential that are not part of the
-// authenticator's response: the type, and the client extension outputs. We
-// request no extensions, so any output is unsolicited, which section 7.1 lets
-// the relying party refuse.
 func checkEnvelope(c credentialBody) error {
 	if c.Type != publicKeyCredentialType {
 		return fmt.Errorf("%w: %q", errCredentialType, c.Type)
@@ -189,10 +161,8 @@ func invalidCredential(cause error) error {
 		"the passkey registration response is not valid")
 }
 
-// authorize reads the invitation, which must still be redeemable, and the role
-// its type grants. The read is advisory: createAccount's write re-checks every
-// condition, so a request that went stale since this read gets a clean 403
-// here and the race this read cannot close gets a 409 there.
+// authorize reads the invitation and its role. The read is advisory:
+// createAccount's write re-checks every condition.
 func (h *handlers) authorize(call *auth.Call, cmd finishCommand, ok verified, now time.Time) (authorized, error) {
 	invitationType, err := h.redeemableType(call, cmd.token, now)
 	if err != nil {
@@ -208,8 +178,7 @@ func (h *handlers) authorize(call *auth.Call, cmd finishCommand, ok verified, no
 	return authorized{verified: ok, invitationType: invitationType, role: role}, nil
 }
 
-// createAccount writes the account, its organization and its first passkey. A conflict means the
-// invitation was used up or this registration was already submitted.
+// createAccount writes the account, its organization and its first passkey.
 func (h *handlers) createAccount(
 	call *auth.Call, cmd finishCommand, ok authorized, now time.Time,
 ) (FinishResponse, error) {
@@ -224,16 +193,13 @@ func (h *handlers) createAccount(
 		Email:          cmd.email,
 		Token:          cmd.token,
 		InvitationType: ok.invitationType,
-		// What the write needs to create the first-run invitation, if this
-		// registration is the one that redeems the configured first-run secret.
-		// Its id is taken after the account's own, so those do not depend on it.
+		// FirstRun* create the first-run invitation when the write finds the database empty.
 		FirstRun:          input.FirstRunSecret(call.Getenv),
 		CredentialRowID:   h.newID(),
 		FirstRunID:        h.newID(),
 		FirstRunLabel:     FirstRunLabel,
 		FirstRunExpiresAt: now.Add(input.ExpiryHorizon),
-		// The organization the account is given when its invitation names none.
-		// Its id is taken last, after the others, so they do not depend on it.
+		// OrgID is used only when the invitation names no organization.
 		OrgID:        h.newID(),
 		CredentialID: ok.credential.ID,
 		PublicKey:    ok.credential.PublicKey,
@@ -253,10 +219,8 @@ func (h *handlers) createAccount(
 	return FinishResponse{UserID: userID, Role: ok.role}, nil
 }
 
-// canonicalUUIDLen is the length of a UUID in 8-4-4-4-12 form.
 const canonicalUUIDLen = 36
 
-// formatAAGUID renders an AAGUID in the canonical 8-4-4-4-12 form.
 func formatAAGUID(id [16]byte) string {
 	const hexDigits = "0123456789abcdef"
 

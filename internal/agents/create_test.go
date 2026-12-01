@@ -33,11 +33,8 @@ func nameBody(t *testing.T, name string) string {
 // 43-character base64url body.
 var keyTokenPattern = regexp.MustCompile(`^susu_key_[A-Za-z0-9_-]{43}$`)
 
-// TestCreateWritesTheAgentAndItsKey is the whole of a create: one key is
-// issued for the agent's lifetime, one write is made, and the key that is
-// returned to the client is the one that was written. The token has the shape of
-// an API key, only its hash is stored, the key's id and expiry are the ones that
-// reached the store, and the returned token is accepted as that agent's key.
+// TestCreateWritesTheAgentAndItsKey: one key is issued, one write is made, and
+// the key returned is the one that was written (only its hash is stored).
 func TestCreateWritesTheAgentAndItsKey(t *testing.T) {
 	t.Parallel()
 

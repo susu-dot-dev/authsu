@@ -240,13 +240,8 @@ func TestParseAgentProfilePatchRefusesUnknownMembers(t *testing.T) {
 	}
 }
 
-// TestAgentProfilePatchBoundsFitTheSchema: the patch is applied by the database
-// as a merge, so the CHECK on agents.profile (migration 0002) applies to the
-// merged result, not to the patch. Every member of a profile is independent and
-// held once, so the merged text is at most the profile with every member at its
-// longest, which is MaxAgentProfileBytes. A patch that sets every member to its
-// longest is exactly that text, so it cannot be larger than what fits, and a
-// patch that removes members only shrinks the result.
+// TestAgentProfilePatchBoundsFitTheSchema: the CHECK on agents.profile applies to
+// the merged result, which is at most MaxAgentProfileBytes.
 func TestAgentProfilePatchBoundsFitTheSchema(t *testing.T) {
 	t.Parallel()
 

@@ -3,10 +3,8 @@
 //nolint:funlen,cyclop,lll // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// oauth_supersede_test.go: the real statements that end a user's older grants
-// when a newer grant of the same client and resource is exchanged
-// (store.supersedeGrantQuery and supersedeAccessQuery), run in the real database.
-// The order is the order of consent (the grant's id, a UUIDv7), not of exchange.
+// oauth_supersede_test.go: exchanging a newer grant ends the user's older grants of the same
+// client and resource. Order is the order of consent (a UUIDv7 id), not of exchange.
 
 import (
 	"net/http"
@@ -20,8 +18,7 @@ import (
 // supersedeNull is what revokedAtOf reports for a secret that is not revoked.
 const supersedeNull = "NULL"
 
-// consentFor approves a request of the client for the session, and returns it
-// ready to be exchanged. Consents made one after another get increasing ids.
+// consentFor approves a request of the client for the session; consents get increasing ids.
 func consentFor(t *testing.T, client *oauthClient, session string, agent map[string]any) approved {
 	t.Helper()
 
@@ -46,9 +43,8 @@ func accessSecretOf(t *testing.T, grant string) string {
 	return scalar(t, "SELECT id FROM "+tableOAuthAccess+" WHERE grant_id = ?", grant)
 }
 
-// TestOAuthSupersedeOrder: two grants of one user, client and resource, in every
-// order of exchange. The newer consent is the one that stays, whichever code is
-// exchanged first or last, and an older code exchanged late never ends the newer.
+// TestOAuthSupersedeOrder: grants of one user, client and resource are exchanged in every order;
+// the newest consent always stays, and an older code exchanged late never ends it.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthSupersedeOrder(t *testing.T) {
@@ -56,11 +52,9 @@ func TestOAuthSupersedeOrder(t *testing.T) {
 		name string
 		// exchange lists the grants (0 oldest) in the order their codes are exchanged.
 		exchange []int
-		// refused are the grants whose exchange is refused as invalid_grant,
-		// because a newer one already ended them.
+		// refused are the grants a newer one already ended before their exchange.
 		refused []int
-		// live are the grants whose tokens work at the end.
-		live []int
+		live    []int
 	}{
 		{name: "oldest then newest", exchange: []int{0, 1, 2}, live: []int{2}},
 		{name: "newest then oldest", exchange: []int{2, 0, 1}, refused: []int{0, 1}, live: []int{2}},
@@ -81,7 +75,6 @@ func TestOAuthSupersedeOrder(t *testing.T) {
 				grants[i] = consentFor(t, client, holder.session, newAgentChoice("agent "+strconv.Itoa(i)))
 				ids[i] = idOfToken(t, grants[i].code)
 
-				// A UUIDv7's order is its creation order, which the rule rests on.
 				if i > 0 && ids[i] <= ids[i-1] {
 					t.Fatalf("grant ids %s then %s are not in consent order", ids[i-1], ids[i])
 				}
@@ -117,8 +110,7 @@ func TestOAuthSupersedeOrder(t *testing.T) {
 	}
 }
 
-// expectLiveOrEnded holds that the grant's access token is active and its refresh
-// token works, or that neither does and the refresh token is refused.
+// expectLiveOrEnded holds that a grant's tokens either both work or neither does.
 func expectLiveOrEnded(t *testing.T, a approved, tok tokens, live bool) {
 	t.Helper()
 
@@ -136,9 +128,8 @@ func expectLiveOrEnded(t *testing.T, a approved, tok tokens, live bool) {
 	refreshed.expectOAuth(t, "the refresh token of a superseded grant", http.StatusBadRequest, "invalid_grant")
 }
 
-// TestOAuthSupersedeScopedToUserClientAndResource: only a grant of the same user,
-// the same client and the same resource is ended. A grant of another client, of
-// another user, and of another resource is not touched, nor is the agent.
+// TestOAuthSupersedeScopedToUserClientAndResource: a grant of another client, user or resource
+// is not touched, nor is the agent.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthSupersedeScopedToUserClientAndResource(t *testing.T) {
@@ -149,7 +140,7 @@ func TestOAuthSupersedeScopedToUserClientAndResource(t *testing.T) {
 
 	seedAgent(t, idAgentA, holder.userID, "shared")
 
-	// The grants, older first: three that must stay, and one that must go.
+	// Older first: three must stay and one must go.
 	anotherClient := consentFor(t, otherClient, holder.session, agentChoiceID(idAgentA))
 	anotherUser := consentFor(t, client, otherSession, newAgentChoice("theirs"))
 	target := consentFor(t, client, holder.session, agentChoiceID(idAgentA))
@@ -161,14 +152,11 @@ func TestOAuthSupersedeScopedToUserClientAndResource(t *testing.T) {
 	}
 	older := target.mustExchange(t)
 
-	// A grant of another resource is stood in for by rewriting the stored resource
-	// and scope of an older grant.
+	// Stands in for a grant of another resource.
 	elsewhere := consentFor(t, client, holder.session, agentChoiceID(idAgentA))
 	elsewhereID := idOfToken(t, elsewhere.code)
 	seed(t, "UPDATE oauth_grants_v3 SET resource = ?, scope = ? WHERE id = ?", oauthAuthResource, "profile", elsewhereID)
 
-	// It is the older of the exchange only if it is consented before: its id sorts
-	// below the newest one's, and its resource differs.
 	newest.mustExchange(t)
 
 	if got, _ := introspect(t, older.AccessToken); got.Active {
@@ -190,16 +178,13 @@ func TestOAuthSupersedeScopedToUserClientAndResource(t *testing.T) {
 	}
 }
 
-// TestOAuthSupersedeFailedExchangeEndsNothing: an exchange the write refuses ends
-// no other grant: a wrong verifier, a wrong redirect URI, a code past its life, a
-// code that was revoked, one that was spent, and one whose agent is revoked.
+// TestOAuthSupersedeFailedExchangeEndsNothing: an exchange the write refuses ends no other grant.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthSupersedeFailedExchangeEndsNothing(t *testing.T) {
 	tests := []struct {
 		name string
-		// spoil changes the newer grant's request so that its exchange is refused,
-		// and returns the form to send.
+		// spoil makes the newer grant's exchange refused and returns the form to send.
 		spoil func(t *testing.T, holder oauthHolder, newer approved) url.Values
 	}{
 		{name: "a wrong verifier", spoil: func(_ *testing.T, _ oauthHolder, newer approved) url.Values {
@@ -286,7 +271,6 @@ func TestOAuthSupersedeFailedExchangeEndsNothing(t *testing.T) {
 		third := consentFor(t, client, holder.session, newAgentChoice("third"))
 		thirdTokens := third.mustExchange(t)
 
-		// Replaying the second's code is refused and ends nothing: the third stays.
 		second.exchange(t).expectOAuth(t, "a replayed code", http.StatusBadRequest, "invalid_grant")
 
 		if got, _ := introspect(t, thirdTokens.AccessToken); !got.Active {
@@ -295,11 +279,8 @@ func TestOAuthSupersedeFailedExchangeEndsNothing(t *testing.T) {
 	})
 }
 
-// TestOAuthSupersedeEndsBothSecretsAndKeepsEarlierTimes: the older grant's secret
-// and its access token's secret are both revoked at the exchange; an older grant
-// that was already revoked keeps its time, and so does the access token that was
-// revoked alone; one that was never exchanged is ended too; and an expired grant
-// is revoked like any other.
+// TestOAuthSupersedeEndsBothSecretsAndKeepsEarlierTimes: both secrets of an older grant are
+// revoked, earlier revocation times are kept, and never-exchanged and expired grants are ended too.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthSupersedeEndsBothSecretsAndKeepsEarlierTimes(t *testing.T) {
@@ -321,10 +302,8 @@ func TestOAuthSupersedeEndsBothSecretsAndKeepsEarlierTimes(t *testing.T) {
 	unexchanged := consentFor(t, client, holder.session, newAgentChoice("unexchanged"))
 	unexchangedID := idOfToken(t, unexchanged.code)
 
-	// Earlier revocations, behind the Worker's back so their times are known and
-	// early: the grant's own, and another's access token alone. (Exchanging the
-	// later grants already ended some of these; the times are set after, then the
-	// last is exchanged.)
+	// Earlier revocation times are set behind the Worker's back, after the earlier exchanges
+	// and before the last, so they are known.
 	newest := consentFor(t, client, holder.session, newAgentChoice("newest"))
 	newestID := idOfToken(t, newest.code)
 
@@ -386,10 +365,8 @@ func TestOAuthSupersedeEndsBothSecretsAndKeepsEarlierTimes(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestOAuthSupersedeFirstPartyLogins: signing in again at the trusted client
-// ends the earlier login's grant and its access token, the new access token is a
-// credential of authsu's own API and the old one is refused, and no agent is
-// involved: both grants are held by the user.
+// TestOAuthSupersedeFirstPartyLogins: signing in again at the trusted client ends the earlier
+// login's grant and access token, with no agent involved.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthSupersedeFirstPartyLogins(t *testing.T) {
@@ -410,7 +387,6 @@ func TestOAuthSupersedeFirstPartyLogins(t *testing.T) {
 	first, firstTokens := signIn()
 	firstID := idOfToken(t, firstTokens.RefreshToken)
 
-	// Before the second sign-in the first grant is live.
 	if got, _ := introspect(t, firstTokens.AccessToken); !got.Active {
 		t.Error("the first login's access token is not live")
 	}
@@ -441,10 +417,8 @@ func TestOAuthSupersedeFirstPartyLogins(t *testing.T) {
 	expectNoOrphanSecrets(t)
 }
 
-// TestOAuthSupersedeRace: two newer grants' codes are exchanged at once, with an
-// older grant of the same user and client. Whichever finishes first, the newest
-// consent is the only live grant afterwards, the older two are ended, and no
-// request is an error.
+// TestOAuthSupersedeRace: whichever of two newer grants' simultaneous exchanges finishes first,
+// the newest consent is the only live grant afterwards.
 //
 //nolint:paralleltest // shares one database
 func TestOAuthSupersedeRace(t *testing.T) {
@@ -464,8 +438,6 @@ func TestOAuthSupersedeRace(t *testing.T) {
 
 		oaNo5xx(t, "an exchange", replies)
 
-		// The newest consent was never ended, whichever order they ran in, so its
-		// exchange succeeded.
 		if replies[2].status != http.StatusOK {
 			t.Fatalf("round %d: the newest grant's exchange = %d %s, want 200", round, replies[2].status, replies[2].body)
 		}

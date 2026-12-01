@@ -3,19 +3,8 @@
 //nolint:goconst,lll,funlen,cyclop // table-driven tests repeat case names and inputs on purpose and the case table is the test; a constant or a line break per row would hide it
 package e2e_test
 
-// agents_app_scopes_test.go drives the app scopes of /api/agent against the real
-// Worker (docs/agents_design.md): an agent has scopes and appScopes, two lists
-// that are never merged; appScopes is empty unless a request names some; an
-// agent that creates an agent may name only app scopes it holds, judged in the
-// write by the real SQLite (json_each over the creating agent's own row), and not
-// by a read before it, so an agent narrowed while the request is in flight cannot
-// make a wider one; a PATCH replaces the list; and an OAuth consent that creates an
-// agent gives it the list the user chose and never edits one it attaches.
-//
-// The unit tests fake the store and the host's SQLite tests run the SQL on a
-// database of their own: what only the real build and D1's driver can show is
-// here, in particular the NOT NULL failure of agents.app_scopes that names the app
-// scopes under D1's own wording, and the interleaving of a narrowing with a create.
+// Drives the app scopes of /api/agent against the real Worker. See
+// docs/agents_design.md.
 
 import (
 	"encoding/json"
@@ -38,8 +27,8 @@ const (
 	asCreator = `["agent:read","agent:create"]`
 )
 
-// asSameScopes reports whether two JSON arrays of names hold the same names. An
-// app scope list is a set: its order carries no meaning, so no test pins one.
+// asSameScopes reports whether two JSON arrays of names hold the same names; order
+// is not pinned.
 func asSameScopes(t *testing.T, got, want string) bool {
 	t.Helper()
 
@@ -92,10 +81,8 @@ func asBody(appScopes string) []byte {
 	return []byte(`{"name":"child","appScopes":` + appScopes + `}`)
 }
 
-// TestAgentAppScopesOfAUserCreate: a user's create writes exactly the list named
-// (none when absent, null or empty), shows it as its own array beside the
-// untouched authsu list, and a list that is not one is refused whole before
-// anything is written, in every way the parser refuses.
+// TestAgentAppScopesOfAUserCreate: a user's create writes exactly the list named,
+// and a bad list is refused before anything is written.
 //
 //nolint:paralleltest // shares one database
 func TestAgentAppScopesOfAUserCreate(t *testing.T) {
@@ -131,12 +118,10 @@ func TestAgentAppScopesOfAUserCreate(t *testing.T) {
 			t.Errorf("%s: shown %v, want %s", test.name, decode.Agent.AppScopes, test.want)
 		}
 
-		// Apart from the authsu list: the default bundle only, and the key's list too.
 		if !agIsDefault(made.Agent.Scopes) || len(made.Key.Scopes) != 1 || made.Key.Scopes[0] != agBundleName {
 			t.Errorf("%s: scopes %v and key %v, want only the default bundle", test.name, made.Agent.Scopes, made.Key.Scopes)
 		}
 
-		// The read, the list and a later read show the same.
 		read := get(t, agItem(made.Agent.ID), world.tokenB)
 		if !asSameScopes(t, asShownScopes(t, read.body), test.want) {
 			t.Errorf("%s: read = %s", test.name, read.body)
@@ -205,10 +190,7 @@ func marshalNamesOf(names []string) string {
 }
 
 // TestAgentAppScopesOfAnAgentCreate: an agent's key creates an agent only with app
-// scopes within its own, judged by the real write: within is created with exactly
-// that list, anything outside is a 403 under its own code and writes nothing (no
-// agent, no key, no secret), and the authsu scopes are still copied from the
-// creating agent.
+// scopes within its own, and a refusal writes nothing (no agent, key or secret).
 //
 //nolint:paralleltest // shares one database
 func TestAgentAppScopesOfAnAgentCreate(t *testing.T) {
@@ -256,26 +238,19 @@ func TestAgentAppScopesOfAnAgentCreate(t *testing.T) {
 			t.Errorf("%s: stored %s, want %s", test.name, stored, test.want)
 		}
 
-		// The authsu list is the creator's copy, whatever the app list says.
 		if stored := scalar(t, "SELECT scopes FROM agents WHERE id = ?", made.Agent.ID); stored != asCreator {
 			t.Errorf("%s: stored scopes %s, want the creator's %s", test.name, stored, asCreator)
 		}
 
-		// The creating agent is untouched.
 		if held := asAppScopesInDB(t, creator); !asSameScopes(t, held, test.holds) {
 			t.Errorf("%s: the creator's list became %s", test.name, held)
 		}
 	}
 }
 
-// TestAgentAppScopesNarrowedWhileCreating is the interleaving: an agent creates
-// an agent while its user narrows it, over and over, concurrently. The agent
-// that is created holds app scopes within the creating agent's list as the write
-// found it, which is never a list the narrowing had already taken away: a create
-// that read the list first and wrote after (a check and then a set) would sometimes
-// leave a child wider than a creator that was by then narrowed. Whatever the order,
-// the child's list is within the list the creator held at the moment of the write,
-// and after the narrowing is final no further create is allowed.
+// TestAgentAppScopesNarrowedWhileCreating races creates against a narrowing of the
+// creating agent. A check-then-set create would sometimes leave a child wider than
+// a creator that was by then narrowed.
 //
 //nolint:paralleltest // shares one database
 func TestAgentAppScopesNarrowedWhileCreating(t *testing.T) {
@@ -316,23 +291,19 @@ func TestAgentAppScopesNarrowedWhileCreating(t *testing.T) {
 		}
 	}
 
-	// Every agent that exists holds pages:read, which the creator held when each was
-	// written; every one that was refused left nothing. No child is half-made.
 	expectCount(t, "agents WHERE id <> ? AND app_scopes = ?", strconv.Itoa(created), creator, `["pages:read"]`)
 	expectCount(t, "agents WHERE id <> ?", strconv.Itoa(created), creator)
 	expectCount(t, "api_keys WHERE agent_id <> ?", strconv.Itoa(created), creator)
 	expectNoOrphanSecrets(t)
 
-	// After the narrowing every later create is refused.
 	sbAs(t, key, http.MethodPost, pathAgent, asBody(`["pages:read"]`)).
 		expect(t, "a create after the narrowing", http.StatusForbidden, asCodeExceeded)
 	sbAs(t, key, http.MethodPost, pathAgent, asBody(`["pages:write"]`)).
 		expect(t, "a create within what is left", http.StatusCreated, "")
 }
 
-// TestAgentAppScopesPatch: a PATCH replaces the list whole through the real
-// UPDATE, an absent member leaves it, an empty list clears it, a bad list is
-// refused with nothing written, and the authsu list is never touched.
+// TestAgentAppScopesPatch: a PATCH replaces the list whole and never touches the
+// authsu list.
 //
 //nolint:paralleltest // shares one database
 func TestAgentAppScopesPatch(t *testing.T) {
@@ -382,7 +353,6 @@ func TestAgentAppScopesPatch(t *testing.T) {
 		t.Errorf("the authsu list became %s", scopes)
 	}
 
-	// A revoked agent is final, and another user's agent does not exist.
 	del(t, item, world.tokenB).expect(t, "revoke", http.StatusOK, "")
 	patch(t, item, []byte(`{"appScopes":["pages:read"]}`), world.tokenB).
 		expect(t, "a revoked agent", http.StatusConflict, "agent_revoked")
@@ -395,10 +365,8 @@ func TestAgentAppScopesPatch(t *testing.T) {
 		expect(t, "another user's agent", http.StatusNotFound, "agent_not_found")
 }
 
-// TestAgentAppScopesConsent: an OAuth consent that creates an agent gives it the
-// app scopes the user chose and none when they chose none; appScopes beside an
-// existing agent's id is refused; and an agent the consent attaches keeps the list
-// it had.
+// TestAgentAppScopesConsent: an OAuth consent that creates an agent gives it the app
+// scopes the user chose; one that attaches an existing agent never edits its list.
 //
 //nolint:paralleltest // shares one database
 func TestAgentAppScopesConsent(t *testing.T) {
@@ -436,7 +404,6 @@ func TestAgentAppScopesConsent(t *testing.T) {
 		seed(t, "UPDATE agents SET name = 'done' WHERE name = 'chosen'")
 	}
 
-	// An existing agent keeps its list, and appScopes beside its id is refused.
 	seedAgent(t, idAgentA, holder.userID, "mine")
 	seed(t, "UPDATE agents SET app_scopes = '[\"pages:write\"]' WHERE id = ?", idAgentA)
 
@@ -461,26 +428,19 @@ func TestAgentAppScopesConsent(t *testing.T) {
 		t.Errorf("an attached agent's list became %s", stored)
 	}
 
-	// A bad list is the parser's, and writes nothing.
 	_, bad := oaPending(t)
 	post(t, pathOAuthConsent, []byte(`{"request":"`+bad+`","approve":true,"agent":{"new":{"name":"x","appScopes":["agent:read"]}}}`), holder.session).
 		expect(t, "an authsu scope as an app scope", http.StatusBadRequest, asCodeInvalid)
 }
 
-// TestAgentAppScopesBoundIntrospection: what a resource server is told a token may
-// do at the app is the token's scope limited to the app scopes the agent that holds
-// the grant has now. The grant is approved for both MCP scopes and the agent is
-// given one of them at consent, so introspection reports that one; the user's
-// PATCH of the agent's appScopes, through the real route, is seen by the very next
-// introspection of the same token, narrowing and widening alike, and an agent with
-// none leaves the token active with no scope member. The token itself is never
-// rewritten.
+// TestAgentAppScopesBoundIntrospection: introspection reports the token's scope
+// limited to the agent's current app scopes, so a PATCH is seen by the next
+// introspection of the same token.
 //
 //nolint:paralleltest // shares one database
 func TestAgentAppScopesBoundIntrospection(t *testing.T) {
 	holder := newOAuthHolder(t)
 
-	// Approved for mcp:read and mcp:write, by an agent that holds mcp:read alone.
 	issued := oaIssue(t, holder.session, newAgentChoiceWithApp("bounded", []string{"mcp:read"}))
 	agent := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", issued.grant)
 

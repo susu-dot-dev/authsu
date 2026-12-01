@@ -368,9 +368,7 @@ func TestRedirectURIHostAndLoopback(t *testing.T) {
 	}
 }
 
-// matchCases are the (request, registered) pairs of RedirectURI.Matches. Both
-// sides must parse: a pair with a side that does not is a case of
-// TestParseRedirectURI, and appears here only as the lookalike it is.
+// matchCases are the (request, registered) pairs of RedirectURI.Matches.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func matchCases() []struct {

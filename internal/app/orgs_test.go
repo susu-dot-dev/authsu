@@ -13,11 +13,9 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// TestOrgsActForTheCaller: the organization routes act for the signed-in user.
-// Through the real stack, the caller in each statement is the token's account and
-// never anything in the request, the platform administrator role is bound as an
-// argument (and is the same whatever role the caller has: the write decides), and
-// a mutation is one batch of exactly the statements the store declares.
+// TestOrgsActForTheCaller: the caller in each statement is the token's account
+// and never anything in the request, the platform administrator role is bound as
+// an argument, and a mutation is one batch of the statements the store declares.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestOrgsActForTheCaller(t *testing.T) {
@@ -36,8 +34,7 @@ func TestOrgsActForTheCaller(t *testing.T) {
 		// results is the answer to the route's one batch.
 		results []store.Result
 		status  int
-		// statements is how many statements the batch has, and args the
-		// arguments of the first.
+		// statements is how many statements the batch has, and args the arguments of the first.
 		statements int
 		args       []any
 	}{
@@ -110,18 +107,15 @@ func sameArgs(got, want []any) bool {
 	return true
 }
 
-// revokedCallerRoute is a route that writes on behalf of the caller, with the
-// statements of the store's one batch for it. The batch ends in the caller's own
-// standing (the store's callerStandingQuery), which is what tells a write the
-// caller was refused because they are revoked (401) from one they may not see
-// (404).
+// revokedCallerRoute is a route that writes on behalf of the caller. Its batch
+// ends in the caller's own standing, which tells a revoked caller (401) from one
+// who may not see the thing (404).
 type revokedCallerRoute struct {
 	name         string
 	role         string
 	method, path string
 	body         string
-	// statements is the size of the route's batch, and notFound the code of the
-	// 404 for a caller who may not see what they asked about.
+	// statements is the size of the route's batch, and notFound the code of its 404.
 	statements int
 	notFound   string
 }
@@ -144,12 +138,9 @@ func writeRoutes() []revokedCallerRoute {
 	}
 }
 
-// TestRevokedCallerIsUnauthenticatedOnWrites: through the real stack and the real
-// SQL's result handling, a write that matched nothing for a caller whose account
-// was revoked after the request was authenticated is a 401 and not the 404 a
-// caller who may not see the thing gets, whichever route it is, and the caller's
-// standing is told apart from the others': active, and not an account at all,
-// are the same 404. Nothing but the one batch is run.
+// TestRevokedCallerIsUnauthenticatedOnWrites: a write that matched nothing for a
+// caller revoked after authentication is a 401, not the 404 a caller who may not
+// see the thing gets. Nothing but the one batch is run.
 func TestRevokedCallerIsUnauthenticatedOnWrites(t *testing.T) {
 	t.Parallel()
 
@@ -203,9 +194,7 @@ func TestRevokedCallerIsUnauthenticatedOnWrites(t *testing.T) {
 }
 
 // TestReadsOfARevokedCallerStayNotFound: a read has no standing statement, so a
-// caller who sees nothing (a revoked account's reads see nothing) gets the same
-// 404 as any caller who may not see it, and an empty page, never a 401. Only a
-// write tells the caller why.
+// revoked caller gets the same 404 as any caller who may not see it; only a write tells why.
 func TestReadsOfARevokedCallerStayNotFound(t *testing.T) {
 	t.Parallel()
 
@@ -238,20 +227,17 @@ func TestReadsOfARevokedCallerStayNotFound(t *testing.T) {
 	}
 }
 
-// errInvitationCreatorGone is what D1 says when the invitation's creator is not
-// an unrevoked account at the write (the type column is NULL).
+// errInvitationCreatorGone is what D1 says when the invitation's creator is not found.
 var errInvitationCreatorGone = errors.New(
 	"D1_ERROR: NOT NULL constraint failed: invitations.type: SQLITE_CONSTRAINT_NOTNULL")
 
-// errInvitationOrgGone is what D1 says when the organization an invitation
-// names does not exist, or is not a standard one, at the write.
+// errInvitationOrgGone is what D1 says when the organization an invitation names is not a standard one.
 var errInvitationOrgGone = errors.New(
 	"D1_ERROR: NOT NULL constraint failed: invitation_orgs.org_id: SQLITE_CONSTRAINT_NOTNULL")
 
-// TestInvitationCreateOfARevokedAdmin: through the real stack and store, the
-// batch that fails because the creator is revoked at the write is a 401, the
-// batch that fails because the organization cannot be named is a 404, and any
-// other constraint failure is neither.
+// TestInvitationCreateOfARevokedAdmin: a batch that fails because the creator is
+// revoked is a 401, one that fails because the organization cannot be named is a
+// 404, and any other constraint failure is neither.
 func TestInvitationCreateOfARevokedAdmin(t *testing.T) {
 	t.Parallel()
 
@@ -304,8 +290,7 @@ type credentialCase struct {
 	agentScopes string
 	// keyScope is the stored scope list of the key; "" is a session.
 	keyScope string
-	// holds is the scopes (of those the routes below need) the credential
-	// effectively has, written out by hand and not derived from the code.
+	// holds is the scopes the credential effectively has, written out by hand and not derived from the code.
 	holds []scope.Scope
 }
 
@@ -319,15 +304,8 @@ type accessRoute struct {
 }
 
 // TestDefaultUserKeysAndAgentsAtTheRevokingRoutes is the permission-confusion
-// table through the real stack: for every route that changes organizations, member
-// administration or accounts, every kind of credential, and the role, what the
-// boundary does. A session has everything. A user's default key lacks
-// member:revoke and the admin scopes, and has them only when it names them. An
-// agent is refused (403 forbidden) whenever it holds the scope, whatever it
-// holds, and lacks it (403 insufficient_scope) when it does not, so an agent with
-// every scope is no more able than one with none. Where the credential is let
-// through the store's one batch is run (404 here, for an empty answer), and in
-// every refusal nothing but the credential was read.
+// table through the real stack: every credential kind and role at every route
+// that changes organizations, member administration or accounts.
 //
 //nolint:funlen // the case tables are the test; splitting them would only scatter the cases
 func TestDefaultUserKeysAndAgentsAtTheRevokingRoutes(t *testing.T) {
@@ -395,18 +373,16 @@ func TestDefaultUserKeysAndAgentsAtTheRevokingRoutes(t *testing.T) {
 	}
 }
 
-// refusal is what the boundary answers a credential: a status and the code it
-// is under, or (calls == 2) nothing, for a request that reached the route.
+// refusal is what the boundary answers a credential: a status and code, or
+// nothing for a request that reached the route.
 type refusal struct {
 	status int
 	code   string
-	// calls is how many times the database is called: 1 for the credential's
-	// read alone, 2 when the route's batch ran too.
+	// calls is how many times the database is called: 1 for the credential alone, 2 when the route's batch ran.
 	calls int
 }
 
-// expectedAccess is the documented order of the boundary's checks: the role for an
-// admin scope, then the scope, then agents.
+// expectedAccess is the order of the boundary's checks: the role for an admin scope, then the scope, then agents.
 func expectedAccess(route accessRoute, cred credentialCase, role string) refusal {
 	switch {
 	case scope.IsAdmin(route.needs) && role != roleAdmin:
@@ -420,8 +396,7 @@ func expectedAccess(route accessRoute, cred credentialCase, role string) refusal
 	}
 }
 
-// presented is the first read of the credential and the way the request carries
-// it: the session cookie, or the key as a bearer.
+// presented is the first read of the credential and the way the request carries it.
 func presented(t *testing.T, cred credentialCase, role string) (step, request) {
 	t.Helper()
 
@@ -459,8 +434,7 @@ func checkAccess(t *testing.T, route accessRoute, cred credentialCase, role stri
 	h := newHarness(t, fullEnv(), script...)
 
 	rec := h.do(req)
-	// What runs is the route's own 404 for an empty answer, whose code ends in
-	// _not_found, and a refusal of the boundary is its code.
+	// An empty answer is the route's own 404, whose code ends in _not_found.
 	if rec.Code != want.status || !strings.Contains(rec.Body.String(), want.code) {
 		t.Errorf("= %d %s, want %d containing %q", rec.Code, rec.Body, want.status, want.code)
 	}

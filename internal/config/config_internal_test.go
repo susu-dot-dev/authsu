@@ -23,9 +23,7 @@ func TestDeriveKey(t *testing.T) {
 		t.Error("derivation is not deterministic")
 	}
 
-	// Distinct contexts give independent keys, so a key made for one purpose
-	// reveals nothing about another: this is what keeps a registration
-	// challenge from verifying as a login challenge.
+	// Distinct contexts give independent keys: a registration challenge must not verify as a login one.
 	if bytes.Equal(key, deriveKey(internalTestSecret, "authsu/b")) {
 		t.Error("two contexts derived the same key")
 	}
@@ -40,10 +38,8 @@ func TestDeriveKey(t *testing.T) {
 	}
 }
 
-// TestDerivationContextsAreDistinct: the registry is the one list of contexts
-// the keys on Config are derived with, and two keys that shared a context
-// would be one key. A key added to Config must add its context to the
-// registry, or this test cannot see it.
+// TestDerivationContextsAreDistinct: two keys that shared a context would be
+// one key. A key added to Config must add its context to the registry.
 func TestDerivationContextsAreDistinct(t *testing.T) {
 	t.Parallel()
 

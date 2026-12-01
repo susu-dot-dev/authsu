@@ -19,18 +19,12 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-// This file runs whole ceremonies through the real stack (boundary, features,
-// store, challenge and WebAuthn verification, with the real clock, entropy and
-// id source) over a fake database, and feeds what one request wrote into the
-// answers of the next, typed as D1 would return them. Each feature's own tests
-// fake its neighbours, so the seams between them are only crossed here: what
-// registration writes is what login reads, what login writes is what the key
-// read of the boundary reads, and every value written fits the schema's CHECK.
+// This file runs whole ceremonies through the real stack over a fake database,
+// feeding what one request wrote into the answers of the next, typed as D1 would
+// return them. It crosses the seams between features that their own tests fake.
 
 // Where the values are in the statements the account batch binds (see
-// store.CreateAccount): the first-run invitation's secret and row, then the user
-// insert, the account's own organization, the insert of its administrator, then the credential insert. The user and the
-// credential are what accountOf returns.
+// store.CreateAccount). The user and the credential are what accountOf returns.
 const (
 	userArgID      = 0
 	userArgHandle  = 1
@@ -49,8 +43,7 @@ const (
 	credArgMetadata = 5
 )
 
-// Where the values are in the statements of a login (see store.CreateSession):
-// the flags update, the secret insert, then the session insert.
+// Where the values are in the statements of a login (see store.CreateSession).
 const (
 	secretArgID      = 0
 	secretArgKind    = 1
@@ -65,9 +58,7 @@ const (
 	sessionArgGrant         = 4
 )
 
-// Where the values are in the statements of an agent create (see
-// store.CreateAgent): the agent insert, the key's secret insert (laid out as
-// above), then the key's own row.
+// Where the values are in the statements of an agent create (see store.CreateAgent).
 const (
 	agentArgID     = 0
 	agentArgScopes = 2
@@ -90,8 +81,7 @@ const (
 	readInvitation = "SELECT type FROM ("
 	readOffer      = "SELECT type, org_name, org_role FROM ("
 	readCredential = "FROM credentials c"
-	// writeAccount is the first statement of the account batch, which is
-	// the one a step matches: the first-run invitation's secret insert.
+	// writeAccount is the first statement of the account batch, which a step matches.
 	writeAccount   = "INSERT INTO secrets (id, kind, hash, expires_at, created_at)"
 	writeSession   = "UPDATE credentials SET flags"
 	registeredName = "Alice"
@@ -99,15 +89,13 @@ const (
 	registeredEmail = "alice@example.com"
 )
 
-// errD1Unique is what D1 says when a UNIQUE constraint refuses a write,
-// before the store has classified it.
+// errD1Unique is what D1 says when a UNIQUE constraint refuses a write, before the store has classified it.
 var errD1Unique = errors.New("D1_ERROR: UNIQUE constraint failed: SQLITE_CONSTRAINT_UNIQUE")
 
 // errD1NotNull is the failure of an insert whose subselect found no row.
 var errD1NotNull = errors.New("D1_ERROR: NOT NULL constraint failed: SQLITE_CONSTRAINT_NOTNULL")
 
-// registerBegin runs a registration begin for pk and returns the challenge and
-// the user handle it issued, remembering the handle on pk.
+// registerBegin runs a registration begin for pk and returns the challenge and the user handle it issued.
 func registerBegin(t *testing.T, h *harness, pk *passkey, name string) string {
 	t.Helper()
 
@@ -142,9 +130,7 @@ func jsonString(t *testing.T, text string) string {
 
 // register runs a whole registration of pk under name, with the one outcome the
 // account write answers with, and returns the response and the user and passkey
-// statements of the batch the write carried (the first-run invitation's two
-// inserts, which precede them, are read from h.lastCall by the test that checks
-// them).
+// statements of the batch.
 func register(t *testing.T, h *harness, pk *passkey, name string, write step) (int, string, []store.Statement) {
 	t.Helper()
 
@@ -159,13 +145,10 @@ func register(t *testing.T, h *harness, pk *passkey, name string, write step) (i
 	return rec.Code, rec.Body.String(), accountOf(h.lastCall())
 }
 
-// accountBatchLen is the number of statements of the account write: the
-// first-run invitation's secret and row, the user, the organization written for
-// the account, the administrator row, and the passkey.
+// accountBatchLen is the number of statements of the account write.
 const accountBatchLen = 6
 
-// The positions of the statements of the account batch that are not the user's
-// or the passkey's.
+// The positions of the statements of the account batch that are not the user's or the passkey's.
 const (
 	accountUser     = 2
 	accountOrg      = 3
@@ -178,11 +161,8 @@ func accepted() step {
 	return step{match: writeAccount, results: batchOf(accountBatchLen), err: nil}
 }
 
-// accountOf is the user and passkey statements of an account batch, which every
-// check of what registration wrote reads, without the first-run invitation's
-// two inserts that precede them and the organization statements between them. A batch
-// of any other length is returned unchanged, so a test fails on its length and
-// not on an index.
+// accountOf is the user and passkey statements of an account batch. A batch of
+// any other length is returned unchanged, so a test fails on its length and not on an index.
 func accountOf(batch []store.Statement) []store.Statement {
 	if len(batch) != accountBatchLen {
 		return batch
@@ -192,8 +172,7 @@ func accountOf(batch []store.Statement) []store.Statement {
 }
 
 // credentialRowOf is the row the credential lookup answers for what a
-// registration wrote, as D1 returns it: text as string, blobs as []byte and
-// the flags as int64.
+// registration wrote, as D1 returns it.
 func credentialRowOf(batch []store.Statement) []any {
 	user, credential := batch[0].Args, batch[1].Args
 
@@ -201,8 +180,7 @@ func credentialRowOf(batch []store.Statement) []any {
 		credential[credArgHandle], "admin"}
 }
 
-// sizeOf is the size of a bound text or blob argument, and -1 for anything
-// else: a column the schema bounds in bytes must be bound as one of the two.
+// sizeOf is the size of a bound text or blob argument, and -1 for anything else.
 func sizeOf(arg any) int {
 	switch value := arg.(type) {
 	case string:
@@ -215,8 +193,7 @@ func sizeOf(arg any) int {
 }
 
 // fit is one bound argument held to one CHECK of the migrations, whose text the
-// pattern reads: the size is within 1 to the limit it captures, or exactly the
-// limit when exact.
+// pattern reads: the size is within 1 to the captured limit, or exactly it when exact.
 type fit struct {
 	name    string
 	pattern string
@@ -238,9 +215,7 @@ func checkFits(t *testing.T, fits []fit) {
 }
 
 // TestRegistrationWritesWhatTheSchemaAndLoginExpect crosses registration's
-// writes: the account batch is what the schema accepts, with the types its
-// columns need, and carries the values the ceremony fixed (the user handle
-// begin issued, the passkey's id and key, the role the server chose).
+// writes: the account batch fits the schema and carries the values the ceremony fixed.
 func TestRegistrationWritesWhatTheSchemaAndLoginExpect(t *testing.T) {
 	t.Parallel()
 
@@ -302,12 +277,9 @@ func TestRegistrationWritesWhatTheSchemaAndLoginExpect(t *testing.T) {
 	})
 }
 
-// checkOrgBinds checks the statements about the account's organization: the
-// organization is written with the kind the store owns, a name that is the
-// account's followed by "'s org", the account as its creator and a fresh UUIDv7 that the routes
-// accept back; the user is written with, and the organization insert is
-// conditional on, that same organization; and the administrator row is for that
-// account and the role the store owns.
+// checkOrgBinds checks the statements about the account's organization: its kind,
+// name, creator and a fresh UUIDv7, and that the user, the organization insert
+// and the administrator row all agree on it.
 func checkOrgBinds(t *testing.T, batch []store.Statement, user []any) {
 	t.Helper()
 
@@ -329,8 +301,7 @@ func checkOrgBinds(t *testing.T, batch []store.Statement, user []any) {
 	}
 }
 
-// checkOrgInsert checks the arguments of the statement that creates the
-// account's organization, and that they fit the columns they are written to.
+// checkOrgInsert checks the arguments of the statement that creates the account's organization.
 func checkOrgInsert(t *testing.T, org, user []any) {
 	t.Helper()
 
@@ -357,12 +328,7 @@ func checkOrgInsert(t *testing.T, org, user []any) {
 // checkFirstRunInserts checks the two statements that open an account batch,
 // which create the first-run invitation when the registering token is the
 // configured first-run secret on an empty database. They are sent with every
-// registration and decide for themselves, so what is held here is what they
-// carry: one fresh UUIDv7 shared by the invitation's secret and its row and
-// distinct from the user's, the hash and kind of the presented token, an expiry
-// ExpiryHorizon after the account's creation time, the first-run type and a
-// label that fits the schema, and the configured secret's hash (NULL here, as no
-// FIRST_RUN_SECRET is set).
+// registration and decide for themselves, so what is held here is what they carry.
 func checkFirstRunInserts(t *testing.T, batch []store.Statement) {
 	t.Helper()
 
@@ -387,8 +353,7 @@ func checkFirstRunInserts(t *testing.T, batch []store.Statement) {
 	})
 }
 
-// checkFirstRunIDs checks that the secret and its row share one canonical
-// UUIDv7 that is not the user's.
+// checkFirstRunIDs checks that the secret and its row share one canonical UUIDv7 that is not the user's.
 func checkFirstRunIDs(t *testing.T, secretArgs, invitationArgs, user []any) {
 	t.Helper()
 
@@ -402,9 +367,7 @@ func checkFirstRunIDs(t *testing.T, secretArgs, invitationArgs, user []any) {
 	}
 }
 
-// checkFirstRunHashes checks that the secret row is the presented token's hash,
-// the way the account's own lookup finds it, that the same hash is what the
-// configured one is compared to, and that no configured hash was sent.
+// checkFirstRunHashes checks that the secret row is the presented token's hash and no configured hash was sent.
 func checkFirstRunHashes(t *testing.T, secretArgs []any) {
 	t.Helper()
 
@@ -460,8 +423,7 @@ func asBlob(arg any) []byte {
 	return blob
 }
 
-// checkInvitationLookup checks that the account write finds the invitation by
-// the hash of the whole token, as the kind of secret it is.
+// checkInvitationLookup checks that the account write finds the invitation by the hash of the whole token.
 func checkInvitationLookup(t *testing.T, user []any) {
 	t.Helper()
 
@@ -472,8 +434,7 @@ func checkInvitationLookup(t *testing.T, user []any) {
 	}
 }
 
-// checkCeremonyValues checks the account batch's arguments against what the
-// passkey and the begin fixed, and against the types D1 takes.
+// checkCeremonyValues checks the account batch's arguments against what the passkey and the begin fixed.
 func checkCeremonyValues(t *testing.T, pk passkey, user, credential []any) {
 	t.Helper()
 
@@ -507,10 +468,8 @@ func checkCeremonyValues(t *testing.T, pk passkey, user, credential []any) {
 }
 
 // TestRegistrationFinishOutcomes crosses the account write's outcomes from the
-// database's error text, through the real classification of the store, to what
-// registration tells the client: a write that finds the invitation used up
-// between begin and finish, a replay, a schema refusal and an outage each get
-// their own answer, and none leaks the cause.
+// database's error text through the store's classification to what registration
+// tells the client; none leaks the cause.
 func TestRegistrationFinishOutcomes(t *testing.T) {
 	t.Parallel()
 
@@ -585,8 +544,7 @@ func loginBegin(t *testing.T, h *harness) string {
 type loggedIn struct {
 	// cookie is the session cookie the browser would send back.
 	cookie *http.Cookie
-	// secret and session are the arguments of the secret insert and of the
-	// session insert.
+	// secret and session are the arguments of the secret insert and of the session insert.
 	secret, session []any
 	// body is the answer.
 	UserID    string `json:"userId"`
@@ -594,8 +552,7 @@ type loggedIn struct {
 	ExpiresAt int64  `json:"expiresAt"`
 }
 
-// logIn runs a login of pk over the credential lookup, with the one outcome
-// the session write answers with, and returns the response.
+// logIn runs a login of pk over the credential lookup, with the one outcome the session write answers with.
 func logIn(t *testing.T, h *harness, pk passkey, lookup, write step) (*httptest.ResponseRecorder, string) {
 	t.Helper()
 
@@ -607,7 +564,7 @@ func logIn(t *testing.T, h *harness, pk passkey, lookup, write step) (*httptest.
 }
 
 // sessionCookieOf returns the one cookie of a login, which must be the
-// HttpOnly, Secure, Lax, host-only session cookie, and must not be in the body.
+// HttpOnly, Secure, Lax, host-only session cookie, and not in the body.
 func sessionCookieOf(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
 	t.Helper()
 
@@ -624,10 +581,7 @@ func sessionCookieOf(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie 
 	return cookies[0]
 }
 
-// checkLogin checks a login that was accepted and returns what it wrote: the
-// lookup was by the registered credential id, the batch is the flags of that
-// passkey, the session's secret and then the session, and the answer names the registered account
-// without the token in its body.
+// checkLogin checks a login that was accepted and returns what it wrote, without the token in the body.
 func checkLogin(
 	t *testing.T, h *harness, rec *httptest.ResponseRecorder, pk passkey, account []store.Statement,
 ) loggedIn {
@@ -667,10 +621,8 @@ func checkLogin(
 }
 
 // TestLoginAndSessionFollowRegistration is the whole life of an account across
-// the features: registration writes it, login reads it back as D1 would return
-// it and writes a session, the key read of the boundary accepts that session
-// from exactly what login wrote, logout ends it, and a replay of the login is
-// the one 401 any failed login gets.
+// the features: registration, login, the boundary accepting the session from
+// what login wrote, logout, and a replay of the login as the one 401.
 func TestLoginAndSessionFollowRegistration(t *testing.T) {
 	t.Parallel()
 
@@ -690,8 +642,7 @@ func TestLoginAndSessionFollowRegistration(t *testing.T) {
 
 	checkSessionRow(t, login, account, challenge)
 
-	// The boundary accepts the session from exactly what login wrote, typed as
-	// D1 returns it, and names the same account.
+	// The boundary accepts the session from exactly what login wrote, typed as D1 returns it.
 	sessionRow := []any{login.secret[secretArgID], login.UserID, "admin", login.secret[secretArgExpires], ""}
 	stored := step{match: readSession, results: rows(sessionRow), err: nil}
 
@@ -704,9 +655,8 @@ func TestLoginAndSessionFollowRegistration(t *testing.T) {
 		t.Fatalf("userinfo = %d %s, want the registered user", rec.Code, rec.Body)
 	}
 
-	// The lookup is by the hash of the token the cookie carries, which is the
-	// hash login stored, as a session, at an instant.
-	// (the profile read follows it, so the session lookup is the second last call).
+	// The lookup is by the hash of the token the cookie carries; the profile read
+	// follows it, so the session lookup is the second last call.
 	read := h.exec.calls[len(h.exec.calls)-2][0].Args
 	if !slices.Equal(asBlob(read[0]), asBlob(login.secret[secretArgHash])) || read[1] != store.KindSession {
 		t.Errorf("lookup args = %v, want the hash login stored (%x) as a session", read, login.secret[secretArgHash])
@@ -720,14 +670,12 @@ func TestLoginAndSessionFollowRegistration(t *testing.T) {
 		t.Errorf("logout = %d %v, want 204 clearing the cookie", rec.Code, rec.Result().Cookies())
 	}
 
-	// The write binds the time, the secret's id and the account that owns it,
-	// and no kind: it ends the credential that was presented, whichever it is,
-	// and only if it is the user's.
+	// The write binds the time, the secret's id and the account, and no kind: it
+	// ends whichever credential was presented, and only if it is the user's.
 	checkRevokeArgs(t, h.lastCall()[0].Args, login.secret[secretArgID], login.UserID)
 }
 
-// checkRevokeArgs holds the arguments of the logout write: the time, the id of
-// the secret that was presented and the user who owns it.
+// checkRevokeArgs holds the arguments of the logout write.
 func checkRevokeArgs(t *testing.T, args []any, id, owner any) {
 	t.Helper()
 
@@ -736,9 +684,8 @@ func checkRevokeArgs(t *testing.T, args []any, id, owner any) {
 	}
 }
 
-// TestLoginReplayIsTheOne401: the same login response presented again meets the
-// database's refusal of the repeated grant, and is answered as any failed login,
-// with no cookie.
+// TestLoginReplayIsTheOne401: a replayed login meets the database's refusal of
+// the repeated grant and is answered as any failed login, with no cookie.
 func TestLoginReplayIsTheOne401(t *testing.T) {
 	t.Parallel()
 
@@ -759,10 +706,7 @@ func TestLoginReplayIsTheOne401(t *testing.T) {
 	}
 }
 
-// checkSessionRow checks the arguments of the secret and session inserts of a
-// login: the types the columns need, the values the ceremony fixed, the token
-// that went out in the cookie being the one whose hash was stored, and the
-// sizes the schema allows.
+// checkSessionRow checks the arguments of the secret and session inserts of a login.
 func checkSessionRow(t *testing.T, login loggedIn, account []store.Statement, challenge string) {
 	t.Helper()
 
@@ -789,9 +733,7 @@ func checkSessionRow(t *testing.T, login loggedIn, account []store.Statement, ch
 	})
 }
 
-// checkSessionSecret checks that the session's secret holds the hash of the
-// token the cookie carries, under the session kind and one id shared with the
-// session's own row, with times as the integers D1 takes.
+// checkSessionSecret checks that the session's secret holds the hash of the cookie's token.
 func checkSessionSecret(t *testing.T, login loggedIn) {
 	t.Helper()
 
@@ -822,10 +764,7 @@ func checkSessionSecret(t *testing.T, login loggedIn) {
 }
 
 // TestLoginFinishOutcomes crosses the credential lookup's answers, as D1 could
-// give them, to what login tells the client. An unknown or revoked account's
-// passkey and a passkey that fails verification are the same 401; a lookup the
-// database could not answer or answered in a shape the store does not trust is
-// the service's fault and says so.
+// give them, to what login tells the client.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestLoginFinishOutcomes(t *testing.T) {
@@ -930,10 +869,8 @@ func TestLoginFinishOutcomes(t *testing.T) {
 }
 
 // TestRegisteredProfileIsServedAsJSON crosses registration's profile column to
-// the users routes: the name goes into users.profile through the JSON encoder
-// (which escapes <, > and & and the line separators), and the users routes
-// send the stored text back inside their own JSON, which must still be the
-// name the registrant gave, beside the email address.
+// the users routes: the stored name, escaped by the JSON encoder, must come back
+// as the name the registrant gave.
 func TestRegisteredProfileIsServedAsJSON(t *testing.T) {
 	t.Parallel()
 
@@ -994,10 +931,7 @@ func TestRegisteredProfileIsServedAsJSON(t *testing.T) {
 	}
 }
 
-// checkAgentBatch checks the batch of an agent create: the agent of the
-// signed-in owner, its key's secret and the key's own row, whose hash is the
-// token's and whose expiry is the one reported, with the types and sizes the
-// schema accepts.
+// checkAgentBatch checks the batch of an agent create: the agent, its key's secret and the key's own row.
 func checkAgentBatch(t *testing.T, batch []store.Statement, created string, expires int64) {
 	t.Helper()
 
@@ -1030,8 +964,7 @@ func checkAgentBatch(t *testing.T, batch []store.Statement, created string, expi
 	})
 }
 
-// checkKeySecret checks that the key's secret stores the hash of the token that
-// was returned and the expiry that was reported with it.
+// checkKeySecret checks that the key's secret stores the hash of the returned token and its expiry.
 func checkKeySecret(t *testing.T, secretArgs []any, created string, expires int64) {
 	t.Helper()
 
@@ -1047,10 +980,7 @@ func checkKeySecret(t *testing.T, secretArgs []any, created string, expires int6
 }
 
 // TestAgentCreateWritesWhatTheSchemaAccepts crosses the agent create's batch
-// with the real key issuing: the agent, its key's secret and its key are written
-// for the signed-in account with the types and sizes the schema accepts, and
-// the token that comes back once is not accepted as a session, which is refused
-// before the database is asked.
+// with the real key issuing; the returned token is not accepted as a session.
 func TestAgentCreateWritesWhatTheSchemaAccepts(t *testing.T) {
 	t.Parallel()
 
@@ -1079,8 +1009,7 @@ func TestAgentCreateWritesWhatTheSchemaAccepts(t *testing.T) {
 
 	checkAgentBatch(t, h.lastCall(), created.Key.Token, created.Key.ExpiresAt)
 
-	// The agent's token is not a session, whatever the database would answer:
-	// the cookie parser refuses it, so there is no read at all.
+	// The agent's token is not a session: the cookie parser refuses it, so there is no read.
 	calls := h.exec.callCount()
 
 	rec = h.do(request{
@@ -1100,8 +1029,7 @@ func TestAgentCreateWritesWhatTheSchemaAccepts(t *testing.T) {
 	}
 }
 
-// bearerCreated is what the app returned for an agent create, as far as the
-// bearer test reads it.
+// bearerCreated is what the app returned for an agent create, as far as the bearer test reads it.
 type bearerCreated struct {
 	Agent struct {
 		Scopes []string `json:"scopes"`
@@ -1112,8 +1040,7 @@ type bearerCreated struct {
 	} `json:"key"`
 }
 
-// createAgentForBearer creates an agent as the signed-in member and returns the
-// response and the three statements of the batch the app wrote.
+// createAgentForBearer creates an agent as the signed-in member and returns the response and the batch's statements.
 func createAgentForBearer(t *testing.T) (*harness, bearerCreated, []store.Statement) {
 	t.Helper()
 
@@ -1138,10 +1065,7 @@ func createAgentForBearer(t *testing.T) (*harness, bearerCreated, []store.Statem
 	return h, created, h.lastCall()
 }
 
-// agentKeyRow is what D1 returns for the lookup of the key a create wrote: the
-// key's secret id and expiry, its owner, the agent's id and its stored scopes,
-// the key's own scope, and no organization and no sandbox, all as the batch
-// bound them.
+// agentKeyRow is what D1 returns for the lookup of the key a create wrote.
 func agentKeyRow(batch []store.Statement) []any {
 	agent, secretArgs, key := batch[0].Args, batch[1].Args, batch[2].Args
 
@@ -1151,12 +1075,9 @@ func agentKeyRow(batch []store.Statement) []any {
 	}
 }
 
-// TestAgentKeyIsAcceptedAsABearerWithTheScopesItWasGiven crosses the whole of
-// scopes with the real store SQL's types: the agent's key, created and written by
-// a create, is presented as a bearer token to a database that answers a lookup
-// of that key with the agent's stored scopes. It reads agents (the default agent
-// bundle) and cannot create them, and what the key's row stores as its scope is
-// what it may do.
+// TestAgentKeyIsAcceptedAsABearerWithTheScopesItWasGiven: the agent's key,
+// created by a create, is presented as a bearer and may do what its stored
+// scopes say (it reads agents and cannot create them).
 func TestAgentKeyIsAcceptedAsABearerWithTheScopesItWasGiven(t *testing.T) {
 	t.Parallel()
 
@@ -1187,11 +1108,8 @@ func TestAgentKeyIsAcceptedAsABearerWithTheScopesItWasGiven(t *testing.T) {
 		t.Errorf("lookup args = %v, want the hash the create stored", read)
 	}
 
-	// Creating needs agent:create and renaming agent:update, which the default
-	// agent bundle lacks: both are refused at the boundary, so the only database
-	// call is the key's own lookup. (An agent that held agent:update would still be
-	// refused renaming, as agents are peers: that is a different code, and is
-	// pinned by the agents package.)
+	// Creating and renaming need scopes the default agent bundle lacks: refused
+	// at the boundary, so the only database call is the key's own lookup.
 	h.expect(step{match: readAPIKey, results: rows(row), err: nil})
 	wantBearer(t, h, request{method: http.MethodPost, path: "/api/agent", body: `{"name":"child"}`, headers: headers},
 		http.StatusForbidden, "insufficient_scope")
@@ -1206,11 +1124,8 @@ func TestAgentKeyIsAcceptedAsABearerWithTheScopesItWasGiven(t *testing.T) {
 	}
 }
 
-// TestAnAPIKeyEndsItself: logout is key:revoke_self, so the API key a request
-// presented can end itself, with no scope at all, through the real SQL: the
-// write binds the time, the key's own secret id and its owner, and nothing about
-// its kind. The default agent bundle cannot revoke agents, and still can sign
-// itself out.
+// TestAnAPIKeyEndsItself: logout is key:revoke_self, so the presented API key can
+// end itself with no scope at all, through the real SQL.
 func TestAnAPIKeyEndsItself(t *testing.T) {
 	t.Parallel()
 
@@ -1233,8 +1148,7 @@ func TestAnAPIKeyEndsItself(t *testing.T) {
 	}
 }
 
-// wantBearer sends req and checks its status and, when given, that the body
-// carries code.
+// wantBearer sends req and checks its status and, when given, that the body carries code.
 func wantBearer(t *testing.T, h *harness, req request, status int, code string) {
 	t.Helper()
 

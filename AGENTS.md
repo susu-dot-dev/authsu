@@ -28,7 +28,7 @@ Read [docs/DOCS.md](docs/DOCS.md) before touching a doc or writing more than a o
 - **Most changes edit no design doc.** Implementing, extending or refactoring an existing decision is not a reason to edit one. Edit a design doc only when a *decision* changes, and then rewrite the paragraph as if it had always said so. Never append a bullet, caveat or "update", and never describe the change or what it replaced.
 - **Design docs never contain** identifiers from the code (functions, fields, columns, routes, scope names, error codes), numbers the code defines (lifetimes, limits, sizes), inventories or tables of any of those, step-by-step behaviour, history ("was", "no longer", "used to"), or time-bound claims ("today", "not yet", "planned"). Edge cases and race analyses go in the test or code comment that pins them.
 - **Size is the alarm.** A design doc is about a thousand words. If an edit grows one by more than a paragraph, you are describing the code: stop and put it in a comment instead. Prefer deleting.
-- **Comments explain why, never what, and never history.** Godoc states the contract. A package comment is a short overview that points at the design doc, not a restatement of its routes. Do not cite doc sections from code.
+- **Most code needs no comment, and a paragraph of comment is a flag.** Design rationale goes in the design doc, with a one-line pointer in code. A technical choice is justified by making the code clearer, not by explaining it. A pinned behaviour is explained in the test that pins it. A comment is for the exceptional case the code cannot show. Godoc is a sentence or two of contract, never a route or error-code list, never history, and never cites a doc section.
 
 ## Cloudflare: check current docs
 

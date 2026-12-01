@@ -350,11 +350,9 @@ func TestPatchProfileOfARevokedAgentIsRefused(t *testing.T) {
 	}
 }
 
-// TestStoredProfileIsCheckedOnTheWayOut: a stored profile that is not a JSON
-// object is logged, naming the agent, and the agent is served with an empty one,
-// in every response that shows an agent. The request does not fail, so one
-// corrupt row cannot hide the others, nor report a revocation that was applied
-// as failed. A profile that is an object is sent as stored.
+// TestStoredProfileIsCheckedOnTheWayOut: a corrupt stored profile is logged and
+// served as empty; the request does not fail, so one row cannot hide the others
+// nor report an applied revocation as failed.
 func TestStoredProfileIsCheckedOnTheWayOut(t *testing.T) {
 	t.Parallel()
 

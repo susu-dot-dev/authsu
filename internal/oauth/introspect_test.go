@@ -27,9 +27,8 @@ const bothMCP = "mcp:read mcp:write"
 // for the resource.
 const inactiveBody = `{"active":false}` + "\n"
 
-// introspectForm is what the app client sends to ask about token: the token and the
-// client's id and secret in the body (client_secret_post). There is no resource: the
-// audience is the authenticated caller's.
+// introspectForm is what the app sends: token, client_id and secret. There is no resource;
+// the audience is the caller's.
 func introspectForm(token string) url.Values {
 	return url.Values{
 		"token": {token}, "client_id": {audience.AppClientID}, "client_secret": {testAppSecret},
@@ -49,9 +48,8 @@ func (r *rig) introspected(token string) map[string]any {
 	return decodeNumbers(r.t, rec.Body.Bytes())
 }
 
-// liveRig is a rig with one live grant of an ordinary client for the app resource,
-// approved for openid and one scope, whose code was exchanged 30 seconds after
-// consent, at the instant it returns, and whose clock is 5 minutes on.
+// liveRig is a rig with one live app-resource grant of an ordinary client, approved for openid
+// and one scope.
 func liveRig(t *testing.T) (*rig, tokenBody, time.Time) {
 	t.Helper()
 
@@ -66,12 +64,8 @@ func liveRig(t *testing.T) (*rig, tokenBody, time.Time) {
 	return r, tokens, issuedAt
 }
 
-// TestIntrospectActive: a live access token for the app resource is described
-// exactly, to the authenticated app client: who it speaks for (the user, and the
-// agent that holds the grant), what it may do (its effective scope), for whom it was
-// issued and for what resource, and when it was issued and stops. The numbers are
-// integers within 2^53-1. The store is asked with the token, the App resource, which
-// the caller's identity gave and the request did not, and the instant.
+// TestIntrospectActive: a live app token is described exactly; the store is asked with the
+// App resource the caller's identity gave, never the request.
 func TestIntrospectActive(t *testing.T) {
 	t.Parallel()
 
@@ -131,10 +125,8 @@ func TestIntrospectAfterARefresh(t *testing.T) {
 	}
 }
 
-// TestOrganizationClaim: the organization an ID token and an introspection answer
-// name is the one of the account the grant is for, whichever account that is: it is
-// the account's own and never another's, and the two agree. (An account's
-// organization is fixed when it is created, so nothing moves between the two.)
+// TestOrganizationClaim: the ID token and introspection name the grant's own account's
+// organization, and agree.
 func TestOrganizationClaim(t *testing.T) {
 	t.Parallel()
 
@@ -220,9 +212,7 @@ func inactives() map[string]inactive {
 		"a token at the instant it expires": asked(func(c *inactive) {
 			c.undo = func(r *rig) { r.now = r.now.Add(auth.AccessTokenLifetime) }
 		}),
-		// The token's own resource is what is compared, and the caller's is the app's:
-		// a token for authsu's own API, however it came to be, is not the app's to ask
-		// about, and says nothing of whether it is live.
+		// The token's own resource is compared, so an Auth token is not the app's to ask about.
 		"a token for authsu's own API": asked(func(c *inactive) { c.grantFor = authResourceURL }),
 		"a token for the development table's app resource": asked(func(c *inactive) {
 			c.grantFor = audience.DevelopmentApp
@@ -256,10 +246,8 @@ func (c inactive) arrange(t *testing.T, r *rig) {
 	}
 }
 
-// TestIntrospectIsInactiveForEverythingElse: a token that is not a live access
-// token for the app resource is {"active":false}, and every way of not being one is
-// the same answer: no error, no hint. A token that cannot be an access token never
-// reaches the store.
+// TestIntrospectIsInactiveForEverythingElse: every way of not being a live app access token is
+// the same answer, so there is no oracle; unparseable tokens never reach the store.
 func TestIntrospectIsInactiveForEverythingElse(t *testing.T) {
 	t.Parallel()
 
@@ -291,10 +279,8 @@ func TestIntrospectIsInactiveForEverythingElse(t *testing.T) {
 	}
 }
 
-// TestIntrospectExchangedTokenIsInactive: the token a token exchange issues is for
-// authsu's own API, and is inactive to the app whose exchange it came from: it is a
-// credential at the API, not a token of the app, while the subject it was issued
-// from is active.
+// TestIntrospectExchangedTokenIsInactive: an exchanged token is for authsu's API, so inactive to
+// the app while its subject is active.
 func TestIntrospectExchangedTokenIsInactive(t *testing.T) {
 	t.Parallel()
 
@@ -307,15 +293,12 @@ func TestIntrospectExchangedTokenIsInactive(t *testing.T) {
 	}
 }
 
-// authFailures are the ways the caller fails to authenticate. Every one is the one
-// 401 invalid_client with the Basic challenge, and learns nothing else: the token is
-// not looked at and the store is not asked.
+// authFailures are the ways the caller fails to authenticate: one 401 with the Basic
+// challenge, token unread.
 func authFailures() map[string]clientFailure {
 	failures := clientAuthenticationFailures()
 
-	// The exchange's table is written for its form (a client_secret in the body of a
-	// request that also carries a subject); the rows here are the same failures of the
-	// client, whatever the request is for, and one that has no credential at all.
+	// The exchange's table is written for its form; these rows hold for any request.
 	failures["no credential at all"] = clientFailure{edit: dropAll("client_secret", "client_id")}
 
 	// A secret over the route's cap is refused by the boundary before the handler runs.
@@ -324,10 +307,8 @@ func authFailures() map[string]clientFailure {
 	return failures
 }
 
-// TestIntrospectClientAuthentication: the caller must be the app client, by the
-// same rules as the exchange (client_secret_basic or client_secret_post, never
-// both, the app's id), or it is 401 invalid_client with the Basic challenge, before
-// anything of the request is read.
+// TestIntrospectClientAuthentication: the same rules as the exchange, else 401 invalid_client
+// before anything is read.
 func TestIntrospectClientAuthentication(t *testing.T) {
 	t.Parallel()
 
@@ -429,9 +410,8 @@ func TestIntrospectRefusesTwoAuthorizationHeaders(t *testing.T) {
 	wantChallenge(t, rec)
 }
 
-// TestIntrospectAuthenticatesBeforeReadingTheRequest: a bad secret is invalid_client
-// whatever else is wrong with the request, so the secret cannot be tried against the
-// rest, and a good secret does not hide a request that is wrong.
+// TestIntrospectAuthenticatesBeforeReadingTheRequest: a bad secret is invalid_client whatever else
+// is wrong, so it cannot be tried against the rest.
 func TestIntrospectAuthenticatesBeforeReadingTheRequest(t *testing.T) {
 	t.Parallel()
 
@@ -446,9 +426,7 @@ func TestIntrospectAuthenticatesBeforeReadingTheRequest(t *testing.T) {
 	wantOAuthError(t, r.postForm(oauth.PathIntrospect, good), http.StatusBadRequest, codeInvalidReq)
 }
 
-// TestIntrospectSecretIsComparedInConstantTime: as for the exchange, secrets that
-// share a prefix of every length with the real one are all refused alike, and the
-// real one accepted; the source compares through the one shared function (sameSecret).
+// TestIntrospectSecretIsComparedInConstantTime: as for the exchange, via the shared sameSecret.
 func TestIntrospectSecretIsComparedInConstantTime(t *testing.T) {
 	t.Parallel()
 
@@ -467,9 +445,8 @@ func TestIntrospectSecretIsComparedInConstantTime(t *testing.T) {
 	}
 }
 
-// TestIntrospectDeploymentWithoutASecret: a deployment whose APP_CLIENT_SECRET is
-// missing or not a secret answers introspection, and the exchange, with a 503, and
-// never accepts an empty or short secret in its place.
+// TestIntrospectDeploymentWithoutASecret: a missing or invalid secret is a 503, never an accepted
+// empty or short secret.
 func TestIntrospectDeploymentWithoutASecret(t *testing.T) {
 	t.Parallel()
 
@@ -493,9 +470,8 @@ func TestIntrospectDeploymentWithoutASecret(t *testing.T) {
 	}
 }
 
-// TestIntrospectRefusesAMalformedRequest: a caller that does not say which token has
-// not asked a question; a repeated recognised parameter is ambiguous. The store is
-// not asked.
+// TestIntrospectRefusesAMalformedRequest: a missing token or repeated parameter is refused and the
+// store is not asked.
 func TestIntrospectRefusesAMalformedRequest(t *testing.T) {
 	t.Parallel()
 
@@ -525,9 +501,7 @@ func TestIntrospectRefusesAMalformedRequest(t *testing.T) {
 				body = tt.raw
 			}
 
-			// Every one is refused as the request it is, a 400: the syntax and the
-			// repeats of the form are judged before the client is authenticated, as at
-			// the token endpoint, and the token is required after it.
+			// Syntax and repeats are judged before the client is authenticated.
 			wantOAuthError(t, r.postRaw(oauth.PathIntrospect, body), http.StatusBadRequest, tt.code)
 
 			if len(r.store.calls) != 0 {
@@ -537,8 +511,7 @@ func TestIntrospectRefusesAMalformedRequest(t *testing.T) {
 	}
 }
 
-// TestIntrospectAnEmptyBodyIsNoClient: a request with nothing in it has no
-// credentials, so it is not a malformed request but an unauthenticated one: the
+// TestIntrospectAnEmptyBodyIsNoClient: an empty body is unauthenticated, not malformed, because the
 // client is authenticated before the token is required.
 func TestIntrospectAnEmptyBodyIsNoClient(t *testing.T) {
 	t.Parallel()
@@ -550,11 +523,8 @@ func TestIntrospectAnEmptyBodyIsNoClient(t *testing.T) {
 	wantChallenge(t, rec)
 }
 
-// TestIntrospectIgnoresUnknownParameters: a parameter the endpoint does not read is
-// ignored, as at the token endpoint (RFC 6749 section 3.1, RFC 7662 section 2.1,
-// httpapi.ParseParams): a client that sends one still works, and one that is repeated
-// is no worse. A resource, which the endpoint used to read, is one of them: the
-// audience is the caller's, and a request cannot choose another.
+// TestIntrospectIgnoresUnknownParameters: unknown parameters are ignored (RFC 6749 section 3.1), a
+// resource included, because the audience is the caller's.
 func TestIntrospectIgnoresUnknownParameters(t *testing.T) {
 	t.Parallel()
 
@@ -591,9 +561,7 @@ func TestIntrospectIgnoresUnknownParameters(t *testing.T) {
 	}
 }
 
-// TestIntrospectTokenTypeHint: the hint is read as a recognised parameter and
-// ignored, whatever it says, for every kind of token: the answer is the one the token
-// itself gives, and only an access token of the app is ever active.
+// TestIntrospectTokenTypeHint: the hint is read and ignored; only the token decides.
 func TestIntrospectTokenTypeHint(t *testing.T) {
 	t.Parallel()
 
@@ -642,9 +610,7 @@ type effectiveCase struct {
 	// ask is the scope of the authorization request, for the app resource.
 	ask string
 
-	// chosen is the agent.new.appScopes the user chose at consent: the app scopes the
-	// agent consent created is written with (nil is none, which is also what an
-	// approval that does not say gets).
+	// chosen is the agent.new.appScopes the user chose (nil is none).
 	chosen []string
 
 	// agent, when set, replaces the app scope list consent wrote with this stored
@@ -658,12 +624,8 @@ type effectiveCase struct {
 	want string
 }
 
-// effectiveCases are the scopes a token reports through the route: the token's
-// scope limited to what the app resource defines, in the token's order, and, for the
-// app's own names (pages:*, mcp:*), to the app scopes the agent that holds the grant
-// has now. The OpenID Connect words are never bounded by the agent, nor is a grant
-// the user holds. The authsu-owned term is tested at the function
-// (TestEffectiveScopeBoundsAuthsuNamesByTheAgent).
+// effectiveCases are the scopes reported: the token's scope limited to what the app defines and
+// to the agent's app scopes; OpenID Connect words and user-held grants are not bounded.
 func effectiveCases() map[string]effectiveCase {
 	const (
 		all     = "openid profile email pages:read pages:write pages:share mcp:read mcp:write"
@@ -761,9 +723,7 @@ func (r *rig) exchangedWithApp(edit func(url.Values), chosen []string) tokenBody
 	return wantTokens(r.t, r.postForm(oauth.PathToken, codeForm(code)))
 }
 
-// TestIntrospectEffectiveScope: the scope reported is the token's scope limited to
-// what the app resource defines and to the app scopes the agent that holds the
-// grant has, in the token's order; empty is still active, with no scope member.
+// TestIntrospectEffectiveScope: the reported scope is bounded as above; empty is still active.
 func TestIntrospectEffectiveScope(t *testing.T) {
 	t.Parallel()
 
@@ -812,10 +772,8 @@ func TestIntrospectEffectiveScope(t *testing.T) {
 	}
 }
 
-// TestIntrospectEffectiveScopeIsReadLive: the agent's app scopes are read at every
-// question, so narrowing (or widening) them, as PATCH /api/agent/{id} does, shows
-// at the very next introspection of a token that was issued before, with no write
-// to the token; the agent's authsu scopes are not the app's list and change nothing.
+// TestIntrospectEffectiveScopeIsReadLive: agent app scopes are read at every question, so changing
+// them shows at the next introspection with no write to the token.
 func TestIntrospectEffectiveScopeIsReadLive(t *testing.T) {
 	t.Parallel()
 
@@ -847,14 +805,8 @@ func TestIntrospectEffectiveScopeIsReadLive(t *testing.T) {
 	}
 }
 
-// TestEffectiveScopeBoundsNamesByTheAgentsLists is the agent's term of the effective
-// scope, called directly so that it is exercised at both resources and for every
-// owner of a name. A name the authsu resource defines on its own is kept only if the
-// agent that holds the grant has it in its scopes (read now from its stored list, a
-// bundle granting its members), and a name the App resource defines on its own only
-// if the agent has it in its app scopes (read leniently, so a damaged list holds
-// none); the OpenID Connect words are the agent's neither way, and a grant with no
-// agent is bounded by the resource alone. The order is the token's, each name once.
+// TestEffectiveScopeBoundsNamesByTheAgentsLists calls the agent term directly, for both resources
+// and every owner of a name.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestEffectiveScopeBoundsNamesByTheAgentsLists(t *testing.T) {
@@ -951,10 +903,7 @@ func TestEffectiveScopeBoundsNamesByTheAgentsLists(t *testing.T) {
 	}
 }
 
-// consentAgentCases are the agent an approval names and the list the write must
-// leave: a new agent is created with exactly the scopes the user chose (none, if
-// they chose none, whatever the request approved, at either resource), and an
-// existing agent is attached as it is and is never written.
+// consentAgentCases are the agent an approval names and the list the write must leave.
 func consentAgentCases() map[string]struct {
 	resource string
 	ask      string
@@ -997,12 +946,8 @@ func consentAgentCases() map[string]struct {
 	}
 }
 
-// TestConsentNeverWritesAnAgentsList: an agent's list is changed only through the
-// agent routes. Through the real consent route, a new agent is created with exactly
-// the list the user chose (the default agent list if they named none, and nothing if
-// they named an empty one), and an existing agent is
-// attached with its list as it was, whatever the request approved, at either
-// resource.
+// TestConsentNeverWritesAnAgentsList: consent creates an agent with exactly the chosen list and
+// attaches an existing one unchanged.
 func TestConsentNeverWritesAnAgentsList(t *testing.T) {
 	t.Parallel()
 
@@ -1110,9 +1055,8 @@ func TestIntrospectMethods(t *testing.T) {
 	}
 }
 
-// TestIntrospectReadsNoOtherCredential: a session, an API key, a bearer token or a
-// cookie sent beside the client's credentials changes nothing, and without them is
-// no credential: the endpoint authenticates the client and nothing else.
+// TestIntrospectReadsNoOtherCredential: a session, key, bearer token or cookie beside the client's
+// credentials changes nothing.
 //
 //nolint:tparallel // the rows share one rig, whose fake store appends to its call record unguarded
 func TestIntrospectReadsNoOtherCredential(t *testing.T) {
@@ -1164,9 +1108,8 @@ func TestIntrospectReadsNoOtherCredential(t *testing.T) {
 	wantOAuthError(t, r.serve(noClient), http.StatusUnauthorized, codeInvalidClient)
 }
 
-// TestIntrospectFailures: a store that cannot answer is not "inactive": a resource
-// server must tell the two apart, so it is the store's classified failure, with fixed
-// text.
+// TestIntrospectFailures: a store failure is not "inactive"; a resource server must tell them
+// apart.
 func TestIntrospectFailures(t *testing.T) {
 	t.Parallel()
 
@@ -1248,18 +1191,15 @@ func TestIntrospectionMetadata(t *testing.T) {
 	}
 }
 
-// orderCredential is a way of presenting the client to introspection, with what
-// it adds to the form, the header it sends, and the status of the form without a
-// repeat.
+// orderCredential is a way of presenting the client, with its form, header and expected
+// status without a repeat.
 type orderCredential struct {
 	form   func(url.Values)
 	header string
 	status int
 }
 
-// orderCredentials are the ways the client is presented in TestIntrospectOrder: the
-// answer to the form without a repeat is the client's authentication, 401 for none
-// and for a wrong one and 200 for the right one by either method.
+// orderCredentials are the presentations: 401 for none or wrong, 200 for right.
 func orderCredentials() map[string]orderCredential {
 	wrong := strings.Repeat("z", len(testAppSecret))
 
@@ -1276,12 +1216,8 @@ func orderCredentials() map[string]orderCredential {
 	}
 }
 
-// TestIntrospectOrder pins the order introspection answers in: the form's syntax,
-// then the client, then the token (see introspect's godoc). A form that repeats a
-// parameter the endpoint reads is 400 invalid_request whoever sent it, with no
-// credentials, wrong ones or right ones, because the repeat is refused before the
-// client is looked at and says nothing of any secret or token; the same form
-// without the repeat is 401 for the first two and 200 for the last.
+// TestIntrospectOrder pins the order: form syntax, then client, then token. A repeated parameter is
+// 400 whatever the credentials.
 func TestIntrospectOrder(t *testing.T) {
 	t.Parallel()
 

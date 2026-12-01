@@ -144,10 +144,8 @@ func TestToolsAreListed(t *testing.T) {
 	}
 }
 
-// TestToolCallsBecomeTheRoutesRequest: for every tool, the arguments become
-// the method, path and body of the route's request, and the caller's own
-// Authorization header is what goes with it. This table is the record of which
-// route each tool reaches.
+// TestToolCallsBecomeTheRoutesRequest is the record of which route each tool
+// reaches, with the caller's own Authorization header.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestToolCallsBecomeTheRoutesRequest(t *testing.T) {
