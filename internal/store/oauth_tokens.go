@@ -1234,7 +1234,7 @@ const exchangedSubjectConditions = tokenForResource + `
 //
 // The subject access token's own scope (t.scope) is deliberately not read: it says
 // what the subject may do, and the issued token's scope is the exchange's own, from
-// its allow-list (docs/oauth_design.md, "Token exchange").
+// its allow-list (docs/oauth_design.md).
 //
 // The parameters ?1 to ?5 are the subject check's own (liveAccessTokenConditions'
 // and exchangedSubjectConditions'), and ?6 to ?9 are this statement's. Arguments,

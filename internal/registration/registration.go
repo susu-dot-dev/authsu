@@ -41,7 +41,7 @@
 // names an organization is ignored. It is a POST so the token is in the body and
 // never in a URL, as in begin. It answers a token that cannot be redeemed as
 // begin does, with one answer however it fails. Like begin, it needs rate
-// limiting (docs/registration_design.md, open questions).
+// limiting (docs/registration_design.md).
 //
 // All three routes are open (auth.None): the caller has no session yet.
 //

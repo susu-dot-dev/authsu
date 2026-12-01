@@ -14,9 +14,8 @@ import (
 )
 
 // This file holds what an exchange does to the other grants of the same user,
-// client and resource (docs/oauth_design.md, "One live grant per user, client and
-// resource"): a code that is exchanged ends the grants consented before it, with
-// their access tokens, and nothing else. The fake store models the write as plain
+// client and resource (docs/oauth_design.md): a code that is exchanged ends the
+// grants consented before it, with their access tokens, and nothing else. The fake store models the write as plain
 // Go and the real statement is held in internal/store and e2e; what is held here is
 // the feature's side, through the routes: which grant stays live in every order of
 // consent and exchange, and that a refused exchange ends nothing.

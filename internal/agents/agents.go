@@ -233,7 +233,7 @@ type Agent struct {
 // "marshal_failed" with nothing to say which row it was. A profile that is not a
 // JSON object is logged, naming the agent, and replaced by an empty object: the
 // agent is still listed and a revocation that was applied is still reported as
-// done (docs/users_design.md, "Stored data is checked on the way out").
+// done (docs/users_design.md).
 func (d Deps) present(req httpapi.Request, stored store.Agent) Agent {
 	status := StatusActive
 	if stored.RevokedAt != nil {

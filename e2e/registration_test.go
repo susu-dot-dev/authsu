@@ -2540,7 +2540,7 @@ func TestRegistrationSecondAccountViaFirstRun(t *testing.T) {
 // only the exact code of a redeemable, role-bearing invitation does.
 //
 // The first-run invitation is created by the first registration, and only on a
-// database with no invitation at all (docs/first_run_design.md, stage 1). So the
+// database with no invitation at all (docs/first_run_design.md). So the
 // bystanders are added after the first admin registered, and the two checks that
 // follow are that they stay refused and that, had they existed first, first run
 // could not have started.
@@ -2585,7 +2585,7 @@ func TestRegistrationOtherInvitationsAreInert(t *testing.T) {
 // TestRegistrationFirstRunIgnoresTheCap seeds a first_run invitation that allows
 // two accounts (num_invites = 2), which only a hand-edited database can hold.
 // first_run is additionally bound to "no account exists at all" in the write
-// (docs/first_run_design.md, stage 2), so the cap of two must not admit a
+// (docs/first_run_design.md), so the cap of two must not admit a
 // second account: this is the one multi-use shape that has a role, and it
 // proves the stage-2 condition is the SQL's, independent of the cap.
 //

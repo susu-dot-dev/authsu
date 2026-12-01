@@ -16,7 +16,7 @@ import (
 
 // This file is the RFC 8693 token exchange (grant_type
 // urn:ietf:params:oauth:grant-type:token-exchange) of POST /oauth/token. See
-// docs/oauth_design.md, "Token exchange", for why it exists. In short: the Pages
+// docs/oauth_design.md for why it exists. In short: the Pages
 // app holds a user's access token, which is good at the App resource, and needs
 // to call authsu's own API (the Auth resource) for that user. It exchanges the
 // one for the other, here.

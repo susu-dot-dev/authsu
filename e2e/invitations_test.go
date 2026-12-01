@@ -1725,7 +1725,7 @@ func TestInvitationFirstRunSingleUse(t *testing.T) {
 				created++
 			case r.status == http.StatusForbidden && r.errorCode() == invCodeInvalidReg:
 			// The race the read before the write cannot close: the conditional insert
-			// refused it (registration_design.md, "Failure of the atomic write").
+			// refused it (docs/registration_design.md).
 			case r.status == http.StatusConflict && r.errorCode() == "registration_accept_failed":
 			default:
 				t.Errorf("finish = %d %s, want 201, 403 invalid_invitation or 409 registration_accept_failed", r.status, r.body)

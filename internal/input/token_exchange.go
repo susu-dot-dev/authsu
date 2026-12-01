@@ -31,7 +31,7 @@ const (
 	// client_assertion is the user's access token. RFC 7521 section 4.2 lets a
 	// profile define its own assertion type as an absolute URI, and this is that:
 	// a private-use URN under the "authsu" name, never a JWT, because authsu does
-	// not read JWTs (docs/oauth_design.md, "The ID token is the only JWT").
+	// not read JWTs (docs/oauth_design.md).
 	ClientAssertionTypeAccessToken = "urn:authsu:params:oauth:client-assertion-type:access-token"
 )
 
