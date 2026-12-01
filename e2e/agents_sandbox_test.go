@@ -75,6 +75,7 @@ type sbView struct {
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
 	Scopes    []string `json:"scopes"`
+	AppScopes []string `json:"appScopes"`
 	Status    string   `json:"status"`
 	CreatedAt int64    `json:"createdAt"`
 	Labels    []string `json:"labels"`

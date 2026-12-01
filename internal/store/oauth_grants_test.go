@@ -641,7 +641,7 @@ func agentGrantCases(t *testing.T) []agentGrantCase {
 	withAgent.ID, withAgent.AgentID = grantIDAt(7), grantNewAgent
 	withAgent.NewAgent = &store.GrantAgent{
 		Name: mustAgentName(t, "ボット 🤖"), MaxActive: 25, Scopes: scope.List{"agent:read", "org:read"},
-		Profile: mustAgentProfile(t, "courier"),
+		Profile: mustAgentProfile(t, "courier"), AppScopes: appScopesNamed("mcp:write", "pages:read"),
 	}
 	withAgent.Nonce = &nonce
 	withAgent.ClientName = "デプロイ 🔑"
@@ -726,11 +726,12 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 				"AND (a.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g WHERE g.id = a.sandbox_id AND g.expires_at > ?4))) < ?6",
 			},
 			// A consent never puts the agent it creates in a sandbox: ?7 is NULL. The
-			// scopes (?3) and profile (?9) are the ones the user chose.
+			// scopes (?3), profile (?9) and app scopes (?10) are the ones the user
+			// chose.
 			args: []any{
 				grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(),
 				grant.CreatedAt.Unix(), grant.Owner, int64(grant.NewAgent.MaxActive), nil, store.OrgKindSandbox,
-				grant.NewAgent.Profile.JSON(),
+				grant.NewAgent.Profile.JSON(), grant.NewAgent.AppScopes.JSON(),
 			},
 		})
 	}

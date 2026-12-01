@@ -358,6 +358,27 @@ const ownerHasRoomForAgent = `(SELECT count(*) FROM agents a WHERE a.user_id = u
          AND (a.sandbox_id IS NULL
               OR EXISTS (SELECT 1 FROM orgs g WHERE g.id = a.sandbox_id AND g.expires_at > ?4))) < ?6`
 
+// appScopesWithinCreator holds when every name of the JSON array ?8 is a name of
+// the app_scopes of the row aliased c, the agent that bounds the new agent's app
+// scopes. It is part of the write (insertAgentByAgentQuery), so it reads c as the
+// insert reads it: there is no earlier read for another request to make stale. An
+// empty array is within every list, so an agent with no app scopes may still
+// create an agent that has none. A stored list that is not a JSON array makes
+// json_each fail, which fails the batch as a defect and creates nothing, the safe
+// way to fail; the column's CHECK keeps it text, and every write of it is Go's.
+// json_each is part of the JSON functions D1 supports (see scopeWithinGrant).
+//
+// appScopesWithinGuard is the same rule for the guard statement that precedes
+// it (agentAppScopesGuardQuery), which numbers the list ?3. A test holds the two
+// to the same text with the number taken out (TestAppScopesBoundIsOneRule), so the
+// guard and the insert cannot disagree about what "within" is.
+const (
+	appScopesWithinCreator = `NOT EXISTS (SELECT 1 FROM json_each(?8) n
+         WHERE NOT EXISTS (SELECT 1 FROM json_each(c.app_scopes) h WHERE h.value = n.value))`
+	appScopesWithinGuard = `NOT EXISTS (SELECT 1 FROM json_each(?3) n
+         WHERE NOT EXISTS (SELECT 1 FROM json_each(c.app_scopes) h WHERE h.value = n.value))`
+)
+
 // insertAgentQuery creates an agent for a user, if the user may have another.
 // The conditions are part of the write, because D1 has no interactive
 // transaction and a count read before it would race with another create:
@@ -385,22 +406,27 @@ const ownerHasRoomForAgent = `(SELECT count(*) FROM agents a WHERE a.user_id = u
 // RETURNING gives the scopes and the sandbox the row was written with, so a
 // caller reports what is stored and not what it offered.
 //
-// The agent's app scopes are written as '[]', the empty list, out in full and not
-// left to the column's default: no create can name them yet.
+// The agent's app scopes are the list the create names (?10, the JSON text of an
+// audience.AppScopes, '[]' for none), written out in full and not left to the
+// column's default. They are the request's, never copied from anywhere; whether
+// they may be what the request names is the caller's rule, which an agent's create
+// (insertAgentByAgentQuery) and a create through an OAuth access token whose grant
+// an agent holds (agentAppScopesGuardQuery) enforce in the same batch.
 //
 // Arguments, by number: ?1 id, ?2 name, ?3 scopes, ?4 created_at, ?5 user id,
 // ?6 the maximum active agents a user may have, ?7 the sandbox or NULL for an
-// ordinary agent, ?8 the kind of a sandbox, ?9 the profile (JSON text).
+// ordinary agent, ?8 the kind of a sandbox, ?9 the profile (JSON text), ?10 the
+// app scopes (JSON text).
 const insertAgentQuery = `
 INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)
-SELECT ?1, u.id, ?2, ?3, ?4, ?7, ?9, '[]'
+SELECT ?1, u.id, ?2, ?3, ?4, ?7, ?9, ?10
 FROM users u
 WHERE u.id = ?5
   AND u.revoked_at IS NULL
   AND ` + ownerHasRoomForAgent + `
   AND (?7 IS NULL OR EXISTS (SELECT 1 FROM orgs g JOIN org_admins m ON m.org_id = g.id
                              WHERE g.id = ?7 AND g.kind = ?8 AND g.expires_at > ?4 AND m.user_id = u.id))
-RETURNING scopes, sandbox_id`
+RETURNING scopes, sandbox_id, app_scopes`
 
 // agentSandboxGuardQuery is the first statement of a create that names a
 // sandbox. It writes nothing when the sandbox is usable: it selects a row only
@@ -425,6 +451,44 @@ WHERE NOT EXISTS (SELECT 1 FROM orgs g JOIN org_admins m ON m.org_id = g.id
 // SQLite names it in "NOT NULL constraint failed: org_admins.org_id".
 const agentSandboxGuardColumn = "org_admins.org_id"
 
+// agentAppScopesGuardQuery is the statement that comes before an agent insert
+// whose app scopes are bounded by an agent's (an agent's own create, and a create
+// through an OAuth access token whose grant an agent holds). It writes nothing
+// when the list is within the agent's: it selects a row only when it is NOT, and
+// that row has a NULL created_at, which the NOT NULL of org_admins.created_at
+// refuses. The batch then fails as a conflict, which rolls everything back, and
+// which column failed says why: it is the sandbox guard's own device
+// (agentSandboxGuardQuery, which NULLs org_id), and the two are told apart by the
+// column's name (agentAppScopesGuardColumn), which no other statement of a create
+// leaves NULL.
+//
+// The agent is read here as the insert reads it, in the same transaction and the
+// same instant, and the condition is the same text (appScopesWithinGuard against
+// appScopesWithinCreator), so the two cannot disagree. It also refuses when the
+// agent is not the owner's, is revoked or does not exist, as the insert itself
+// does (the agent's create joins the creating agent active), and that refusal is
+// the same conflict, which is why the key insert's own failure is not what a
+// narrowed creator is told: every refusal of a create with a bound is a conflict
+// the feature cannot tell from the limit, except this column's.
+//
+// org_id and user_id are non-NULL, so the only NULL is created_at, and NOT NULL
+// is checked before anything that could name org_id (its foreign key): the row is
+// refused before it exists. The agent's id stands in for the org id, which is
+// never written.
+//
+// Arguments, by number: ?1 the bounding agent's id, ?2 user id, ?3 the app scopes
+// (JSON text).
+const agentAppScopesGuardQuery = `
+INSERT INTO org_admins (org_id, user_id, created_at)
+SELECT ?1, ?2, NULL
+WHERE NOT EXISTS (SELECT 1 FROM agents c
+                  WHERE c.id = ?1 AND c.user_id = ?2 AND c.revoked_at IS NULL
+                    AND ` + appScopesWithinGuard + `)`
+
+// agentAppScopesGuardColumn is the column agentAppScopesGuardQuery fails on, as
+// SQLite names it in "NOT NULL constraint failed: org_admins.created_at".
+const agentAppScopesGuardColumn = "org_admins.created_at"
+
 // insertAgentByAgentQuery creates an agent on behalf of another agent of the
 // same user. It is insertAgentQuery with three differences, all part of the
 // write for the same reason as its other conditions:
@@ -446,15 +510,24 @@ const agentSandboxGuardColumn = "org_admins.org_id"
 // known, since they are not arguments.
 //
 // The profile is the request's (?7), as the name is, and is not copied from the
-// creating agent: like labels it is presentation and carries no authority. The
-// app scopes are written '[]', the empty list, as insertAgentQuery writes them.
+// creating agent: like labels it is presentation and carries no authority.
+//
+// The app scopes are the request's (?8), unlike the authsu scopes, which are
+// copied, and bounded by the creating agent's: every name of ?8 must be a name of
+// the creating agent's own app_scopes, read from its row in this statement
+// (appScopesWithin). The rule is the write's own condition, so it is judged on
+// the row the insert reads, in the same instant as the agent's being active, and
+// an agent that was narrowed between the request being verified and this write
+// cannot create a wider one. A list that is not within it matches no row, which
+// agentAppScopesGuardQuery, the statement before this one, turns into a failed
+// batch that names it.
 //
 // Arguments, by number: ?1 id, ?2 name, ?3 the creating agent's id, ?4
 // created_at, ?5 user id, ?6 the maximum active agents a user may have, ?7 the
-// profile (JSON text).
+// profile (JSON text), ?8 the app scopes (JSON text).
 const insertAgentByAgentQuery = `
 INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)
-SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7, '[]'
+SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7, ?8
 FROM users u
 JOIN agents c ON c.user_id = u.id AND c.id = ?3 AND c.revoked_at IS NULL
 WHERE u.id = ?5
@@ -462,7 +535,8 @@ WHERE u.id = ?5
   AND ` + ownerHasRoomForAgent + `
   AND (c.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g
                                        WHERE g.id = c.sandbox_id AND g.kind = c.sandbox_kind AND g.expires_at > ?4))
-RETURNING scopes, sandbox_id`
+  AND ` + appScopesWithinCreator + `
+RETURNING scopes, sandbox_id, app_scopes`
 
 // insertAgentKeyQuery writes an agent's API key's own row, after its secret
 // (insertSecretQuery, in the same batch). The key's owner and the agent it
@@ -547,6 +621,23 @@ type NewAgent struct {
 	// none. It is written as it is, for a user's create and an agent's alike.
 	Profile input.AgentProfile
 
+	// AppScopes is the new agent's app scope list, empty when the request names
+	// none (never defaulted to anything wider). It is written as it is, and is
+	// the request's for every kind of create: an agent's create does not copy
+	// it, unlike Scopes.
+	AppScopes audience.AppScopes
+
+	// AppScopesBoundBy is the id of the agent whose app_scopes the list must be
+	// within, or "" for no bound. It is the creating agent for an agent's create
+	// (CreatedBy), and the agent that holds the grant for a create through an
+	// OAuth access token whose grant an agent holds (where CreatedBy is empty,
+	// because the new agent is not a copy of it). The bound is part of the write,
+	// read from that agent's row there (appScopesWithinCreator), not compared by
+	// the caller beforehand: a create whose list is not within the list the row
+	// holds when the write runs creates nothing and is ErrAppScopesExceeded, so
+	// an agent narrowed after the request was verified cannot create a wider one.
+	AppScopesBoundBy string
+
 	// Labels are the labels the new agent starts with, possibly none. They are
 	// written in the same batch as the agent, so an agent is never seen
 	// without them and a create that cannot give them creates nothing.
@@ -575,6 +666,10 @@ type CreatedAgent struct {
 
 	// SandboxID is the sandbox the agent is in, or "" for an ordinary agent.
 	SandboxID string
+
+	// AppScopes is the agent's app scope list as the row was written, read as the
+	// store reads any stored list (audience.ReadAppScopes).
+	AppScopes audience.AppScopes
 }
 
 // CreateAgent writes an agent, its first key (the key's secret, then its own
@@ -588,13 +683,21 @@ type CreatedAgent struct {
 // creating agent's as the write read them, so the caller reports what is stored
 // even if the creating agent's scopes changed after the request was verified.
 //
+// It returns ErrAppScopesExceeded when the create is bounded by an agent's app
+// scopes (AppScopesBoundBy) and the list asked for is not within the app_scopes
+// the agent's row holds in the write. The agent's create has no other app scope
+// condition to read first, so a creator narrowed between the request being
+// verified and the write cannot make a wider agent: the bound is judged on the row
+// the write reads, in the batch that writes.
+//
 // It returns ErrSandboxUnavailable when a user asked for a sandbox that is not
 // an unexpired sandbox they administer: it does not exist, is someone else's,
 // is a standard organization, or has expired. It returns ErrConflict in that
 // case: the owner already has MaxActive active agents, the account was revoked
-// after the request was authenticated, or the creating agent was revoked or its
-// sandbox expired. The write cannot tell which, and a revoked account has no
-// session to be told on.
+// after the request was authenticated, or the creating agent's sandbox expired.
+// The write cannot tell which, and a revoked account has no session to be told on.
+// A creating agent that was revoked, or is not the owner's, is ErrAppScopesExceeded
+// whatever list was asked for, because the app scopes guard refuses it.
 // The id and the key's id are fresh UUIDv7s and the key's hash that of 256
 // random bits, so no other constraint can conflict.
 func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, error) {
@@ -605,21 +708,34 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 	var guard []Statement
 
 	profile := agent.Profile.JSON()
+	appScopes := agent.AppScopes.JSON()
 
-	insert := agentInsert(agent.ID, agent.Name.String(), agent.Scopes, created, agent.Owner, agent.MaxActive, "", profile)
+	insert := agentInsert(agent.ID, agent.Name.String(), agent.Scopes, created, agent.Owner, agent.MaxActive, "", profile,
+		appScopes)
 
 	switch {
 	case agent.CreatedBy != "":
 		insert = Statement{Query: insertAgentByAgentQuery, Args: []any{
-			agent.ID, agent.Name.String(), agent.CreatedBy, created, agent.Owner, int64(agent.MaxActive), profile,
+			agent.ID, agent.Name.String(), agent.CreatedBy, created, agent.Owner, int64(agent.MaxActive), profile, appScopes,
 		}}
 	case agent.Sandbox.String() != "":
 		insert = agentInsert(
 			agent.ID, agent.Name.String(), agent.Scopes, created, agent.Owner, agent.MaxActive, agent.Sandbox.String(),
-			profile)
+			profile, appScopes)
 		guard = []Statement{{Query: agentSandboxGuardQuery, Args: []any{
 			agent.Sandbox.String(), agent.Owner, created, OrgKindSandbox,
 		}}}
+	}
+
+	// A bound by an agent's app scopes is a guard of its own, first, so that a
+	// list outside it fails the batch under a name that says so, and not as the
+	// limit or a revoked owner. An agent's create is bounded by itself, and a
+	// create through a grant an agent holds by that agent; the guard is the same
+	// rule as the insert's own condition when the agent's create has one.
+	if agent.AppScopesBoundBy != "" {
+		guard = slices.Concat([]Statement{{Query: agentAppScopesGuardQuery, Args: []any{
+			agent.AppScopesBoundBy, agent.Owner, appScopes,
+		}}}, guard)
 	}
 
 	secret := insertSecret(agent.KeyID, KindAPIKey, agent.KeyHash, agent.KeyExpiresAt.Unix(), created)
@@ -654,9 +770,9 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 var ErrSandboxUnavailable = errors.New("the sandbox is not an unexpired sandbox of the user")
 
 // agentInsert is the insert of an agent a user creates, with the sandbox it is to
-// be in, or "" for none, and its profile as JSON text.
+// be in, or "" for none, its profile as JSON text and its app scopes as JSON text.
 func agentInsert(
-	id, name, scopes string, created int64, owner string, maxActive int, sandbox, profile string,
+	id, name, scopes string, created int64, owner string, maxActive int, sandbox, profile, appScopes string,
 ) Statement {
 	var inSandbox any
 	if sandbox != "" {
@@ -664,19 +780,32 @@ func agentInsert(
 	}
 
 	return Statement{Query: insertAgentQuery, Args: []any{
-		id, name, scopes, created, owner, int64(maxActive), inSandbox, OrgKindSandbox, profile,
+		id, name, scopes, created, owner, int64(maxActive), inSandbox, OrgKindSandbox, profile, appScopes,
 	}}
 }
+
+// ErrAppScopesExceeded means the app scopes a create asked for are not within the
+// app scopes of the agent that bounds them, as that agent's row stood in the write:
+// an agent's own create, and a create through an OAuth access token whose grant an
+// agent holds. Nothing was created. The write cannot tell a list that was always
+// too wide from an agent that was narrowed after the request was verified, and
+// need not: either way the new agent would hold more than its creator does.
+var ErrAppScopesExceeded = errors.New("the app scopes are not within the creating agent's")
 
 // agentInsertShape classifies a failure of an agent create. The key insert
 // names the agent's row, so a batch that succeeded without it is not a conflict
 // or a missing agent: the database did not do what the statements say, which is
-// a defect. A conflict that names org_admins.org_id is the sandbox guard's, and
-// is ErrSandboxUnavailable. Any other error is returned as it is.
+// a defect. A conflict that names org_admins.created_at is the app scopes
+// guard's, and is ErrAppScopesExceeded; one that names org_admins.org_id is the
+// sandbox guard's, and is ErrSandboxUnavailable. The guards are told apart by the
+// column and are each the first statement to fail, in the order they run (the app
+// scopes first). Any other error is returned as it is.
 func agentInsertShape(o op, err error) error {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		return o.defect(fmt.Errorf("%w: the insert returned no row", errRowCount))
+	case errors.Is(err, ErrConflict) && failedOn(err, agentAppScopesGuardColumn):
+		return fmt.Errorf("%w: %w", ErrAppScopesExceeded, err)
 	case errors.Is(err, ErrConflict) && failedOn(err, agentSandboxGuardColumn):
 		return fmt.Errorf("%w: %w", ErrSandboxUnavailable, err)
 	default:
@@ -684,14 +813,16 @@ func agentInsertShape(o op, err error) error {
 	}
 }
 
-// readCreated reads the two columns an agent insert returns: scopes and
-// sandbox_id.
+// readCreated reads the three columns an agent insert returns: scopes,
+// sandbox_id and app_scopes.
 func readCreated(r *row) CreatedAgent {
-	created := CreatedAgent{Scopes: r.text(), SandboxID: ""}
+	created := CreatedAgent{Scopes: r.text(), SandboxID: "", AppScopes: audience.NoAppScopes()}
 
 	if sandbox := r.optText(); sandbox != nil {
 		created.SandboxID = *sandbox
 	}
+
+	created.AppScopes = audience.ReadAppScopes(r.text())
 
 	return created
 }
@@ -796,8 +927,27 @@ UPDATE agents
 SET profile = json_patch(profile, ?1)
 WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL`
 
+// agentPatchAppScopesQuery replaces an agent's app scope list as part of a patch,
+// unless the agent is revoked, for the reason agentPatchRenameQuery gives. It has
+// no RETURNING, for the same reason.
+//
+// The list is replaced whole, not merged: the caller sends the list the agent is
+// to have, and the write is one UPDATE of one column, so there is nothing for a
+// concurrent request to interleave with. Two requests that replace the list
+// leave the last one's, as two renames do. It is judged by the owner and by the
+// agent being active in the write itself, like every part of a patch, and it
+// stays the user's to set whatever the agent holds: only the owner reaches this
+// statement, and a route that refuses agents is the only caller.
+//
+// Arguments, by number: ?1 the list (JSON text), ?2 id, ?3 user id.
+const agentPatchAppScopesQuery = `
+UPDATE agents
+SET app_scopes = ?1
+WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL`
+
 // AgentPatch is a change to one agent: a new name, a merge patch of its profile,
-// and labels to add and remove. Each part is optional. The labels are applied removals first,
+// a replacement of its app scope list, and labels to add and remove. Each part is
+// optional. The labels are applied removals first,
 // then additions, so a patch at the label limit may swap one label for another.
 type AgentPatch struct {
 	// Name is the new name, or nil to keep it.
@@ -806,6 +956,11 @@ type AgentPatch struct {
 	// Profile is the merge patch of the profile (RFC 7396), or nil to leave it
 	// alone. The empty patch changes nothing.
 	Profile *input.AgentProfilePatch
+
+	// AppScopes is the list the agent's app scopes become, or nil to leave them
+	// alone. An empty list (a non-nil pointer to NoAppScopes) clears them. It
+	// replaces the stored list whole.
+	AppScopes *audience.AppScopes
 
 	// Labels are the labels to add and remove.
 	Labels input.LabelPatch
@@ -816,7 +971,7 @@ type AgentPatch struct {
 }
 
 // PatchAgent applies a patch to one of the user's agents as one batch: the new
-// name, the profile patch, the removed labels, then the added labels, then a read
+// name, the profile patch, the app scopes, the removed labels, then the added labels, then a read
 // of the agent. Either every part takes effect or none does, so a patch that
 // would exceed MaxLabels changes nothing, not even the name.
 //
@@ -834,7 +989,7 @@ type AgentPatch struct {
 func (s *Store) PatchAgent(ctx context.Context, owner string, id input.ID, patch AgentPatch) (Agent, error) {
 	o := op{failed: CodeAgentUpdateFailed, rejected: CodeAgentUpdateRejected, description: agentsDescription}
 
-	statements := make([]Statement, 0, 2+len(patch.Labels.Remove())+len(patch.Labels.Add())+1)
+	statements := make([]Statement, 0, 3+len(patch.Labels.Remove())+len(patch.Labels.Add())+1)
 
 	if patch.Name != nil {
 		statements = append(statements,
@@ -844,6 +999,11 @@ func (s *Store) PatchAgent(ctx context.Context, owner string, id input.ID, patch
 	if patch.Profile != nil {
 		statements = append(statements,
 			Statement{Query: agentPatchProfileQuery, Args: []any{patch.Profile.JSON(), id.String(), owner}})
+	}
+
+	if patch.AppScopes != nil {
+		statements = append(statements,
+			Statement{Query: agentPatchAppScopesQuery, Args: []any{patch.AppScopes.JSON(), id.String(), owner}})
 	}
 
 	for _, label := range patch.Labels.Remove() {

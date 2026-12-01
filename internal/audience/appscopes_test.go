@@ -2,6 +2,7 @@
 package audience_test
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -192,4 +193,111 @@ func FuzzReadAppScopes(f *testing.F) {
 			t.Fatalf("ReadAppScopes(%q) = %v, but its stored form reads back as %v", stored, got, again)
 		}
 	})
+}
+
+// TestNewAppScopes holds the strict constructor: it keeps exactly what was
+// written, in the order written, and refuses the whole list for any name that is
+// not an app scope or that repeats (never dropping, trimming or reordering).
+func TestNewAppScopes(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   []string
+		want []string
+		ok   bool
+	}{
+		{"nil", nil, []string{}, true},
+		{"empty", []string{}, []string{}, true},
+		{"one", []string{"mcp:write"}, []string{"mcp:write"}, true},
+		{"every one", wantAppOwn(), wantAppOwn(), true},
+		{"the order written is kept", []string{"mcp:write", "pages:read"}, []string{"mcp:write", "pages:read"}, true},
+		{"an authsu scope", []string{"agent:read"}, nil, false},
+		{"a bundle", []string{"default:agent"}, nil, false},
+		{"a claim scope", []string{"profile"}, nil, false},
+		{"a protocol word", []string{"openid"}, nil, false},
+		{"another case", []string{"Pages:read"}, nil, false},
+		{"padded", []string{"pages:read "}, nil, false},
+		{"empty name", []string{""}, nil, false},
+		{"a repeat", []string{"pages:read", "pages:read"}, nil, false},
+		{"a good name then a bad one", []string{"pages:read", "nope"}, nil, false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := audience.NewAppScopes(test.in).Get()
+			if !test.ok {
+				if !errors.Is(err, audience.ErrNotAppScopes) || len(got.Claim()) != 0 {
+					t.Errorf("NewAppScopes(%q) = %v, %v; want a refusal and the empty list", test.in, got.Claim(), err)
+				}
+
+				return
+			}
+
+			if err != nil || !slices.Equal(got.Claim(), test.want) {
+				t.Errorf("NewAppScopes(%q) = %v, %v; want %v", test.in, got.Claim(), err, test.want)
+			}
+		})
+	}
+
+	// The list is a copy of the input.
+	in := []string{"pages:read"}
+
+	got, err := audience.NewAppScopes(in).Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	in[0] = "mcp:read"
+
+	if got.Claim()[0] != "pages:read" {
+		t.Error("NewAppScopes shares the caller's slice")
+	}
+}
+
+// TestAppScopesSubsetOf holds the containment the agent-created-agent rule is
+// built on, by literal names.
+func TestAppScopesSubsetOf(t *testing.T) {
+	t.Parallel()
+
+	of := func(names ...string) audience.AppScopes {
+		list, err := audience.NewAppScopes(names).Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return list
+	}
+
+	tests := []struct {
+		name string
+		list audience.AppScopes
+		in   audience.AppScopes
+		want bool
+	}{
+		{"empty in empty", of(), of(), true},
+		{"empty in anything", of(), of("pages:read"), true},
+		{"the zero value in anything", audience.AppScopes{}, of("pages:read"), true},
+		{"something in empty", of("pages:read"), of(), false},
+		{"something in the zero value", of("pages:read"), audience.AppScopes{}, false},
+		{"equal", of("pages:read", "mcp:read"), of("pages:read", "mcp:read"), true},
+		{"equal in another order", of("mcp:read", "pages:read"), of("pages:read", "mcp:read"), true},
+		{"strictly inside", of("pages:read"), of("pages:read", "mcp:read"), true},
+		{"one outside", of("pages:read", "mcp:write"), of("pages:read", "mcp:read"), false},
+		{"disjoint", of("mcp:write"), of("pages:read"), false},
+		{"everything in everything", audience.AllAppScopes(), audience.AllAppScopes(), true},
+		{"everything in less", audience.AllAppScopes(), of("pages:read"), false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := test.list.SubsetOf(test.in); got != test.want {
+				t.Errorf("%v.SubsetOf(%v) = %v, want %v", test.list.Claim(), test.in.Claim(), got, test.want)
+			}
+		})
+	}
 }

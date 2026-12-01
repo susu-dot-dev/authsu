@@ -270,6 +270,13 @@ func (f *fakeStore) CreateAgent(_ context.Context, agent store.NewAgent) (store.
 		return store.CreatedAgent{}, err
 	}
 
+	// The contract: the app scopes are within those of the bounding agent's row as
+	// the write reads it, or nothing is written.
+	err = f.boundAppScopes(agent)
+	if err != nil {
+		return store.CreatedAgent{}, err
+	}
+
 	// The contract: the labels are written with the agent, in the same batch.
 	labels := make([]string, 0, len(agent.Labels.Labels()))
 	for _, label := range agent.Labels.Labels() {
@@ -278,11 +285,11 @@ func (f *fakeStore) CreateAgent(_ context.Context, agent store.NewAgent) (store.
 
 	f.rows = append(f.rows, ownedAgent{owner: agent.Owner, agent: store.Agent{
 		ID: agent.ID, Name: agent.Name.String(), Scopes: scopes, RevokedAt: nil, CreatedAt: agent.CreatedAt.Unix(),
-		Labels: labels, SandboxID: sandbox, Profile: agent.Profile.JSON(),
+		Labels: labels, SandboxID: sandbox, Profile: agent.Profile.JSON(), AppScopes: agent.AppScopes,
 	}})
 
 	// The contract: what the row holds is what is returned.
-	created := store.CreatedAgent{Scopes: scopes, SandboxID: ""}
+	created := store.CreatedAgent{Scopes: scopes, SandboxID: "", AppScopes: agent.AppScopes}
 	if sandbox != nil {
 		created.SandboxID = *sandbox
 	}
@@ -336,14 +343,26 @@ func (f *fakeStore) PatchAgent(
 		updated.Name = patch.Name.String()
 	}
 
-	// The contract: a profile patch is merged into the stored profile (RFC 7396).
-	if patch.Profile != nil {
-		updated.Profile = mergeProfile(updated.Profile, patch.Profile.JSON())
-	}
+	updated = applyProfileAndAppScopes(updated, patch)
 
 	f.rows[at].agent = updated
 
 	return normalised(updated), nil
+}
+
+// applyProfileAndAppScopes is the part of a patch that changes the profile and the
+// app scopes. The contract: a profile patch is merged into the stored profile (RFC
+// 7396), and app scopes replace the stored list whole.
+func applyProfileAndAppScopes(agent store.Agent, patch store.AgentPatch) store.Agent {
+	if patch.Profile != nil {
+		agent.Profile = mergeProfile(agent.Profile, patch.Profile.JSON())
+	}
+
+	if patch.AppScopes != nil {
+		agent.AppScopes = *patch.AppScopes
+	}
+
+	return agent
 }
 
 // mergeProfile is a reference JSON merge patch (RFC 7396) of an object by an
@@ -400,6 +419,23 @@ func (f *fakeStore) RevokeAgent(_ context.Context, owner string, id input.ID, no
 	}
 
 	return normalised(f.rows[at].agent), nil
+}
+
+// boundAppScopes is the app scopes bound of a create: when the create names a
+// bounding agent, its app scopes must be within the app scopes of that agent's row
+// (the owner's, and not revoked), or the write is refused as store.ErrAppScopesExceeded
+// wrapping the conflict, as the real write is.
+func (f *fakeStore) boundAppScopes(agent store.NewAgent) error {
+	if agent.AppScopesBoundBy == "" {
+		return nil
+	}
+
+	at, ok := f.find(agent.Owner, agent.AppScopesBoundBy)
+	if !ok || f.rows[at].agent.RevokedAt != nil || !agent.AppScopes.SubsetOf(f.rows[at].agent.AppScopes) {
+		return errors.Join(store.ErrAppScopesExceeded, store.ErrConflict)
+	}
+
+	return nil
 }
 
 // reaches is the reach's rule: a confined reach allows only agents whose
@@ -909,12 +945,12 @@ func agentJSON(id, name string, createdAt int64, revokedAt *int64) string {
 // agentJSONWith is agentJSON with the JSON text of the labels, such as `["a","b"]`.
 func agentJSONWith(id, name string, createdAt int64, revokedAt *int64, labels string) string {
 	if revokedAt != nil {
-		return fmt.Sprintf(`{"id":%q,"name":%q,"scopes":["default:agent"],"status":"revoked","revokedAt":%d,`+
+		return fmt.Sprintf(`{"id":%q,"name":%q,"scopes":["default:agent"],"appScopes":[],"status":"revoked","revokedAt":%d,`+
 			`"createdAt":%d,"labels":%s,"profile":{}}`,
 			id, name, *revokedAt, createdAt, labels)
 	}
 
-	return fmt.Sprintf(`{"id":%q,"name":%q,"scopes":["default:agent"],"status":"active",`+
+	return fmt.Sprintf(`{"id":%q,"name":%q,"scopes":["default:agent"],"appScopes":[],"status":"active",`+
 		`"createdAt":%d,"labels":%s,"profile":{}}`,
 		id, name, createdAt, labels)
 }

@@ -1419,11 +1419,13 @@ func orgRaceSandboxAgainstAgentCreates() orgRace {
 
 					orgOneOf(t, "the delete", replies[0], http.StatusOK)
 
-					// A create that was refused is told the key is dead (401) or the
-					// write found no sandbox to create in (404 or 409).
+					// A create that was refused is told the key is dead (401), the
+					// write found no sandbox to create in (404 or 409), or the creating
+					// agent was gone with its sandbox (403, app_scopes_exceeded).
 					for i, created := range replies[1:] {
 						orgOneOf(t, "create "+strconv.Itoa(i+1), created,
-							http.StatusCreated, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict)
+							http.StatusCreated, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+							http.StatusConflict)
 					}
 
 					expectCount(t, "orgs WHERE id = ?", "0", sandbox)

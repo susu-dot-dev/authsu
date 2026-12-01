@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
@@ -90,6 +91,12 @@ type GrantAgent struct {
 
 	// Profile is the agent's profile, the empty one when the user chose none.
 	Profile input.AgentProfile
+
+	// AppScopes is the agent's app scope list as the user chose it, empty when
+	// they chose none (never widened to a default: the frontend fills it in
+	// before the user sees it). It is written as it is, and is not bounded by
+	// anything: the user may give their new agent any app scopes.
+	AppScopes audience.AppScopes
 
 	// MaxActive is how many active agents a user may have: the create is
 	// refused when the owner already has that many.
@@ -362,7 +369,7 @@ func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 	if grant.NewAgent != nil {
 		statements = append(statements,
 			agentInsert(grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(), created, grant.Owner,
-				grant.NewAgent.MaxActive, "", grant.NewAgent.Profile.JSON()))
+				grant.NewAgent.MaxActive, "", grant.NewAgent.Profile.JSON(), grant.NewAgent.AppScopes.JSON()))
 	}
 
 	statements = append(statements,
