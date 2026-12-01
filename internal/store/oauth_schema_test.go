@@ -179,13 +179,6 @@ func oauthSchemaBounds(t *testing.T) []bound {
 			pattern: `CREATE TABLE oauth_grants_v3 \(.*? nonce TEXT CHECK \(nonce IS NULL OR \(typeof\(nonce\) = 'text' ` +
 				`AND instr\(nonce, char\(0\)\) = 0 AND length\(cast\(nonce AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)\)`,
 			lowest: 1, highest: len(oauthWorstNonce(t).String()), exact: false},
-		// The client an agent is kept for is the grant's client_id, so it has that
-		// bound.
-		{name: "agents.first_party_client bytes",
-			pattern: `first_party_client TEXT CHECK \(first_party_client IS NULL OR \(first_party = 1 ` +
-				`AND typeof\(first_party_client\) = 'text' AND instr\(first_party_client, char\(0\)\) = 0 ` +
-				`AND length\(cast\(first_party_client AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)\)`,
-			lowest: 1, highest: len(oauthWorstClientID(t).String()), exact: false},
 		{name: "oauth_grants_v3.granted_from hash",
 			pattern: `CREATE TABLE oauth_grants_v3 \(.*? granted_from BLOB NOT NULL UNIQUE ` +
 				`CHECK \(typeof\(granted_from\) = 'blob' AND length\(granted_from\) = (\d+)\)`,
@@ -392,17 +385,6 @@ func TestOAuthMigrationShape(t *testing.T) {
 			pattern: `CREATE INDEX oauth_grants_v3_user_id ON oauth_grants_v3 \(user_id, id\);`},
 		{name: "an agent's grants are found to revoke them",
 			pattern: `CREATE INDEX oauth_grants_v3_agent_id ON oauth_grants_v3 \(agent_id\);`},
-		// The first_party columns of agents are in 0001_schema.sql, which is
-		// append-only, so the schema still has them. Nothing writes them any more
-		// (the trusted client's grant is held by the user), and the flag is 0 for
-		// every agent.
-		{name: "an agent is not first-party by default",
-			pattern: `first_party INTEGER NOT NULL DEFAULT 0 CHECK \(first_party IN \(0, 1\)\),`},
-		{name: "a client is recorded only for a first-party agent",
-			pattern: `first_party_client IS NULL OR \(first_party = 1 AND`},
-		{name: "a user has one active agent for a client, among those that have one",
-			pattern: `CREATE UNIQUE INDEX agents_first_party ON agents \(user_id, first_party_client\) ` +
-				`WHERE first_party_client IS NOT NULL AND revoked_at IS NULL;`},
 	}
 
 	for _, test := range tests {

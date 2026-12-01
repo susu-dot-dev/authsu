@@ -391,7 +391,6 @@ func TestTrustedLoginMakesNoAgent(t *testing.T) {
 
 	expectCount(t, tableAgents+" WHERE user_id = ?", strconv.Itoa(maxAgents), holder.userID)
 	expectCount(t, tableAgents+" WHERE user_id = ?", "0", other)
-	expectCount(t, "agents WHERE first_party = 1", "0")
 	expectNoOrphanSecrets(t)
 }
 

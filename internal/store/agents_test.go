@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -47,16 +48,16 @@ func agentIDAt(n int) string { return fmt.Sprintf("01900000-0000-7000-8000-%012d
 
 // agentRowAt is a returned agent row: id, name, scopes, revoked_at, created_at,
 // labels (the JSON text of an array, as json_group_array returns it),
-// sandbox_id (NULL for an ordinary agent), first_party (0 for one a user
-// made) and profile (the JSON text of an object).
+// sandbox_id (NULL for an ordinary agent), profile (the JSON text of an object)
+// and app_scopes (the JSON text of an array).
 func agentRowAt(n int) []any {
 	return row(agentIDAt(n), "agent "+strconv.Itoa(n), `["default:agent"]`, nil, int64(1_700_000_000+n), "[]", nil,
-		int64(0), "{}")
+		"{}", "[]")
 }
 
 // agentRow is the row of the agent agentTarget.
 func agentRow() []any {
-	return row(agentTarget, "build bot", `["default:agent"]`, nil, int64(1_700_000_000), "[]", nil, int64(0), "{}")
+	return row(agentTarget, "build bot", `["default:agent"]`, nil, int64(1_700_000_000), "[]", nil, "{}", "[]")
 }
 
 // agentRevokedRow is agentRow once it is revoked.
@@ -284,18 +285,76 @@ type agentDecodingCase struct {
 
 // agentDecodingCases are the rows TestAgentDecoding reads.
 func agentDecodingCases() []agentDecodingCase {
-	return slices.Concat(agentDecodingBaseCases(), agentDecodingProfileCases())
+	return slices.Concat(agentDecodingBaseCases(), agentDecodingProfileCases(), agentDecodingAppScopeCases())
+}
+
+// agentDecodingAppScopeCases are the rows whose app_scopes is not the empty
+// list. The column is read as a scope list is: leniently, and failing closed, so
+// a damaged value, a name the App resource does not own, or a repeat never
+// widens what the agent has. The expected value is built from its names and not
+// from the reader under test.
+func agentDecodingAppScopeCases() []agentDecodingCase {
+	cases := []struct {
+		name   string
+		stored string
+		want   []string
+	}{
+		{"every app scope", `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`,
+			[]string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}},
+		{"one app scope", `["mcp:read"]`, []string{"mcp:read"}},
+		{"stored out of order is read in the table's order", `["mcp:write","pages:read"]`,
+			[]string{"pages:read", "mcp:write"}},
+		{"a repeat is kept once", `["pages:read","pages:read"]`, []string{"pages:read"}},
+		{"an authsu scope is dropped", `["pages:read","agent:read"]`, []string{"pages:read"}},
+		{"a bundle is dropped", `["default:agent","mcp:read"]`, []string{"mcp:read"}},
+		{"an OpenID Connect scope is dropped", `["profile","email","pages:write"]`, []string{"pages:write"}},
+		{"an unknown name is dropped", `["pages:read","nope:read"]`, []string{"pages:read"}},
+		{"a name in another case is dropped", `["Pages:Read"]`, []string{}},
+		{"a name with whitespace is dropped", `[" pages:read"]`, []string{}},
+		{"the empty list", `[]`, []string{}},
+		{"null", `null`, []string{}},
+		{"empty text", ``, []string{}},
+		{"an object", `{"pages:read":true}`, []string{}},
+		{"a string", `"pages:read"`, []string{}},
+		{"mixed types", `["pages:read",1]`, []string{}},
+		{"truncated", `["pages:read"`, []string{}},
+		{"the text of a list that is not JSON", `pages:read`, []string{}},
+	}
+
+	out := make([]agentDecodingCase, len(cases))
+
+	for i, c := range cases {
+		want := store.Agent{
+			ID: agentTarget, Profile: "{}", Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil,
+			CreatedAt: 1_700_000_000, Labels: []string{}, AppScopes: appScopesNamed(c.want...),
+		}
+
+		out[i] = agentDecodingCase{name: "app_scopes " + c.name, row: with(agentRow(), 8, c.stored), want: want}
+	}
+
+	return out
+}
+
+// appScopesNamed is the AppScopes of exactly these names, built through the
+// reader from names written here.
+func appScopesNamed(names ...string) audience.AppScopes {
+	encoded, err := json.Marshal(names)
+	if err != nil {
+		panic(err)
+	}
+
+	return audience.ReadAppScopes(string(encoded))
 }
 
 // agentDecodingProfileCases are the rows whose profile is not the empty one.
 func agentDecodingProfileCases() []agentDecodingCase {
 	return []agentDecodingCase{
-		{name: "a profile is kept as the text the database gave", row: with(agentRow(), 8, `{"sprite":"cat"}`),
+		{name: "a profile is kept as the text the database gave", row: with(agentRow(), 7, `{"sprite":"cat"}`),
 			want: store.Agent{
 				ID: agentTarget, Profile: `{"sprite":"cat"}`, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil,
 				CreatedAt: 1_700_000_000, Labels: []string{},
 			}},
-		{name: "a profile that is not an object is not judged here", row: with(agentRow(), 8, `[1]`),
+		{name: "a profile that is not an object is not judged here", row: with(agentRow(), 7, `[1]`),
 			want: store.Agent{
 				ID: agentTarget, Profile: `[1]`, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil,
 				CreatedAt: 1_700_000_000, Labels: []string{},
@@ -342,11 +401,6 @@ func agentDecodingBaseCases() []agentDecodingCase {
 			ID: agentTarget, Profile: "{}",
 			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{}, SandboxID: new(agentSandbox),
-		}},
-		{name: "an agent authsu created for a first-party login", row: with(agentRow(), 7, int64(1)), want: store.Agent{
-			ID: agentTarget, Profile: "{}",
-			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
-			Labels: []string{}, FirstParty: true,
 		}},
 		{name: "a revoked agent in a sandbox, with labels",
 			row: with(with(agentRevokedRow(), 6, agentSandbox), 5, `["a"]`), want: store.Agent{
@@ -416,14 +470,14 @@ type agentDefectCase struct {
 // them.
 func agentDefectCases() []agentDefectCase {
 	return []agentDefectCase{
-		{name: "first_party is 2", row: with(agentRow(), 7, int64(2))},
-		{name: "first_party is NULL", row: with(agentRow(), 7, nil)},
-		{name: "first_party is text", row: with(agentRow(), 7, "1")},
-		{name: "first_party is missing", row: agentRow()[:7]},
-		{name: "profile is NULL", row: with(agentRow(), 8, nil)},
-		{name: "profile is an integer", row: with(agentRow(), 8, int64(1))},
-		{name: "profile is a blob", row: with(agentRow(), 8, []byte("{}"))},
-		{name: "profile is missing", row: agentRow()[:8]},
+		{name: "profile is NULL", row: with(agentRow(), 7, nil)},
+		{name: "profile is an integer", row: with(agentRow(), 7, int64(1))},
+		{name: "profile is a blob", row: with(agentRow(), 7, []byte("{}"))},
+		{name: "profile is missing", row: agentRow()[:7]},
+		{name: "app_scopes is NULL", row: with(agentRow(), 8, nil)},
+		{name: "app_scopes is an integer", row: with(agentRow(), 8, int64(1))},
+		{name: "app_scopes is a blob", row: with(agentRow(), 8, []byte("[]"))},
+		{name: "app_scopes is missing", row: agentRow()[:8]},
 		{name: "id is an integer", row: with(agentRow(), 0, int64(1))},
 		{name: "id is NULL", row: with(agentRow(), 0, nil)},
 		{name: "name is NULL", row: with(agentRow(), 1, nil)},
@@ -750,7 +804,7 @@ func TestGetAgentStatement(t *testing.T) {
 			checkBatch(t, fake, wantStatement{
 				fragments: []string{
 					"SELECT id, name, scopes, revoked_at, created_at,",
-					"sandbox_id, first_party, profile FROM agents",
+					"sandbox_id, profile, app_scopes FROM agents",
 					"WHERE id = ?1 AND user_id = ?2 AND " + reachSQL("?3", "?4", "?5"),
 				},
 				args: []any{agentTarget, agentOwner, test.mode, test.confinedTo, store.OrgKindSandbox},
@@ -903,8 +957,9 @@ func createLabelStatement(agent, label string) wantStatement {
 // that creates an agent.
 func agentInsertFragments() []string {
 	return []string{
-		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile)",
-		"SELECT ?1, u.id, ?2, ?3, ?4, ?7, ?9 FROM users u",
+		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)",
+		// No create can name app scopes yet: the row is written with none.
+		"SELECT ?1, u.id, ?2, ?3, ?4, ?7, ?9, '[]' FROM users u",
 		// The owner must be active, read from users, and under the limit:
 		// the count is part of the write.
 		"WHERE u.id = ?5 AND u.revoked_at IS NULL",
@@ -1154,10 +1209,10 @@ func TestCreateAgentWithLabelsFailures(t *testing.T) {
 // another agent creates.
 func agentByAgentInsertFragments() []string {
 	return []string{
-		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile)",
+		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)",
 		// Scopes and sandbox come from the creating agent's row, and the profile
-		// from the request.
-		"SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7 FROM users u",
+		// from the request. The app scopes are none.
+		"SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7, '[]' FROM users u",
 		// It must be the owner's and not revoked.
 		"JOIN agents c ON c.user_id = u.id AND c.id = ?3 AND c.revoked_at IS NULL",
 		"WHERE u.id = ?5 AND u.revoked_at IS NULL",
@@ -1507,7 +1562,7 @@ func patchReadStatement() wantStatement {
 		fragments: []string{
 			"SELECT id, name, scopes, revoked_at, created_at,",
 			agentLabelsColumn,
-			"sandbox_id, first_party, profile FROM agents WHERE id = ?1 AND user_id = ?2",
+			"sandbox_id, profile, app_scopes FROM agents WHERE id = ?1 AND user_id = ?2",
 		},
 		args: []any{agentTarget, agentOwner},
 	}
