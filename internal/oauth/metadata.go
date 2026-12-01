@@ -87,9 +87,9 @@ func (d Deps) document(cfg config.Config) metadataDocument {
 			input.GrantAuthorizationCode, input.GrantRefreshToken, input.GrantTokenExchange,
 		},
 		CodeChallengeMethodsSupported:             []string{"S256"},
-		TokenEndpointAuthMethodsSupported:         []string{"none", "client_secret_basic", "client_secret_post"},
+		TokenEndpointAuthMethodsSupported:         []string{"none", "client_secret_basic"},
 		RevocationEndpointAuthMethodsSupported:    none,
-		IntrospectionEndpointAuthMethodsSupported: []string{"client_secret_basic", "client_secret_post"},
+		IntrospectionEndpointAuthMethodsSupported: []string{"client_secret_basic"},
 
 		ClientIDMetadataDocumentSupported:          true,
 		AuthorizationResponseIssParameterSupported: true,

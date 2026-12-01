@@ -7,7 +7,6 @@ package e2e_test
 // must be the one an unauthenticated stranger gets, never an oracle for what exists.
 
 import (
-	"encoding/base64"
 	"maps"
 	"net/http"
 	"net/url"
@@ -223,21 +222,17 @@ func TestOAuthIntrospectionIsTheAppsAndAuthenticated(t *testing.T) {
 
 	t.Run("the client must authenticate, as the app, and nothing else is read before it does", func(t *testing.T) {
 		token := issued.tokens.AccessToken
-		basicOf := func(id, secret string) string {
-			return "Basic " + base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(id)+":"+url.QueryEscape(secret)))
-		}
-
 		for _, tt := range []struct {
 			name   string
 			body   string
 			header map[string]string
 		}{
-			{"no credentials", "token=" + token, nil},
-			{"a wrong secret", url.Values{paramToken: {token}, paramClientID: {appAudience}, paramClientSecret: {strings.Repeat("x", len(appClientSecret))}}.Encode(), nil},
-			{"another client's id", url.Values{paramToken: {token}, paramClientID: {issued.a.client.id}, paramClientSecret: {appClientSecret}}.Encode(), nil},
+			{"no credentials", "token=" + token, map[string]string{"Authorization": ""}},
+			{"a wrong secret", "token=" + token, map[string]string{"Authorization": basicOf(appAudience, strings.Repeat("x", len(appClientSecret)))}},
+			{"another client's id", "token=" + token, map[string]string{"Authorization": basicOf(issued.a.client.id, appClientSecret)}},
 			{"the token as a bearer", "token=" + token, map[string]string{"Authorization": "Bearer " + token}},
 			{"basic with a wrong secret", "token=" + token, map[string]string{"Authorization": basicOf(appAudience, "x")}},
-			{"basic and the secret in the body", url.Values{paramToken: {token}, paramClientSecret: {appClientSecret}}.Encode(), map[string]string{"Authorization": basicOf(appAudience, appClientSecret)}},
+			{"the secret in the body (client_secret_post)", url.Values{paramToken: {token}, paramClientID: {appAudience}, "client_secret": {appClientSecret}}.Encode(), map[string]string{"Authorization": ""}},
 		} {
 			headers := map[string]string{hdrContentType: formType}
 			maps.Copy(headers, tt.header)
@@ -272,14 +267,16 @@ func TestOAuthIntrospectionIsTheAppsAndAuthenticated(t *testing.T) {
 		for _, tt := range []struct{ name, body string }{
 			{"no token", form.Encode()},
 			{"a repeated token", introspectForm(issued.tokens.AccessToken).Encode() + "&token=" + newToken(tagOAuthAccess)},
-			{"a repeated client_id", introspectForm(issued.tokens.AccessToken).Encode() + "&client_id=x"},
-			{"a repeated client_secret", introspectForm(issued.tokens.AccessToken).Encode() + "&client_secret=x"},
+			{"a repeated client_id", introspectForm(issued.tokens.AccessToken).Encode() + "&client_id=x&client_id=x"},
 		} {
 			postRaw(t, pathOAuthIntrospect, tt.body).
 				expectOAuth(t, tt.name, http.StatusBadRequest, "invalid_request")
 		}
 
-		postRaw(t, pathOAuthIntrospect, "").expectOAuth(t, "nothing", http.StatusUnauthorized, "invalid_client")
+		send(t, request{
+			method: http.MethodPost, path: pathOAuthIntrospect,
+			headers: map[string]string{hdrContentType: formType, "Authorization": ""},
+		}).expectOAuth(t, "nothing", http.StatusUnauthorized, "invalid_client")
 	})
 }
 

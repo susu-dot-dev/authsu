@@ -27,12 +27,10 @@ const bothMCP = "mcp:read mcp:write"
 // for the resource.
 const inactiveBody = `{"active":false}` + "\n"
 
-// introspectForm is what the app sends: token, client_id and secret. There is no resource;
-// the audience is the caller's.
+// introspectForm is what the app sends in the body: the token. The app authenticates in the
+// Authorization header (postRaw adds it). There is no resource; the audience is the caller's.
 func introspectForm(token string) url.Values {
-	return url.Values{
-		"token": {token}, "client_id": {audience.AppClientID}, "client_secret": {testAppSecret},
-	}
+	return url.Values{"token": {token}}
 }
 
 // introspected asks the endpoint about token, authenticated as the app client, and
@@ -298,9 +296,6 @@ func TestIntrospectExchangedTokenIsInactive(t *testing.T) {
 func authFailures() map[string]clientFailure {
 	failures := clientAuthenticationFailures()
 
-	// The exchange's table is written for its form; these rows hold for any request.
-	failures["no credential at all"] = clientFailure{edit: dropAll("client_secret", "client_id")}
-
 	// A secret over the route's cap is refused by the boundary before the handler runs.
 	delete(failures, "a long secret")
 
@@ -324,10 +319,15 @@ func TestIntrospectClientAuthentication(t *testing.T) {
 				tt.edit(form)
 			}
 
+			authorization := tt.authorization
+			if authorization == noHeader {
+				authorization = ""
+			}
+
 			before := len(r.store.calls)
 			rec := r.serve(request{
 				method: http.MethodPost, target: oauth.PathIntrospect, body: form.Encode(), contentType: formType,
-				authorization: tt.authorization,
+				authorization: authorization,
 			})
 
 			wantOAuthError(t, rec, http.StatusUnauthorized, codeInvalidClient)
@@ -340,22 +340,18 @@ func TestIntrospectClientAuthentication(t *testing.T) {
 	}
 }
 
-// TestIntrospectClientAuthenticationSucceeds: each way the app may authenticate is
-// answered, and answered the same.
+// TestIntrospectClientAuthenticationSucceeds: the app authenticates with client_secret_basic,
+// with or without its id repeated in the body.
 func TestIntrospectClientAuthenticationSucceeds(t *testing.T) {
 	t.Parallel()
 
-	noIDs := dropAll("client_secret", "client_id")
-	idOnly := func(v url.Values) { v.Del("client_secret") }
+	idOnly := func(v url.Values) { v.Set("client_id", audience.AppClientID) }
 
 	tests := map[string]struct {
 		edit          func(url.Values)
 		authorization string
 	}{
-		"client_secret_post": {},
-		"client_secret_basic": {
-			edit: noIDs, authorization: basic(audience.AppClientID, testAppSecret),
-		},
+		"client_secret_basic": {authorization: basic(audience.AppClientID, testAppSecret)},
 		"client_secret_basic and the same id in the body": {
 			edit: idOnly, authorization: basic(audience.AppClientID, testAppSecret),
 		},
@@ -396,7 +392,6 @@ func TestIntrospectRefusesTwoAuthorizationHeaders(t *testing.T) {
 	tokens := r.exchanged(nil)
 
 	form := introspectForm(tokens.access)
-	dropAll("client_secret", "client_id")(form)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, oauth.PathIntrospect, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", formType)
@@ -417,9 +412,11 @@ func TestIntrospectAuthenticatesBeforeReadingTheRequest(t *testing.T) {
 
 	r := newRig(t)
 
-	bad := introspectForm("")
-	bad.Set("client_secret", strings.Repeat("z", 43))
-	wantOAuthError(t, r.postForm(oauth.PathIntrospect, bad), http.StatusUnauthorized, codeInvalidClient)
+	bad := r.serve(request{
+		method: http.MethodPost, target: oauth.PathIntrospect, body: introspectForm("").Encode(), contentType: formType,
+		authorization: basic(audience.AppClientID, strings.Repeat("z", 43)),
+	})
+	wantOAuthError(t, bad, http.StatusUnauthorized, codeInvalidClient)
 
 	good := introspectForm("")
 	good.Del("token")
@@ -434,10 +431,14 @@ func TestIntrospectSecretIsComparedInConstantTime(t *testing.T) {
 	tokens := r.exchanged(nil)
 
 	for prefix := range len(testAppSecret) {
-		form := introspectForm(tokens.access)
-		form.Set("client_secret", testAppSecret[:prefix]+strings.Repeat("!", len(testAppSecret)-prefix))
+		forged := testAppSecret[:prefix] + strings.Repeat("!", len(testAppSecret)-prefix)
 
-		wantOAuthError(t, r.postForm(oauth.PathIntrospect, form), http.StatusUnauthorized, codeInvalidClient)
+		rec := r.serve(request{
+			method: http.MethodPost, target: oauth.PathIntrospect, body: introspectForm(tokens.access).Encode(),
+			contentType: formType, authorization: basic(audience.AppClientID, forged),
+		})
+
+		wantOAuthError(t, rec, http.StatusUnauthorized, codeInvalidClient)
 	}
 
 	if !r.active(tokens.access) {
@@ -460,12 +461,8 @@ func TestIntrospectDeploymentWithoutASecret(t *testing.T) {
 			tokens := r.exchanged(nil)
 			r.env["APP_CLIENT_SECRET"] = configured
 
-			form := introspectForm(tokens.access)
-			if configured == "" {
-				form.Set("client_secret", "")
-			}
-
-			wantOAuthError(t, r.postForm(oauth.PathIntrospect, form), http.StatusServiceUnavailable, oauthUnavailble)
+			wantOAuthError(t, r.postForm(oauth.PathIntrospect, introspectForm(tokens.access)),
+				http.StatusServiceUnavailable, oauthUnavailble)
 		})
 	}
 }
@@ -478,12 +475,14 @@ func TestIntrospectRefusesAMalformedRequest(t *testing.T) {
 	good := introspectForm(tokenOf2(secret.TagOAuthAccess))
 
 	tests := map[string]refusal{
-		"no token":                     refuse(oauthRequest, drop("token")),
-		"an empty token":               refuse(oauthRequest, setParam("token", "")),
-		"token twice":                  refuse(oauthRequest, twice("token")),
-		"token_type_hint twice":        refuse(oauthRequest, func(v url.Values) { v.Add("token_type_hint", "access_token"); v.Add("token_type_hint", "access_token") }),
-		"client_id twice":              refuse(oauthRequest, twice("client_id")),
-		"client_secret twice":          refuse(oauthRequest, twice("client_secret")),
+		"no token":              refuse(oauthRequest, drop("token")),
+		"an empty token":        refuse(oauthRequest, setParam("token", "")),
+		"token twice":           refuse(oauthRequest, twice("token")),
+		"token_type_hint twice": refuse(oauthRequest, func(v url.Values) { v.Add("token_type_hint", "access_token"); v.Add("token_type_hint", "access_token") }),
+		"client_id twice": refuse(oauthRequest, func(v url.Values) {
+			v.Set("client_id", audience.AppClientID)
+			twice("client_id")(v)
+		}),
 		"a broken encoding":            rawRefusal(oauthRequest, "token=%zz"),
 		"a broken encoding in a name":  rawRefusal(oauthRequest, "%zz=1"),
 		"a parameter with no name":     rawRefusal(oauthRequest, "=x"),
@@ -511,16 +510,19 @@ func TestIntrospectRefusesAMalformedRequest(t *testing.T) {
 	}
 }
 
-// TestIntrospectAnEmptyBodyIsNoClient: an empty body is unauthenticated, not malformed, because the
-// client is authenticated before the token is required.
+// TestIntrospectAnEmptyBodyIsNoClient: an empty body from a caller with no credentials is
+// unauthenticated, not malformed, because the client is authenticated before the token is
+// required; with the credentials it is the missing token.
 func TestIntrospectAnEmptyBodyIsNoClient(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t)
 
-	rec := r.postRaw(oauth.PathIntrospect, "")
+	rec := r.serve(request{method: http.MethodPost, target: oauth.PathIntrospect, contentType: formType})
 	wantOAuthError(t, rec, http.StatusUnauthorized, codeInvalidClient)
 	wantChallenge(t, rec)
+
+	wantOAuthError(t, r.postRaw(oauth.PathIntrospect, ""), http.StatusBadRequest, codeInvalidReq)
 }
 
 // TestIntrospectIgnoresUnknownParameters: unknown parameters are ignored (RFC 6749 section 3.1), a
@@ -1080,6 +1082,7 @@ func TestIntrospectReadsNoOtherCredential(t *testing.T) {
 		"a garbage cookie":          {cookies: []*http.Cookie{garbage}},
 	} {
 		req.method, req.target, req.body, req.contentType = http.MethodPost, oauth.PathIntrospect, body, formType
+		req.authorization = basic(audience.AppClientID, testAppSecret)
 
 		// Serial: the rows share one rig and so one store.
 		t.Run(name, func(t *testing.T) {
@@ -1091,14 +1094,14 @@ func TestIntrospectReadsNoOtherCredential(t *testing.T) {
 		})
 	}
 
-	// The token as a bearer credential is not the client's: with the client's own
-	// credentials in the body the answer is unchanged, and without them it is a 401.
+	// The token as a bearer credential is not the client's: the one Authorization header
+	// is read as Basic, so a bearer is a 401.
 	withBearer := request{
 		method: http.MethodPost, target: oauth.PathIntrospect, body: body, contentType: formType,
 		authorization: "Bearer " + tokens.access,
 	}
-	if rec := r.serve(withBearer); rec.Code != http.StatusUnauthorized && rec.Body.String() != reference.Body.String() {
-		t.Errorf("a bearer beside the client's credentials = %d %q", rec.Code, rec.Body)
+	if rec := r.serve(withBearer); rec.Code != http.StatusUnauthorized {
+		t.Errorf("a bearer in place of the client's credentials = %d %q", rec.Code, rec.Body)
 	}
 
 	noClient := request{
@@ -1178,7 +1181,7 @@ func TestIntrospectInTheDevelopmentDeployment(t *testing.T) {
 }
 
 // TestIntrospectionMetadata: the discovery document says introspection is
-// authenticated, by the two methods of the one confidential client, and not "none".
+// authenticated, by the one method of the one confidential client, and not "none".
 func TestIntrospectionMetadata(t *testing.T) {
 	t.Parallel()
 
@@ -1186,7 +1189,7 @@ func TestIntrospectionMetadata(t *testing.T) {
 	doc := decodeObject(t, r.get(oauth.PathMetadata))
 
 	got, _ := doc["introspection_endpoint_auth_methods_supported"].([]any)
-	if !reflect.DeepEqual(got, []any{"client_secret_basic", "client_secret_post"}) {
+	if !reflect.DeepEqual(got, []any{"client_secret_basic"}) {
 		t.Errorf("introspection_endpoint_auth_methods_supported = %v", got)
 	}
 }
@@ -1204,14 +1207,12 @@ func orderCredentials() map[string]orderCredential {
 	wrong := strings.Repeat("z", len(testAppSecret))
 
 	return map[string]orderCredential{
-		"no credentials": {form: dropAll("client_id", "client_secret"), status: http.StatusUnauthorized},
-		"wrong credentials": {
-			form: func(v url.Values) { v.Set("client_secret", wrong) }, status: http.StatusUnauthorized,
-		},
-		"right credentials": {form: func(url.Values) {}, status: http.StatusOK},
-		"right credentials in basic": {
-			form: dropAll("client_id", "client_secret"), header: basic(audience.AppClientID, testAppSecret),
-			status: http.StatusOK,
+		"no credentials":    {status: http.StatusUnauthorized},
+		"wrong credentials": {header: basic(audience.AppClientID, wrong), status: http.StatusUnauthorized},
+		"right credentials": {header: basic(audience.AppClientID, testAppSecret), status: http.StatusOK},
+		"right credentials and the id in the body": {
+			form:   func(v url.Values) { v.Set("client_id", audience.AppClientID) },
+			header: basic(audience.AppClientID, testAppSecret), status: http.StatusOK,
 		},
 	}
 }
@@ -1221,14 +1222,17 @@ func orderCredentials() map[string]orderCredential {
 func TestIntrospectOrder(t *testing.T) {
 	t.Parallel()
 
-	for _, param := range []string{"token", "token_type_hint", "client_id", "client_secret"} {
+	for _, param := range []string{"token", "token_type_hint", "client_id"} {
 		for name, tt := range orderCredentials() {
 			t.Run(param+" repeated with "+name, func(t *testing.T) {
 				t.Parallel()
 
 				r := newRig(t)
 				form := introspectForm(r.exchanged(nil).access)
-				tt.form(form)
+
+				if tt.form != nil {
+					tt.form(form)
+				}
 
 				// The same form once: the client's authentication decides.
 				once := r.serve(request{

@@ -20,26 +20,24 @@ type oaFormRoute struct {
 	path string
 	cap  int
 
-	// credentials is prefixed to every body the boundary tests send, for a route that
-	// authenticates its caller before reading the form; "" for one that does not.
-	credentials string
+	// authorization is the header every request the boundary tests send carries, for a
+	// route that authenticates its caller before reading the form; "" for one that does not.
+	authorization string
 
 	// bareStatus and bareCode are the route's own refusal of an empty form.
 	bareStatus int
 	bareCode   string
 }
 
-// oaFormRoutes are the form routes. Introspection authenticates the client first, so its bare
-// form is a 401.
+// oaFormRoutes are the form routes. Introspection authenticates the client first, so its
+// requests carry the app's Basic header, and its bare form is then a missing token.
 func oaFormRoutes() []oaFormRoute {
-	creds := url.Values{paramClientID: {appAudience}, paramClientSecret: {appClientSecret}}.Encode()
-
 	return []oaFormRoute{
 		{path: pathOAuthToken, cap: 8 << 10, bareStatus: http.StatusBadRequest, bareCode: "invalid_request"},
 		{path: pathOAuthRevoke, cap: 4 << 10, bareStatus: http.StatusBadRequest, bareCode: "invalid_request"},
 		{
-			path: pathOAuthIntrospect, cap: 2 << 10, credentials: creds,
-			bareStatus: http.StatusUnauthorized, bareCode: "invalid_client",
+			path: pathOAuthIntrospect, cap: 2 << 10, authorization: basicOf(appAudience, appClientSecret),
+			bareStatus: http.StatusBadRequest, bareCode: "invalid_request",
 		},
 	}
 }
@@ -54,10 +52,12 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 	for _, route := range oaFormRoutes() {
 		t.Run(route.path, func(t *testing.T) {
 			typed := func(contentType, body string) reply {
-				return send(t, request{
-					method: http.MethodPost, path: route.path, body: []byte(body),
-					headers: map[string]string{"Content-Type": contentType},
-				})
+				headers := map[string]string{"Content-Type": contentType}
+				if route.authorization != "" {
+					headers["Authorization"] = route.authorization
+				}
+
+				return send(t, request{method: http.MethodPost, path: route.path, body: []byte(body), headers: headers})
 			}
 
 			t.Run("a form is read", func(t *testing.T) {
@@ -66,11 +66,6 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 				} {
 					got := typed(contentType, "")
 					got.expectOAuth(t, "an empty form as "+contentType, route.bareStatus, route.bareCode)
-
-					if route.credentials != "" {
-						typed(contentType, route.credentials).
-							expectOAuth(t, "a form of the client's credentials alone as "+contentType, http.StatusBadRequest, "invalid_request")
-					}
 				}
 			})
 
@@ -95,14 +90,8 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 			})
 
 			t.Run("the body cap is exact", func(t *testing.T) {
-				// Padding is empty pairs, which no route reads; credentials come first, inside the cap.
-				padded := func(size int) string {
-					if route.credentials == "" {
-						return strings.Repeat("&", size)
-					}
-
-					return route.credentials + strings.Repeat("&", size-len(route.credentials))
-				}
+				// Padding is empty pairs, which no route reads.
+				padded := func(size int) string { return strings.Repeat("&", size) }
 
 				for _, size := range []int{route.cap - 1, route.cap} {
 					got := typed(formType, padded(size))
@@ -130,19 +119,15 @@ func TestOAuthFormRoutesBoundary(t *testing.T) {
 			t.Run("a credential does not turn a form into a request of the user's", func(t *testing.T) {
 				holder := newOAuthHolder(t)
 
+				headers := map[string]string{"Content-Type": formType}
+				if route.authorization != "" {
+					headers["Authorization"] = route.authorization
+				}
+
 				got := send(t, request{
-					method: http.MethodPost, path: route.path, token: holder.session, body: []byte(""),
-					headers: map[string]string{"Content-Type": formType},
+					method: http.MethodPost, path: route.path, token: holder.session, body: []byte(""), headers: headers,
 				})
 				got.expectOAuth(t, "an empty form with a session cookie", route.bareStatus, route.bareCode)
-
-				if route.credentials != "" {
-					got = send(t, request{
-						method: http.MethodPost, path: route.path, token: holder.session, body: []byte(route.credentials),
-						headers: map[string]string{"Content-Type": formType},
-					})
-					got.expectOAuth(t, "the client's credentials with a session cookie", http.StatusBadRequest, "invalid_request")
-				}
 			})
 		})
 	}

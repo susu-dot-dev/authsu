@@ -85,9 +85,9 @@ func TestOAuthDiscovery(t *testing.T) {
 			"response_modes_supported":                      {"query"},
 			"grant_types_supported":                         {"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:token-exchange"},
 			"code_challenge_methods_supported":              {"S256"},
-			"token_endpoint_auth_methods_supported":         {"none", "client_secret_basic", "client_secret_post"},
+			"token_endpoint_auth_methods_supported":         {"none", "client_secret_basic"},
 			"revocation_endpoint_auth_methods_supported":    {"none"},
-			"introspection_endpoint_auth_methods_supported": {"client_secret_basic", "client_secret_post"},
+			"introspection_endpoint_auth_methods_supported": {"client_secret_basic"},
 			// Spelled out: e2e is HTTP only and does not import internal/audience.
 			"scopes_supported": {
 				"openid", "profile", "email",
@@ -233,8 +233,10 @@ func TestOAuthCORS(t *testing.T) {
 
 			t.Run("introspect "+label, func(t *testing.T) {
 				got := send(t, request{method: http.MethodPost, path: pathOAuthIntrospect,
-					body:    []byte(introspectForm("x").Encode()),
-					headers: map[string]string{"Origin": from, "Content-Type": formType}})
+					body: []byte(introspectForm("x").Encode()),
+					headers: map[string]string{
+						"Origin": from, "Content-Type": formType, "Authorization": basicOf(appAudience, appClientSecret),
+					}})
 				if got.status != http.StatusOK || got.header.Get(hdrAllowOrigin) != "" || got.header.Get(hdrAllowCreds) != "" {
 					t.Errorf("introspect from %q = %d %v", from, got.status, got.header)
 				}

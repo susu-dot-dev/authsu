@@ -45,8 +45,7 @@ const (
 var (
 	errNotAppToken      = errors.New("the subject token type is not an access token")
 	errNoSubject        = errors.New("the request names no subject token")
-	errTwoSubjects      = errors.New("subject_token and client_assertion name different tokens")
-	errAssertionType    = errors.New("client_assertion_type is not the access token assertion type")
+	errAssertion        = errors.New("client_assertion is not supported: the user's token is the subject_token")
 	errRequestedType    = errors.New("requested_token_type is not an access token")
 	errAudienceMismatch = errors.New("audience and resource name different resources")
 )
@@ -56,7 +55,7 @@ var (
 func exchangeParams() []string {
 	return []string{
 		paramAudience, paramSubjectToken, paramSubjectTokenType, paramRequestedTokenType, paramClientAssertion,
-		paramClientAssertionType, paramClientSecret,
+		paramClientAssertionType,
 	}
 }
 
@@ -106,39 +105,29 @@ func parseSubjectTokenType(raw string) (struct{}, error) {
 	return struct{}{}, nil
 }
 
-// exchangeSubject reads the user's access token from subject_token, from
-// client_assertion, or from both when they are the same token. The token is never
-// read from the Authorization header, which carries the app's secret.
+// exchangeSubject reads the user's access token from subject_token, which is
+// required. A request that sends a non-empty client_assertion or
+// client_assertion_type is an invalid_request, so a client does not believe it
+// authenticated that way; an empty one is an omitted one (RFC 6749 section 3.2). A value
+// that is not an access token is an invalid_grant: it is not a token the server
+// could have issued, which is what "the token is not valid" is.
 func exchangeSubject(params httpapi.Params) result.Result[input.AccessToken] {
 	subject, hasSubject := params.Get(paramSubjectToken)
-	assertion, hasAssertion := params.Get(paramClientAssertion)
+	_, hasAssertion := params.Get(paramClientAssertion)
+	_, hasAssertionType := params.Get(paramClientAssertionType)
 
 	switch {
-	case !hasSubject && !hasAssertion:
+	case hasAssertion || hasAssertionType:
+		return result.Fail[input.AccessToken](failure(oauthInvalidRequest, errAssertion))
+	case !hasSubject:
 		return result.Fail[input.AccessToken](failure(oauthInvalidRequest, errNoSubject))
-	case hasAssertion != hasAssertionType(params) || !assertionTypeIsRight(params):
-		return result.Fail[input.AccessToken](failure(oauthInvalidRequest, errAssertionType))
-	case hasSubject && hasAssertion && subject != assertion:
-		return result.Fail[input.AccessToken](failure(oauthInvalidRequest, errTwoSubjects))
-	case hasSubject:
-		return parseSubject(subject)
 	default:
-		return parseSubject(assertion)
+		return parseSubject(subject)
 	}
 }
 
-func hasAssertionType(params httpapi.Params) bool {
-	_, has := params.Get(paramClientAssertionType)
-
-	return has
-}
-
-func assertionTypeIsRight(params httpapi.Params) bool {
-	kind, has := params.Get(paramClientAssertionType)
-
-	return !has || kind == input.ClientAssertionTypeAccessToken
-}
-
+// parseSubject parses the user's token, which is an invalid_grant when it is not
+// an access token.
 func parseSubject(raw string) result.Result[input.AccessToken] {
 	return result.Of(input.ParseAccessToken(raw)).MapErr(refusing(oauthInvalidGrant))
 }

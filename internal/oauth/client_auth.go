@@ -16,24 +16,22 @@ import (
 )
 
 // This file authenticates the one confidential client, the Pages app
-// (AppClientID), at the token exchange and at introspection.
+// (AppClientID), at the token exchange and at introspection, by HTTP Basic
+// (client_secret_basic, RFC 6749 section 2.3.1) and no other way.
 
 // Why a client was refused, for the log only.
 var (
-	errNoAppSecret      = errors.New("the app client's secret is not configured")
-	errBadAppSecret     = errors.New("the app client's secret is not a valid secret")
-	errNoClientSecret   = errors.New("the request carries no client secret")
-	errTwoClientSecrets = errors.New("the request authenticates the client in more than one way")
-	errBasicMalformed   = errors.New("the Authorization header is not a well-formed Basic credential")
-	errSecretMismatch   = errors.New("the client secret does not match")
-	errWrongClient      = errors.New("the client is not the app client")
+	errNoAppSecret    = errors.New("the app client's secret is not configured")
+	errBadAppSecret   = errors.New("the app client's secret is not a valid secret")
+	errNoClientSecret = errors.New("the request carries no client secret")
+	errBasicMalformed = errors.New("the Authorization header is not a well-formed Basic credential")
+	errSecretMismatch = errors.New("the client secret does not match")
+	errWrongClient    = errors.New("the client is not the app client")
 )
 
-const paramClientSecret = "client_secret"
-
-// authenticateApp authenticates the app client by its secret, by Basic or in the
-// body. The params must have been parsed with paramClientID and paramClientSecret
-// among the names.
+// authenticateApp authenticates the app client by its secret, sent as HTTP Basic.
+// The params must have been parsed with paramClientID among the names: a client_id
+// in the body must name the same client as the header.
 func (d Deps) authenticateApp(call *auth.Call, params httpapi.Params) result.Result[struct{}] {
 	return configuredSecret(d.AppClientSecret()).
 		Then(func(want input.ClientSecret) (struct{}, error) {
@@ -83,26 +81,19 @@ func sameSecret(want, got input.ClientSecret) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
-// presentedSecret reads the secret from the Authorization header or the body, and
-// refuses a request that has neither or both. A named client_id must be the app's.
+// presentedSecret reads the secret from the one Authorization header, and refuses
+// a request that has none or more than one.
 func presentedSecret(header []string, params httpapi.Params) result.Result[input.ClientSecret] {
-	body, hasBody := params.Get(paramClientSecret)
 	id, hasID := params.Get(paramClientID)
 
-	switch {
-	case len(header) > 1:
-		return result.Fail[input.ClientSecret](errBasicMalformed)
-	case len(header) == 1 && hasBody:
-		return result.Fail[input.ClientSecret](errTwoClientSecrets)
-	case len(header) == 1:
-		return basicSecret(header[0], id, hasID)
-	case !hasBody:
+	switch len(header) {
+	case 0:
 		return result.Fail[input.ClientSecret](errNoClientSecret)
-	case !hasID || id != AppClientID:
-		return result.Fail[input.ClientSecret](errWrongClient)
+	case 1:
+		return basicSecret(header[0], id, hasID)
+	default:
+		return result.Fail[input.ClientSecret](errBasicMalformed)
 	}
-
-	return result.Of(input.ParseClientSecret(body))
 }
 
 // basicSecret reads "Basic base64(client_id:client_secret)" (RFC 6749 section
