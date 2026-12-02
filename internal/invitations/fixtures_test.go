@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,8 +35,6 @@ const (
 	// invID is the item routes' target; newInvID is the id a create gets.
 	invID    = "00000000-0000-7000-8000-0000000000aa"
 	newInvID = "00000000-0000-7000-8000-0000000000bb"
-	// eventID is the id the harness gives an audit event, its second id.
-	eventID = "00000000-0000-7000-8000-000000001002"
 
 	roleMember = "member"
 	typeCustom = auth.InvitationMember
@@ -282,12 +279,7 @@ func newHarness(t *testing.T) *harness {
 		NewID: func() string {
 			harn.idCalls++
 
-			// The invitation's id first, then a distinct one for its audit event.
-			if harn.idCalls == 1 {
-				return newInvID
-			}
-
-			return fmt.Sprintf("00000000-0000-7000-8000-%012x", 0x1000+harn.idCalls)
+			return newInvID
 		},
 		Seal: harn.seal,
 	}
@@ -401,9 +393,9 @@ func (h *harness) session(owner, role string) *http.Cookie {
 // eventFor is the audit event an invitation route is expected to write when an administrator signed in
 // with session() calls it. That session's id is its owner's, so the credential and the account share one.
 // The event is in the caller's own history, and records what the connection showed.
-func eventFor(kind, id, owner, target string) store.Audit {
+func eventFor(kind, owner, target string) store.Audit {
 	return store.Audit{
-		ID: id, Type: kind, At: fixedNow(), UserID: owner, CredentialKind: auth.KindSession, SecretID: owner,
+		Type: kind, UserID: owner, CredentialKind: auth.KindSession, SecretID: owner,
 		TargetID: target, Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
 	}
 }

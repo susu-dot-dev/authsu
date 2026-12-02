@@ -447,9 +447,9 @@ func (r *rig) newID() string {
 
 // eventFor is the audit event a key route is expected to write: in the owner's history, made with the
 // session the request was signed in with, naming the key it acted on, and with what the connection showed.
-func eventFor(rg *rig, kind, id, target, session string) store.Audit {
+func eventFor(kind, target, session string) store.Audit {
 	return store.Audit{
-		ID: id, Type: kind, At: rg.now, UserID: userA, CredentialKind: auth.KindSession, SecretID: session, TargetID: target,
+		Type: kind, UserID: userA, CredentialKind: auth.KindSession, SecretID: session, TargetID: target,
 		Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
 	}
 }

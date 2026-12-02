@@ -46,7 +46,7 @@ func (d testDB) byAgent(t *testing.T, appScopes ...string) store.NewAgent {
 		ID: appChild, Owner: sqOwner, Name: mustAgentName(t, "child"), Scopes: "[]", KeyScope: `["agent:read"]`,
 		CreatedBy: appCreator, AppScopes: appScopesNamed(appScopes...), AppScopesBoundBy: appCreator,
 		MaxActive: 25, KeyID: appChildKey, KeyHash: hashOf(92), KeyExpiresAt: farFuture, CreatedAt: now,
-		Audit: testAudit(store.EventAgentCreate),
+		Audit: anEvent(store.EventAgentCreate),
 	}
 }
 
@@ -249,7 +249,7 @@ func TestAgentCreateAppScopesNarrowedBetweenRequestAndWrite(t *testing.T) {
 				}
 
 				return db.exec(ctx, statements...)
-			})
+			}, eventIDs())
 
 			_, err := racing.CreateAgent(t.Context(), plan)
 

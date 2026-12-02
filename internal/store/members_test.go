@@ -345,7 +345,7 @@ func TestRevokeMember(t *testing.T) {
 			}
 		}
 
-		if want := wantEventIfChanged(userRevokeEvent); !reflect.DeepEqual(fake.calls[0][4].Args, want.args) {
+		if want := wantEventIfChanged(userRevokeEvent, now); !reflect.DeepEqual(fake.calls[0][4].Args, want.args) {
 			t.Errorf("event args = %#v, want %#v", fake.calls[0][4].Args, want.args)
 		}
 	})

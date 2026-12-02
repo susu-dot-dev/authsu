@@ -32,6 +32,10 @@ import (
 type testDB struct {
 	t  *testing.T
 	db *sql.DB
+
+	// ids gives every store over this database the ids of one counter, since an audit event's id is its primary
+	// key and two stores over one database must not draw the same one.
+	ids func() string
 }
 
 // openDB returns an in-memory SQLite with the migrations up to and including
@@ -49,7 +53,7 @@ func openDB(t *testing.T, last string) testDB {
 
 	db.SetMaxOpenConns(1)
 
-	d := testDB{t: t, db: db}
+	d := testDB{t: t, db: db, ids: eventIDs()}
 
 	for _, path := range migrationPaths(t) {
 		if last != "" && filepath.Base(path) > last {
@@ -304,7 +308,7 @@ func runStatement(ctx context.Context, tx *sql.Tx, statement store.Statement) (s
 	return result, rows.Err() //nolint:wrapcheck // the driver's error, which d1Error words
 }
 
-func (d testDB) store() *store.Store { return store.New(d.exec) }
+func (d testDB) store() *store.Store { return store.New(d.exec, d.ids) }
 
 func sha256Of(text string) []byte {
 	sum := sha256.Sum256([]byte(text))
@@ -1034,7 +1038,7 @@ func (d testDB) makeGrant(t *testing.T, seed byte, id string, byUser bool) (inpu
 	_, err = d.store().ExchangeCode(t.Context(), store.CodeExchange{
 		Code: code, ClientID: request.ClientID, RedirectURI: request.RedirectURI,
 		Verifier: mustVerifier(t, strings.Repeat("a", 43)), Resource: nil, CodeLifetime: time.Minute, Tokens: tokens,
-		Audit: testAudit(store.EventCodeExchange),
+		Audit: anEvent(store.EventCodeExchange),
 	}, now)
 	if err != nil {
 		t.Fatalf("exchange the code of %s: %v", id, err)
@@ -1396,7 +1400,7 @@ func revocationEndings() []revocationEnding {
 
 			grant := mustIDOf(t, exUserGrant)
 
-			_, err := w.store().RevokeGrant(t.Context(), sqOwner, grant, late, testAudit(store.EventGrantRevoke))
+			_, err := w.store().RevokeGrant(t.Context(), sqOwner, grant, late, anEvent(store.EventGrantRevoke))
 			fatal(t, err)
 		}, true},
 		{"the user revokes the agent's grant", agent, func(t *testing.T, w exchangeWorld) {
@@ -1404,7 +1408,7 @@ func revocationEndings() []revocationEnding {
 
 			grant := mustIDOf(t, exAgentGrant)
 
-			_, err := w.store().RevokeGrant(t.Context(), sqOwner, grant, late, testAudit(store.EventGrantRevoke))
+			_, err := w.store().RevokeGrant(t.Context(), sqOwner, grant, late, anEvent(store.EventGrantRevoke))
 			fatal(t, err)
 		}, true},
 		{"the client revokes its refresh token", agent, func(t *testing.T, w exchangeWorld) {
@@ -1412,12 +1416,12 @@ func revocationEndings() []revocationEnding {
 
 			client := mustClientID(t, oauthClient, oauthTable)
 
-			fatal(t, w.store().RevokeRefreshToken(t.Context(), w.agentRefresh, client, late, testAudit(store.EventTokenRevoke)))
+			fatal(t, w.store().RevokeRefreshToken(t.Context(), w.agentRefresh, client, late, anEvent(store.EventTokenRevoke)))
 		}, true},
 		{"the agent is revoked", agent, func(t *testing.T, w exchangeWorld) {
 			t.Helper()
 
-			_, err := w.store().RevokeAgent(t.Context(), sqOwner, mustIDOf(t, exAgent), late, testAudit(store.EventAgentRevoke))
+			_, err := w.store().RevokeAgent(t.Context(), sqOwner, mustIDOf(t, exAgent), late, anEvent(store.EventAgentRevoke))
 			fatal(t, err)
 		}, true},
 		{"the agent row is revoked without the cascade", agent, func(_ *testing.T, w exchangeWorld) {
@@ -1520,7 +1524,7 @@ func TestRevokingOneExchangedTokenIsOnlyIt(t *testing.T) {
 	at := now.Add(2 * time.Second)
 	revokedAt := now.Add(time.Second)
 
-	revoke := testAudit(store.EventTokenRevoke)
+	revoke := anEvent(store.EventTokenRevoke)
 	trusted := mustClientID(t, oauthTrustedClient, oauthTable)
 
 	err := world.store().RevokeAccessToken(t.Context(), first, trusted, revokedAt, revoke)
@@ -1530,7 +1534,7 @@ func TestRevokingOneExchangedTokenIsOnlyIt(t *testing.T) {
 
 	other := mustClientID(t, oauthClient, oauthTable)
 
-	err = world.store().RevokeAccessToken(t.Context(), first, other, revokedAt, testAudit(store.EventTokenRevoke))
+	err = world.store().RevokeAccessToken(t.Context(), first, other, revokedAt, anEvent(store.EventTokenRevoke))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1641,7 +1645,7 @@ func TestSupersessionReachesExchangedTokens(t *testing.T) {
 			RefreshHash: hashOf(82), RefreshExpiresAt: farFuture, AccessID: grantIDAt(980),
 			AccessHash: hashOf(83), AccessExpiresAt: now.Add(15 * time.Minute),
 		},
-		Audit: testAudit(store.EventCodeExchange),
+		Audit: anEvent(store.EventCodeExchange),
 	}, now.Add(time.Second))
 	if err != nil {
 		t.Fatalf("exchange the newer grant: %v", err)

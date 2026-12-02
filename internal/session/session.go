@@ -31,16 +31,14 @@ type Deps struct {
 	Store Store
 	// Now is the time a logout takes effect.
 	Now func() time.Time
-	// NewID returns a fresh UUIDv7 for the logout's audit event.
-	NewID func() string
 }
 
 var errRevokedFirst = errors.New("session was revoked by another request")
 
 // Routes returns the session routes. It panics when a dependency is missing.
 func Routes(deps Deps) []auth.Route {
-	if deps.Store == nil || deps.Now == nil || deps.NewID == nil {
-		panic("session: Deps.Store, Deps.Now and Deps.NewID are required")
+	if deps.Store == nil || deps.Now == nil {
+		panic("session: Deps.Store and Deps.Now are required")
 	}
 
 	return []auth.Route{
@@ -56,7 +54,7 @@ func Routes(deps Deps) []auth.Route {
 // and is answered as any request without a credential.
 func (d Deps) logout(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
-	event := call.AuditOf(store.EventSessionRevoke, d.NewID(), now, call.Principal.SecretID)
+	event := call.Audit(store.EventSessionRevoke).Target(call.Principal.SecretID)
 
 	user, secret := call.Principal.UserID, call.Principal.SecretID
 

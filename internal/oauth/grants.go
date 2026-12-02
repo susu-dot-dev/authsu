@@ -130,7 +130,7 @@ func (d Deps) getGrant(call *auth.Call) result.Result[httpapi.Response] {
 // touch the agent that holds the grant.
 func (d Deps) revokeGrant(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
-	event := call.AuditOf(store.EventGrantRevoke, d.NewID(), now, call.ID().String())
+	event := call.Audit(store.EventGrantRevoke).Target(call.ID().String())
 
 	return result.Of(d.Store.RevokeGrant(call.Request.Context, call.Principal.UserID, call.ID(), now, event)).
 		MapErr(grantNotFound).

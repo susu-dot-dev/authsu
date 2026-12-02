@@ -166,8 +166,7 @@ func TestRevoke(t *testing.T) {
 
 			want := []storeCall{{
 				method: methodRevoke, owner: userA, id: keyA1, except: session, now: rg.now,
-				// The id source's first id is the event's: a revoke issues nothing else.
-				audit: eventFor(rg, store.EventKeyRevoke, newKeyID, keyA1, session),
+				audit: eventFor(store.EventKeyRevoke, keyA1, session),
 			}}
 			if !reflect.DeepEqual(rg.store.calls, want) {
 				t.Errorf("store calls = %+v, want %+v", rg.store.calls, want)

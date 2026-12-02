@@ -162,7 +162,7 @@ func TestInvitationStoreSendsNothingLargerThanItsBounds(t *testing.T) {
 	fake := newFake(readLast(3)(invitationRow()))
 
 	invitation := newInvitation(t)
-	invitation.Audit = worstAudit(store.EventInvitationAdd)
+	invitation.Audit = anEvent(store.EventInvitationAdd)
 	invitation.NumInvites = invNum(t, input.MaxNumInvites)
 	invitation.Label = invLabel(t, strings.Repeat("x", input.MaxInvitationLabelRunes))
 	invitation.ExpiresAt = invExpiry(t, now.Add(input.ExpiryHorizon).Unix(), now)
@@ -186,7 +186,7 @@ func TestInvitationStoreSendsNothingLargerThanItsBounds(t *testing.T) {
 		t.Errorf("expires_at = %v", secretArgs[3])
 	}
 
-	if !reflect.DeepEqual(fake.calls[0][2].Args, eventArgs(invitation.Audit)) {
-		t.Errorf("event args = %#v, want the worst-case event", fake.calls[0][2].Args)
+	if !reflect.DeepEqual(fake.calls[0][2].Args, eventArgs(invitation.Audit, firstEventID, invitation.CreatedAt)) {
+		t.Errorf("event args = %#v, want the invitation's event", fake.calls[0][2].Args)
 	}
 }

@@ -262,7 +262,7 @@ func TestInvitationOfferFailures(t *testing.T) {
 // accountRegisterEvent is the event the registration tests give and expect back.
 //
 //nolint:gochecknoglobals // a fixed event shared by the table tests
-var accountRegisterEvent = testAuditAt(store.EventAccountRegister, 9201)
+var accountRegisterEvent = anEvent(store.EventAccountRegister)
 
 const annProfile = `{"name":"Ann","email":"ann@example.com"}`
 
@@ -429,7 +429,7 @@ func TestCreateAccountStatements(t *testing.T) {
 						int64(0x45), test.metadata, created,
 					},
 				},
-				wantEvent(accountRegisterEvent),
+				wantEvent(accountRegisterEvent, now),
 			)
 		})
 	}

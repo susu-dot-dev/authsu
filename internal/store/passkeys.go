@@ -120,10 +120,9 @@ func (s *Store) AddAccountPasskey(
 	args := []any{userID, sessionID, now.Unix(), now.Add(-EnrollmentFreshness).Unix(),
 		key.UserHandle, int64(MaxAccountPasskeys)}
 	results, err := s.run(ctx, o,
-		Statement{Query: addAccountPasskeyQuery, Args: append(args, key.CredentialRowID, key.CredentialID, key.PublicKey,
-			int64(key.Flags), string(meta), key.ChallengeHash)},
-		key.Audit.eventIfChanged(),
-		Statement{Query: enrollmentAtLimitQuery, Args: args})
+		Write(addAccountPasskeyQuery, append(args, key.CredentialRowID, key.CredentialID, key.PublicKey,
+			int64(key.Flags), string(meta), key.ChallengeHash)...).Audited(key.Audit, now),
+		Read(enrollmentAtLimitQuery, args...))
 	if err != nil {
 		return false, err
 	}
@@ -131,7 +130,7 @@ func (s *Store) AddAccountPasskey(
 	if err != nil || added {
 		return added, err
 	}
-	atLimit, err := one(results[2].Rows, o, func(r *row) bool { return r.boolean() })
+	atLimit, err := one(results[1].Rows, o, func(r *row) bool { return r.boolean() })
 	if atLimit {
 		return false, ErrPasskeyLimit
 	}

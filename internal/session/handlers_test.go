@@ -586,7 +586,7 @@ func TestLogoutRecordsItsEvent(t *testing.T) {
 
 	got := rig.store.calls[0].audit
 	want := store.Audit{
-		ID: got.ID, Type: store.EventSessionRevoke, At: rig.logoutNow, UserID: userID,
+		Type: store.EventSessionRevoke, UserID: userID,
 		CredentialKind: auth.KindSession, SecretID: id, TargetID: id,
 		Client: input.ParseClient(input.ClientFacts{
 			IP: "203.0.113.9", UserAgent: "TestAgent/1.0", Ray: "8a1b2c3d4e5f-AMS", Country: "NL",
@@ -598,11 +598,12 @@ func TestLogoutRecordsItsEvent(t *testing.T) {
 		t.Errorf("event = %+v, want %+v", got, want)
 	}
 
-	if got.ID == "" {
-		t.Error("event has no id")
+	// The event is dated by the write it is attached to, which the logout takes at the request's instant.
+	if at := rig.store.calls[0].now; !at.Equal(rig.logoutNow) {
+		t.Errorf("revoked at %v, want %v", at, rig.logoutNow)
 	}
 
-	for _, field := range []string{got.ID, got.TargetID, got.Client.UserAgent(), got.Client.Detail()} {
+	for _, field := range []string{got.TargetID, got.Client.UserAgent(), got.Client.Detail()} {
 		if strings.Contains(field, "do-not-store") || strings.Contains(field, req.cookies[0].Value) {
 			t.Errorf("event field %q carries request data", field)
 		}

@@ -77,7 +77,7 @@ func afterWrite(n int64, rows ...[]any) outcome {
 // keyRevokeEvent is the event the revoke tests give and expect back.
 //
 //nolint:gochecknoglobals // a fixed event shared by the table tests
-var keyRevokeEvent = testAuditAt(store.EventKeyRevoke, 9001)
+var keyRevokeEvent = anEvent(store.EventKeyRevoke)
 
 func afterWriteAndEvent(n int64, rows ...[]any) outcome {
 	return outcome{
@@ -447,12 +447,12 @@ func createKeyCases(t *testing.T) []createKeyCase {
 	return []createKeyCase{
 		{name: "a typical key", key: store.NewKey{
 			ID: keyTarget, Owner: keyOwner, Name: mustKeyName(t, "ci"), Scope: `["agent:read"]`, Hash: hashOf(1),
-			ExpiresAt: expires, MaxActive: 50, CreatedAt: now, Audit: testAudit(store.EventKeyCreate),
+			ExpiresAt: expires, MaxActive: 50, CreatedAt: now, Audit: anEvent(store.EventKeyCreate),
 		}},
 		{name: "a multibyte name, no scopes and another limit", key: store.NewKey{
 			ID: keyIDAt(7), Owner: "user-2", Name: mustKeyName(t, "デプロイ 🔑"), Scope: `[]`, Hash: hashOf(2),
 			ExpiresAt: expires.Add(time.Hour), MaxActive: 1, CreatedAt: now.Add(time.Minute),
-			Audit: testAudit(store.EventKeyCreate),
+			Audit: anEvent(store.EventKeyCreate),
 		}},
 	}
 }
@@ -497,7 +497,7 @@ func TestCreateKeyStatements(t *testing.T) {
 				},
 				// Last: the key insert fails the batch for a revoked owner or one at the limit, so an event is
 				// recorded only for a key that exists.
-				wantEvent(key.Audit),
+				wantEvent(key.Audit, key.CreatedAt),
 			)
 
 			for i := range 2 {
@@ -625,7 +625,7 @@ func revokeKeyStatements() []wantStatement {
 			args: []any{now.Unix(), keyTarget, keyOwner, keyPresented},
 		},
 		// Directly after the revoke, so its change count is the revoke's: a repeat or a miss records nothing.
-		wantEventIfChanged(keyRevokeEvent),
+		wantEventIfChanged(keyRevokeEvent, now),
 		{
 			fragments: []string{
 				"FROM api_keys k",

@@ -57,7 +57,7 @@ func (d Deps) setMemberAdmin(call *auth.Call) result.Result[httpapi.Response] {
 func (d Deps) revokeMember(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
 	// The event is in the history of the account revoked, with the caller as its actor.
-	event := call.AuditOn(store.EventUserRevoke, d.NewID(), now, call.ID().String(), call.ID().String())
+	event := call.Audit(store.EventUserRevoke).For(call.ID().String()).Target(call.ID().String())
 
 	return result.Of(d.Store.RevokeMember(call.Request.Context, call.ID(), call.Principal.Actor(), now, event)).
 		MapErr(asMember).

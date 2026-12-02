@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
@@ -14,23 +13,20 @@ import (
 )
 
 const (
-	auditPath    = "/audit"
-	auditEventID = "00000000-0000-7000-8000-00000000e001"
-	auditTarget  = "00000000-0000-7000-8000-00000000e002"
-	auditAt      = 1_700_000_000
+	auditPath   = "/audit"
+	auditTarget = "00000000-0000-7000-8000-00000000e002"
 )
 
-// auditRoute is an authenticated route whose handler records the events the three constructors make.
+// auditRoute is an authenticated route whose handler records the events the constructors make.
 func auditRoute(into *[]store.Audit) auth.Route {
-	at := time.Unix(auditAt, 0)
-
 	return auth.Route{
 		Method: http.MethodPost, Path: auditPath, MaxBody: 1 << 10, Credential: auth.Authenticated, Access: auth.Open(),
 		Handle: func(call *auth.Call) result.Result[httpapi.Response] {
 			*into = append(*into,
-				call.AuditOf(store.EventKeyCreate, auditEventID, at, auditTarget),
-				call.AuditOn(store.EventUserRevoke, auditEventID, at, otherUserID, otherUserID),
-				auth.AuditFor(store.EventAccountRegister, auditEventID, at, otherUserID, otherUserID, call.Request.Client),
+				call.Audit(store.EventKeyCreate).Target(auditTarget),
+				call.Audit(store.EventUserRevoke).For(otherUserID).Target(otherUserID),
+				call.Audit(store.EventUserRevoke).For(call.Principal.UserID).Target(auditTarget),
+				auth.AuditNoCaller(store.EventAccountRegister, call.Request.Client).ForUser(otherUserID).Target(otherUserID),
 			)
 
 			return result.Ok(httpapi.JSON(http.StatusOK, nil))
@@ -40,7 +36,8 @@ func auditRoute(into *[]store.Audit) auth.Route {
 
 // TestAuditEventsAreMadeFromWhatTheBoundaryKnows: the event of a caller's own change belongs to the caller's
 // history and names the credential used; an event about another account has the caller as its actor and the
-// account as its history; a route with no caller records only what was observed of the connection.
+// account as its history, unless the caller names themself; a route with no caller records only what was
+// observed of the connection.
 func TestAuditEventsAreMadeFromWhatTheBoundaryKnows(t *testing.T) {
 	t.Parallel()
 
@@ -54,32 +51,33 @@ func TestAuditEventsAreMadeFromWhatTheBoundaryKnows(t *testing.T) {
 		remote: "203.0.113.9:4711", headers: map[string]string{"User-Agent": "Tester/1", "Cf-Ray": "8a1b-AMS"},
 		edge: map[string]string{httpapi.EdgeCountry: "NL", httpapi.EdgeColo: "AMS"},
 	})
-	if rec.Code != http.StatusOK || len(events) != 3 {
-		t.Fatalf("status = %d with %d events, want 200 with 3", rec.Code, len(events))
+	if rec.Code != http.StatusOK || len(events) != 4 {
+		t.Fatalf("status = %d with %d events, want 200 with 4", rec.Code, len(events))
 	}
 
 	seen := input.ParseClient(input.ClientFacts{
 		IP: "203.0.113.9:4711", UserAgent: "Tester/1", Ray: "8a1b-AMS", Country: "NL",
 		Detail: map[string]string{httpapi.EdgeColo: "AMS"},
 	})
-	at := time.Unix(auditAt, 0)
 
 	want := []store.Audit{
 		// Its own change: the caller's history, no separate actor, and the session that made it.
 		{
-			ID: auditEventID, Type: store.EventKeyCreate, At: at, UserID: userID, CredentialKind: auth.KindSession,
+			Type: store.EventKeyCreate, UserID: userID, CredentialKind: auth.KindSession,
 			SecretID: issued.ID, TargetID: auditTarget, Client: seen,
 		},
 		// Another account's: that account's history, with the caller as the actor.
 		{
-			ID: auditEventID, Type: store.EventUserRevoke, At: at, UserID: otherUserID, ActorUserID: userID,
+			Type: store.EventUserRevoke, UserID: otherUserID, ActorUserID: userID,
 			CredentialKind: auth.KindSession, SecretID: issued.ID, TargetID: otherUserID, Client: seen,
 		},
-		// No caller: no actor and no credential, only what the connection showed.
+		// Naming themself is not acting on someone else, so there is no separate actor.
 		{
-			ID: auditEventID, Type: store.EventAccountRegister, At: at, UserID: otherUserID, TargetID: otherUserID,
-			Client: seen,
+			Type: store.EventUserRevoke, UserID: userID, CredentialKind: auth.KindSession,
+			SecretID: issued.ID, TargetID: auditTarget, Client: seen,
 		},
+		// No caller: no actor and no credential, only what the connection showed.
+		{Type: store.EventAccountRegister, UserID: otherUserID, TargetID: otherUserID, Client: seen},
 	}
 
 	for i := range want {
@@ -105,13 +103,13 @@ func TestAuditEventsCarryNothingFromTheRequest(t *testing.T) {
 		headers: map[string]string{"X-Other": "header-other", "Referer": "https://example.com/header-secret"},
 	})
 
-	if len(events) != 3 {
-		t.Fatalf("events = %d, want 3", len(events))
+	if len(events) != 4 {
+		t.Fatalf("events = %d, want 4", len(events))
 	}
 
 	for _, event := range events {
 		text := strings.Join([]string{
-			event.ID, event.Type, event.UserID, event.ActorUserID, event.ActorAgentID, event.CredentialKind,
+			event.Type, event.UserID, event.ActorUserID, event.ActorAgentID, event.CredentialKind,
 			event.SecretID, event.TargetID, event.Client.IP(), event.Client.UserAgent(), event.Client.Ray(),
 			event.Client.Country(), event.Client.Detail(),
 		}, "|")
@@ -158,8 +156,8 @@ func TestAuditEventOfAnAgentNamesTheAgentAndTheKey(t *testing.T) {
 	rec := r.serve([]auth.Route{auditRoute(&events)}, request{
 		method: http.MethodPost, target: auditPath, authorization: "Bearer " + key.Token,
 	})
-	if rec.Code != http.StatusOK || len(events) != 3 {
-		t.Fatalf("status = %d with %d events, want 200 with 3", rec.Code, len(events))
+	if rec.Code != http.StatusOK || len(events) != 4 {
+		t.Fatalf("status = %d with %d events, want 200 with 4", rec.Code, len(events))
 	}
 
 	got := events[0]

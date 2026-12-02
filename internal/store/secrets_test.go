@@ -289,7 +289,7 @@ func TestCreateSession(t *testing.T) {
 			t.Parallel()
 
 			fake := newFake(applied(4))
-			event := testAudit(store.EventSessionCreate)
+			event := anEvent(store.EventSessionCreate)
 
 			err := fake.store().CreateSession(context.Background(), store.NewSession{
 				ID: "session-1", Hash: hashOf(7), CredentialRowID: "cred-row-1", GrantedFrom: granted,
@@ -317,7 +317,7 @@ func TestCreateSession(t *testing.T) {
 					args: []any{"session-1", store.KindSession, "cred-row-1", "cred-row-1", granted},
 				},
 				// Last, so a login that cannot stand records nothing, and a login that stands records itself.
-				wantEvent(event),
+				wantEvent(event, now),
 			)
 		})
 	}
@@ -381,7 +381,7 @@ func TestRevokeSecret(t *testing.T) {
 			t.Parallel()
 
 			fake := newFake(outcome{results: []store.Result{{Changes: test.changes}, {Changes: min(test.changes, 1)}}})
-			event := testAudit(store.EventSessionRevoke)
+			event := anEvent(store.EventSessionRevoke)
 
 			revoked, err := fake.store().RevokeSecret(context.Background(), "user-1", "secret-1", now, event)
 
@@ -404,7 +404,7 @@ func TestRevokeSecret(t *testing.T) {
 				args: []any{now.Unix(), "secret-1", "user-1"},
 			},
 				// Directly after the revoke, so its change count is the revoke's: a no-op records nothing.
-				wantEventIfChanged(event),
+				wantEventIfChanged(event, now),
 			)
 		})
 	}
@@ -415,7 +415,7 @@ func TestRevokeSecretFailures(t *testing.T) {
 
 	runFailures(t, 2, store.CodeSessionLogoutFailed, store.CodeSessionLogoutRejected, sessionsDescription,
 		func(s *store.Store) error {
-			return lastErr(s.RevokeSecret(context.Background(), "user-1", "secret-1", now, testAudit(store.EventSessionRevoke)))
+			return lastErr(s.RevokeSecret(context.Background(), "user-1", "secret-1", now, anEvent(store.EventSessionRevoke)))
 		})
 }
 

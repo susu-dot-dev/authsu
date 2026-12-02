@@ -159,7 +159,7 @@ func (h *handlers) newInvitation(call *auth.Call, cmd createCommand, token input
 	invitation := store.NewInvitation{
 		ID: id, TokenHash: token.Hash(), Type: cmd.invitationType, Label: cmd.label,
 		NumInvites: cmd.numInvites, ExpiresAt: cmd.expires, CreatedBy: cmd.createdBy, CreatedAt: cmd.now,
-		Org: nil, Audit: call.AuditOf(store.EventInvitationAdd, h.newID(), cmd.now, id),
+		Org: nil, Audit: call.Audit(store.EventInvitationAdd).Target(id),
 	}
 
 	if cmd.org.Named() {

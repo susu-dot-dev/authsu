@@ -174,8 +174,7 @@ func (s *Store) RevokeSecret(ctx context.Context, userID, id string, now time.Ti
 		description: sessionsDescription}
 
 	results, err := s.run(ctx, o,
-		Statement{Query: revokeSecretQuery, Args: []any{now.Unix(), id, userID}},
-		audit.eventIfChanged(),
+		Write(revokeSecretQuery, now.Unix(), id, userID).Audited(audit, now),
 	)
 	if err != nil {
 		return false, err

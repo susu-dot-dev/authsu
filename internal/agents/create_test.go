@@ -121,8 +121,8 @@ func checkWrite(t *testing.T, rg *rig, issued auth.Issued, expires time.Time) st
 		ID: newAgentID, Owner: userA, Name: name, Scopes: defaultAgentJSON, KeyScope: defaultAgentJSON,
 		MaxActive: agents.MaxAgentsPerUser, KeyID: issued.ID, KeyHash: issued.Hash,
 		KeyExpiresAt: expires, CreatedAt: rg.now,
-		// The event names the new agent and is the third id the source gives, after the agent's and its key's.
-		Audit: eventFor(rg, store.EventAgentCreate, "00000000-0000-7000-8000-000000001003", newAgentID, firstSessionID),
+		// The event names the new agent.
+		Audit: eventFor(store.EventAgentCreate, newAgentID, firstSessionID),
 	}
 
 	if len(rg.store.calls) != 1 || rg.store.calls[0].method != methodCreate {

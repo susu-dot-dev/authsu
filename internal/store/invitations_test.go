@@ -104,9 +104,9 @@ func asIs(values []any) []any { return values }
 //
 //nolint:gochecknoglobals // fixed events shared by the table tests
 var (
-	invitationCreateEvent = testAuditAt(store.EventInvitationAdd, 9101)
-	invitationEditEvent   = testAuditAt(store.EventInvitationEdit, 9102)
-	invitationEndEvent    = testAuditAt(store.EventInvitationEnd, 9103)
+	invitationCreateEvent = anEvent(store.EventInvitationAdd)
+	invitationEditEvent   = anEvent(store.EventInvitationEdit)
+	invitationEndEvent    = anEvent(store.EventInvitationEnd)
 )
 
 // editedRows is the update's two results: the returned row, then its event, recorded only for a row that came back.
@@ -630,7 +630,8 @@ func TestCreateInvitationStatements(t *testing.T) {
 						"VALUES (?, ?, (SELECT ? FROM users u WHERE u.id = ? AND u.revoked_at IS NULL), ?, ?, ?)"},
 					args: test.inv,
 				},
-				wantEvent(invitationCreateEvent),
+				// The invitation row is the write that defines the create, so its event follows it.
+				wantEvent(invitationCreateEvent, now),
 				wantStatement{
 
 					fragments: []string{invitationSelect + " WHERE i.id = ?"},
@@ -708,6 +709,7 @@ func TestCreateInvitationWithAnOrgStatements(t *testing.T) {
 						"VALUES (?, ?, (SELECT ? FROM users u WHERE u.id = ? AND u.revoked_at IS NULL), ?, ?, ?)"},
 					args: []any{invitationID, store.KindInvitation, "member", "admin-1", "workshop", int64(5), "admin-1"},
 				},
+				wantEvent(invitationCreateEvent, now),
 				wantStatement{
 					fragments: []string{
 						"INSERT INTO invitation_orgs (invitation_id, org_id, role, created_at) VALUES (?, " +
@@ -715,7 +717,6 @@ func TestCreateInvitationWithAnOrgStatements(t *testing.T) {
 					},
 					args: []any{invitationID, namedOrgID, store.OrgKindStandard, role, now.Unix()},
 				},
-				wantEvent(invitationCreateEvent),
 				wantStatement{
 					fragments: []string{invitationSelect + " WHERE i.id = ?"},
 					args:      []any{invitationID},
@@ -999,7 +1000,7 @@ func TestUpdateNumInvitesStatement(t *testing.T) {
 					"EXISTS (SELECT 1 FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind " +
 						"WHERE i.id = ?15 AND i.num_invites = ?16 AND (s.revoked_at IS NULL OR s.revoked_at > ?17))",
 				},
-				args: append(eventArgs(invitationEditEvent), invitationID, n, now.Unix()),
+				args: append(eventArgs(invitationEditEvent, firstEventID, now), invitationID, n, now.Unix()),
 			})
 		})
 	}
@@ -1021,7 +1022,7 @@ func TestRevokeInvitationStatements(t *testing.T) {
 			fragments: []string{"UPDATE secrets SET revoked_at = ?1 WHERE id = ?2 AND kind = ?3 AND revoked_at IS NULL"},
 			args:      []any{now.Unix(), invitationID, store.KindInvitation},
 		},
-		wantEventIfChanged(invitationEndEvent),
+		wantEventIfChanged(invitationEndEvent, now),
 		wantStatement{
 			fragments: []string{"UPDATE secrets SET revoked_at = min(COALESCE(revoked_at, ?1), ?1) WHERE id = ?2 AND kind = ?3"},
 			args:      []any{now.Unix(), invitationID, store.KindInvitation},

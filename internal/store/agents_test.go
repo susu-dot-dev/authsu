@@ -173,12 +173,12 @@ func mustAgentLimit(tb testing.TB, values ...string) input.PageLimit {
 // agentCreateEvent is the event the create tests give and expect back.
 //
 //nolint:gochecknoglobals // a fixed event shared by the table tests
-var agentCreateEvent = testAuditAt(store.EventAgentCreate, 9003)
+var agentCreateEvent = anEvent(store.EventAgentCreate)
 
 // agentRevokeEvent is the event the revoke tests give and expect back.
 //
 //nolint:gochecknoglobals // a fixed event shared by the table tests
-var agentRevokeEvent = testAuditAt(store.EventAgentRevoke, 9002)
+var agentRevokeEvent = anEvent(store.EventAgentRevoke)
 
 // agentRevoked is the batch's four results: the first write, its event, the revoke that returns the agent, and
 // the keys. first is how many rows the first write changed; the event follows it.
@@ -950,7 +950,9 @@ func createAgentWant(test createAgentCase) []wantStatement {
 		},
 	}
 
-	return slices.Concat(fixed, labelStatements(agent.ID, test.labels), []wantStatement{wantEvent(agent.Audit)})
+	// The event follows the agent insert, the write that defines the create, and so precedes the key and labels.
+	return slices.Concat(fixed[:1], []wantStatement{wantEvent(agent.Audit, agent.CreatedAt)}, fixed[1:],
+		labelStatements(agent.ID, test.labels))
 }
 
 // The key's owner is read from the agent's row, so no agent means a failed batch.
@@ -1160,6 +1162,7 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 				agent.Profile.JSON(), agent.AppScopes.JSON(), agent.AppScopesBoundBy,
 			},
 		},
+		wantEvent(agentCreateEvent, agent.CreatedAt),
 		wantStatement{
 			fragments: []string{"INSERT INTO secrets (id, kind, hash, expires_at, created_at)"},
 			args: []any{
@@ -1170,7 +1173,6 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 			fragments: []string{"(SELECT user_id FROM agents WHERE id = ?3)"},
 			args:      []any{agent.KeyID, store.KindAPIKey, agent.ID, agent.KeyScope},
 		},
-		wantEvent(agentCreateEvent),
 	)
 
 	wantNothingTheRequestChose(t, fake.calls[0], agent)
@@ -1414,8 +1416,9 @@ func TestCreateAgentHasNoGuards(t *testing.T) {
 				t.Fatalf("the batch has %d statements, want the agent, its secret, its key and its event", len(statements))
 			}
 
-			if !strings.HasPrefix(squash(statements[3].Query), "INSERT INTO audit_events") {
-				t.Errorf("the last statement is not the audit event:\n%s", statements[3].Query)
+			// The event follows the agent insert directly: it is the write that defines the create.
+			if !strings.HasPrefix(squash(statements[1].Query), "INSERT INTO audit_events") {
+				t.Errorf("the statement after the agent insert is not the audit event:\n%s", statements[1].Query)
 			}
 
 			if statements[0].Query != queries[test.insert] {
@@ -1773,7 +1776,7 @@ func revokeStatements() []wantStatement {
 			},
 			args: []any{now.Unix(), agentTarget, agentOwner},
 		},
-		wantEventIfChanged(agentRevokeEvent),
+		wantEventIfChanged(agentRevokeEvent, now),
 		{
 			fragments: []string{
 				"UPDATE agents",

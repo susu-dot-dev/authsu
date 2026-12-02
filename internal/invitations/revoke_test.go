@@ -75,7 +75,7 @@ func wantOneRevoke(t *testing.T, harn *harness) {
 		t.Fatalf("store calls = %+v, want one revoke of %s at %v", harn.store.calls, invID, fixedNow())
 	}
 
-	if want := eventFor(store.EventInvitationEnd, newInvID, adminID, invID); harn.store.calls[0].audit != want {
+	if want := eventFor(store.EventInvitationEnd, adminID, invID); harn.store.calls[0].audit != want {
 		t.Errorf("event = %+v, want %+v", harn.store.calls[0].audit, want)
 	}
 }

@@ -450,7 +450,7 @@ func standingOf(id string, revoked any, platform, administers, may int64) []any 
 // userRevokeEvent is the event the revoke tests give and expect back.
 //
 //nolint:gochecknoglobals // a fixed event shared by the table tests
-var userRevokeEvent = testAuditAt(store.EventUserRevoke, 9301)
+var userRevokeEvent = anEvent(store.EventUserRevoke)
 
 // revokeBatch is the six results of a revoke: the standing, the secrets, the agents, the user, the event
 // and the caller's standing. The event's change count is that of the user write, at most one.
@@ -639,7 +639,7 @@ func TestRevokeUserStatements(t *testing.T) {
 					}, revokeAllowedFragments()...),
 					args: append(slices.Clone(actorArgs), test.at),
 				},
-				wantEventIfChanged(userRevokeEvent),
+				wantEventIfChanged(userRevokeEvent, time.Unix(test.at, 0)),
 				wantStatement{
 					fragments: callerStandingStatement().fragments,
 					args:      []any{test.caller},

@@ -201,8 +201,8 @@ func (h *handlers) accept(call *auth.Call, in proved, now time.Time) (finished, 
 		Flags:           in.asserted.Flags.Stored(),
 		ExpiresAt:       issued.ExpiresAt,
 		CreatedAt:       now,
-		// The login has no credential yet; the account is the passkey's owner, found by the write.
-		Audit: auth.AuditFor(store.EventSessionCreate, h.newID(), now, credential.UserID, issued.ID, call.Request.Client),
+		// The login has no credential yet; the account is the passkey's owner.
+		Audit: auth.AuditNoCaller(store.EventSessionCreate, call.Request.Client).ForUser(credential.UserID).Target(issued.ID),
 	})
 	if errors.Is(err, store.ErrConflict) {
 		return finished{}, invalid(err)

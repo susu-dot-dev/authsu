@@ -91,7 +91,6 @@ func parsePage(query map[string][]string) result.Result[page] {
 type handlers struct {
 	store Store
 	now   func() time.Time
-	newID func() string
 	log   httpapi.Logger
 }
 
@@ -128,7 +127,7 @@ func (h handlers) get(call *auth.Call) result.Result[httpapi.Response] {
 func (h handlers) revoke(call *auth.Call) result.Result[httpapi.Response] {
 	now := h.now()
 	// The event is in the history of the account revoked, with the administrator as its actor.
-	event := call.AuditOn(store.EventUserRevoke, h.newID(), now, call.ID().String(), call.ID().String())
+	event := call.Audit(store.EventUserRevoke).For(call.ID().String()).Target(call.ID().String())
 
 	return result.Of(h.store.RevokeUser(call.Request.Context, call.ID(), call.Principal.Actor(), now, event)).
 		MapErr(outcome).

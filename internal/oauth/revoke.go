@@ -34,7 +34,7 @@ func (d Deps) revoke(call *auth.Call) result.Result[httpapi.Response] {
 				Then(func(params httpapi.Params) (revocation, error) { return parseRevocation(params, d.table(cfg)).Get() }).
 				Then(func(rev revocation) (httpapi.Response, error) {
 					// The user is not known here, and the write reads it from the grant.
-					event := auth.AuditFor(store.EventTokenRevoke, d.NewID(), now, "", "", call.Request.Client)
+					event := auth.AuditNoCaller(store.EventTokenRevoke, call.Request.Client)
 
 					return d.revokeToken(call.Request.Context, rev, now, event).
 						Map(func(revocation) httpapi.Response { return httpapi.JSON(http.StatusOK, nil) }).

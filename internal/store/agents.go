@@ -416,7 +416,8 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 		labelInserts[i] = Statement{Query: insertAgentLabelQuery, Args: []any{agent.ID, label.String()}}
 	}
 
-	statements := slices.Concat([]Statement{insert, secret, key}, labelInserts, []Statement{agent.Audit.event()})
+	insert = insert.AlwaysAudited(agent.Audit, agent.CreatedAt)
+	statements := slices.Concat([]Statement{insert, secret, key}, labelInserts)
 
 	stored, err := result.Of(s.run(ctx, o, statements...)).
 		Then(func(results []Result) (CreatedAgent, error) { return one(results[0].Rows, o, readCreated) }).
@@ -631,16 +632,15 @@ func (s *Store) RevokeAgent(
 		// The first write is the one that revokes an agent that is not yet revoked, so the event
 		// that follows it records a revocation that happened and not a repeat. agentRevokeQuery
 		// then answers for an agent already revoked too, keeping its earlier time.
-		Statement{Query: agentRevokeFirstQuery, Args: []any{now.Unix(), id.String(), owner}},
-		audit.eventIfChanged(),
-		Statement{Query: agentRevokeQuery, Args: []any{now.Unix(), id.String(), owner}},
-		Statement{Query: agentRevokeKeysQuery, Args: []any{now.Unix(), id.String(), owner}},
+		Write(agentRevokeFirstQuery, now.Unix(), id.String(), owner).Audited(audit, now),
+		Read(agentRevokeQuery, now.Unix(), id.String(), owner),
+		Write(agentRevokeKeysQuery, now.Unix(), id.String(), owner),
 	)
 	if err != nil {
 		return Agent{}, rejectAgentConflict(o, err)
 	}
 
-	return one(results[2].Rows, o, readAgent)
+	return one(results[1].Rows, o, readAgent)
 }
 
 // rejectAgentConflict turns a conflict into a defect, since these writes cannot collide with data.

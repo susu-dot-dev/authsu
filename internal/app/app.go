@@ -62,7 +62,7 @@ func NewHandler(platform Platform) http.Handler {
 		}
 	}
 
-	db := store.New(platform.Exec)
+	db := store.New(platform.Exec, newID)
 
 	routes := slices.Concat(
 		[]auth.Route{healthRoute()},
@@ -71,7 +71,7 @@ func NewHandler(platform Platform) http.Handler {
 		login.Routes(login.Deps{
 			Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, IssueSession: auth.IssueSession,
 		}),
-		session.Routes(session.Deps{Store: db, Now: time.Now, NewID: newID}),
+		session.Routes(session.Deps{Store: db, Now: time.Now}),
 		agents.Routes(agents.Deps{
 			Store: db, Now: time.Now, NewID: newID, Entropy: rand.Reader, IssueAPIKey: auth.IssueAPIKey,
 			Seal: seal.Seal, Log: platform.Log,
@@ -80,7 +80,7 @@ func NewHandler(platform Platform) http.Handler {
 			Store: db, Now: time.Now, NewID: newID, Entropy: rand.Reader, IssueUserAPIKey: auth.IssueUserAPIKey,
 		}),
 		invitations.Routes(invitations.Deps{Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, Seal: seal.Seal}),
-		users.Routes(users.Deps{Store: db, Now: time.Now, NewID: newID, Log: platform.Log}),
+		users.Routes(users.Deps{Store: db, Now: time.Now, Log: platform.Log}),
 		orgs.Routes(orgs.Deps{Store: db, Now: time.Now, NewID: newID}),
 		oauth.Routes(oauth.Deps{
 			Store: db, Resources: audience.Select, Fetch: platform.Fetch, Now: time.Now, Entropy: rand.Reader,

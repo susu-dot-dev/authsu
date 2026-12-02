@@ -128,7 +128,7 @@ func (h *handlers) addPasskey(
 	rowID := h.newID()
 	key := store.NewAccountPasskey{
 		UserHandle: account.UserHandle, ChallengeHash: hash[:], CredentialRowID: rowID,
-		Audit:        call.AuditOf(store.EventPasskeyAdd, h.newID(), now, rowID),
+		Audit:        call.Audit(store.EventPasskeyAdd).Target(rowID),
 		CredentialID: ok.credential.ID, PublicKey: ok.credential.PublicKey, Flags: ok.credential.Flags.Stored(),
 		AAGUID: formatAAGUID(ok.credential.AAGUID), Transports: ok.credential.Transports,
 	}

@@ -198,8 +198,8 @@ func (s *Store) CreateInvitation(ctx context.Context, invitation NewInvitation) 
 		}})
 	}
 
-	statements = append(statements, invitation.Audit.event(),
-		Statement{Query: readInvitationQuery, Args: []any{invitation.ID}})
+	statements[1] = statements[1].AlwaysAudited(invitation.Audit, invitation.CreatedAt)
+	statements = append(statements, Read(readInvitationQuery, invitation.ID))
 
 	return outcome(result.Of(s.run(ctx, o, statements...)).
 		MapErr(func(err error) error { return invitationCreateRefused(o, err) }).
@@ -272,9 +272,11 @@ func (s *Store) UpdateNumInvites(
 		invitation Invitation
 	}
 
+	// The update matches a refused change too, since that is how it reports why, so its change count cannot say
+	// whether it applied. The event also requires the invitation to now hold the asked cap and not be revoked.
 	results, err := s.run(ctx, o,
-		Statement{Query: updateNumInvitesQuery, Args: []any{n.Int64(), n.Int64(), id.String(), now.Unix()}},
-		audit.eventIfNumInvitesApplied(id.String(), n.Int64(), now.Unix()),
+		Write(updateNumInvitesQuery, n.Int64(), n.Int64(), id.String(), now.Unix()).
+			AuditedIf(audit, now, numInvitesApplied, id.String(), n.Int64(), now.Unix()),
 	)
 	if err != nil {
 		return Invitation{}, false, err
@@ -289,6 +291,12 @@ func (s *Store) UpdateNumInvites(
 
 	return got.invitation, got.applied, nil
 }
+
+// numInvitesApplied holds when the cap update just before an event applied: the invitation is not revoked and
+// holds the cap that was asked for. An update to the cap it already held is applied too. Its parameters are the
+// invitation's id, the cap and the instant.
+const numInvitesApplied = `EXISTS (SELECT 1 FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind
+              WHERE i.id = ?1 AND i.num_invites = ?2 AND (s.revoked_at IS NULL OR s.revoked_at > ?3))`
 
 // revokeInvitationSecretQuery keeps the earlier of the stored time and now, so a
 // revoke is never moved later and always takes effect at once. The kind in the
@@ -312,10 +320,9 @@ func (s *Store) RevokeInvitation(ctx context.Context, id input.ID, now time.Time
 		description: invitationsDescription}
 
 	results, err := s.run(ctx, o,
-		Statement{Query: firstRevokeInvitationSecretQuery, Args: []any{now.Unix(), id.String(), KindInvitation}},
-		audit.eventIfChanged(),
-		Statement{Query: revokeInvitationSecretQuery, Args: []any{now.Unix(), id.String(), KindInvitation}},
-		Statement{Query: readInvitationQuery, Args: []any{id.String()}},
+		Write(firstRevokeInvitationSecretQuery, now.Unix(), id.String(), KindInvitation).Audited(audit, now),
+		Write(revokeInvitationSecretQuery, now.Unix(), id.String(), KindInvitation),
+		Read(readInvitationQuery, id.String()),
 	)
 	if errors.Is(err, ErrConflict) {
 		return Invitation{}, o.defect(err)
@@ -325,5 +332,5 @@ func (s *Store) RevokeInvitation(ctx context.Context, id input.ID, now time.Time
 		return Invitation{}, err
 	}
 
-	return one(results[3].Rows, o, readInvitation)
+	return one(results[2].Rows, o, readInvitation)
 }

@@ -180,9 +180,8 @@ func expectOrgWritten(t *testing.T, harn *harness, role string) {
 		t.Errorf("organization = %+v, want %+v", created.Org, want)
 	}
 
-	if created.ID != newInvID || harn.idCalls != 2 {
-		t.Errorf("invitation id %q after %d ids, want %q after 2 (the invitation's, then its event's)",
-			created.ID, harn.idCalls, newInvID)
+	if created.ID != newInvID || harn.idCalls != 1 {
+		t.Errorf("invitation id %q after %d ids, want %q after 1", created.ID, harn.idCalls, newInvID)
 	}
 
 	if created.CreatedBy != adminID || !created.CreatedAt.Equal(fixedNow()) {
@@ -224,8 +223,8 @@ func TestCreateWithoutAnOrgSendsNone(t *testing.T) {
 				t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 			}
 
-			if harn.store.calls[0].created.Org != nil || harn.idCalls != 2 {
-				t.Errorf("organization %+v after %d ids, want none after 2", harn.store.calls[0].created.Org, harn.idCalls)
+			if harn.store.calls[0].created.Org != nil || harn.idCalls != 1 {
+				t.Errorf("organization %+v after %d ids, want none after 1", harn.store.calls[0].created.Org, harn.idCalls)
 			}
 
 			if strings.Contains(rec.Body.String(), "org") {

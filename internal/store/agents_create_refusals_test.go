@@ -346,7 +346,7 @@ func TestCreateAgentRefusalRace(t *testing.T) {
 				}
 
 				return db.exec(ctx, statements...)
-			})
+			}, eventIDs())
 
 			_, err := racing.CreateAgent(t.Context(), plan)
 

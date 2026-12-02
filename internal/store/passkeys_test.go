@@ -81,7 +81,7 @@ func samplePasskey() store.NewAccountPasskey {
 // passkeyAddEvent is the event the enrollment tests give and expect back.
 //
 //nolint:gochecknoglobals // a fixed event shared by the table tests
-var passkeyAddEvent = testAuditAt(store.EventPasskeyAdd, 9202)
+var passkeyAddEvent = anEvent(store.EventPasskeyAdd)
 
 func TestAddAccountPasskey(t *testing.T) {
 	t.Parallel()
@@ -134,7 +134,7 @@ func TestAddAccountPasskey(t *testing.T) {
 					"WHERE a.user_handle = ?5 AND typeof(?12) = 'blob' AND length(?12) = 32",
 					"(SELECT count(*) FROM credentials c WHERE c.user_id = a.id) < ?6"},
 					args: args},
-				wantEventIfChanged(passkeyAddEvent),
+				wantEventIfChanged(passkeyAddEvent, now),
 				wantStatement{fragments: []string{"WHERE a.user_handle = ?5",
 					"(SELECT count(*) FROM credentials c WHERE c.user_id = a.id) >= ?6"}, args: args[:6]})
 		})

@@ -189,7 +189,7 @@ func worstNewAccount(t *testing.T) (string, string) {
 		Token: mustInvitationToken(t, 1), InvitationType: "member", CredentialRowID: "c", CredentialID: []byte{1},
 		PublicKey: []byte{1}, Flags: 0, AAGUID: strings.Repeat("0", 36), Transports: transports, CreatedAt: now,
 		FirstRunID: "f", FirstRunLabel: "l", FirstRunExpiresAt: now,
-		Audit: worstAudit(store.EventAccountRegister),
+		Audit: anEvent(store.EventAccountRegister),
 	})
 	if err != nil {
 		t.Fatalf("create worst-case account: %v", err)

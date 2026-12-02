@@ -249,9 +249,7 @@ func (r *rig) newID() string {
 }
 
 func (r *rig) routes() []auth.Route {
-	return session.Routes(session.Deps{
-		Store: r.store, Now: func() time.Time { return r.logoutNow }, NewID: r.newID,
-	})
+	return session.Routes(session.Deps{Store: r.store, Now: func() time.Time { return r.logoutNow }})
 }
 
 func (r *rig) handler() http.Handler {

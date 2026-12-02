@@ -255,9 +255,8 @@ func (d Deps) fromCode(tc tokenCall, params httpapi.Params, table audience.Table
 }
 
 func (d Deps) redeem(tc tokenCall, req codeRequest, key config.SigningKey) result.Result[TokenResponse] {
-	// The event's id is drawn first, so the access token's stays the last id handed out.
 	// The account and the grant are read from the grant in the write, not taken from here.
-	event := auth.AuditFor(store.EventCodeExchange, d.NewID(), tc.now, "", "", tc.call.Request.Client)
+	event := auth.AuditNoCaller(store.EventCodeExchange, tc.call.Request.Client)
 
 	return d.issueTokens(tc.now).
 		Then(func(issued issuedTokens) (TokenResponse, error) {

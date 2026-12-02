@@ -232,9 +232,6 @@ type rig struct {
 
 func (r *rig) log(_ httpapi.Request, failure *apierr.Error) { r.logged = append(r.logged, failure) }
 
-// newTestID is an id source for tests that never look at the ids.
-func newTestID() string { return "01890000-0000-7000-8000-00000000ffff" }
-
 func (r *rig) newID() string {
 	r.ids++
 
@@ -267,7 +264,7 @@ func newRig(t *testing.T) *rig {
 
 	clock := func() time.Time { return rg.now }
 
-	deps := users.Deps{Store: rg.store, Now: clock, NewID: rg.newID, Log: rg.log}
+	deps := users.Deps{Store: rg.store, Now: clock, Log: rg.log}
 	rg.handler = auth.Handler(users.Routes(deps), auth.Deps{
 		Credentials: rg.creds,
 		Resources:   audience.Select,

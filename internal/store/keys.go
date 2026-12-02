@@ -165,11 +165,10 @@ func (s *Store) CreateKey(ctx context.Context, key NewKey) error {
 
 	secret := insertSecret(key.ID, KindAPIKey, key.Hash, key.ExpiresAt.Unix(), key.CreatedAt.Unix())
 
-	row := Statement{Query: insertUserKeyQuery, Args: []any{
-		key.ID, KindAPIKey, key.Name.String(), key.Scope, int64(key.MaxActive), key.CreatedAt.Unix(), key.Owner,
-	}}
+	row := Write(insertUserKeyQuery, key.ID, KindAPIKey, key.Name.String(), key.Scope, int64(key.MaxActive),
+		key.CreatedAt.Unix(), key.Owner).AlwaysAudited(key.Audit, key.CreatedAt)
 
-	_, err := s.run(ctx, o, secret, row, key.Audit.event())
+	_, err := s.run(ctx, o, secret, row)
 
 	return err
 }
@@ -230,15 +229,14 @@ func (s *Store) RevokeKey(
 	o := op{failed: CodeKeyRevokeFailed, rejected: CodeKeyRevokeRejected, description: keysDescription}
 
 	results, err := s.run(ctx, o,
-		Statement{Query: keyRevokeQuery, Args: []any{now.Unix(), id.String(), owner, except}},
-		audit.eventIfChanged(),
-		Statement{Query: keyRevokeReadQuery, Args: []any{id.String(), owner, except}},
+		Write(keyRevokeQuery, now.Unix(), id.String(), owner, except).Audited(audit, now),
+		Read(keyRevokeReadQuery, id.String(), owner, except),
 	)
 	if err != nil {
 		return Key{}, rejectKeyConflict(o, err)
 	}
 
-	return one(results[2].Rows, o, readKey)
+	return one(results[1].Rows, o, readKey)
 }
 
 // rejectKeyConflict turns a conflict into a defect, since these writes cannot collide with data.

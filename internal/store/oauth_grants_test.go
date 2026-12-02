@@ -231,8 +231,8 @@ type grantRead struct {
 //
 //nolint:gochecknoglobals // fixed events shared by the table tests
 var (
-	grantCreateEvent = testAuditAt(store.EventGrantCreate, 9401)
-	grantRevokeEvent = testAuditAt(store.EventGrantRevoke, 9402)
+	grantCreateEvent = anEvent(store.EventGrantCreate)
+	grantRevokeEvent = anEvent(store.EventGrantRevoke)
 )
 
 // afterRevokes is the revoke's four results: the grant's revoke, its event, the access token's revoke and the read.
@@ -546,7 +546,7 @@ func grantRequestOf(t *testing.T) store.GrantRequest {
 		CodeChallenge: mustVerifier(t, strings.Repeat("a", 43)).Challenge(), Nonce: nil,
 		SessionID: grantSession, GrantedFrom: hashOf(2), CodeHash: hashOf(1),
 		RetainUntil: now.Add(10 * time.Minute), CreatedAt: now,
-		Audit: testAudit(store.EventGrantCreate),
+		Audit: anEvent(store.EventGrantCreate),
 	}
 }
 
@@ -584,7 +584,7 @@ func userGrantCases(t *testing.T) []userGrantCase {
 	every.CodeChallenge = mustVerifier(t, strings.Repeat("Zy-._~9", 10)).Challenge()
 	every.SessionID, every.GrantedFrom, every.CodeHash = grantIDAt(9), hashOf(4), hashOf(3)
 	every.RetainUntil, every.CreatedAt = now.Add(12*time.Minute), now.Add(time.Second)
-	every.Audit = testAuditAt(store.EventGrantCreate, 9411)
+	every.Audit = anEvent(store.EventGrantCreate)
 
 	return []userGrantCase{
 		{name: "the app resource and no nonce", grant: store.UserGrant{GrantRequest: typical, Trusted: trustedList()}},
@@ -622,14 +622,14 @@ func agentGrantCases(t *testing.T) []agentGrantCase {
 	withAgent.CodeChallenge = mustVerifier(t, strings.Repeat("Zy-._~9", 10)).Challenge()
 	withAgent.SessionID, withAgent.GrantedFrom, withAgent.CodeHash = grantIDAt(9), hashOf(4), hashOf(3)
 	withAgent.RetainUntil, withAgent.CreatedAt = now.Add(12*time.Minute), now.Add(time.Second)
-	withAgent.Audit = testAuditAt(store.EventGrantCreate, 9412)
+	withAgent.Audit = anEvent(store.EventGrantCreate)
 
 	onAuth := typical
 	onAuth.ID = grantIDAt(11)
 	onAuth.Resource = mustAuthResourceID(t)
 	onAuth.Scope = mustScopeOf(t, onAuth.Resource, "openid org:read agent:read")
 	onAuth.GrantedFrom, onAuth.CodeHash = hashOf(6), hashOf(5)
-	onAuth.Audit = testAuditAt(store.EventGrantCreate, 9413)
+	onAuth.Audit = anEvent(store.EventGrantCreate)
 
 	return []agentGrantCase{
 		{name: "an existing agent and no nonce", grant: typical, newAgent: false},
@@ -672,7 +672,7 @@ func userGrantWant(grant store.UserGrant) []wantStatement {
 				grant.GrantedFrom, jsonList(grant.Trusted),
 			},
 		},
-		wantEvent(grant.Audit),
+		wantEvent(grant.Audit, grant.CreatedAt),
 	}
 }
 
@@ -725,7 +725,7 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 				grant.GrantedFrom,
 			},
 		},
-		wantEvent(grant.Audit),
+		wantEvent(grant.Audit, grant.CreatedAt),
 	)
 }
 
@@ -1159,7 +1159,7 @@ func revokeGrantStatements() []wantStatement {
 			},
 			args: []any{now.Unix(), grantTarget, grantOwner},
 		},
-		wantEventIfChanged(grantRevokeEvent),
+		wantEventIfChanged(grantRevokeEvent, now),
 		{
 			fragments: []string{
 				// The grant's access token, under the same conditions on the grant.

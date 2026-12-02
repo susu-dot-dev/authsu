@@ -43,8 +43,6 @@ type Deps struct {
 	Store Store
 	// Now is the clock, read once per revocation.
 	Now func() time.Time
-	// NewID returns a fresh UUIDv7 for the revocation's audit event.
-	NewID func() string
 	// Log records an account whose stored profile is not a JSON object.
 	Log httpapi.Logger
 }
@@ -59,15 +57,11 @@ func Routes(deps Deps) []auth.Route {
 		panic("users: Deps.Now is required")
 	}
 
-	if deps.NewID == nil {
-		panic("users: Deps.NewID is required")
-	}
-
 	if deps.Log == nil {
 		panic("users: Deps.Log is required")
 	}
 
-	api := handlers{store: deps.Store, now: deps.Now, newID: deps.NewID, log: deps.Log}
+	api := handlers{store: deps.Store, now: deps.Now, log: deps.Log}
 
 	return []auth.Route{
 		{

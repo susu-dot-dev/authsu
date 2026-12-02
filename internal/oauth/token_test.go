@@ -590,9 +590,7 @@ func TestTokenCodeIsBoundToWhatWasApproved(t *testing.T) {
 
 			wantOAuthError(t, r.postForm(oauth.PathToken, withParams(codeForm(code), edit)), http.StatusBadRequest, oauthGrant)
 
-			// Five ids: the grant's, the new agent's and the consent's event, then the exchange's event and the
-			// access token's, which are drawn even for the exchange the store refuses.
-			if len(r.store.calls) != 2 || r.handed != 5 {
+			if len(r.store.calls) != 2 || r.handed != 3 {
 				t.Errorf("store calls = %d, ids = %d, want the exchange the store refused", len(r.store.calls), r.handed)
 			}
 

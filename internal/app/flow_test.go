@@ -968,10 +968,14 @@ func checkAgentBatch(t *testing.T, batch []store.Statement, created string, expi
 	t.Helper()
 
 	if len(batch) != 4 {
-		t.Fatalf("batch has %d statements, want the agent, its key's secret, its key and its event", len(batch))
+		t.Fatalf("batch has %d statements, want the agent, its event, its key's secret and its key", len(batch))
 	}
 
-	agent, secretArgs, key := batch[0].Args, batch[1].Args, batch[2].Args
+	// The event follows the agent insert directly, the write that defines the create.
+	wantEventStatement(t, batch[1], store.EventAgentCreate, false)
+
+	agentStatement, secretStatement, keyStatement := agentBatchParts(batch)
+	agent, secretArgs, key := agentStatement.Args, secretStatement.Args, keyStatement.Args
 
 	if agent[agentArgOwner] != memberID || key[keyArgKind] != store.KindAPIKey || key[keyArgAgent] != agent[agentArgID] ||
 		secretArgs[secretArgKind] != store.KindAPIKey || key[keyArgID] != secretArgs[secretArgID] {
@@ -1097,9 +1101,16 @@ func createAgentForBearer(t *testing.T) (*harness, bearerCreated, []store.Statem
 	return h, created, h.lastCall()
 }
 
+// agentBatchParts are the statements of an agent create that are not its event: the agent, then the secret and
+// the row of its key. The event follows the agent insert directly, so the key's two come after it.
+func agentBatchParts(batch []store.Statement) (store.Statement, store.Statement, store.Statement) {
+	return batch[0], batch[2], batch[3]
+}
+
 // agentKeyRow is what D1 returns for the lookup of the key a create wrote.
 func agentKeyRow(batch []store.Statement) []any {
-	agent, secretArgs, key := batch[0].Args, batch[1].Args, batch[2].Args
+	agentStatement, secretStatement, keyStatement := agentBatchParts(batch)
+	agent, secretArgs, key := agentStatement.Args, secretStatement.Args, keyStatement.Args
 
 	return []any{
 		secretArgs[secretArgID], memberID, roleMember, secretArgs[secretArgExpires],
@@ -1114,7 +1125,7 @@ func TestAgentKeyIsAcceptedAsABearerWithTheScopesItWasGiven(t *testing.T) {
 	t.Parallel()
 
 	h, created, batch := createAgentForBearer(t)
-	agent, secretArgs, key := batch[0], batch[1], batch[2]
+	agent, secretArgs, key := agentBatchParts(batch)
 
 	// The columns hold the JSON text of the lists that were returned.
 	if agent.Args[agentArgScopes] != `["default:agent"]` || key.Args[keyArgScopes] != `["default:agent"]` {
@@ -1174,7 +1185,7 @@ func TestAnAPIKeyEndsItself(t *testing.T) {
 	}
 
 	revoke := h.lastCall()[0]
-	if len(revoke.Args) != 3 || revoke.Args[1] != batch[1].Args[secretArgID] || revoke.Args[2] != memberID ||
+	if len(revoke.Args) != 3 || revoke.Args[1] != batch[2].Args[secretArgID] || revoke.Args[2] != memberID ||
 		strings.Contains(revoke.Query, "kind") {
 		t.Errorf("revoke = %q %v, want the key's own id and its owner, and no kind", revoke.Query, revoke.Args)
 	}

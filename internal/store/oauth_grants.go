@@ -183,13 +183,11 @@ func (s *Store) CreateUserGrant(ctx context.Context, grant UserGrant) error {
 
 	_, err := s.run(ctx, o,
 		insertSecret(grant.ID, KindOAuthGrant, grant.CodeHash, grant.RetainUntil.Unix(), created),
-		Statement{Query: insertUserGrantQuery, Args: []any{
-			grant.ID, KindOAuthGrant, grant.Owner, grant.ClientID.String(), grant.ClientName,
+		// The grant insert fails the batch when a condition is not met, so its event is written only for a grant.
+		Write(insertUserGrantQuery, grant.ID, KindOAuthGrant, grant.Owner, grant.ClientID.String(), grant.ClientName,
 			grant.RedirectURI.String(), grant.Resource.String(), grant.Scope.String(), grant.CodeChallenge.String(),
-			grant.nonce(), grant.SessionID, KindSession, created, grant.GrantedFrom, trusted,
-		}},
-		// The grant insert fails the batch when a condition is not met, so this runs only for a grant.
-		grant.Audit.event(),
+			grant.nonce(), grant.SessionID, KindSession, created, grant.GrantedFrom, trusted).
+			AlwaysAudited(grant.Audit, grant.CreatedAt),
 	)
 
 	return refuseGrant(err, userGrantRefusals())
@@ -215,13 +213,11 @@ func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 
 	statements = append(statements,
 		insertSecret(grant.ID, KindOAuthGrant, grant.CodeHash, grant.RetainUntil.Unix(), created),
-		Statement{Query: insertAgentGrantQuery, Args: []any{
-			grant.ID, KindOAuthGrant, grant.Owner, grant.AgentID, grant.ClientID.String(), grant.ClientName,
-			grant.RedirectURI.String(), grant.Resource.String(), grant.Scope.String(), grant.CodeChallenge.String(),
-			grant.nonce(), grant.SessionID, KindSession, created, grant.GrantedFrom,
-		}},
-		// The grant insert fails the batch when a condition is not met, so this runs only for a grant.
-		grant.Audit.event(),
+		// The grant insert fails the batch when a condition is not met, so its event is written only for a grant.
+		Write(insertAgentGrantQuery, grant.ID, KindOAuthGrant, grant.Owner, grant.AgentID, grant.ClientID.String(),
+			grant.ClientName, grant.RedirectURI.String(), grant.Resource.String(), grant.Scope.String(),
+			grant.CodeChallenge.String(), grant.nonce(), grant.SessionID, KindSession, created, grant.GrantedFrom).
+			AlwaysAudited(grant.Audit, grant.CreatedAt),
 	)
 
 	_, err := s.run(ctx, o, statements...)
@@ -414,16 +410,15 @@ func (s *Store) RevokeGrant(
 	o := op{failed: CodeGrantRevokeFailed, rejected: CodeGrantRevokeRejected, description: grantsDescription}
 
 	results, err := s.run(ctx, o,
-		Statement{Query: grantRevokeQuery, Args: []any{now.Unix(), id.String(), owner}},
-		audit.eventIfChanged(),
-		Statement{Query: grantRevokeAccessQuery, Args: []any{now.Unix(), id.String(), owner}},
-		Statement{Query: grantGetQuery, Args: []any{id.String(), owner}},
+		Write(grantRevokeQuery, now.Unix(), id.String(), owner).Audited(audit, now),
+		Write(grantRevokeAccessQuery, now.Unix(), id.String(), owner),
+		Read(grantGetQuery, id.String(), owner),
 	)
 	if err != nil {
 		return Grant{}, rejectGrantConflict(o, err)
 	}
 
-	return one(results[3].Rows, o, readGrant)
+	return one(results[2].Rows, o, readGrant)
 }
 
 // rejectGrantConflict turns a conflict into a defect for an operation that writes

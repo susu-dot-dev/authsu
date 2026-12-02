@@ -206,20 +206,19 @@ func (s *Store) revoke(
 	args := append(by.actorArgs(id.String()), now.Unix())
 
 	return outcome(s.runChecked(ctx, o,
-		Statement{Query: revokeStandingQuery, Args: args[:4]},
-		Statement{Query: revokeUserSecretsQuery, Args: args},
-		Statement{Query: revokeUserAgentsQuery, Args: args},
-		Statement{Query: revokeUserQuery, Args: args},
-		// Right after the write that revokes the account: a refused revocation matches no row there and
-		// records nothing. A repeat of an applied one matches (it keeps the earlier time) and records again.
-		audit.eventIfChanged(),
-		Statement{Query: callerStandingQuery, Args: []any{by.id}},
+		Read(revokeStandingQuery, args[:4]...),
+		Write(revokeUserSecretsQuery, args...),
+		Write(revokeUserAgentsQuery, args...),
+		// A refused revocation matches no row here and records nothing. A repeat of an applied one matches, since
+		// it keeps the earlier time, and records again.
+		Write(revokeUserQuery, args...).Audited(audit, now),
+		Read(callerStandingQuery, by.id),
 	).
 		Then(func(results []Result) (revocation, error) {
 			return lookup(results[0].Rows, o, readRevokeStanding).
 				Then(func(standing found[revokeStanding]) (revokeStanding, error) {
 					if !standing.ok {
-						return revokeStanding{}, unseen(o, results[5].Rows)
+						return revokeStanding{}, unseen(o, results[4].Rows)
 					}
 
 					return standing.value, nil

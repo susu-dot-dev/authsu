@@ -50,11 +50,23 @@ func tokensRotated(n int, rows ...[]any) outcome {
 	return outcome{results: results, err: nil}
 }
 
+// tokensRefused is the answer to a rotation that matched nothing: n results for n statements, the diagnosis
+// being the statement after the rotation, and after the rotation's event when it has one.
 func tokensRefused(n int, diagnosis ...[]any) outcome {
 	results := make([]store.Result, n)
-	results[1] = store.Result{Changes: 0, Rows: diagnosis}
+	results[diagnosisAt(n)] = store.Result{Changes: 0, Rows: diagnosis}
 
 	return outcome{results: results, err: nil}
+}
+
+// diagnosisAt is where the diagnosis sits in a rotation batch of n statements: an exchange batch is the
+// only one with an event, and it follows the rotation.
+func diagnosisAt(n int) int {
+	if n == exchangeStatementCount {
+		return 2
+	}
+
+	return 1
 }
 
 // The statements of each rotation's batch: the rotation, its diagnosis and the
@@ -67,7 +79,7 @@ const (
 // exchangeEvent is the event the exchange tests give and expect back.
 //
 //nolint:gochecknoglobals // a fixed event shared by the table tests
-var exchangeEvent = testAuditAt(store.EventCodeExchange, 9501)
+var exchangeEvent = anEvent(store.EventCodeExchange)
 
 func exchangeTokens(seed byte) store.NewTokens {
 	return store.NewTokens{
@@ -184,7 +196,7 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 		"WHERE g.client_id = ?4 AND g.redirect_uri = ?5 AND g.code_challenge = ?6 " +
 		"AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL))"
 
-	return append(append(append([]wantStatement{
+	return append(append([]wantStatement{
 		{
 			fragments: []string{
 				"UPDATE secrets SET hash = ?9, expires_at = ?10",
@@ -204,6 +216,8 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 			},
 			args: append(append([]any{}, conditions...), tokens.RefreshHash, tokens.RefreshExpiresAt.Unix()),
 		},
+		// Directly after the rotation, which is the write the event is about.
+		exchangeEventStatement(ex.Audit, tokens),
 		{
 			fragments: []string{
 				// The same grant and secret conditions, only the resource unjudged.
@@ -212,7 +226,7 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 			},
 			args: conditions,
 		},
-	}, accessStatements(tokens, nil)...), supersedeStatements(tokens)...), exchangeEventStatement(ex.Audit, tokens))
+	}, accessStatements(tokens, nil)...), supersedeStatements(tokens)...)
 }
 
 // exchangeEventStatement is the event of a code exchange: it is read from the grant the rotation wrote the new
@@ -222,20 +236,22 @@ func exchangeEventStatement(audit store.Audit, tokens store.NewTokens) wantState
 		fragments: []string{
 			"INSERT INTO audit_events (id, at, type, user_id, actor_agent_id, target_id, ip, user_agent, ray_id, " +
 				"country, client)",
-			"SELECT ?1, ?2, ?3, g.user_id, g.agent_id, g.id, ?4, ?5, ?6, ?7, ?8 FROM oauth_grants_v3 g",
-			"JOIN secrets gs ON gs.id = g.id AND gs.kind = ?9 AND gs.hash = ?10",
+			"SELECT ?1, ?2, ?3, src.user_id, src.agent_id, src.target_id, ?4, ?5, ?6, ?7, ?8",
+			"FROM (SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.id AS target_id",
+			"FROM oauth_grants_v3 g JOIN secrets gs ON gs.id = g.id AND gs.kind = ?10 AND gs.hash = ?9) src",
+			"WHERE changes() > 0",
 		},
-		args: grantEventArgs(audit, store.KindOAuthGrant, tokens.RefreshHash),
+		args: grantEventArgs(audit, store.KindOAuthGrant, tokens.RefreshHash, now),
 	}
 }
 
 // grantEventArgs are the ten values of an event derived from a grant: the event's id, time, type and client
 // facts, then the kind and hash of the secret that names the grant.
-func grantEventArgs(a store.Audit, kind string, hash []byte) []any {
-	args := eventArgs(a)
+func grantEventArgs(a store.Audit, kind string, hash []byte, at time.Time) []any {
+	args := eventArgs(a, firstEventID, at)
 
 	return []any{
-		args[0], args[1], args[2], args[9], args[10], args[11], args[12], args[13], kind, hash,
+		args[0], args[1], args[2], args[9], args[10], args[11], args[12], args[13], hash, kind,
 	}
 }
 
@@ -1098,7 +1114,7 @@ func TestResolveGrantFailures(t *testing.T) {
 // tokenRevokeEvent is the event the token revoke tests give and expect back.
 //
 //nolint:gochecknoglobals // a fixed event shared by the table tests
-var tokenRevokeEvent = testAuditAt(store.EventTokenRevoke, 9502)
+var tokenRevokeEvent = anEvent(store.EventTokenRevoke)
 
 // revokeTokenCase is one of the two ways to revoke a token and the batch it runs.
 type revokeTokenCase struct {
@@ -1142,11 +1158,12 @@ func revokeRefreshCase(t *testing.T, client input.ClientID) revokeTokenCase {
 					"INSERT INTO audit_events (id, at, type, user_id, actor_agent_id, target_id, ip, user_agent, " +
 						"ray_id, country, client)",
 					// The account and the grant are the grant's, found by the refresh token's hash.
-					"SELECT ?1, ?2, ?3, g.user_id, g.agent_id, g.id, ?4, ?5, ?6, ?7, ?8 FROM oauth_grants_v3 g",
-					"JOIN secrets gs ON gs.id = g.id AND gs.kind = ?9 AND gs.hash = ?10",
+					"SELECT ?1, ?2, ?3, src.user_id, src.agent_id, src.target_id, ?4, ?5, ?6, ?7, ?8",
+					"FROM (SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.id AS target_id",
+					"FROM oauth_grants_v3 g JOIN secrets gs ON gs.id = g.id AND gs.kind = ?10 AND gs.hash = ?9) src",
 					"WHERE changes() > 0",
 				},
-				args: grantEventArgs(tokenRevokeEvent, store.KindOAuthGrant, refresh.Hash()),
+				args: grantEventArgs(tokenRevokeEvent, store.KindOAuthGrant, refresh.Hash(), now),
 			},
 			{
 				fragments: []string{
@@ -1189,12 +1206,13 @@ func revokeAccessCase(t *testing.T, client input.ClientID) revokeTokenCase {
 					"INSERT INTO audit_events (id, at, type, user_id, actor_agent_id, target_id, ip, user_agent, " +
 						"ray_id, country, client)",
 					// The target is the access token itself; the account is its grant's.
-					"SELECT ?1, ?2, ?3, g.user_id, g.agent_id, t.id, ?4, ?5, ?6, ?7, ?8 FROM oauth_access_tokens_v3 t",
-					"JOIN oauth_grants_v3 g ON g.id = t.grant_id",
-					"JOIN secrets ts ON ts.id = t.id AND ts.kind = ?9 AND ts.hash = ?10",
+					"SELECT ?1, ?2, ?3, src.user_id, src.agent_id, src.target_id, ?4, ?5, ?6, ?7, ?8",
+					"FROM (SELECT g.user_id AS user_id, g.agent_id AS agent_id, t.id AS target_id",
+					"FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id",
+					"JOIN secrets ts ON ts.id = t.id AND ts.kind = ?10 AND ts.hash = ?9) src",
 					"WHERE changes() > 0",
 				},
-				args: grantEventArgs(tokenRevokeEvent, store.KindOAuthAccess, access.Hash()),
+				args: grantEventArgs(tokenRevokeEvent, store.KindOAuthAccess, access.Hash(), now),
 			},
 		},
 	}

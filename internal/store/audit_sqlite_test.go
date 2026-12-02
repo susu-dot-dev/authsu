@@ -21,14 +21,6 @@ const (
 	auditKeyScope = `["key:read"]`
 )
 
-// auditAt is an event of the type for the account, made at t with an id of its own.
-func auditAt(kind, user string, t time.Time, target string) store.Audit {
-	audit := testAudit(kind)
-	audit.UserID, audit.At, audit.TargetID = user, t, target
-
-	return audit
-}
-
 // TestRevokeRecordsOneEventPerRevocation: a revocation writes its event, a repeat of a grant revocation writes
 // none, and revoking something that is not the caller's writes none.
 func TestRevokeRecordsOneEventPerRevocation(t *testing.T) {
@@ -39,7 +31,7 @@ func TestRevokeRecordsOneEventPerRevocation(t *testing.T) {
 
 	grant := mustIDOf(t, exAgentGrant)
 
-	first := auditAt(store.EventGrantRevoke, sqOwner, late, exAgentGrant)
+	first := anEvent(store.EventGrantRevoke, forUser(sqOwner), withTarget(exAgentGrant))
 
 	_, err := world.store().RevokeGrant(t.Context(), sqOwner, grant, late, first)
 	if err != nil {
@@ -48,13 +40,13 @@ func TestRevokeRecordsOneEventPerRevocation(t *testing.T) {
 
 	// The same revocation again, and one by an account that does not own the grant.
 	_, err = world.store().RevokeGrant(t.Context(), sqOwner, grant, late.Add(time.Second),
-		auditAt(store.EventGrantRevoke, sqOwner, late, exAgentGrant))
+		anEvent(store.EventGrantRevoke, forUser(sqOwner), withTarget(exAgentGrant)))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	_, err = world.store().RevokeGrant(t.Context(), sqOther, grant, late.Add(time.Second),
-		auditAt(store.EventGrantRevoke, sqOther, late, exAgentGrant))
+		anEvent(store.EventGrantRevoke, forUser(sqOther), withTarget(exAgentGrant)))
 	if err == nil {
 		t.Fatal("revoking another account's grant did not report not found")
 	}
@@ -77,7 +69,7 @@ func TestRepeatedRevokesRecordOnce(t *testing.T) {
 		at := late.Add(time.Duration(i) * time.Second)
 
 		_, err := world.store().RevokeAgent(t.Context(), sqOwner, mustIDOf(t, exAgent), at,
-			auditAt(store.EventAgentRevoke, sqOwner, at, exAgent))
+			anEvent(store.EventAgentRevoke, forUser(sqOwner), withTarget(exAgent)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,7 +96,7 @@ func TestCodeExchangeNamesTheGrantItSpent(t *testing.T) {
 
 	for _, event := range got {
 		if event.user != sqOwner {
-			t.Errorf("event user = %q, want the grant's owner %q, not what the caller sent (%q)", event.user, sqOwner, auditUser)
+			t.Errorf("event user = %q, want the grant's owner %q, not what the caller sent (%q)", event.user, sqOwner, eventUser)
 		}
 
 		targets[event.target] = true
@@ -125,7 +117,7 @@ func TestFailedWriteRecordsNoEvent(t *testing.T) {
 	// A session for a credential that does not exist: the session row cannot stand.
 	err := db.store().CreateSession(t.Context(), store.NewSession{
 		ID: grantSession, Hash: hashOf(70), CredentialRowID: "01900000-0000-7000-8000-00000000dead", GrantedFrom: hashOf(71),
-		Flags: 0, ExpiresAt: farFuture, CreatedAt: now, Audit: testAudit(store.EventSessionCreate),
+		Flags: 0, ExpiresAt: farFuture, CreatedAt: now, Audit: anEvent(store.EventSessionCreate),
 	})
 	if err == nil {
 		t.Fatal("a session for an unknown credential was created")
@@ -136,22 +128,22 @@ func TestFailedWriteRecordsNoEvent(t *testing.T) {
 	}
 }
 
-// TestEventStoresOnlyWhatItWasGiven: every column that holds client text is stored as the parser kept it,
-// an unknown value is NULL, and the worst case the parser allows fits every CHECK.
+// TestEventStoresOnlyWhatItWasGiven: every column that holds client text is stored as the parser kept it, and an
+// unknown value is NULL, not the empty string.
 func TestEventStoresOnlyWhatItWasGiven(t *testing.T) {
 	t.Parallel()
 
 	db := openDB(t, "")
 	db.seedWorld()
 
-	event := worstAudit(store.EventKeyCreate)
+	event := anEvent(store.EventKeyCreate)
 
 	err := db.store().CreateKey(t.Context(), store.NewKey{
 		ID: auditKeyOne, Owner: sqOwner, Name: mustKeyName(t, "k"), Scope: auditKeyScope, Hash: hashOf(80),
 		ExpiresAt: farFuture, MaxActive: 5, CreatedAt: now, Audit: event,
 	})
 	if err != nil {
-		t.Fatalf("a worst-case event was refused: %v", err)
+		t.Fatalf("an event was refused: %v", err)
 	}
 
 	got := db.events(store.EventKeyCreate)
@@ -160,12 +152,12 @@ func TestEventStoresOnlyWhatItWasGiven(t *testing.T) {
 	}
 
 	if got[0].userAgent != event.Client.UserAgent() || got[0].ip != event.Client.IP() ||
-		got[0].client != event.Client.Detail() || len(got[0].userAgent) > input.MaxClientUserAgentBytes {
+		got[0].ray != event.Client.Ray() || got[0].country != event.Client.Country() {
 		t.Errorf("stored event differs from what it was given: %+v", got[0])
 	}
 
 	// An event with no client facts stores NULL, not the empty string.
-	bare := testAudit(store.EventKeyCreate)
+	bare := anEvent(store.EventKeyCreate)
 	bare.Client = input.ParseClient(input.ClientFacts{})
 
 	err = db.store().CreateKey(t.Context(), store.NewKey{

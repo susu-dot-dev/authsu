@@ -72,9 +72,7 @@ func TestRoutesRequireEveryDependency(t *testing.T) {
 	t.Parallel()
 
 	complete := newRig(t)
-	deps := session.Deps{
-		Store: complete.store, Now: func() time.Time { return complete.logoutNow }, NewID: complete.newID,
-	}
+	deps := session.Deps{Store: complete.store, Now: func() time.Time { return complete.logoutNow }}
 
 	tests := []struct {
 		name   string
@@ -82,7 +80,6 @@ func TestRoutesRequireEveryDependency(t *testing.T) {
 	}{
 		{name: "no store", mutate: func(d *session.Deps) { d.Store = nil }},
 		{name: "no clock", mutate: func(d *session.Deps) { d.Now = nil }},
-		{name: "no id source", mutate: func(d *session.Deps) { d.NewID = nil }},
 	}
 
 	for _, tt := range tests {

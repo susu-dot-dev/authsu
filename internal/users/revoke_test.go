@@ -172,7 +172,8 @@ func TestRevokeReadsTheClockOncePerRequest(t *testing.T) {
 }
 
 // TestRevokeRecordsItsEvent: an administrator revoking an account is recorded in the history of the
-// account revoked, with the administrator as the actor and the account as the target.
+// account revoked, with the administrator as the actor and the account as the target. The event is dated by the
+// write it is attached to, which takes the request's instant.
 func TestRevokeRecordsItsEvent(t *testing.T) {
 	t.Parallel()
 
@@ -191,7 +192,11 @@ func TestRevokeRecordsItsEvent(t *testing.T) {
 	got := rg.store.audits[0]
 
 	if got.Type != store.EventUserRevoke || got.UserID != targetID || got.ActorUserID != adminID ||
-		got.TargetID != targetID || !got.At.Equal(clockAt) || got.CredentialKind != auth.KindSession || got.ID == "" {
-		t.Errorf("event = %+v, want %s on %s by %s at %s", got, store.EventUserRevoke, targetID, adminID, clockAt)
+		got.TargetID != targetID || got.CredentialKind != auth.KindSession {
+		t.Errorf("event = %+v, want %s on %s by %s", got, store.EventUserRevoke, targetID, adminID)
+	}
+
+	if at := rg.store.calls[0].now; !at.Equal(clockAt) {
+		t.Errorf("revoked at %v, want %v", at, clockAt)
 	}
 }

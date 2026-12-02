@@ -30,45 +30,42 @@ var now = time.Unix(1_700_000_123, 0)
 //nolint:gochecknoglobals // a fixed time shared by the table tests
 var farFuture = time.Unix(1_900_000_456, 0)
 
-// auditUser is the account a test's audit event belongs to.
-const auditUser = "01900000-0000-7000-8000-00000000a0a0"
+// eventUser is the account an anEvent belongs to unless a test says otherwise.
+const eventUser = "01900000-0000-7000-8000-00000000a0a0"
 
-// auditSeq makes each event's id distinct, since the id is the audit table's primary key.
-//
-//nolint:gochecknoglobals // a counter shared by tests that write more than one event into one database
-var auditSeq atomic.Int64
-
-// testAudit is a well-formed event of the type, with an id of its own: every column the schema constrains is
-// valid, so a write that fails with it fails for its own reasons and not for the event's.
-func testAudit(kind string) store.Audit { return testAuditAt(kind, auditSeq.Add(1)) }
-
-// testAuditAt is testAudit with the id the number names, for a test that must know the event it expects.
-func testAuditAt(kind string, n int64) store.Audit {
-	return store.Audit{
-		ID: fmt.Sprintf("01900000-0000-7000-8000-%012d", n), Type: kind, At: now, UserID: auditUser,
+// anEvent is a valid audit event of the type. Every column the schema constrains is valid, so a write given it
+// fails for its own reasons and never for the event's. The store stamps its id, which a test reads from eventIDs.
+func anEvent(kind string, with ...func(*store.Audit)) store.Audit {
+	event := store.Audit{
+		Type: kind, UserID: eventUser,
 		ActorUserID: "", ActorAgentID: "", CredentialKind: "", SecretID: "", TargetID: "",
 		Client: input.ParseClient(input.ClientFacts{IP: "203.0.113.7", UserAgent: "agent/1", Ray: "r-1", Country: "NL"}),
 	}
-}
 
-// worstAudit is an event whose every bounded column holds the longest value the parser lets through, so a
-// write carrying it is the largest the schema must accept.
-func worstAudit(kind string) store.Audit {
-	detail := map[string]string{}
-	for i := range 40 {
-		detail[fmt.Sprintf("k%02d", i)] = strings.Repeat("v", input.MaxClientRayBytes)
+	for _, change := range with {
+		change(&event)
 	}
 
-	audit := testAudit(kind)
-	audit.ActorUserID, audit.ActorAgentID = auditUser, auditUser
-	audit.CredentialKind, audit.SecretID, audit.TargetID = store.KindOAuthAccess, auditUser, auditUser
-	audit.Client = input.ParseClient(input.ClientFacts{
-		IP: strings.Repeat("1", input.MaxClientIPBytes), UserAgent: strings.Repeat("é", input.MaxClientUserAgentBytes),
-		Ray: strings.Repeat("r", input.MaxClientRayBytes), Country: strings.Repeat("C", input.MaxClientCountryBytes),
-		Detail: detail,
-	})
+	return event
+}
 
-	return audit
+// eventIDs is the id source the tests give a store: the ids of a fresh counter, in order, so the first event a
+// store records has the first id and a test can name it. Each call returns a source of its own.
+func eventIDs() func() string {
+	var next atomic.Int64
+
+	return func() string { return eventID(next.Add(1)) }
+}
+
+// eventID is the id of the numbered event.
+func eventID(n int64) string { return fmt.Sprintf("01900000-0000-7000-8000-%012d", n) }
+
+// forUser puts the event in the account's history.
+func forUser(user string) func(*store.Audit) { return func(e *store.Audit) { e.UserID = user } }
+
+// withTarget names the thing the event acted on.
+func withTarget(target string) func(*store.Audit) {
+	return func(e *store.Audit) { e.TargetID = target }
 }
 
 // activeFragment is written out on purpose: changing what "active" means is a
@@ -114,7 +111,7 @@ func (f *fakeExec) exec(_ context.Context, statements ...store.Statement) ([]sto
 	return next.results, next.err
 }
 
-func (f *fakeExec) store() *store.Store { return store.New(f.exec) }
+func (f *fakeExec) store() *store.Store { return store.New(f.exec, eventIDs()) }
 
 func row(values ...any) []any { return values }
 
@@ -256,8 +253,15 @@ type wantStatement struct {
 	args      []any
 }
 
-// eventArgs are the 14 values of an audit insert for the event, in the column order of the schema.
-func eventArgs(a store.Audit) []any {
+// firstEventID is the id of the first event a test's store records. Each store starts a counter of its own
+// (eventIDs), so the event a one-write test expects has this id.
+//
+//nolint:gochecknoglobals // a fixed id shared by the table tests
+var firstEventID = eventID(1)
+
+// eventArgs are the 14 values of an audit insert for the event, in the column order of the schema, as the
+// store stamps it: the id it drew and the instant of the write.
+func eventArgs(a store.Audit, id string, at time.Time) []any {
 	nullable := func(v string) any {
 		if v == "" {
 			return nil
@@ -267,22 +271,26 @@ func eventArgs(a store.Audit) []any {
 	}
 
 	return []any{
-		a.ID, a.At.Unix(), a.Type, a.UserID, nullable(a.ActorUserID), nullable(a.ActorAgentID),
+		id, at.Unix(), a.Type, a.UserID, nullable(a.ActorUserID), nullable(a.ActorAgentID),
 		nullable(a.CredentialKind), nullable(a.SecretID), nullable(a.TargetID),
 		nullable(a.Client.IP()), nullable(a.Client.UserAgent()), nullable(a.Client.Ray()), nullable(a.Client.Country()),
 		nullable(a.Client.Detail()),
 	}
 }
 
-// wantEvent is the statement that records the event unconditionally.
-func wantEvent(a store.Audit) wantStatement {
-	return wantStatement{fragments: []string{"INSERT INTO audit_events (id, at, type, user_id"}, args: eventArgs(a)}
+// wantEvent is the statement that records the event of the write at unconditionally.
+func wantEvent(a store.Audit, at time.Time) wantStatement {
+	return wantStatement{
+		fragments: []string{"INSERT INTO audit_events (id, at, type, user_id"},
+		args:      eventArgs(a, firstEventID, at),
+	}
 }
 
 // wantEventIfChanged is the statement that records the event only when the statement before it changed a row.
-func wantEventIfChanged(a store.Audit) wantStatement {
+func wantEventIfChanged(a store.Audit, at time.Time) wantStatement {
 	return wantStatement{
-		fragments: []string{"INSERT INTO audit_events (id, at, type, user_id", "WHERE changes() > 0"}, args: eventArgs(a),
+		fragments: []string{"INSERT INTO audit_events (id, at, type, user_id", "WHERE changes() > 0"},
+		args:      eventArgs(a, firstEventID, at),
 	}
 }
 

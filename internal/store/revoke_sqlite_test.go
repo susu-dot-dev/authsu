@@ -50,7 +50,7 @@ func TestRevokeUserTakesEverythingTheAccountHoldsOrNothing(t *testing.T) {
 
 			target := mustUserID(t, rvAccount(2))
 
-			_, err := db.store().RevokeUser(t.Context(), target, actor, now, testAudit(store.EventUserRevoke))
+			_, err := db.store().RevokeUser(t.Context(), target, actor, now, anEvent(store.EventUserRevoke))
 			if !errors.Is(err, store.ErrLastAdmin) && !errors.Is(err, store.ErrPlatformAdminTarget) {
 				t.Fatalf("RevokeUser = %v, want a refusal", err)
 			}
@@ -82,7 +82,7 @@ func userRevoke(caller int, byMember bool) func(*testing.T, testDB, time.Time) e
 		t.Helper()
 
 		id, by := mustUserID(t, rvAccount(2)), store.ActorFor(rvAccount(caller), false)
-		event := testAudit(store.EventUserRevoke)
+		event := anEvent(store.EventUserRevoke)
 
 		var err error
 		if byMember {
@@ -109,7 +109,7 @@ func capSet(t *testing.T, db testDB, at time.Time) error {
 	}
 
 	_, _, err = db.store().UpdateNumInvites(t.Context(), mustIDOf(t, rvInvitation), num, at,
-		testAudit(store.EventInvitationEdit))
+		anEvent(store.EventInvitationEdit))
 	if err != nil {
 		return fmt.Errorf("update: %w", err)
 	}
