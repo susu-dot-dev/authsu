@@ -71,7 +71,7 @@ func NewHandler(platform Platform) http.Handler {
 		login.Routes(login.Deps{
 			Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, IssueSession: auth.IssueSession,
 		}),
-		session.Routes(session.Deps{Store: db, Now: time.Now}),
+		session.Routes(session.Deps{Store: db, Now: time.Now, NewPictureID: uuid.NewV4}),
 		agents.Routes(agents.Deps{
 			Store: db, Now: time.Now, NewID: newID, Entropy: rand.Reader, IssueAPIKey: auth.IssueAPIKey,
 			Seal: seal.Seal, Log: platform.Log,

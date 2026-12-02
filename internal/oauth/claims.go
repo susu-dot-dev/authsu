@@ -15,8 +15,9 @@ type identityClaims struct {
 	Act     *Actor `json:"act,omitempty"`
 	OrgID   string `json:"oid"`
 
-	Name  *string `json:"name,omitempty"`
-	Email *string `json:"email,omitempty"`
+	Picture *string `json:"picture,omitempty"`
+	Name    *string `json:"name,omitempty"`
+	Email   *string `json:"email,omitempty"`
 	//nolint:tagliatelle // OpenID Connect Core section 5.1 names this claim
 	EmailVerified *bool `json:"email_verified,omitempty"`
 }
@@ -24,8 +25,9 @@ type identityClaims struct {
 // storedProfile is users.profile, each member kept raw so that one of the wrong
 // type is left out without costing the other.
 type storedProfile struct {
-	Name  json.RawMessage `json:"name"`
-	Email json.RawMessage `json:"email"`
+	Picture json.RawMessage `json:"picture"`
+	Name    json.RawMessage `json:"name"`
+	Email   json.RawMessage `json:"email"`
 }
 
 // text reads a profile member as a string, or nil when it is absent, null or not
@@ -43,20 +45,20 @@ func text(raw json.RawMessage) *string {
 
 // newIdentityClaims is the claims of the user for the scope words held. The agent
 // is "" when the user acts. A stored profile that does not decode is no profile:
-// the claims are issued without name and email.
+// the claims are issued without optional profile or email claims.
 func newIdentityClaims(userID, agentID, orgID string, held []string, profile string) identityClaims {
 	claims := identityClaims{
-		Subject: userID, Act: nil, OrgID: orgID, Name: nil, Email: nil, EmailVerified: nil,
+		Subject: userID, Act: nil, OrgID: orgID, Picture: nil, Name: nil, Email: nil, EmailVerified: nil,
 	}
 
 	if agentID != "" {
 		claims.Act = &Actor{Sub: agentID}
 	}
 
-	wantName := slices.Contains(held, string(scope.Profile))
+	wantProfile := slices.Contains(held, string(scope.Profile))
 	wantEmail := slices.Contains(held, string(scope.Email))
 
-	if !wantName && !wantEmail {
+	if !wantProfile && !wantEmail {
 		return claims
 	}
 
@@ -64,8 +66,9 @@ func newIdentityClaims(userID, agentID, orgID string, held []string, profile str
 
 	_ = json.Unmarshal([]byte(profile), &stored)
 
-	if wantName {
+	if wantProfile {
 		claims.Name = text(stored.Name)
+		claims.Picture = text(stored.Picture)
 	}
 
 	if wantEmail {

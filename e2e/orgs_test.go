@@ -1657,6 +1657,11 @@ func orgExpectSandboxGone(t *testing.T, gone, kept []string) {
 func TestDirectoryLooksUpActiveColleagues(t *testing.T) {
 	w := orgNewWorld(t)
 	seed(t, "UPDATE users SET profile = ? WHERE org_id IN (?, ?)", `{"name":"River Park","email":"private@example.test"}`, w.org, w.outsiderOrg)
+	picture := uploadPicture(t, w.member, w.memberToken)
+	gotMember := post(t, orgItem(w.org)+"/directory", []byte(`{"memberId":"`+w.member+`"}`), w.adminToken)
+	if !strings.Contains(gotMember.body, picture) {
+		t.Fatalf("member lookup missing avatar: %s", gotMember.body)
+	}
 	type entry struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`

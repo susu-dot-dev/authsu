@@ -115,6 +115,9 @@ func edgeOf(ctx context.Context) map[string]string {
 	return edge
 }
 
+// PNG is a normalized profile thumbnail served directly as an image.
+type PNG []byte
+
 // Response is what a successful handler returns.
 type Response struct {
 	// Status is the HTTP status code.
@@ -516,7 +519,11 @@ func send(writer http.ResponseWriter, resp Response) error {
 
 	var data []byte
 
-	if resp.Body != nil {
+	if image, ok := resp.Body.(PNG); ok {
+		data = image
+		writer.Header().Set("Content-Type", "image/png")
+		writer.Header().Set("X-Content-Type-Options", "nosniff")
+	} else if resp.Body != nil {
 		var err error
 
 		data, err = json.Marshal(resp.Body)

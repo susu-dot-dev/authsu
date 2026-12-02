@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/audience"
@@ -77,7 +78,10 @@ func withoutAudits(calls []revokeCall) []revokeCall {
 }
 
 type fakeStore struct {
-	revoked bool
+	pictureDenied bool
+	pictureURL    string
+	picture       []byte
+	revoked       bool
 	// err, when set, is returned by RevokeSecret.
 	err error
 	// onRevoked runs when a revocation took effect, so the rest of the
@@ -187,6 +191,7 @@ func (f *fakeCredentials) forget(id string) {
 }
 
 type rig struct {
+	env   map[string]string
 	t     *testing.T
 	store *fakeStore
 	creds *fakeCredentials
@@ -249,7 +254,8 @@ func (r *rig) newID() string {
 }
 
 func (r *rig) routes() []auth.Route {
-	return session.Routes(session.Deps{Store: r.store, Now: func() time.Time { return r.logoutNow }})
+	return session.Routes(session.Deps{Store: r.store, NewPictureID: uuid.NewV4,
+		Now: func() time.Time { return r.logoutNow }})
 }
 
 func (r *rig) handler() http.Handler {
@@ -257,7 +263,7 @@ func (r *rig) handler() http.Handler {
 		Credentials: r.creds,
 		Resources:   audience.Select,
 		Now:         func() time.Time { return r.authNow },
-		Getenv:      func(string) string { return "" },
+		Getenv:      func(key string) string { return r.env[key] },
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { r.logged = append(r.logged, failure) },
 	})
 }
@@ -366,4 +372,28 @@ func tokenHash(token string) string {
 	hash := secret.Hash(token)
 
 	return string(hash[:])
+}
+
+func (f *fakeStore) ReadPicture(_ context.Context, id input.ID) ([]byte, error) {
+	if !strings.HasSuffix(f.pictureURL, "/"+id.String()) {
+		return nil, store.ErrNotFound
+	}
+	return f.picture, nil
+}
+func (f *fakeStore) SavePicture(
+	_ context.Context, _, _ string, _ time.Time, _, url string, picture input.Picture,
+) (bool, error) {
+	if f.err != nil || f.pictureDenied {
+		return false, f.err
+	}
+	f.pictureURL, f.picture = url, picture.Bytes()
+	return true, nil
+}
+func (f *fakeStore) ClearPicture(context.Context, string, string, time.Time) (bool, error) {
+	if f.pictureDenied || f.err != nil {
+		return false, f.err
+	}
+	f.pictureURL = ""
+	f.picture = nil
+	return true, nil
 }

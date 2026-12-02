@@ -42,6 +42,10 @@ An organization's own administrators cannot revoke each other down to none, but 
 
 A profile is stored as text the database does not fully constrain, so before it is sent it is checked. One that is not what registration writes is logged, naming the account, and the account is served with an empty profile. The request does not fail: one corrupt row must not hide every other account from the administrator who has to find and revoke it, and a revocation that was applied must not be reported as failed.
 
+## Optional profile pictures
+
+A relying app can show a colleague’s picture without forwarding the colleague’s credentials to an image request. Anyone who receives the picture link can load the thumbnail. A fresh random link for each upload lets the owner retire an old link without changing their account identity. The issuer keeps only the thumbnail pixels so publishing a picture also leaves out metadata from the original file.
+
 ## What is deliberately not here
 
 - **Un-revoking.** Revocation is final, as for invitations.

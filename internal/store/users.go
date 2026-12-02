@@ -95,12 +95,11 @@ func (s *Store) GetUser(ctx context.Context, id input.ID) (User, error) {
 // userProfileQuery keeps the revocation condition in the read, so an account revoked
 // after its credential was resolved is not described.
 const userProfileQuery = `
-SELECT profile
-FROM users
-WHERE id = ? AND revoked_at IS NULL`
+SELECT json_patch(u.profile, json_object('picture', p.url)) AS profile
+FROM users u LEFT JOIN profile_pictures p ON p.user_id = u.id
+WHERE u.id = ? AND u.revoked_at IS NULL`
 
-// UserProfile returns users.profile of the account as stored, and false when the
-// account is unknown or revoked.
+// UserProfile returns the active account’s profile with its current picture URL.
 func (s *Store) UserProfile(ctx context.Context, id string) (string, bool, error) {
 	o := op{failed: CodeUserLookupFailed, rejected: CodeUserLookupRejected, description: usersDescription}
 
