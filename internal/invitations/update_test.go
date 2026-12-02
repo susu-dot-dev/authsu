@@ -92,7 +92,10 @@ func TestUpdateAppliesTheCapOnTheNamedInvitation(t *testing.T) {
 				t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 			}
 
-			want := storeCall{op: opUpdate, id: tt.id, n: tt.n, now: fixedNow()}
+			want := storeCall{
+				op: opUpdate, id: tt.id, n: tt.n, now: fixedNow(),
+				audit: eventFor(store.EventInvitationEdit, newInvID, adminID, tt.id),
+			}
 			if len(harn.store.calls) != 1 || !reflect.DeepEqual(harn.store.calls[0], want) {
 				t.Errorf("store calls = %+v, want one update %+v", harn.store.calls, want)
 			}

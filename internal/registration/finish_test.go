@@ -40,6 +40,8 @@ const (
 	firstRunID3 = "00000000-0000-7000-8000-000000000003"
 	// The organization id is asked for last.
 	orgID4 = "00000000-0000-7000-8000-000000000004"
+	// eventID5 is the id of the registration's audit event, the fifth the id source gives.
+	eventID5 = "00000000-0000-7000-8000-000000000005"
 )
 
 const (
@@ -560,6 +562,15 @@ func checkTokenHash(t *testing.T, r *rig) {
 }
 
 // TestFinishSucceeds pins the response and exactly what is written, for each authenticator shape.
+// registrationEvent is the event a registration writes. Nobody is authenticated yet: it is in the new account's
+// own history, names it as the target and records only what was seen of the connection.
+func registrationEvent(r *rig) store.Audit {
+	return store.Audit{
+		ID: eventID5, Type: store.EventAccountRegister, At: r.now, UserID: userID1, TargetID: userID1,
+		Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
+	}
+}
+
 func TestFinishSucceeds(t *testing.T) {
 	t.Parallel()
 
@@ -612,6 +623,7 @@ func TestFinishSucceeds(t *testing.T) {
 				FirstRunID:        firstRunID3,
 				FirstRunLabel:     registration.FirstRunLabel,
 				FirstRunExpiresAt: r.now.Add(input.ExpiryHorizon),
+				Audit:             registrationEvent(r),
 			}
 
 			if len(r.store.created) != 1 || !sameAccount(r.store.created[0], wantAccount) {

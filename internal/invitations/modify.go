@@ -41,7 +41,9 @@ func (h *handlers) update(call *auth.Call) result.Result[httpapi.Response] {
 		Then(func(n input.NumInvites) (Invitation, error) {
 			now := h.now()
 
-			row, applied, err := h.store.UpdateNumInvites(call.Request.Context, id, n, now)
+			event := call.AuditOf(store.EventInvitationEdit, h.newID(), now, id.String())
+
+			row, applied, err := h.store.UpdateNumInvites(call.Request.Context, id, n, now, event)
 			if err != nil {
 				return Invitation{}, missing(err)
 			}
@@ -92,7 +94,9 @@ func missing(err error) error {
 func (h *handlers) revoke(call *auth.Call) result.Result[httpapi.Response] {
 	now := h.now()
 
-	return result.Of(h.store.RevokeInvitation(call.Request.Context, call.ID(), now)).
+	event := call.AuditOf(store.EventInvitationEnd, h.newID(), now, call.ID().String())
+
+	return result.Of(h.store.RevokeInvitation(call.Request.Context, call.ID(), now, event)).
 		MapErr(missing).
 		Map(func(row store.Invitation) httpapi.Response { return httpapi.JSON(http.StatusOK, present(row, now)) })
 }

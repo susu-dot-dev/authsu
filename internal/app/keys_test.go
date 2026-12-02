@@ -43,7 +43,7 @@ func createKeyAs(t *testing.T, body string) (createdKey, []store.Statement) {
 
 	signedIn := newSession(t, memberID)
 	h := newHarness(t, fullEnv(), signedIn.activeSessionStep(roleMember),
-		step{match: "INSERT INTO secrets", results: batchOf(2), err: nil})
+		step{match: "INSERT INTO secrets", results: batchOf(3), err: nil})
 
 	rec := h.do(request{
 		method: http.MethodPost, path: keyPathCollection, body: body, cookies: []*http.Cookie{signedIn.cookie},
@@ -70,8 +70,8 @@ func TestKeyCreateWritesWhatTheSchemaAccepts(t *testing.T) {
 
 	created, batch := createKeyAs(t, `{"name":"deploy","scopes":["key:read"],"lifetimeDays":30}`)
 
-	if len(batch) != 2 {
-		t.Fatalf("batch has %d statements, want the secret and the key", len(batch))
+	if len(batch) != 3 {
+		t.Fatalf("batch has %d statements, want the secret, the key and its event", len(batch))
 	}
 
 	secretArgs, key := batch[0].Args, batch[1].Args
@@ -184,7 +184,7 @@ func TestKeyRevokeSparesThePresentedKey(t *testing.T) {
 	signedIn := newSession(t, memberID)
 	target := "00000000-0000-7000-8000-0000000000e1"
 	revokedRow := []any{target, "ci", `["default:user"]`, int64(4_102_444_800), int64(1_700_000_000), int64(1_600_000_000)}
-	results := []store.Result{{Changes: 1, Rows: nil}, {Changes: 0, Rows: [][]any{revokedRow}}}
+	results := []store.Result{{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 0, Rows: [][]any{revokedRow}}}
 
 	h := newHarness(t, fullEnv(), signedIn.activeSessionStep(roleMember),
 		step{match: "UPDATE secrets", results: results, err: nil})
@@ -197,16 +197,23 @@ func TestKeyRevokeSparesThePresentedKey(t *testing.T) {
 	}
 
 	batch := h.lastCall()
-	if len(batch) != 2 {
-		t.Fatalf("batch has %d statements, want the revoke and the read", len(batch))
+	if len(batch) != 3 {
+		t.Fatalf("batch has %d statements, want the revoke, its event and the read", len(batch))
 	}
 
 	// The revoke binds the time first; the rest, and the read, are these three.
 	want := []any{target, memberID, signedIn.issued.ID}
 
-	if !slices.Equal(batch[0].Args[1:], want) || !slices.Equal(batch[1].Args, want) {
+	if !slices.Equal(batch[0].Args[1:], want) || !slices.Equal(batch[2].Args, want) {
 		t.Errorf("revoke args = %v and read args = %v, want the key, the owner and the presented session after the time",
-			batch[0].Args, batch[1].Args)
+			batch[0].Args, batch[2].Args)
+	}
+
+	// The event follows the revoke directly, so its changes() is the revoke's, and it is conditional on it. It
+	// names the owner's history, the key it ended and the credential that did it.
+	event := wantEventStatement(t, batch[1], store.EventKeyRevoke, true)
+	if event[eventArgUser] != memberID || event[eventArgTarget] != target || event[eventArgSecret] != signedIn.issued.ID {
+		t.Errorf("event args = %v, want it on %s for key %s by secret %s", event, memberID, target, signedIn.issued.ID)
 	}
 }
 

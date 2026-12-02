@@ -22,6 +22,7 @@ func completePlatform() app.Platform {
 		Getenv: func(string) string { return "" },
 		Log:    func(httpapi.Request, *apierr.Error) {},
 		Fetch:  func(*http.Request) (*http.Response, error) { return nil, errUnscripted },
+		Edge:   func(*http.Request) map[string]string { return nil },
 	}
 }
 
@@ -38,6 +39,7 @@ func TestNewHandlerRequiresEveryResource(t *testing.T) {
 		"Getenv": {without: func(p *app.Platform) { p.Getenv = nil }, field: "Getenv"},
 		"Log":    {without: func(p *app.Platform) { p.Log = nil }, field: "Log"},
 		"Fetch":  {without: func(p *app.Platform) { p.Fetch = nil }, field: "Fetch"},
+		"Edge":   {without: func(p *app.Platform) { p.Edge = nil }, field: "Edge"},
 	}
 
 	for name, tt := range tests {

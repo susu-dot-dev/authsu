@@ -145,8 +145,11 @@ func register(t *testing.T, h *harness, pk *passkey, name string, write step) (i
 	return rec.Code, rec.Body.String(), accountOf(h.lastCall())
 }
 
-// accountBatchLen is the number of statements of the account write.
-const accountBatchLen = 6
+// accountBatchLen is the number of statements of the account write, the audit event last.
+const accountBatchLen = 7
+
+// sessionBatchLen is the number of statements of the login write, the audit event last.
+const sessionBatchLen = 4
 
 // The positions of the statements of the account batch that are not the user's or the passkey's.
 const (
@@ -582,6 +585,38 @@ func sessionCookieOf(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie 
 }
 
 // checkLogin checks a login that was accepted and returns what it wrote, without the token in the body.
+// checkLoginBatch asserts the login's write is the registered credential's flags, the secret, the session and
+// then its event, and returns it. The event is last, so it stands or falls with the session; the account is the
+// passkey owner's, found by the write, and the event names the session it created.
+func checkLoginBatch(t *testing.T, h *harness, account []store.Statement) []store.Statement {
+	t.Helper()
+
+	batch := h.lastCall()
+	flagsOK := len(batch) == sessionBatchLen && batch[0].Args[0] == int64(0x05)
+
+	if !flagsOK || batch[0].Args[1] != account[1].Args[credArgRowID] {
+		t.Fatalf("login batch = %v, want the flags of the registered credential, the secret, the session, then its event",
+			batch)
+	}
+
+	event := wantEventStatement(t, batch[3], store.EventSessionCreate, false)
+	if event[eventArgTarget] != batch[1].Args[secretArgID] {
+		t.Errorf("login event names %v, want the new session %v", event[eventArgTarget], batch[1].Args[secretArgID])
+	}
+
+	// What the platform reported of the connection travelled from the Worker's adapter to the stored event.
+	if event[eventArgCountry] != edgeCountry {
+		t.Errorf("login event country = %v, want %s from the platform", event[eventArgCountry], edgeCountry)
+	}
+
+	// The fingerprint is kept with the rest of the connection's facts, and the one the platform left unreported is not.
+	if event[eventArgClient] != `{"ja4":"`+edgeJA4+`"}` {
+		t.Errorf("login event client = %v, want only the reported fingerprint", event[eventArgClient])
+	}
+
+	return batch
+}
+
 func checkLogin(
 	t *testing.T, h *harness, rec *httptest.ResponseRecorder, pk passkey, account []store.Statement,
 ) loggedIn {
@@ -598,10 +633,7 @@ func checkLogin(
 
 	cookie := sessionCookieOf(t, rec)
 
-	batch := h.lastCall()
-	if len(batch) != 3 || batch[0].Args[0] != int64(0x05) || batch[0].Args[1] != account[1].Args[credArgRowID] {
-		t.Fatalf("login batch = %v, want the flags of the registered credential, the secret, then the session", batch)
-	}
+	batch := checkLoginBatch(t, h, account)
 
 	login := loggedIn{
 		cookie: requestCookie(auth.CookieName, cookie.Value), secret: batch[1].Args, session: batch[2].Args,
@@ -635,7 +667,7 @@ func TestLoginAndSessionFollowRegistration(t *testing.T) {
 	}
 
 	lookup := step{match: readCredential, results: rows(credentialRowOf(account)), err: nil}
-	session := step{match: writeSession, results: batchOf(3), err: nil}
+	session := step{match: writeSession, results: batchOf(sessionBatchLen), err: nil}
 
 	rec, challenge := logIn(t, h, pk, lookup, session)
 	login := checkLogin(t, h, rec, pk, account)
@@ -663,7 +695,7 @@ func TestLoginAndSessionFollowRegistration(t *testing.T) {
 	}
 
 	// Logout ends exactly that session.
-	h.expect(stored, step{match: revokeToken, results: changes(1), err: nil})
+	h.expect(stored, step{match: revokeToken, results: logoutResults(1), err: nil})
 
 	rec = h.do(request{method: http.MethodPost, path: pathLogout, cookies: []*http.Cookie{login.cookie}})
 	if rec.Code != http.StatusNoContent || !clearsSession(rec.Result().Cookies()) {
@@ -935,8 +967,8 @@ func TestRegisteredProfileIsServedAsJSON(t *testing.T) {
 func checkAgentBatch(t *testing.T, batch []store.Statement, created string, expires int64) {
 	t.Helper()
 
-	if len(batch) != 3 {
-		t.Fatalf("batch has %d statements, want the agent, its key's secret and its key", len(batch))
+	if len(batch) != 4 {
+		t.Fatalf("batch has %d statements, want the agent, its key's secret, its key and its event", len(batch))
 	}
 
 	agent, secretArgs, key := batch[0].Args, batch[1].Args, batch[2].Args
@@ -1134,7 +1166,7 @@ func TestAnAPIKeyEndsItself(t *testing.T) {
 	headers := bearer(created.Key.Token)
 
 	h.expect(step{match: readAPIKey, results: rows(agentKeyRow(batch)), err: nil},
-		step{match: revokeToken, results: changes(1), err: nil})
+		step{match: revokeToken, results: logoutResults(1), err: nil})
 
 	rec := h.do(request{method: http.MethodPost, path: pathLogout, headers: headers})
 	if rec.Code != http.StatusNoContent {

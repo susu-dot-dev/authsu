@@ -169,11 +169,14 @@ WHERE id = ?2
 
 // RevokeSecret ends the user's session or API key id as of now. It reports false
 // when there was nothing to end.
-func (s *Store) RevokeSecret(ctx context.Context, userID, id string, now time.Time) (bool, error) {
+func (s *Store) RevokeSecret(ctx context.Context, userID, id string, now time.Time, audit Audit) (bool, error) {
 	o := op{failed: CodeSessionLogoutFailed, rejected: CodeSessionLogoutRejected,
 		description: sessionsDescription}
 
-	results, err := s.run(ctx, o, Statement{Query: revokeSecretQuery, Args: []any{now.Unix(), id, userID}})
+	results, err := s.run(ctx, o,
+		Statement{Query: revokeSecretQuery, Args: []any{now.Unix(), id, userID}},
+		audit.eventIfChanged(),
+	)
 	if err != nil {
 		return false, err
 	}

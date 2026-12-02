@@ -295,12 +295,18 @@ func (d Deps) create(
 
 	switch {
 	case pending.request.trustedClient(d.table(cfg)):
+		approved.Audit = d.grantEvent(call, code, now)
+
 		return refused(d.Store.CreateUserGrant(ctx, store.UserGrant{
 			GrantRequest: approved, Trusted: audience.TrustedClients(),
 		}))
 	case chosen.newAgent != nil:
+		// The agent's id is drawn before the event's, so a new agent keeps the id it always had.
+		agentID := d.NewID()
+		approved.Audit = d.grantEvent(call, code, now)
+
 		return refused(d.Store.CreateAgentGrant(ctx, store.AgentGrant{
-			GrantRequest: approved, AgentID: d.NewID(),
+			GrantRequest: approved, AgentID: agentID,
 			NewAgent: &store.GrantAgent{
 				Name: chosen.newAgent.name, Scopes: chosen.newAgent.scopes,
 				AppScopes: chosen.newAgent.appScopes.AppScopes(),
@@ -308,10 +314,17 @@ func (d Deps) create(
 			},
 		}))
 	default:
+		approved.Audit = d.grantEvent(call, code, now)
+
 		return refused(d.Store.CreateAgentGrant(ctx, store.AgentGrant{
 			GrantRequest: approved, AgentID: chosen.agentID.String(),
 		}))
 	}
+}
+
+// grantEvent is the event of a consent: in the approving user's history, naming the grant.
+func (d Deps) grantEvent(call *auth.Call, code auth.Issued, now time.Time) store.Audit {
+	return call.AuditOf(store.EventGrantCreate, d.NewID(), now, code.ID)
 }
 
 // approved is what the grant records however it is held, taken from the opened

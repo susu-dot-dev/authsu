@@ -31,6 +31,9 @@ type NewSession struct {
 	ExpiresAt time.Time
 
 	CreatedAt time.Time
+
+	// Audit is the login's event, written in the same batch.
+	Audit Audit
 }
 
 // CreateSession records the login's flags and issues the session atomically.
@@ -46,6 +49,7 @@ func (s *Store) CreateSession(ctx context.Context, session NewSession) error {
 		Statement{Query: insertSessionQuery, Args: []any{
 			session.ID, KindSession, session.CredentialRowID, session.CredentialRowID, session.GrantedFrom,
 		}},
+		session.Audit.event(),
 	)
 
 	return err

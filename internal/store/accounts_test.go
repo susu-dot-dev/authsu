@@ -259,6 +259,11 @@ func TestInvitationOfferFailures(t *testing.T) {
 		})
 }
 
+// accountRegisterEvent is the event the registration tests give and expect back.
+//
+//nolint:gochecknoglobals // a fixed event shared by the table tests
+var accountRegisterEvent = testAuditAt(store.EventAccountRegister, 9201)
+
 const annProfile = `{"name":"Ann","email":"ann@example.com"}`
 
 func newAccount(t *testing.T, edit func(*store.NewAccount)) store.NewAccount {
@@ -271,6 +276,7 @@ func newAccount(t *testing.T, edit func(*store.NewAccount)) store.NewAccount {
 		CredentialRowID: "cred-row-1", CredentialID: []byte{4, 5}, PublicKey: []byte{6, 7, 8}, Flags: 0x45,
 		AAGUID: aaguid, Transports: []string{"usb"}, CreatedAt: now,
 		FirstRunID: "first-run-1", FirstRunLabel: "First run", FirstRunExpiresAt: farFuture,
+		Audit: accountRegisterEvent,
 	}
 
 	if edit != nil {
@@ -377,7 +383,7 @@ func TestCreateAccountStatements(t *testing.T) {
 			t.Parallel()
 
 			account := newAccount(t, test.edit)
-			fake := newFake(applied(6))
+			fake := newFake(applied(7))
 
 			checkErr(t, fake.store().CreateAccount(context.Background(), account), nil)
 
@@ -423,6 +429,7 @@ func TestCreateAccountStatements(t *testing.T) {
 						int64(0x45), test.metadata, created,
 					},
 				},
+				wantEvent(accountRegisterEvent),
 			)
 		})
 	}
@@ -445,7 +452,7 @@ func TestCreateAccountEncodingFailure(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(applied(6))
+			fake := newFake(applied(7))
 			calls := 0
 
 			s := store.NewWithMarshal(fake.exec, func(_ any) ([]byte, error) {
@@ -475,7 +482,7 @@ func TestCreateAccountEncodingFailure(t *testing.T) {
 func TestCreateAccountFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 6, store.CodeRegistrationAcceptFailed, store.CodeRegistrationAcceptRejected, registrationDescription,
+	runFailures(t, 7, store.CodeRegistrationAcceptFailed, store.CodeRegistrationAcceptRejected, registrationDescription,
 		func(s *store.Store) error { return passErr(s.CreateAccount(context.Background(), newAccount(t, nil))) })
 }
 

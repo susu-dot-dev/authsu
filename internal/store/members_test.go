@@ -282,7 +282,7 @@ func TestRevokeMember(t *testing.T) {
 
 	revoking := func(id string) func(*store.Store) (store.Member, error) {
 		return func(s *store.Store) (store.Member, error) {
-			return s.RevokeMember(context.Background(), mustUserID(t, id), sessionActor, now)
+			return s.RevokeMember(context.Background(), mustUserID(t, id), sessionActor, now, userRevokeEvent)
 		}
 	}
 
@@ -323,7 +323,7 @@ func TestRevokeMember(t *testing.T) {
 	t.Run("the operation is the one of its failures", func(t *testing.T) {
 		t.Parallel()
 
-		runDefectFailures(t, 5, store.CodeMemberRevokeFailed, store.CodeMemberRevokeRejected, orgsDescription,
+		runDefectFailures(t, 6, store.CodeMemberRevokeFailed, store.CodeMemberRevokeRejected, orgsDescription,
 			func(s *store.Store) error { return lastErr(revoking(targetID)(s)) })
 	})
 
@@ -335,14 +335,18 @@ func TestRevokeMember(t *testing.T) {
 		_, err := revoking(targetID)(fake.store())
 		checkErr(t, err, nil)
 
-		if len(fake.calls) != 1 || len(fake.calls[0]) != 5 {
-			t.Fatalf("calls = %v, want one batch of five statements", fake.calls)
+		if len(fake.calls) != 1 || len(fake.calls[0]) != 6 {
+			t.Fatalf("calls = %v, want one batch of six statements", fake.calls)
 		}
 
 		for _, statement := range fake.calls[0][:4] {
 			if want := sessionArgs(targetID); !reflect.DeepEqual(statement.Args[:4], want) {
 				t.Errorf("args = %#v, want %v first", statement.Args, want)
 			}
+		}
+
+		if want := wantEventIfChanged(userRevokeEvent); !reflect.DeepEqual(fake.calls[0][4].Args, want.args) {
+			t.Errorf("event args = %#v, want %#v", fake.calls[0][4].Args, want.args)
 		}
 	})
 }

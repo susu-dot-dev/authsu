@@ -220,6 +220,8 @@ func newHarness(t *testing.T, env map[string]string, script ...step) *harness {
 		},
 		// A call to the outbound fetch is a test bug: these tests only reach requests refused before it.
 		Fetch: func(*http.Request) (*http.Response, error) { return nil, errUnscripted },
+		// What Cloudflare would report of the connection, so a test can follow it into a stored event.
+		Edge: func(*http.Request) map[string]string { return edgeFacts() },
 	})
 
 	return harness
@@ -396,8 +398,54 @@ func rows(rows ...[]any) []store.Result {
 }
 
 // changes is a one-statement answer of a write that changed n rows.
-func changes(n int64) []store.Result {
-	return []store.Result{{Changes: n, Rows: nil}}
+// edgeCountry is the country the harness's platform reports for every request, and edgeJA4 its fingerprint.
+const (
+	edgeCountry = "NL"
+	edgeJA4     = "t13d1516h2_8daaf6152771_02713d6af862"
+)
+
+// edgeFacts is what the harness's platform reports of every connection, including a fingerprint and a fact the
+// platform left unreported, which the audit drops.
+func edgeFacts() map[string]string {
+	return map[string]string{
+		httpapi.EdgeCountry: edgeCountry, httpapi.EdgeJA4: edgeJA4, httpapi.EdgeJA3: "<undefined>",
+	}
+}
+
+// Positions of the values of an audit event's statement, in the order of the audit_events columns.
+const (
+	eventArgType    = 2
+	eventArgUser    = 3
+	eventArgSecret  = 7
+	eventArgTarget  = 8
+	eventArgCountry = 12
+	eventArgClient  = 13
+)
+
+// wantEventStatement asserts that the statement writes an audit event of the type, and returns its arguments.
+// conditional is whether it must be written only when the statement before it changed a row.
+func wantEventStatement(t *testing.T, statement store.Statement, kind string, conditional bool) []any {
+	t.Helper()
+
+	if !strings.Contains(statement.Query, "INSERT INTO audit_events") {
+		t.Errorf("statement = %q, want an audit event insert", statement.Query)
+	}
+
+	if got := strings.Contains(statement.Query, "WHERE changes() > 0"); got != conditional {
+		t.Errorf("event is conditional on the write before it = %v, want %v", got, conditional)
+	}
+
+	if statement.Args[eventArgType] != kind {
+		t.Errorf("event type = %v, want %s", statement.Args[eventArgType], kind)
+	}
+
+	return statement.Args
+}
+
+// logoutResults is the answer of a logout's batch: the revoke, then its audit event, which
+// records one row only when the revoke changed one.
+func logoutResults(revoked int64) []store.Result {
+	return []store.Result{{Changes: revoked, Rows: nil}, {Changes: min(revoked, 1), Rows: nil}}
 }
 
 // requestCookie is a cookie as a browser sends it back: name and value.
@@ -430,6 +478,7 @@ func batchOf(n int) []store.Result { return make([]store.Result, n) }
 func createdAgentBatch(scopes string) []store.Result {
 	return []store.Result{
 		{Changes: 1, Rows: [][]any{{scopes, nil, "[]"}}}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
+		{Changes: 1, Rows: nil},
 	}
 }
 

@@ -251,10 +251,12 @@ func callerAdministers(before memberStanding) error {
 // batch and returns the member as left. It is idempotent and a refused call
 // changes nothing. It returns ErrNotFound, ErrNotAdmin, ErrPlatformAdminTarget,
 // ErrSelfRevoke or ErrLastAdmin. See docs/orgs_design.md.
-func (s *Store) RevokeMember(ctx context.Context, id input.ID, by Actor, now time.Time) (Member, error) {
+func (s *Store) RevokeMember(
+	ctx context.Context, id input.ID, by Actor, now time.Time, audit Audit,
+) (Member, error) {
 	o := op{failed: CodeMemberRevokeFailed, rejected: CodeMemberRevokeRejected, description: orgsDescription}
 
-	return outcome(result.Of(s.revoke(ctx, o, id, by, now)).
+	return outcome(result.Of(s.revoke(ctx, o, id, by, now, audit)).
 		Map(func(done revocation) Member {
 			member := done.member
 			member.RevokedAt = done.user.RevokedAt

@@ -110,6 +110,8 @@ func checkIssued(t *testing.T, rg *rig) {
 func checkWritten(t *testing.T, rg *rig, written store.NewKey) {
 	t.Helper()
 
+	session := onlySessionID(t, rg)
+
 	name, err := input.ParseKeyName("ci")
 	if err != nil {
 		t.Fatal(err)
@@ -118,6 +120,8 @@ func checkWritten(t *testing.T, rg *rig, written store.NewKey) {
 	want := store.NewKey{
 		ID: newKeyID, Owner: userA, Name: name, Scope: defaultUserJSON, Hash: rg.issueCalls[0].issued.Hash,
 		ExpiresAt: rg.now.Add(90 * 24 * time.Hour), MaxActive: keys.MaxKeysPerUser, CreatedAt: rg.now,
+		// The event names the new key, and is the second id the source gave.
+		Audit: eventFor(rg, store.EventKeyCreate, "00000000-0000-7000-8000-000000001002", newKeyID, session),
 	}
 
 	if !reflect.DeepEqual(written, want) {

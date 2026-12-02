@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -57,11 +58,16 @@ func tokensRefused(n int, diagnosis ...[]any) outcome {
 }
 
 // The statements of each rotation's batch: the rotation, its diagnosis and the
-// access token's four, and for an exchange the two that supersede older grants.
+// access token's four, and for an exchange the two that supersede older grants and the event.
 const (
 	refreshStatementCount  = 6
-	exchangeStatementCount = refreshStatementCount + 2
+	exchangeStatementCount = refreshStatementCount + 3
 )
+
+// exchangeEvent is the event the exchange tests give and expect back.
+//
+//nolint:gochecknoglobals // a fixed event shared by the table tests
+var exchangeEvent = testAuditAt(store.EventCodeExchange, 9501)
 
 func exchangeTokens(seed byte) store.NewTokens {
 	return store.NewTokens{
@@ -142,7 +148,7 @@ func exchangeCases(t *testing.T) []exchangeCase {
 		{name: "a typical exchange", exchange: store.CodeExchange{
 			Code: mustAuthorizationCode(t, 1), ClientID: mustClientID(t, oauthClient, oauthTable),
 			RedirectURI: mustRedirectURI(t, oauthRedirect), Verifier: mustVerifier(t, strings.Repeat("a", 43)),
-			Resource: nil, CodeLifetime: time.Minute, Tokens: exchangeTokens(10),
+			Resource: nil, CodeLifetime: time.Minute, Tokens: exchangeTokens(10), Audit: exchangeEvent,
 		}},
 		{name: "another client, redirect, verifier, resource, life and tokens", exchange: store.CodeExchange{
 			Code:        mustAuthorizationCode(t, 2),
@@ -150,7 +156,7 @@ func exchangeCases(t *testing.T) []exchangeCase {
 			RedirectURI: mustRedirectURI(t, "http://127.0.0.1:8123/callback"),
 			Verifier:    mustVerifier(t, strings.Repeat("Zy-._~9", 18)),
 			Resource:    &target, CodeLifetime: 90*time.Second + 500*time.Millisecond,
-			Tokens: exchangeTokens(20),
+			Tokens: exchangeTokens(20), Audit: exchangeEvent,
 		}},
 	}
 }
@@ -178,7 +184,7 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 		"WHERE g.client_id = ?4 AND g.redirect_uri = ?5 AND g.code_challenge = ?6 " +
 		"AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL))"
 
-	return append(append([]wantStatement{
+	return append(append(append([]wantStatement{
 		{
 			fragments: []string{
 				"UPDATE secrets SET hash = ?9, expires_at = ?10",
@@ -206,7 +212,31 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 			},
 			args: conditions,
 		},
-	}, accessStatements(tokens, nil)...), supersedeStatements(tokens)...)
+	}, accessStatements(tokens, nil)...), supersedeStatements(tokens)...), exchangeEventStatement(ex.Audit, tokens))
+}
+
+// exchangeEventStatement is the event of a code exchange: it is read from the grant the rotation wrote the new
+// refresh hash to, so it matches nothing unless the code was spent.
+func exchangeEventStatement(audit store.Audit, tokens store.NewTokens) wantStatement {
+	return wantStatement{
+		fragments: []string{
+			"INSERT INTO audit_events (id, at, type, user_id, actor_agent_id, target_id, ip, user_agent, ray_id, " +
+				"country, client)",
+			"SELECT ?1, ?2, ?3, g.user_id, g.agent_id, g.id, ?4, ?5, ?6, ?7, ?8 FROM oauth_grants_v3 g",
+			"JOIN secrets gs ON gs.id = g.id AND gs.kind = ?9 AND gs.hash = ?10",
+		},
+		args: grantEventArgs(audit, store.KindOAuthGrant, tokens.RefreshHash),
+	}
+}
+
+// grantEventArgs are the ten values of an event derived from a grant: the event's id, time, type and client
+// facts, then the kind and hash of the secret that names the grant.
+func grantEventArgs(a store.Audit, kind string, hash []byte) []any {
+	args := eventArgs(a)
+
+	return []any{
+		args[0], args[1], args[2], args[9], args[10], args[11], args[12], args[13], kind, hash,
+	}
 }
 
 // supersededGrants is the text the two superseding statements share.
@@ -1065,6 +1095,11 @@ func TestResolveGrantFailures(t *testing.T) {
 		})
 }
 
+// tokenRevokeEvent is the event the token revoke tests give and expect back.
+//
+//nolint:gochecknoglobals // a fixed event shared by the table tests
+var tokenRevokeEvent = testAuditAt(store.EventTokenRevoke, 9502)
+
 // revokeTokenCase is one of the two ways to revoke a token and the batch it runs.
 type revokeTokenCase struct {
 	name       string
@@ -1076,52 +1111,90 @@ func revokeTokenCases(t *testing.T) []revokeTokenCase {
 	t.Helper()
 
 	client := mustClientID(t, oauthClient, oauthTable)
-	refresh := mustRefreshToken(t, 4)
-	access := mustAccessToken(t, 5)
 
-	return []revokeTokenCase{
-		{
-			name: "a refresh token",
-			call: func(s *store.Store) error { return s.RevokeRefreshToken(context.Background(), refresh, client, now) },
-			statements: []wantStatement{
-				{
-					fragments: []string{
-						"UPDATE secrets SET revoked_at = ?1",
-						// The grant's secret, by the refresh token's hash, for the client's grant.
-						"WHERE hash = ?2 AND kind = ?3",
-						// A due revocation keeps its time; a later one is brought forward.
-						"AND (revoked_at IS NULL OR revoked_at > ?1)",
-						"AND id IN (SELECT g.id FROM oauth_grants_v3 g WHERE g.client_id = ?4)",
-					},
-					args: []any{now.Unix(), refresh.Hash(), store.KindOAuthGrant, oauthClient},
+	return []revokeTokenCase{revokeRefreshCase(t, client), revokeAccessCase(t, client)}
+}
+
+func revokeRefreshCase(t *testing.T, client input.ClientID) revokeTokenCase {
+	t.Helper()
+
+	refresh := mustRefreshToken(t, 4)
+
+	return revokeTokenCase{
+		name: "a refresh token",
+		call: func(s *store.Store) error {
+			return s.RevokeRefreshToken(context.Background(), refresh, client, now, tokenRevokeEvent)
+		},
+		statements: []wantStatement{
+			{
+				fragments: []string{
+					"UPDATE secrets SET revoked_at = ?1",
+					// The grant's secret, by the refresh token's hash, for the client's grant.
+					"WHERE hash = ?2 AND kind = ?3",
+					// A due revocation keeps its time; a later one is brought forward.
+					"AND (revoked_at IS NULL OR revoked_at > ?1)",
+					"AND id IN (SELECT g.id FROM oauth_grants_v3 g WHERE g.client_id = ?4)",
 				},
-				{
-					fragments: []string{
-						"UPDATE secrets SET revoked_at = ?1",
-						"WHERE (revoked_at IS NULL OR revoked_at > ?1)",
-						// The grant's access token, under the same hash and client.
-						"AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
-							"JOIN secrets gs ON gs.id = g.id AND gs.kind = ?4 WHERE gs.hash = ?2 AND g.client_id = ?3)",
-					},
-					args: []any{now.Unix(), refresh.Hash(), oauthClient, store.KindOAuthGrant},
+				args: []any{now.Unix(), refresh.Hash(), store.KindOAuthGrant, oauthClient},
+			},
+			{
+				fragments: []string{
+					"INSERT INTO audit_events (id, at, type, user_id, actor_agent_id, target_id, ip, user_agent, " +
+						"ray_id, country, client)",
+					// The account and the grant are the grant's, found by the refresh token's hash.
+					"SELECT ?1, ?2, ?3, g.user_id, g.agent_id, g.id, ?4, ?5, ?6, ?7, ?8 FROM oauth_grants_v3 g",
+					"JOIN secrets gs ON gs.id = g.id AND gs.kind = ?9 AND gs.hash = ?10",
+					"WHERE changes() > 0",
 				},
+				args: grantEventArgs(tokenRevokeEvent, store.KindOAuthGrant, refresh.Hash()),
+			},
+			{
+				fragments: []string{
+					"UPDATE secrets SET revoked_at = ?1",
+					"WHERE (revoked_at IS NULL OR revoked_at > ?1)",
+					// The grant's access token, under the same hash and client.
+					"AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
+						"JOIN secrets gs ON gs.id = g.id AND gs.kind = ?4 WHERE gs.hash = ?2 AND g.client_id = ?3)",
+				},
+				args: []any{now.Unix(), refresh.Hash(), oauthClient, store.KindOAuthGrant},
 			},
 		},
-		{
-			name: "an access token",
-			call: func(s *store.Store) error { return s.RevokeAccessToken(context.Background(), access, client, now) },
-			statements: []wantStatement{
-				{
-					fragments: []string{
-						"UPDATE secrets SET revoked_at = ?1",
-						// The access token's own secret only, for the client's grant.
-						"WHERE hash = ?2 AND kind = ?3",
-						"AND (revoked_at IS NULL OR revoked_at > ?1)",
-						"AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
-							"WHERE g.client_id = ?4)",
-					},
-					args: []any{now.Unix(), access.Hash(), store.KindOAuthAccess, oauthClient},
+	}
+}
+
+func revokeAccessCase(t *testing.T, client input.ClientID) revokeTokenCase {
+	t.Helper()
+
+	access := mustAccessToken(t, 5)
+
+	return revokeTokenCase{
+		name: "an access token",
+		call: func(s *store.Store) error {
+			return s.RevokeAccessToken(context.Background(), access, client, now, tokenRevokeEvent)
+		},
+		statements: []wantStatement{
+			{
+				fragments: []string{
+					"UPDATE secrets SET revoked_at = ?1",
+					// The access token's own secret only, for the client's grant.
+					"WHERE hash = ?2 AND kind = ?3",
+					"AND (revoked_at IS NULL OR revoked_at > ?1)",
+					"AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
+						"WHERE g.client_id = ?4)",
 				},
+				args: []any{now.Unix(), access.Hash(), store.KindOAuthAccess, oauthClient},
+			},
+			{
+				fragments: []string{
+					"INSERT INTO audit_events (id, at, type, user_id, actor_agent_id, target_id, ip, user_agent, " +
+						"ray_id, country, client)",
+					// The target is the access token itself; the account is its grant's.
+					"SELECT ?1, ?2, ?3, g.user_id, g.agent_id, t.id, ?4, ?5, ?6, ?7, ?8 FROM oauth_access_tokens_v3 t",
+					"JOIN oauth_grants_v3 g ON g.id = t.grant_id",
+					"JOIN secrets ts ON ts.id = t.id AND ts.kind = ?9 AND ts.hash = ?10",
+					"WHERE changes() > 0",
+				},
+				args: grantEventArgs(tokenRevokeEvent, store.KindOAuthAccess, access.Hash()),
 			},
 		},
 	}

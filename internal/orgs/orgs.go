@@ -62,7 +62,7 @@ type MemberStore interface {
 	// RevokeMember revokes a member's account and returns the member as revoked,
 	// or returns store.ErrNotFound, store.ErrNotAdmin,
 	// store.ErrPlatformAdminTarget, store.ErrSelfRevoke or store.ErrLastAdmin.
-	RevokeMember(ctx context.Context, id input.ID, by store.Actor, now time.Time) (store.Member, error)
+	RevokeMember(ctx context.Context, id input.ID, by store.Actor, now time.Time, audit store.Audit) (store.Member, error)
 }
 
 // Deps are the collaborators of Routes. All are required.

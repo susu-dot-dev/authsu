@@ -57,6 +57,62 @@ type Request struct {
 	// Authorization holds every value of the Authorization header, in order, so a
 	// header sent twice is visible.
 	Authorization []string
+	// Client is what the platform and the headers say about the caller: unparsed
+	// observation for the audit log, never an input to a decision.
+	Client Client
+}
+
+// Client is the raw observations of one request's caller. Nothing in it is
+// trusted or bounded: internal/input.ParseClient decides what an event keeps.
+type Client struct {
+	// IP is the connection's address, which the Cloudflare edge sets and the
+	// client cannot choose.
+	IP string
+	// UserAgent is the User-Agent header, which the client chooses.
+	UserAgent string
+	// Ray is the Cloudflare request id (the Cf-Ray header).
+	Ray string
+	// Edge is what Cloudflare reports of the connection, as the Worker's adapter
+	// read it, by the Edge names below.
+	Edge map[string]string
+}
+
+// The names of the Edge facts the Worker's adapter reports. A fact the platform
+// does not give is left out, and Country is the only one with a column of its own.
+const (
+	EdgeCountry      = "country"
+	EdgeASN          = "asn"
+	EdgeColo         = "colo"
+	EdgeTLSVersion   = "tls"
+	EdgeTLSCipher    = "cipher"
+	EdgeHTTPProtocol = "http"
+
+	// EdgeTLSCiphersSHA1 and the three after it are the client's TLS fingerprints: the hash of its cipher list,
+	// of its extension list and the length of its hello come with every plan; JA3 and JA4 need Bot Management.
+	EdgeTLSCiphersSHA1    = "tls_ciphers"
+	EdgeTLSExtensionsSHA1 = "tls_extensions"
+	EdgeTLSHelloLength    = "tls_hello_len"
+	EdgeJA3               = "ja3"
+	EdgeJA4               = "ja4"
+)
+
+// EdgeReader reads what the platform reports of a request's connection, by the Edge names, or nil when it
+// reports nothing. It is platform wiring that only the Worker can supply.
+type EdgeReader func(*http.Request) map[string]string
+
+type edgeKey struct{}
+
+// WithEdge returns ctx carrying Cloudflare's per-request facts, which only the
+// Worker's adapter can read. The boundary copies them into Request.Client.
+func WithEdge(ctx context.Context, edge map[string]string) context.Context {
+	return context.WithValue(ctx, edgeKey{}, edge)
+}
+
+// edgeOf is the facts WithEdge stored in ctx, or nil.
+func edgeOf(ctx context.Context) map[string]string {
+	edge, _ := ctx.Value(edgeKey{}).(map[string]string)
+
+	return edge
 }
 
 // Response is what a successful handler returns.
@@ -281,6 +337,9 @@ func serveWith(
 			Body:          nil,
 			Cookies:       req.Cookies(),
 			Authorization: req.Header.Values("Authorization"),
+			Client: Client{
+				IP: req.RemoteAddr, UserAgent: req.UserAgent(), Ray: req.Header.Get("Cf-Ray"), Edge: edgeOf(req.Context()),
+			},
 		}
 
 		known := len(methods) == 0 || slices.Contains(methods, req.Method)

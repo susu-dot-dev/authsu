@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -158,9 +159,10 @@ func TestInvitationBoundsFitTheSchema(t *testing.T) {
 func TestInvitationStoreSendsNothingLargerThanItsBounds(t *testing.T) {
 	t.Parallel()
 
-	fake := newFake(readLast(2)(invitationRow()))
+	fake := newFake(readLast(3)(invitationRow()))
 
 	invitation := newInvitation(t)
+	invitation.Audit = worstAudit(store.EventInvitationAdd)
 	invitation.NumInvites = invNum(t, input.MaxNumInvites)
 	invitation.Label = invLabel(t, strings.Repeat("x", input.MaxInvitationLabelRunes))
 	invitation.ExpiresAt = invExpiry(t, now.Add(input.ExpiryHorizon).Unix(), now)
@@ -182,5 +184,9 @@ func TestInvitationStoreSendsNothingLargerThanItsBounds(t *testing.T) {
 
 	if got, _ := secretArgs[3].(int64); got != now.Add(input.ExpiryHorizon).Unix() || got > input.MaxSafeInteger {
 		t.Errorf("expires_at = %v", secretArgs[3])
+	}
+
+	if !reflect.DeepEqual(fake.calls[0][2].Args, eventArgs(invitation.Audit)) {
+		t.Errorf("event args = %#v, want the worst-case event", fake.calls[0][2].Args)
 	}
 }

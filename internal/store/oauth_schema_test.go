@@ -105,8 +105,12 @@ func oauthWorstRequest(t *testing.T, farthest time.Time) store.GrantRequest {
 		Resource: mustResourceID(t), Scope: oauthWorstScope(t),
 		CodeChallenge: mustVerifier(t, strings.Repeat("a", input.MaxCodeVerifierLen)).Challenge(), Nonce: &nonce,
 		SessionID: grantSession, GrantedFrom: hashOf(2), CodeHash: hashOf(1), RetainUntil: farthest, CreatedAt: farthest,
+		Audit: oauthWorstAudit(store.EventGrantCreate),
 	}
 }
+
+// oauthWorstAudit is an event whose every bounded column is at its limit, whichever write carries it.
+func oauthWorstAudit(kind string) store.Audit { return worstAudit(kind) }
 
 func oauthWorstTokens(farthest time.Time) store.NewTokens {
 	return store.NewTokens{

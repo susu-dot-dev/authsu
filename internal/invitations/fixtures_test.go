@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +36,8 @@ const (
 	// invID is the item routes' target; newInvID is the id a create gets.
 	invID    = "00000000-0000-7000-8000-0000000000aa"
 	newInvID = "00000000-0000-7000-8000-0000000000bb"
+	// eventID is the id the harness gives an audit event, its second id.
+	eventID = "00000000-0000-7000-8000-000000001002"
 
 	roleMember = "member"
 	typeCustom = auth.InvitationMember
@@ -129,6 +132,8 @@ type storeCall struct {
 	n       int64
 	now     time.Time
 	created store.NewInvitation
+	// audit is the event an update or a revoke was given.
+	audit store.Audit
 }
 
 type fakeStore struct {
@@ -185,9 +190,9 @@ func (f *fakeStore) CreateInvitation(_ context.Context, in store.NewInvitation) 
 }
 
 func (f *fakeStore) UpdateNumInvites(
-	_ context.Context, id input.ID, n input.NumInvites, now time.Time,
+	_ context.Context, id input.ID, n input.NumInvites, now time.Time, audit store.Audit,
 ) (store.Invitation, bool, error) {
-	f.calls = append(f.calls, storeCall{op: opUpdate, id: id.String(), n: n.Int64(), now: now})
+	f.calls = append(f.calls, storeCall{op: opUpdate, id: id.String(), n: n.Int64(), now: now, audit: audit})
 
 	if f.err != nil {
 		return store.Invitation{}, false, f.err
@@ -196,8 +201,10 @@ func (f *fakeStore) UpdateNumInvites(
 	return f.updated, f.applied, nil
 }
 
-func (f *fakeStore) RevokeInvitation(_ context.Context, id input.ID, now time.Time) (store.Invitation, error) {
-	f.calls = append(f.calls, storeCall{op: opRevoke, id: id.String(), now: now})
+func (f *fakeStore) RevokeInvitation(
+	_ context.Context, id input.ID, now time.Time, audit store.Audit,
+) (store.Invitation, error) {
+	f.calls = append(f.calls, storeCall{op: opRevoke, id: id.String(), now: now, audit: audit})
 
 	return f.revoked, f.err
 }
@@ -275,7 +282,12 @@ func newHarness(t *testing.T) *harness {
 		NewID: func() string {
 			harn.idCalls++
 
-			return newInvID
+			// The invitation's id first, then a distinct one for its audit event.
+			if harn.idCalls == 1 {
+				return newInvID
+			}
+
+			return fmt.Sprintf("00000000-0000-7000-8000-%012x", 0x1000+harn.idCalls)
 		},
 		Seal: harn.seal,
 	}
@@ -384,6 +396,16 @@ func (h *harness) session(owner, role string) *http.Cookie {
 	}
 
 	return auth.SessionCookie(issued)
+}
+
+// eventFor is the audit event an invitation route is expected to write when an administrator signed in
+// with session() calls it. That session's id is its owner's, so the credential and the account share one.
+// The event is in the caller's own history, and records what the connection showed.
+func eventFor(kind, id, owner, target string) store.Audit {
+	return store.Audit{
+		ID: id, Type: kind, At: fixedNow(), UserID: owner, CredentialKind: auth.KindSession, SecretID: owner,
+		TargetID: target, Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
+	}
 }
 
 func (h *harness) admin() *http.Cookie  { return h.session(adminID, auth.RoleAdmin) }

@@ -106,6 +106,9 @@ type GrantRequest struct {
 
 	// CreatedAt is the instant "active" is judged at.
 	CreatedAt time.Time
+
+	// Audit is the consent's event, written in the same batch as the grant.
+	Audit Audit
 }
 
 // UserGrant is a grant held by the user and no agent: a trusted client's. The
@@ -185,6 +188,8 @@ func (s *Store) CreateUserGrant(ctx context.Context, grant UserGrant) error {
 			grant.RedirectURI.String(), grant.Resource.String(), grant.Scope.String(), grant.CodeChallenge.String(),
 			grant.nonce(), grant.SessionID, KindSession, created, grant.GrantedFrom, trusted,
 		}},
+		// The grant insert fails the batch when a condition is not met, so this runs only for a grant.
+		grant.Audit.event(),
 	)
 
 	return refuseGrant(err, userGrantRefusals())
@@ -215,6 +220,8 @@ func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 			grant.RedirectURI.String(), grant.Resource.String(), grant.Scope.String(), grant.CodeChallenge.String(),
 			grant.nonce(), grant.SessionID, KindSession, created, grant.GrantedFrom,
 		}},
+		// The grant insert fails the batch when a condition is not met, so this runs only for a grant.
+		grant.Audit.event(),
 	)
 
 	_, err := s.run(ctx, o, statements...)
@@ -401,11 +408,14 @@ WHERE (revoked_at IS NULL OR revoked_at > ?1)
 // RevokeGrant revokes one of the user's grants and its access token as of now and
 // returns it as left. It is idempotent and returns ErrNotFound for a grant the
 // user does not have, touching nothing.
-func (s *Store) RevokeGrant(ctx context.Context, owner string, id input.ID, now time.Time) (Grant, error) {
+func (s *Store) RevokeGrant(
+	ctx context.Context, owner string, id input.ID, now time.Time, audit Audit,
+) (Grant, error) {
 	o := op{failed: CodeGrantRevokeFailed, rejected: CodeGrantRevokeRejected, description: grantsDescription}
 
 	results, err := s.run(ctx, o,
 		Statement{Query: grantRevokeQuery, Args: []any{now.Unix(), id.String(), owner}},
+		audit.eventIfChanged(),
 		Statement{Query: grantRevokeAccessQuery, Args: []any{now.Unix(), id.String(), owner}},
 		Statement{Query: grantGetQuery, Args: []any{id.String(), owner}},
 	)
@@ -413,7 +423,7 @@ func (s *Store) RevokeGrant(ctx context.Context, owner string, id input.ID, now 
 		return Grant{}, rejectGrantConflict(o, err)
 	}
 
-	return one(results[2].Rows, o, readGrant)
+	return one(results[3].Rows, o, readGrant)
 }
 
 // rejectGrantConflict turns a conflict into a defect for an operation that writes

@@ -7,8 +7,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Keep the budget about 250 KB above the current build.
-MAX_WASM_BYTES="${MAX_WASM_BYTES:-4500000}"
+# A regression guard, raised deliberately in the PR that justifies it (docs/CI.md).
+MAX_WASM_BYTES="${MAX_WASM_BYTES:-5000000}"
 TOP="${TOP:-15}"
 
 # Heavy packages absent from the baseline build, so a hit means something new

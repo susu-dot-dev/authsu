@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"strconv"
 	"testing"
+	"time"
 
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -46,7 +48,9 @@ func TestRevokeUserTakesEverythingTheAccountHoldsOrNothing(t *testing.T) {
 
 			actor := store.ActorFor(rvAccount(1), overrides)
 
-			_, err := db.store().RevokeUser(t.Context(), mustUserID(t, rvAccount(2)), actor, now)
+			target := mustUserID(t, rvAccount(2))
+
+			_, err := db.store().RevokeUser(t.Context(), target, actor, now, testAudit(store.EventUserRevoke))
 			if !errors.Is(err, store.ErrLastAdmin) && !errors.Is(err, store.ErrPlatformAdminTarget) {
 				t.Fatalf("RevokeUser = %v, want a refusal", err)
 			}
@@ -57,6 +61,91 @@ func TestRevokeUserTakesEverythingTheAccountHoldsOrNothing(t *testing.T) {
 
 			if got := db.count("SELECT count(*) FROM agents WHERE id = ? AND revoked_at IS NOT NULL", grantAgent); got != 0 {
 				t.Errorf("the refused revocation revoked %d agents", got)
+			}
+		})
+	}
+}
+
+// repeatCase is one write run several times by TestAcceptedRepeatsRecordAgain. A write returns its error, and
+// refused says whether the case expects every call to be refused.
+type repeatCase struct {
+	name    string
+	event   string
+	refused bool
+	want    int
+	write   func(t *testing.T, db testDB, at time.Time) error
+}
+
+// userRevoke is a revocation of the second account by the numbered caller, through RevokeUser or RevokeMember.
+func userRevoke(caller int, byMember bool) func(*testing.T, testDB, time.Time) error {
+	return func(t *testing.T, db testDB, at time.Time) error {
+		t.Helper()
+
+		id, by := mustUserID(t, rvAccount(2)), store.ActorFor(rvAccount(caller), false)
+		event := testAudit(store.EventUserRevoke)
+
+		var err error
+		if byMember {
+			_, err = db.store().RevokeMember(t.Context(), id, by, at, event)
+		} else {
+			_, err = db.store().RevokeUser(t.Context(), id, by, at, event)
+		}
+
+		if err != nil {
+			return fmt.Errorf("revoke: %w", err)
+		}
+
+		return nil
+	}
+}
+
+// capSet sets the invitation's cap to five.
+func capSet(t *testing.T, db testDB, at time.Time) error {
+	t.Helper()
+
+	num, err := input.ParseNumInvites(5)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = db.store().UpdateNumInvites(t.Context(), mustIDOf(t, rvInvitation), num, at,
+		testAudit(store.EventInvitationEdit))
+	if err != nil {
+		return fmt.Errorf("update: %w", err)
+	}
+
+	return nil
+}
+
+// TestAcceptedRepeatsRecordAgain pins what the audit log does with a repeated request the write accepts: an
+// account revoked again keeps its earlier time but is recorded again, and so is an invitation cap set to the
+// value it already has. A request the write refuses records nothing.
+func TestAcceptedRepeatsRecordAgain(t *testing.T) {
+	t.Parallel()
+
+	tests := []repeatCase{
+		{name: "an account revoked three times", event: store.EventUserRevoke, want: 3, write: userRevoke(1, false)},
+		{name: "a member revoked three times", event: store.EventUserRevoke, want: 3, write: userRevoke(1, true)},
+		{name: "a cap set to its value three times", event: store.EventInvitationEdit, want: 3, write: capSet},
+		{name: "a caller who may not revoke", event: store.EventUserRevoke, refused: true, write: userRevoke(2, false)},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			db := openDB(t, "")
+			pmWorldOf([3]pmTrait{{administers: true}, {}, {}}, [3]int{1, 1, 1}).write(db)
+
+			for i := range 3 {
+				err := test.write(t, db, now.Add(time.Duration(i)*time.Second))
+				if (err != nil) != test.refused {
+					t.Fatalf("call %d: err = %v, refused = %t", i, err, test.refused)
+				}
+			}
+
+			if got := len(db.events(test.event)); got != test.want {
+				t.Errorf("%s events = %d, want %d", test.event, got, test.want)
 			}
 		})
 	}

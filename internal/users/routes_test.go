@@ -31,7 +31,7 @@ func TestRouteDeclarations(t *testing.T) {
 		{name: "revoke", method: http.MethodDelete, path: "/api/user/{id}", scope: scope.UserRevoke, noAgents: true},
 	}
 
-	declared := users.Routes(users.Deps{Store: &fakeStore{}, Now: time.Now, Log: noLog})
+	declared := users.Routes(users.Deps{Store: &fakeStore{}, Now: time.Now, NewID: newTestID, Log: noLog})
 
 	if len(declared) != len(cases) {
 		t.Fatalf("Routes declares %d routes, want %d", len(declared), len(cases))
@@ -78,10 +78,11 @@ func TestRoutesRefuseMissingDependencies(t *testing.T) {
 		name string
 		deps users.Deps
 	}{
-		{name: "no store", deps: users.Deps{Store: nil, Now: time.Now, Log: noLog}},
-		{name: "no clock", deps: users.Deps{Store: &fakeStore{}, Now: nil, Log: noLog}},
-		{name: "no log", deps: users.Deps{Store: &fakeStore{}, Now: time.Now, Log: nil}},
-		{name: "nothing", deps: users.Deps{Store: nil, Now: nil, Log: nil}},
+		{name: "no store", deps: users.Deps{Store: nil, Now: time.Now, NewID: newTestID, Log: noLog}},
+		{name: "no clock", deps: users.Deps{Store: &fakeStore{}, Now: nil, NewID: newTestID, Log: noLog}},
+		{name: "no id source", deps: users.Deps{Store: &fakeStore{}, Now: time.Now, NewID: nil, Log: noLog}},
+		{name: "no log", deps: users.Deps{Store: &fakeStore{}, Now: time.Now, NewID: newTestID, Log: nil}},
+		{name: "nothing", deps: users.Deps{Store: nil, Now: nil, NewID: nil, Log: nil}},
 	}
 
 	for _, tc := range cases {

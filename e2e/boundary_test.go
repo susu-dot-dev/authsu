@@ -239,6 +239,8 @@ type bndWorld struct {
 	// adminOrgID and adminOrgName are the admin's own organization, which bndRestore keeps.
 	adminOrgID   string
 	adminOrgName string
+	// auditMark is the newest audit event id when the world was made; bndRestore removes newer ones.
+	auditMark string
 }
 
 func bndOrgID() string { return idN("0b10", 1) }
@@ -293,6 +295,7 @@ func bndNewWorld(t *testing.T) bndWorld {
 		adminOrgID: scalar(t, "SELECT org_id FROM users WHERE id = ?", admin.userID),
 		adminOrgName: scalar(t,
 			"SELECT name FROM orgs WHERE id = (SELECT org_id FROM users WHERE id = ?)", admin.userID),
+		auditMark: scalar(t, "SELECT ifnull(max(id), '') FROM audit_events"),
 	}
 }
 
@@ -1940,6 +1943,9 @@ func bndExpected(access bndAccess, who string) bndOutcome {
 func bndRestore(t *testing.T, world bndWorld) {
 	t.Helper()
 
+	// The events an accepted request wrote go with the rows it changed, which this puts back. The ones the
+	// world was made with are older than the world's first request, so the high-water mark keeps them.
+	seed(t, "DELETE FROM audit_events WHERE id > ?", world.auditMark)
 	seed(
 		t,
 		"UPDATE secrets SET revoked_at = NULL WHERE id IN (?, ?, ?)",

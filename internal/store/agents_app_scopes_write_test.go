@@ -46,6 +46,7 @@ func (d testDB) byAgent(t *testing.T, appScopes ...string) store.NewAgent {
 		ID: appChild, Owner: sqOwner, Name: mustAgentName(t, "child"), Scopes: "[]", KeyScope: `["agent:read"]`,
 		CreatedBy: appCreator, AppScopes: appScopesNamed(appScopes...), AppScopesBoundBy: appCreator,
 		MaxActive: 25, KeyID: appChildKey, KeyHash: hashOf(92), KeyExpiresAt: farFuture, CreatedAt: now,
+		Audit: testAudit(store.EventAgentCreate),
 	}
 }
 

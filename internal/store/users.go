@@ -201,7 +201,7 @@ type revocation struct {
 // revoke revokes the account, its secrets and its agents as one batch. A conflict
 // is a defect here (runChecked), since no write can collide with data.
 func (s *Store) revoke(
-	ctx context.Context, o op, id input.ID, by Actor, now time.Time,
+	ctx context.Context, o op, id input.ID, by Actor, now time.Time, audit Audit,
 ) (revocation, error) {
 	args := append(by.actorArgs(id.String()), now.Unix())
 
@@ -210,13 +210,16 @@ func (s *Store) revoke(
 		Statement{Query: revokeUserSecretsQuery, Args: args},
 		Statement{Query: revokeUserAgentsQuery, Args: args},
 		Statement{Query: revokeUserQuery, Args: args},
+		// Right after the write that revokes the account: a refused revocation matches no row there and
+		// records nothing. A repeat of an applied one matches (it keeps the earlier time) and records again.
+		audit.eventIfChanged(),
 		Statement{Query: callerStandingQuery, Args: []any{by.id}},
 	).
 		Then(func(results []Result) (revocation, error) {
 			return lookup(results[0].Rows, o, readRevokeStanding).
 				Then(func(standing found[revokeStanding]) (revokeStanding, error) {
 					if !standing.ok {
-						return revokeStanding{}, unseen(o, results[4].Rows)
+						return revokeStanding{}, unseen(o, results[5].Rows)
 					}
 
 					return standing.value, nil
@@ -254,9 +257,9 @@ func refusedRevoke(o op, standing revokeStanding, self bool) error {
 // actor with the override may revoke any account but the last of them. It is idempotent, and a
 // refused call changes nothing; it returns ErrNotFound, ErrAccountRevoked, ErrNotAdmin,
 // ErrPlatformAdminTarget, ErrSelfRevoke or ErrLastAdmin.
-func (s *Store) RevokeUser(ctx context.Context, id input.ID, by Actor, now time.Time) (User, error) {
+func (s *Store) RevokeUser(ctx context.Context, id input.ID, by Actor, now time.Time, audit Audit) (User, error) {
 	o := op{failed: CodeUserRevokeFailed, rejected: CodeUserRevokeRejected, description: usersDescription}
 
-	return outcome(result.Of(s.revoke(ctx, o, id, by, now)).
+	return outcome(result.Of(s.revoke(ctx, o, id, by, now, audit)).
 		Map(func(done revocation) User { return done.user }))
 }

@@ -157,6 +157,8 @@ type storeCall struct {
 	id       input.ID
 	cursor   input.Cursor
 	limit    input.PageLimit
+	// audit is the event a write was given.
+	audit store.Audit
 }
 
 // The operations a storeCall can be.
@@ -504,9 +506,9 @@ func (f *fakeStore) CreateExchangedToken(_ context.Context, token store.Exchange
 
 // RevokeRefreshToken is the contract of store.RevokeRefreshToken.
 func (f *fakeStore) RevokeRefreshToken(
-	_ context.Context, token input.RefreshToken, client input.ClientID, now time.Time,
+	_ context.Context, token input.RefreshToken, client input.ClientID, now time.Time, audit store.Audit,
 ) error {
-	f.calls = append(f.calls, storeCall{op: opRevokeRT, token: token.String(), client: client, now: now})
+	f.calls = append(f.calls, storeCall{op: opRevokeRT, token: token.String(), client: client, now: now, audit: audit})
 
 	if f.failure != nil {
 		return f.failure
@@ -536,9 +538,9 @@ func (g *grantRow) revokeTokens() {
 // RevokeAccessToken is the contract of store.RevokeAccessToken: the token alone, the
 // grant's own or an exchanged one, and no other.
 func (f *fakeStore) RevokeAccessToken(
-	_ context.Context, token input.AccessToken, client input.ClientID, now time.Time,
+	_ context.Context, token input.AccessToken, client input.ClientID, now time.Time, audit store.Audit,
 ) error {
-	f.calls = append(f.calls, storeCall{op: opRevokeAT, token: token.String(), client: client, now: now})
+	f.calls = append(f.calls, storeCall{op: opRevokeAT, token: token.String(), client: client, now: now, audit: audit})
 
 	if f.failure != nil {
 		return f.failure
@@ -608,8 +610,10 @@ func (f *fakeStore) GetGrant(_ context.Context, owner string, id input.ID) (stor
 }
 
 // RevokeGrant is the contract of store.RevokeGrant.
-func (f *fakeStore) RevokeGrant(_ context.Context, owner string, id input.ID, now time.Time) (store.Grant, error) {
-	f.calls = append(f.calls, storeCall{op: opRevokeGrant, owner: owner, id: id, now: now})
+func (f *fakeStore) RevokeGrant(
+	_ context.Context, owner string, id input.ID, now time.Time, audit store.Audit,
+) (store.Grant, error) {
+	f.calls = append(f.calls, storeCall{op: opRevokeGrant, owner: owner, id: id, now: now, audit: audit})
 
 	if f.failure != nil {
 		return store.Grant{}, f.failure

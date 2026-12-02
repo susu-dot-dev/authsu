@@ -344,6 +344,9 @@ type NewAgent struct {
 	// "" for no bound; it is judged in the write (appScopesWithinBound).
 	AppScopesBoundBy string
 
+	// Audit is the create's event, written in the same batch.
+	Audit Audit
+
 	// Labels are written in the same batch as the agent.
 	Labels input.LabelSet
 
@@ -413,7 +416,7 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 		labelInserts[i] = Statement{Query: insertAgentLabelQuery, Args: []any{agent.ID, label.String()}}
 	}
 
-	statements := slices.Concat([]Statement{insert, secret, key}, labelInserts)
+	statements := slices.Concat([]Statement{insert, secret, key}, labelInserts, []Statement{agent.Audit.event()})
 
 	stored, err := result.Of(s.run(ctx, o, statements...)).
 		Then(func(results []Result) (CreatedAgent, error) { return one(results[0].Rows, o, readCreated) }).
@@ -595,6 +598,13 @@ RETURNING id, name, scopes, revoked_at, created_at,
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
   sandbox_id, profile, app_scopes`
 
+// agentRevokeFirstQuery revokes an agent only if it is not revoked yet, so its change count says
+// whether this call is the one that revoked it.
+const agentRevokeFirstQuery = `
+UPDATE agents
+SET revoked_at = ?1
+WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL`
+
 // agentRevokeKeysQuery revokes the agent's keys, grants and access tokens. It must run
 // after agentRevokeQuery, applying only once the agent is revoked, and only to the owner's agent.
 const agentRevokeKeysQuery = `
@@ -612,10 +622,17 @@ WHERE id IN (SELECT id FROM api_keys WHERE agent_id = ?2 AND user_id = ?3
 // RevokeAgent revokes one of the user's agents and every key and grant it holds as
 // one batch, and returns the agent as left. It is idempotent and returns ErrNotFound
 // for an unknown agent, touching nothing.
-func (s *Store) RevokeAgent(ctx context.Context, owner string, id input.ID, now time.Time) (Agent, error) {
+func (s *Store) RevokeAgent(
+	ctx context.Context, owner string, id input.ID, now time.Time, audit Audit,
+) (Agent, error) {
 	o := op{failed: CodeAgentRevokeFailed, rejected: CodeAgentRevokeRejected, description: agentsDescription}
 
 	results, err := s.run(ctx, o,
+		// The first write is the one that revokes an agent that is not yet revoked, so the event
+		// that follows it records a revocation that happened and not a repeat. agentRevokeQuery
+		// then answers for an agent already revoked too, keeping its earlier time.
+		Statement{Query: agentRevokeFirstQuery, Args: []any{now.Unix(), id.String(), owner}},
+		audit.eventIfChanged(),
 		Statement{Query: agentRevokeQuery, Args: []any{now.Unix(), id.String(), owner}},
 		Statement{Query: agentRevokeKeysQuery, Args: []any{now.Unix(), id.String(), owner}},
 	)
@@ -623,7 +640,7 @@ func (s *Store) RevokeAgent(ctx context.Context, owner string, id input.ID, now 
 		return Agent{}, rejectAgentConflict(o, err)
 	}
 
-	return one(results[0].Rows, o, readAgent)
+	return one(results[2].Rows, o, readAgent)
 }
 
 // rejectAgentConflict turns a conflict into a defect, since these writes cannot collide with data.

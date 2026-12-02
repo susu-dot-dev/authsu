@@ -170,8 +170,23 @@ func mustAgentLimit(tb testing.TB, values ...string) input.PageLimit {
 	return limit
 }
 
-func agentRevoked(keys int64, rows ...[]any) outcome {
-	return outcome{results: []store.Result{{Changes: 0, Rows: rows}, {Changes: keys, Rows: nil}}, err: nil}
+// agentCreateEvent is the event the create tests give and expect back.
+//
+//nolint:gochecknoglobals // a fixed event shared by the table tests
+var agentCreateEvent = testAuditAt(store.EventAgentCreate, 9003)
+
+// agentRevokeEvent is the event the revoke tests give and expect back.
+//
+//nolint:gochecknoglobals // a fixed event shared by the table tests
+var agentRevokeEvent = testAuditAt(store.EventAgentRevoke, 9002)
+
+// agentRevoked is the batch's four results: the first write, its event, the revoke that returns the agent, and
+// the keys. first is how many rows the first write changed; the event follows it.
+func agentRevoked(first, keys int64, rows ...[]any) outcome {
+	return outcome{results: []store.Result{
+		{Changes: first, Rows: nil}, {Changes: min(first, 1), Rows: nil}, {Changes: 0, Rows: rows},
+		{Changes: keys, Rows: nil},
+	}, err: nil}
 }
 
 func agentWriteFailures(statements int, failed, rejected string) []failure {
@@ -238,9 +253,9 @@ func agentReadOps(t *testing.T) []agentOp {
 		},
 		{
 			name: "revoke", rejected: store.CodeAgentRevokeRejected, one: true,
-			outcome: func(rows ...[]any) outcome { return agentRevoked(0, rows...) },
+			outcome: func(rows ...[]any) outcome { return agentRevoked(1, 0, rows...) },
 			call: func(s *store.Store) ([]store.Agent, error) {
-				return single(s.RevokeAgent(ctx, agentOwner, id, now))
+				return single(s.RevokeAgent(ctx, agentOwner, id, now, agentRevokeEvent))
 			},
 		},
 	}
@@ -793,44 +808,52 @@ func createAgentCases(t *testing.T) []createAgentCase {
 
 	return []createAgentCase{
 		{name: "a typical agent", agent: store.NewAgent{
-			ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
+			Audit: agentCreateEvent,
+			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
 			KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 			KeyExpiresAt: expires, CreatedAt: now,
 		}},
 		{name: "a multibyte name and another limit", agent: store.NewAgent{
-			ID: agentCursorID, Owner: "user-2", Name: mustAgentName(t, "ボット 🤖"), Scopes: `[]`,
+			Audit: agentCreateEvent,
+			ID:    agentCursorID, Owner: "user-2", Name: mustAgentName(t, "ボット 🤖"), Scopes: `[]`,
 			KeyScope: `[]`, MaxActive: 1, KeyID: "key-2", KeyHash: hashOf(2), KeyExpiresAt: expires.Add(time.Hour),
 			CreatedAt: now.Add(time.Minute),
 		}},
 		{name: "one label", labels: []string{"prod"}, agent: store.NewAgent{
-			ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
+			Audit: agentCreateEvent,
+			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
 			KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 			KeyExpiresAt: expires, CreatedAt: now, Labels: mustAgentLabelSet(t, "prod"),
 		}},
 		{name: "labels are written in the order sent, not sorted", labels: []string{"zeta", "alpha", "mid"},
 			agent: store.NewAgent{
-				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
+				Audit: agentCreateEvent,
+				ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
 				KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 				KeyExpiresAt: expires, CreatedAt: now, Labels: mustAgentLabelSet(t, "zeta", "alpha", "mid"),
 			}},
 		{name: "with a profile", agent: store.NewAgent{
-			ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
+			Audit: agentCreateEvent,
+			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
 			KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 			KeyExpiresAt: expires, CreatedAt: now, Profile: mustAgentProfile(t, "pixel-cat_2"),
 		}},
 		{name: "in a sandbox", agent: store.NewAgent{
-			ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
+			Audit: agentCreateEvent,
+			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
 			KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 			KeyExpiresAt: expires, CreatedAt: now, Sandbox: mustAgentSandboxID(t, agentSandbox),
 		}},
 		{name: "in a sandbox, with labels", labels: []string{"b", "a"}, agent: store.NewAgent{
-			ID: agentCursorID, Owner: "user-2", Name: mustAgentName(t, "ボット 🤖"), Scopes: `[]`,
+			Audit: agentCreateEvent,
+			ID:    agentCursorID, Owner: "user-2", Name: mustAgentName(t, "ボット 🤖"), Scopes: `[]`,
 			KeyScope: `[]`, MaxActive: 1, KeyID: "key-2", KeyHash: hashOf(2), KeyExpiresAt: expires.Add(time.Hour),
 			CreatedAt: now.Add(time.Minute), Labels: mustAgentLabelSet(t, "b", "a"),
 			Sandbox: mustAgentSandboxID(t, agentOtherSandbox),
 		}},
 		{name: "the most labels, each the longest", labels: longestLabelSet(), agent: store.NewAgent{
-			ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
+			Audit: agentCreateEvent,
+			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
 			KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 			KeyExpiresAt: expires, CreatedAt: now, Labels: mustAgentLabelSet(t, longestLabelSet()...),
 		}},
@@ -927,7 +950,7 @@ func createAgentWant(test createAgentCase) []wantStatement {
 		},
 	}
 
-	return slices.Concat(fixed, labelStatements(agent.ID, test.labels))
+	return slices.Concat(fixed, labelStatements(agent.ID, test.labels), []wantStatement{wantEvent(agent.Audit)})
 }
 
 // The key's owner is read from the agent's row, so no agent means a failed batch.
@@ -1057,7 +1080,7 @@ func checkExpiryComparisons(t *testing.T, statement store.Statement, expiry *reg
 func TestCreateAgentFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 3, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
+	runFailures(t, 4, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
 				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: "[]", KeyScope: "[]",
@@ -1071,7 +1094,7 @@ func TestCreateAgentFailures(t *testing.T) {
 func TestCreateAgentWithLabelsFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 5, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
+	runFailures(t, 6, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
 				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: "[]", KeyScope: "[]",
@@ -1113,6 +1136,7 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 		Profile:   mustAgentProfile(t, "pixel-cat"),
 		AppScopes: appScopesNamed("pages:read"), AppScopesBoundBy: agentCursorID,
 		MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1), KeyExpiresAt: expires, CreatedAt: now,
+		Audit: agentCreateEvent,
 	}
 
 	const creatorScopes = `["default:agent","agent:create"]`
@@ -1146,9 +1170,18 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 			fragments: []string{"(SELECT user_id FROM agents WHERE id = ?3)"},
 			args:      []any{agent.KeyID, store.KindAPIKey, agent.ID, agent.KeyScope},
 		},
+		wantEvent(agentCreateEvent),
 	)
 
-	for _, arg := range fake.calls[0][0].Args {
+	wantNothingTheRequestChose(t, fake.calls[0], agent)
+}
+
+// wantNothingTheRequestChose asserts an agent's create binds neither the request's scopes nor its sandbox, which
+// come from the creating agent's row, and runs exactly the agent, its secret, its key and its event, with no guard.
+func wantNothingTheRequestChose(t *testing.T, batch []store.Statement, agent store.NewAgent) {
+	t.Helper()
+
+	for _, arg := range batch[0].Args {
 		if arg == agent.Scopes {
 			t.Error("the request's scopes were bound in an agent's create; they must come from the creating agent's row")
 		}
@@ -1158,16 +1191,16 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 		}
 	}
 
-	if len(fake.calls[0]) != 3 {
-		t.Errorf("an agent's create ran %d statements, want 3: the agent, its secret and its key (and no guard)",
-			len(fake.calls[0]))
+	if len(batch) != 4 {
+		t.Errorf("an agent's create ran %d statements, want 4: the agent, its secret, its key and its event (and no guard)",
+			len(batch))
 	}
 }
 
 func TestCreateAgentByAgentFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 3, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
+	runFailures(t, 4, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
 				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: "[]", KeyScope: "[]",
@@ -1178,11 +1211,12 @@ func TestCreateAgentByAgentFailures(t *testing.T) {
 }
 
 func createdAgent(first []any, labels ...string) outcome {
-	results := make([]store.Result, 0, 1+2+len(labels))
+	results := make([]store.Result, 0, 1+2+len(labels)+1)
 
 	results = append(results, store.Result{Changes: 1, Rows: [][]any{first}})
 
-	for range 2 + len(labels) {
+	// The key's secret and key, the labels, and the event last.
+	for range 2 + len(labels) + 1 {
 		results = append(results, store.Result{Changes: 1, Rows: nil})
 	}
 
@@ -1193,9 +1227,10 @@ func createdAgent(first []any, labels ...string) outcome {
 func TestCreateAgentResultShape(t *testing.T) {
 	t.Parallel()
 
+	// The agent, its key's secret and key, and its event: one result for each statement of the batch.
 	two := func(rows [][]any) outcome {
 		return outcome{err: nil, results: []store.Result{
-			{Changes: 1, Rows: rows}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
+			{Changes: 1, Rows: rows}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
 		}}
 	}
 
@@ -1241,7 +1276,7 @@ func TestCreateAgentResultShape(t *testing.T) {
 func TestCreateAgentInASandboxFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 3, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
+	runFailures(t, 4, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
 				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: "[]", KeyScope: "[]",
@@ -1333,7 +1368,7 @@ func TestCreateAgentClassifiesItsConflicts(t *testing.T) {
 }
 
 // The sandbox and app scopes conditions are the insert's own column values, so the batch is
-// always the agent insert, the key's secret, the key and the labels, agent first.
+// always the agent insert, the key's secret, the key, the labels and the event, agent first.
 func TestCreateAgentHasNoGuards(t *testing.T) {
 	t.Parallel()
 
@@ -1375,8 +1410,12 @@ func TestCreateAgentHasNoGuards(t *testing.T) {
 			checkErr(t, err, nil)
 
 			statements := fake.calls[0]
-			if len(statements) != 3 {
-				t.Fatalf("the batch has %d statements, want the agent, its secret and its key", len(statements))
+			if len(statements) != 4 {
+				t.Fatalf("the batch has %d statements, want the agent, its secret, its key and its event", len(statements))
+			}
+
+			if !strings.HasPrefix(squash(statements[3].Query), "INSERT INTO audit_events") {
+				t.Errorf("the last statement is not the audit event:\n%s", statements[3].Query)
 			}
 
 			if statements[0].Query != queries[test.insert] {
@@ -1729,6 +1768,16 @@ func revokeStatements() []wantStatement {
 			fragments: []string{
 				"UPDATE agents",
 
+				"SET revoked_at = ?1",
+				"WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
+			},
+			args: []any{now.Unix(), agentTarget, agentOwner},
+		},
+		wantEventIfChanged(agentRevokeEvent),
+		{
+			fragments: []string{
+				"UPDATE agents",
+
 				"SET revoked_at = COALESCE(revoked_at, ?1)",
 				"WHERE id = ?2 AND user_id = ?3",
 				"RETURNING id, name, scopes, revoked_at, created_at,",
@@ -1771,9 +1820,10 @@ func TestRevokeAgent(t *testing.T) {
 		want    store.Agent
 		err     error
 	}{
-		{name: "revoked with two keys", outcome: agentRevoked(2, agentRevokedRow()), want: revoked},
-		{name: "revoked with no key left to revoke", outcome: agentRevoked(0, agentRevokedRow()), want: revoked},
-		{name: "no such agent", outcome: agentRevoked(0), err: store.ErrNotFound},
+		{name: "revoked with two keys", outcome: agentRevoked(1, 2, agentRevokedRow()), want: revoked},
+		{name: "revoked with no key left to revoke", outcome: agentRevoked(1, 0, agentRevokedRow()), want: revoked},
+		{name: "already revoked, so nothing is recorded", outcome: agentRevoked(0, 0, agentRevokedRow()), want: revoked},
+		{name: "no such agent", outcome: agentRevoked(0, 0), err: store.ErrNotFound},
 	}
 
 	for _, test := range tests {
@@ -1782,7 +1832,7 @@ func TestRevokeAgent(t *testing.T) {
 
 			fake := newFake(test.outcome)
 
-			got, err := fake.store().RevokeAgent(context.Background(), agentOwner, mustAgentID(t), now)
+			got, err := fake.store().RevokeAgent(context.Background(), agentOwner, mustAgentID(t), now, agentRevokeEvent)
 
 			if !errors.Is(err, test.err) {
 				t.Fatalf("error = %v, want %v", err, test.err)
@@ -1800,13 +1850,13 @@ func TestRevokeAgent(t *testing.T) {
 func TestRevokeAgentFailures(t *testing.T) {
 	t.Parallel()
 
-	for _, f := range agentWriteFailures(2, store.CodeAgentRevokeFailed, store.CodeAgentRevokeRejected) {
+	for _, f := range agentWriteFailures(4, store.CodeAgentRevokeFailed, store.CodeAgentRevokeRejected) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 
 			fake := newFake(f.outcome)
 
-			_, err := fake.store().RevokeAgent(context.Background(), agentOwner, mustAgentID(t), now)
+			_, err := fake.store().RevokeAgent(context.Background(), agentOwner, mustAgentID(t), now, agentRevokeEvent)
 
 			checkFailure(t, err, f)
 
@@ -1826,7 +1876,7 @@ func TestAgentQueriesAreChecked(t *testing.T) {
 		"agentListQuery", "agentGetQuery", "insertAgentQuery", "insertAgentKeyQuery", "insertAgentLabelQuery",
 		"insertSecretQuery",
 		"agentPatchRenameQuery", "agentPatchReadQuery", "agentLabelAddQuery", "agentLabelRemoveQuery",
-		"agentRevokeQuery", "agentRevokeKeysQuery", "agentPatchAppScopesQuery",
+		"agentRevokeQuery", "agentRevokeFirstQuery", "agentRevokeKeysQuery", "agentPatchAppScopesQuery",
 		"insertAgentByAgentQuery",
 	} {
 		if _, ok := queries[name]; !ok {
@@ -1844,8 +1894,8 @@ func TestAgentQueriesScopeToTheOwner(t *testing.T) {
 
 	for _, name := range []string{
 		"agentListQuery", "agentGetQuery", "agentPatchRenameQuery", "agentPatchReadQuery",
-		"agentLabelAddQuery", "agentLabelRemoveQuery", "agentRevokeQuery", "agentRevokeKeysQuery",
-		"agentPatchAppScopesQuery",
+		"agentLabelAddQuery", "agentLabelRemoveQuery", "agentRevokeQuery", "agentRevokeFirstQuery",
+		"agentRevokeKeysQuery", "agentPatchAppScopesQuery",
 	} {
 		if !strings.Contains(squash(queries[name]), "user_id = ?") {
 			t.Errorf("%s does not match on the owner:\n%s", name, queries[name])

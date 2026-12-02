@@ -212,6 +212,7 @@ func (d Deps) plan(call *auth.Call, req request) result.Result[creation] {
 		key: store.NewKey{
 			ID: issued.ID, Owner: call.Principal.UserID, Name: req.name, Scope: req.scopes.JSON(),
 			Hash: issued.Hash, ExpiresAt: issued.ExpiresAt, MaxActive: MaxKeysPerUser, CreatedAt: now,
+			Audit: call.AuditOf(store.EventKeyCreate, d.NewID(), now, issued.ID),
 		},
 		token:  issued.Token,
 		scopes: req.scopes,
@@ -271,8 +272,10 @@ func (d Deps) patch(call *auth.Call) result.Result[httpapi.Response] {
 func (d Deps) revoke(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
 
+	event := call.AuditOf(store.EventKeyRevoke, d.NewID(), now, call.ID().String())
+
 	return result.Of(d.Store.RevokeKey(
-		call.Request.Context, call.Principal.UserID, call.ID(), call.Principal.SecretID, now)).
+		call.Request.Context, call.Principal.UserID, call.ID(), call.Principal.SecretID, now, event)).
 		MapErr(notFound).
 		Map(func(stored store.Key) Key { return present(stored, now) }).
 		Map(func(out Key) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })

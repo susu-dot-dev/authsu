@@ -47,9 +47,9 @@ func TestOrgsActForTheCaller(t *testing.T) {
 		{name: "reading one organization", role: roleMember, method: http.MethodGet, path: "/api/org/" + someID,
 			results: []store.Result{{}}, status: http.StatusNotFound, statements: 1,
 			args: []any{someID, memberID, int64(1), admin}},
-		{name: "revoking a member is one batch of five statements", role: roleMember, method: http.MethodDelete,
+		{name: "revoking a member is one batch of six statements", role: roleMember, method: http.MethodDelete,
 			path:    "/api/member/" + someID,
-			results: []store.Result{{}, {}, {}, {}, {}}, status: http.StatusNotFound, statements: 5,
+			results: []store.Result{{}, {}, {}, {}, {}, {}}, status: http.StatusNotFound, statements: 6,
 			args: []any{someID, memberID, int64(1), admin}},
 		{name: "deleting a sandbox is one batch of three", role: roleMember, method: http.MethodDelete,
 			path:    "/api/org/" + someID,
@@ -132,9 +132,9 @@ func writeRoutes() []revokedCallerRoute {
 		{name: "demote a member", role: roleMember, method: http.MethodPatch, path: "/api/member/" + someID,
 			body: `{"admin":false}`, statements: 3, notFound: "member_not_found"},
 		{name: "revoke a member", role: roleMember, method: http.MethodDelete, path: "/api/member/" + someID,
-			statements: 5, notFound: "member_not_found"},
+			statements: 6, notFound: "member_not_found"},
 		{name: "revoke a user", role: roleAdmin, method: http.MethodDelete, path: "/api/user/" + someID,
-			statements: 5, notFound: "user_not_found"},
+			statements: 6, notFound: "user_not_found"},
 	}
 }
 
@@ -315,8 +315,8 @@ func TestDefaultUserKeysAndAgentsAtTheRevokingRoutes(t *testing.T) {
 		{"rename an org", http.MethodPatch, "/api/org/" + someID, `{"name":"New"}`, scope.OrgUpdate, 3},
 		{"delete a sandbox", http.MethodDelete, "/api/org/" + someID, "", scope.SandboxRevoke, 3},
 		{"set member admin", http.MethodPatch, "/api/member/" + someID, `{"admin":true}`, scope.MemberUpdate, 3},
-		{"revoke a member", http.MethodDelete, "/api/member/" + someID, "", scope.MemberRevoke, 5},
-		{"revoke a user", http.MethodDelete, "/api/user/" + someID, "", scope.UserRevoke, 5},
+		{"revoke a member", http.MethodDelete, "/api/member/" + someID, "", scope.MemberRevoke, 6},
+		{"revoke a user", http.MethodDelete, "/api/user/" + someID, "", scope.UserRevoke, 6},
 	}
 
 	everything := []scope.Scope{

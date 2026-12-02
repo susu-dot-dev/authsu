@@ -90,7 +90,7 @@ func (h *handlers) finish(call *auth.Call) result.Result[httpapi.Response] {
 				Then(func(cfg config.Config) (claimed, error) { return claim(cfg, body, now) }).
 				Then(func(in claimed) (found, error) { return h.lookup(ctx, in) }).
 				Then(prove).
-				Then(func(in proved) (finished, error) { return h.accept(ctx, in, now) }).
+				Then(func(in proved) (finished, error) { return h.accept(call, in, now) }).
 				Get()
 		}).
 		Map(present)
@@ -184,7 +184,8 @@ func prove(in found) (proved, error) {
 
 // accept issues the session token and stores the session. A conflict (a replay)
 // is reported as any other failed login.
-func (h *handlers) accept(ctx context.Context, in proved, now time.Time) (finished, error) {
+func (h *handlers) accept(call *auth.Call, in proved, now time.Time) (finished, error) {
+	ctx := call.Request.Context
 	credential := in.credential
 
 	issued, err := h.issueSession(h.entropy, h.newID, now)
@@ -200,6 +201,8 @@ func (h *handlers) accept(ctx context.Context, in proved, now time.Time) (finish
 		Flags:           in.asserted.Flags.Stored(),
 		ExpiresAt:       issued.ExpiresAt,
 		CreatedAt:       now,
+		// The login has no credential yet; the account is the passkey's owner, found by the write.
+		Audit: auth.AuditFor(store.EventSessionCreate, h.newID(), now, credential.UserID, issued.ID, call.Request.Client),
 	})
 	if errors.Is(err, store.ErrConflict) {
 		return finished{}, invalid(err)

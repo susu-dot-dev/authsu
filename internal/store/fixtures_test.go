@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +29,47 @@ var now = time.Unix(1_700_000_123, 0)
 //
 //nolint:gochecknoglobals // a fixed time shared by the table tests
 var farFuture = time.Unix(1_900_000_456, 0)
+
+// auditUser is the account a test's audit event belongs to.
+const auditUser = "01900000-0000-7000-8000-00000000a0a0"
+
+// auditSeq makes each event's id distinct, since the id is the audit table's primary key.
+//
+//nolint:gochecknoglobals // a counter shared by tests that write more than one event into one database
+var auditSeq atomic.Int64
+
+// testAudit is a well-formed event of the type, with an id of its own: every column the schema constrains is
+// valid, so a write that fails with it fails for its own reasons and not for the event's.
+func testAudit(kind string) store.Audit { return testAuditAt(kind, auditSeq.Add(1)) }
+
+// testAuditAt is testAudit with the id the number names, for a test that must know the event it expects.
+func testAuditAt(kind string, n int64) store.Audit {
+	return store.Audit{
+		ID: fmt.Sprintf("01900000-0000-7000-8000-%012d", n), Type: kind, At: now, UserID: auditUser,
+		ActorUserID: "", ActorAgentID: "", CredentialKind: "", SecretID: "", TargetID: "",
+		Client: input.ParseClient(input.ClientFacts{IP: "203.0.113.7", UserAgent: "agent/1", Ray: "r-1", Country: "NL"}),
+	}
+}
+
+// worstAudit is an event whose every bounded column holds the longest value the parser lets through, so a
+// write carrying it is the largest the schema must accept.
+func worstAudit(kind string) store.Audit {
+	detail := map[string]string{}
+	for i := range 40 {
+		detail[fmt.Sprintf("k%02d", i)] = strings.Repeat("v", input.MaxClientRayBytes)
+	}
+
+	audit := testAudit(kind)
+	audit.ActorUserID, audit.ActorAgentID = auditUser, auditUser
+	audit.CredentialKind, audit.SecretID, audit.TargetID = store.KindOAuthAccess, auditUser, auditUser
+	audit.Client = input.ParseClient(input.ClientFacts{
+		IP: strings.Repeat("1", input.MaxClientIPBytes), UserAgent: strings.Repeat("é", input.MaxClientUserAgentBytes),
+		Ray: strings.Repeat("r", input.MaxClientRayBytes), Country: strings.Repeat("C", input.MaxClientCountryBytes),
+		Detail: detail,
+	})
+
+	return audit
+}
 
 // activeFragment is written out on purpose: changing what "active" means is a
 // security change and must change this line with it.
@@ -86,10 +128,6 @@ func with(base []any, at int, value any) []any {
 
 func returning(rows ...[]any) outcome {
 	return outcome{results: []store.Result{{Changes: 0, Rows: rows}}, err: nil}
-}
-
-func changed(n int64) outcome {
-	return outcome{results: []store.Result{{Changes: n, Rows: nil}}, err: nil}
 }
 
 func applied(n int) outcome { return outcome{results: make([]store.Result, n), err: nil} }
@@ -218,6 +256,36 @@ type wantStatement struct {
 	args      []any
 }
 
+// eventArgs are the 14 values of an audit insert for the event, in the column order of the schema.
+func eventArgs(a store.Audit) []any {
+	nullable := func(v string) any {
+		if v == "" {
+			return nil
+		}
+
+		return v
+	}
+
+	return []any{
+		a.ID, a.At.Unix(), a.Type, a.UserID, nullable(a.ActorUserID), nullable(a.ActorAgentID),
+		nullable(a.CredentialKind), nullable(a.SecretID), nullable(a.TargetID),
+		nullable(a.Client.IP()), nullable(a.Client.UserAgent()), nullable(a.Client.Ray()), nullable(a.Client.Country()),
+		nullable(a.Client.Detail()),
+	}
+}
+
+// wantEvent is the statement that records the event unconditionally.
+func wantEvent(a store.Audit) wantStatement {
+	return wantStatement{fragments: []string{"INSERT INTO audit_events (id, at, type, user_id"}, args: eventArgs(a)}
+}
+
+// wantEventIfChanged is the statement that records the event only when the statement before it changed a row.
+func wantEventIfChanged(a store.Audit) wantStatement {
+	return wantStatement{
+		fragments: []string{"INSERT INTO audit_events (id, at, type, user_id", "WHERE changes() > 0"}, args: eventArgs(a),
+	}
+}
+
 // checkStatements asserts the fake saw exactly one batch of the wanted statements,
 // each with as many placeholders as arguments, so a numbering slip is caught.
 func checkStatements(t *testing.T, fake *fakeExec, want ...wantStatement) {
@@ -246,8 +314,10 @@ func checkStatements(t *testing.T, fake *fakeExec, want ...wantStatement) {
 			t.Errorf("statement %d args = %#v, want %#v", i, statement.Args, expected.args)
 		}
 
-		if marks := strings.Count(query, "?"); marks != len(statement.Args) {
-			t.Errorf("statement %d has %d placeholders for %d args:\n%s", i, marks, len(statement.Args), query)
+		// Numbered placeholders count once per number, bare ones once each, as SQLite binds them.
+		marks, err := parameterCount(query)
+		if err != nil || marks != len(statement.Args) {
+			t.Errorf("statement %d has %d placeholders (%v) for %d args:\n%s", i, marks, err, len(statement.Args), query)
 		}
 	}
 }

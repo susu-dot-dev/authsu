@@ -577,15 +577,15 @@ func TestLogout(t *testing.T) {
 		wantLogged []string
 	}{
 		"revoked": {
-			write:      step{match: revokeToken, results: changes(1), err: nil},
+			write:      step{match: revokeToken, results: logoutResults(1), err: nil},
 			wantStatus: http.StatusNoContent, wantCookie: true,
 		},
 		"already revoked by another request": {
-			write:      step{match: revokeToken, results: changes(0), err: nil},
+			write:      step{match: revokeToken, results: logoutResults(0), err: nil},
 			wantStatus: http.StatusUnauthorized, wantLogged: []string{auth.CodeUnauthenticated},
 		},
 		"changed two rows": {
-			write:      step{match: revokeToken, results: changes(2), err: nil},
+			write:      step{match: revokeToken, results: logoutResults(2), err: nil},
 			wantStatus: http.StatusInternalServerError, wantLogged: []string{store.CodeSessionLogoutRejected},
 		},
 		"database down": {

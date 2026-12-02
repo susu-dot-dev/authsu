@@ -92,6 +92,9 @@ type NewAccountPasskey struct {
 	CredentialRowID, AAGUID                            string
 	Flags                                              uint8
 	Transports                                         []string
+
+	// Audit is the enrollment's event, written only if the credential was.
+	Audit Audit
 }
 
 const enrollmentCount = "(SELECT count(*) FROM credentials c WHERE c.user_id = a.id)"
@@ -119,6 +122,7 @@ func (s *Store) AddAccountPasskey(
 	results, err := s.run(ctx, o,
 		Statement{Query: addAccountPasskeyQuery, Args: append(args, key.CredentialRowID, key.CredentialID, key.PublicKey,
 			int64(key.Flags), string(meta), key.ChallengeHash)},
+		key.Audit.eventIfChanged(),
 		Statement{Query: enrollmentAtLimitQuery, Args: args})
 	if err != nil {
 		return false, err
@@ -127,7 +131,7 @@ func (s *Store) AddAccountPasskey(
 	if err != nil || added {
 		return added, err
 	}
-	atLimit, err := one(results[1].Rows, o, func(r *row) bool { return r.boolean() })
+	atLimit, err := one(results[2].Rows, o, func(r *row) bool { return r.boolean() })
 	if atLimit {
 		return false, ErrPasskeyLimit
 	}

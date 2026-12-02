@@ -141,7 +141,7 @@ func (h *handlers) createInvitation(call *auth.Call, cmd createCommand) result.R
 func (h *handlers) write(
 	call *auth.Call, cmd createCommand, token input.InvitationToken, sealed string,
 ) result.Result[Created] {
-	return result.Of(h.store.CreateInvitation(call.Request.Context, h.newInvitation(cmd, token))).
+	return result.Of(h.store.CreateInvitation(call.Request.Context, h.newInvitation(call, cmd, token))).
 		MapErr(createRefused).
 		Map(func(row store.Invitation) Created {
 			created := Created{Invitation: present(row, cmd.now), Code: token.String(), Sealed: ""}
@@ -153,11 +153,13 @@ func (h *handlers) write(
 		})
 }
 
-func (h *handlers) newInvitation(cmd createCommand, token input.InvitationToken) store.NewInvitation {
+func (h *handlers) newInvitation(call *auth.Call, cmd createCommand, token input.InvitationToken) store.NewInvitation {
+	id := h.newID()
+
 	invitation := store.NewInvitation{
-		ID: h.newID(), TokenHash: token.Hash(), Type: cmd.invitationType, Label: cmd.label,
+		ID: id, TokenHash: token.Hash(), Type: cmd.invitationType, Label: cmd.label,
 		NumInvites: cmd.numInvites, ExpiresAt: cmd.expires, CreatedBy: cmd.createdBy, CreatedAt: cmd.now,
-		Org: nil,
+		Org: nil, Audit: call.AuditOf(store.EventInvitationAdd, h.newID(), cmd.now, id),
 	}
 
 	if cmd.org.Named() {

@@ -119,9 +119,13 @@ type Store interface {
 	) (store.ActiveAccessToken, bool, error)
 	// RevokeRefreshToken revokes the grant a refresh token belongs to, if it is
 	// the client's. A token that is not one is no error.
-	RevokeRefreshToken(ctx context.Context, token input.RefreshToken, client input.ClientID, now time.Time) error
+	RevokeRefreshToken(
+		ctx context.Context, token input.RefreshToken, client input.ClientID, now time.Time, audit store.Audit,
+	) error
 	// RevokeAccessToken revokes an access token alone, if it is the client's.
-	RevokeAccessToken(ctx context.Context, token input.AccessToken, client input.ClientID, now time.Time) error
+	RevokeAccessToken(
+		ctx context.Context, token input.AccessToken, client input.ClientID, now time.Time, audit store.Audit,
+	) error
 
 	// ListGrants returns a page of the owner's grants, newest first.
 	ListGrants(
@@ -131,7 +135,7 @@ type Store interface {
 	GetGrant(ctx context.Context, owner string, id input.ID) (store.Grant, error)
 	// RevokeGrant revokes one of the owner's grants and returns it as the write
 	// left it, or store.ErrNotFound.
-	RevokeGrant(ctx context.Context, owner string, id input.ID, now time.Time) (store.Grant, error)
+	RevokeGrant(ctx context.Context, owner string, id input.ID, now time.Time, audit store.Audit) (store.Grant, error)
 }
 
 // Deps are the collaborators of Routes. All are required: Routes panics on a

@@ -290,6 +290,10 @@ type CodeExchange struct {
 	CodeLifetime time.Duration
 
 	Tokens NewTokens
+
+	// Audit is the sign-in's event. Its UserID and TargetID are read from the
+	// grant in the write, so the caller leaves them empty.
+	Audit Audit
 }
 
 // ExchangeCode exchanges an authorization code for the grant's first refresh and
@@ -310,8 +314,11 @@ func (s *Store) ExchangeCode(ctx context.Context, exchange CodeExchange, now tim
 		tokens.RefreshHash, tokens.RefreshExpiresAt.Unix())}
 	diagnose := Statement{Query: diagnoseCodeQuery, Args: conditions}
 
+	event := exchange.Audit.eventForRotatedGrant(tokens.RefreshHash, KindOAuthGrant)
+	after := append(supersedeStatements(tokens, now), event)
+
 	return s.rotate(ctx, o, rotationOf{
-		rotate: rotate, diagnose: diagnose, scope: nil, after: supersedeStatements(tokens, now),
+		rotate: rotate, diagnose: diagnose, scope: nil, after: after,
 	}, tokens, now)
 }
 
@@ -618,12 +625,14 @@ WHERE (revoked_at IS NULL OR revoked_at > ?1)
 // RevokeRefreshToken revokes the grant the refresh token belongs to, and its
 // access token, if it is the client's. An unusable token is not an error.
 func (s *Store) RevokeRefreshToken(
-	ctx context.Context, token input.RefreshToken, client input.ClientID, now time.Time,
+	ctx context.Context, token input.RefreshToken, client input.ClientID, now time.Time, audit Audit,
 ) error {
 	o := op{failed: CodeOAuthRevokeFailed, rejected: CodeOAuthRevokeRejected, description: tokensDescription}
 
 	_, err := s.run(ctx, o,
 		Statement{Query: revokeRefreshTokenQuery, Args: []any{now.Unix(), token.Hash(), KindOAuthGrant, client.String()}},
+		// Right after the write that revokes the grant, so a token that revoked nothing records nothing.
+		audit.eventForRevokedGrant(token.Hash(), KindOAuthGrant),
 		Statement{Query: revokeRefreshAccessQuery, Args: []any{now.Unix(), token.Hash(), client.String(), KindOAuthGrant}},
 	)
 
@@ -644,12 +653,13 @@ WHERE hash = ?2 AND kind = ?3
 // RevokeAccessToken revokes only the access token, if it was issued to the client.
 // An unusable token is not an error.
 func (s *Store) RevokeAccessToken(
-	ctx context.Context, token input.AccessToken, client input.ClientID, now time.Time,
+	ctx context.Context, token input.AccessToken, client input.ClientID, now time.Time, audit Audit,
 ) error {
 	o := op{failed: CodeOAuthRevokeFailed, rejected: CodeOAuthRevokeRejected, description: tokensDescription}
 
 	_, err := s.run(ctx, o,
 		Statement{Query: revokeAccessTokenQuery, Args: []any{now.Unix(), token.Hash(), KindOAuthAccess, client.String()}},
+		audit.eventForRevokedAccessToken(token.Hash(), KindOAuthAccess),
 	)
 
 	return rejectGrantConflict(o, err)
