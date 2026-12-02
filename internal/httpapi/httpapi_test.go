@@ -129,6 +129,10 @@ func TestServeSuccess(t *testing.T) {
 		handler httpapi.Handler
 		want    want
 	}{
+		"raw PNG bytes": {
+			handler: respond(httpapi.Response{Status: http.StatusOK, Body: httpapi.PNG(helloBody)}),
+			want:    want{status: http.StatusOK, body: helloBody},
+		},
 		"json body": {
 			handler: respond(httpapi.JSON(http.StatusOK, map[string]string{"status": "ok"})),
 			want:    want{status: http.StatusOK, body: `{"status":"ok"}` + "\n"},

@@ -358,8 +358,9 @@ func TestDirectoryRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []opCase[[]store.DirectoryMember]{{
-		name: "one public entry", out: batchOf(1, map[int][][]any{0: {row(targetID, "Person")}}),
-		want: []store.DirectoryMember{{ID: targetID, Name: "Person"}},
+		name: "one public entry",
+		out:  batchOf(1, map[int][][]any{0: {row(targetID, "Person", "https://auth.example.org/picture")}}),
+		want: []store.DirectoryMember{{ID: targetID, Name: "Person", Picture: "https://auth.example.org/picture"}},
 	}}
 	runOpCases(t, cases, store.CodeMemberListRejected, func(s *store.Store) ([]store.DirectoryMember, error) {
 		return s.Directory(context.Background(), mustUserID(t, orgTestID), sessionActor, pick)

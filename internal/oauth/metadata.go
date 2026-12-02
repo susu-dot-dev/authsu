@@ -50,7 +50,7 @@ type openIDDocument struct {
 // idTokenClaims are the claims the ID token and UserInfo may carry.
 func idTokenClaims() []string {
 	return []string{
-		"iss", "sub", "aud", "iat", "exp", "auth_time", "nonce", "act", "oid", "name", "email", "email_verified",
+		"iss", "sub", "aud", "iat", "exp", "auth_time", "nonce", "act", "oid", "name", "email", "email_verified", "picture",
 	}
 }
 

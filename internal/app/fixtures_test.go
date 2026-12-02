@@ -307,7 +307,7 @@ func (s session) activeSessionRow(row []any) step {
 }
 
 // readProfile is the fragment of UserInfo's read of the account's profile.
-const readProfile = "SELECT profile"
+const readProfile = "SELECT json_patch(u.profile"
 
 // profileStep is the answer to the profile read.
 func profileStep() step {

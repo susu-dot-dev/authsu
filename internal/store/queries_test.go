@@ -258,6 +258,7 @@ func TestQueriesAreFound(t *testing.T) {
 //
 //nolint:gochecknoglobals // a fixed table shared by the tests below
 var mayDelete = map[string]string{
+	"clearPictureQuery":     "profile_pictures",
 	"agentLabelRemoveQuery": "agent_labels",
 
 	// A sandbox is the only organization ever deleted; an administrator row goes when its
@@ -727,6 +728,11 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 				Flags: 0xff, CreatedAt: farthest, Audit: anEvent(store.EventSessionCreate),
 			})
 		},
+		"SavePicture": func(s *store.Store) {
+			_, _ = s.SavePicture(ctx, "user", "id", farthest, "image", "url", input.Picture{})
+		},
+		"ReadPicture":  func(s *store.Store) { _, _ = s.ReadPicture(ctx, agentID) },
+		"ClearPicture": func(s *store.Store) { _, _ = s.ClearPicture(ctx, "user", "id", farthest) },
 		"RevokeSecret": func(s *store.Store) {
 			_, _ = s.RevokeSecret(ctx, "user", "id", farthest, anEvent(store.EventSessionRevoke))
 		},

@@ -680,6 +680,8 @@ func assertUserHeldGrantRoutes(t *testing.T, r *rig, cookie *http.Cookie, target
 	}
 }
 
+const profileWithPicture = `{"name":"Alice A","email":"alice@example.com","picture":"https://auth.example/p.png"}`
+
 // TestClaimsFollowTheScopeNotTheResource: profile claims come from the scope alone, for either
 // resource and kind of client.
 func TestClaimsFollowTheScopeNotTheResource(t *testing.T) {
@@ -690,13 +692,14 @@ func TestClaimsFollowTheScopeNotTheResource(t *testing.T) {
 		want   map[string]any
 		absent []string
 	}{
-		"profile": {scope: "openid profile", want: map[string]any{"name": "Alice A"},
+		"profile": {scope: "openid profile", want: map[string]any{"name": "Alice A", "picture": "https://auth.example/p.png"},
 			absent: []string{"email", "email_verified"}},
 		"email": {scope: "openid email", want: map[string]any{"email": "alice@example.com", "email_verified": false},
-			absent: []string{"name"}},
+			absent: []string{"picture", "name"}},
 		"both": {scope: "openid profile email",
-			want: map[string]any{"name": "Alice A", "email": "alice@example.com", "email_verified": false}},
-		"neither": {scope: "openid", absent: []string{"name", "email", "email_verified"}},
+			want: map[string]any{"name": "Alice A", "picture": "https://auth.example/p.png",
+				"email": "alice@example.com", "email_verified": false}},
+		"neither": {scope: "openid", absent: []string{"picture", "name", "email", "email_verified"}},
 	}
 
 	for _, target := range []string{appResourceURL, authResourceURL} {
@@ -710,7 +713,9 @@ func TestClaimsFollowTheScopeNotTheResource(t *testing.T) {
 						scopes += " " + ownScope(target)
 					}
 
-					claims := verifiedIDToken(t, idTokenOf(t, trustedRig(t), kind, target, scopes))
+					r := trustedRig(t)
+					r.store.profiles[userA] = profileWithPicture
+					claims := verifiedIDToken(t, idTokenOf(t, r, kind, target, scopes))
 
 					wantClaims(t, claims, tt.want, tt.absent)
 
@@ -850,7 +855,7 @@ type profileCase struct {
 // profileCases are the stored profiles an ID token is made from. email_verified
 // goes with the email claim, always false, and is absent when there is no email.
 func profileCases() map[string]profileCase {
-	nothing := []string{"name", "email", "email_verified"}
+	nothing := []string{"name", "email", "email_verified", "picture"}
 
 	with := func(members map[string]any) map[string]any {
 		out := map[string]any{}
@@ -867,6 +872,10 @@ func profileCases() map[string]profileCase {
 		"name and email": {
 			profile: `{"name":"Alice A","email":"alice@example.com"}`,
 			want:    with(map[string]any{"name": "Alice A", "email": "alice@example.com"}),
+		},
+		"a profile with a thumbnail": {
+			profile: `{"picture":"https://auth.example.org/api/pictures/example"}`,
+			want:    with(map[string]any{"picture": "https://auth.example.org/api/pictures/example"}),
 		},
 		"a profile with only a name": {
 			profile: `{"name":"Alice A"}`, want: with(map[string]any{"name": "Alice A"}),

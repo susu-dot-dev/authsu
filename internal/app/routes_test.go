@@ -138,6 +138,10 @@ func oauthInventory() []inventoryRoute {
 	}
 }
 
+func missingPictureFile() step {
+	return step{match: "SELECT p.png FROM profile_pictures", results: rows()}
+}
+
 // coreInventory is every other route of the inventory.
 //
 //nolint:funlen // the inventory is the table; splitting it would only scatter the routes
@@ -186,6 +190,10 @@ func coreInventory() []inventoryRoute {
 		},
 		sessionRoute(http.MethodPost, "/api/account/passkeys/begin"),
 		sessionRoute(http.MethodPost, "/api/account/passkeys/finish"),
+		sessionRoute(http.MethodPost, "/api/profile/picture"),
+		sessionRoute(http.MethodDelete, "/api/profile/picture"),
+		{method: http.MethodGet, path: "/api/pictures/" + someID, script: []step{missingPictureFile()},
+			wantStatus: http.StatusNotFound, wantBody: `"picture_not_found"`, wantCalls: 1},
 		sessionRoute(http.MethodPost, "/api/logout"),
 		sessionRoute(http.MethodGet, "/api/agent"),
 		sessionRoute(http.MethodPost, "/api/agent"),
@@ -388,7 +396,7 @@ func TestCredentialIsJudgedBeforeAPathID(t *testing.T) {
 	}
 
 	for _, route := range inventory() {
-		if !strings.Contains(route.path, someID) {
+		if !route.session || !strings.Contains(route.path, someID) {
 			continue
 		}
 
@@ -487,13 +495,17 @@ func TestBodyLimits(t *testing.T) {
 		"health": {http.MethodGet, "/healthz", defaultCap, http.StatusOK, nil},
 		"first run": {http.MethodGet, "/api/first-run", defaultCap, http.StatusOK,
 			[]step{{match: "has_users", results: rows([]any{int64(1), int64(1), int64(1)}), err: nil}}},
-		"pre-register":      {http.MethodPost, "/api/pre-register", 1 << 10, http.StatusBadRequest, nil},
-		"register begin":    {http.MethodPost, "/api/register/begin", 16 << 10, http.StatusBadRequest, nil},
-		"register finish":   {http.MethodPost, "/api/register/finish", 32 << 10, http.StatusBadRequest, nil},
-		"add key begin":     {http.MethodPost, "/api/account/passkeys/begin", 16 << 10, unauth, nil},
-		"add key finish":    {http.MethodPost, "/api/account/passkeys/finish", 32 << 10, unauth, nil},
-		"login begin":       {http.MethodPost, "/api/login/begin", 1 << 10, http.StatusOK, nil},
-		"login finish":      {http.MethodPost, "/api/login/finish", 16 << 10, http.StatusBadRequest, nil},
+		"pre-register":    {http.MethodPost, "/api/pre-register", 1 << 10, http.StatusBadRequest, nil},
+		"register begin":  {http.MethodPost, "/api/register/begin", 16 << 10, http.StatusBadRequest, nil},
+		"register finish": {http.MethodPost, "/api/register/finish", 32 << 10, http.StatusBadRequest, nil},
+		"add key begin":   {http.MethodPost, "/api/account/passkeys/begin", 16 << 10, unauth, nil},
+		"add key finish":  {http.MethodPost, "/api/account/passkeys/finish", 32 << 10, unauth, nil},
+		"login begin":     {http.MethodPost, "/api/login/begin", 1 << 10, http.StatusOK, nil},
+		"login finish":    {http.MethodPost, "/api/login/finish", 16 << 10, http.StatusBadRequest, nil},
+		"save picture":    {http.MethodPost, "/api/profile/picture", 132 * 1024, unauth, nil},
+		"clear picture":   {http.MethodDelete, "/api/profile/picture", 1024, unauth, nil},
+		"public picture": {http.MethodGet, "/api/pictures/" + someID, 1024, http.StatusNotFound,
+			[]step{missingPictureFile()}},
 		"logout":            {http.MethodPost, "/api/logout", defaultCap, unauth, nil},
 		"agent list":        {http.MethodGet, "/api/agent", 8 << 10, unauth, nil},
 		"agent create":      {http.MethodPost, "/api/agent", 8 << 10, unauth, nil},

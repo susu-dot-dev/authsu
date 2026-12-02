@@ -402,8 +402,12 @@ func TestUserProfile(t *testing.T) {
 		}
 
 		checkStatements(t, fake, wantStatement{
-			fragments: []string{"SELECT profile FROM users WHERE id = ? AND revoked_at IS NULL"},
-			args:      []any{userID1},
+			fragments: []string{
+				"SELECT json_patch(u.profile, json_object('picture', p.url))",
+				"LEFT JOIN profile_pictures p ON p.user_id = u.id",
+				"WHERE u.id = ? AND u.revoked_at IS NULL",
+			},
+			args: []any{userID1},
 		})
 	})
 
