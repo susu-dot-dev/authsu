@@ -453,11 +453,12 @@ func TestAgentGrantMissingAgentIsRefused(t *testing.T) {
 	}
 }
 
-// TestThirdPartyCeilingAtTheWorker: an ordinary client is refused every admin, key and grant
-// scope at the authorization endpoint; the trusted client is not.
+// TestNoClientIsHeldToACeilingAtTheWorker: an ordinary client may ask for any scope of the Auth resource,
+// admin, key and grant scopes included, as the trusted client may. What the token can then do is
+// bounded where it is used, by the role, the agent's list and each route's own declaration.
 //
 //nolint:paralleltest // shares one database
-func TestThirdPartyCeilingAtTheWorker(t *testing.T) {
+func TestNoClientIsHeldToACeilingAtTheWorker(t *testing.T) {
 	ordinary := newOAuthClient(t)
 	trusted := firstPartyClient(t)
 
@@ -467,8 +468,8 @@ func TestThirdPartyCeilingAtTheWorker(t *testing.T) {
 		query.Set("scope", "org:read "+name)
 
 		got := authorize(t, query)
-		if got.locationURL(t).Query().Get("error") != "invalid_scope" {
-			t.Errorf("an ordinary client asking for %s: %d %s, want invalid_scope", name, got.status, got.location())
+		if got.locationURL(t).Query().Get("error") != "" {
+			t.Errorf("an ordinary client asking for %s: %d %s, want the consent page", name, got.status, got.location())
 		}
 
 		loginPage(t, authorize(t, authLoginQuery(trusted, newPKCE(), "org:read "+name)))

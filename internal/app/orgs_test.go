@@ -443,3 +443,69 @@ func checkAccess(t *testing.T, route accessRoute, cred credentialCase, role stri
 		t.Errorf("Exec calls = %d, want %d", got, want.calls)
 	}
 }
+
+// TestAnOAuthTokenNeverCarriesThePlatformOverride: the administrator's override over every
+// organization and account is a flag the store binds from the Actor, and the boundary gives an
+// access token's Actor none, however much the token names and whatever the user is. This is what
+// keeps an outside client's token, even an administrator's, from reaching further than a member of
+// the account's own organization would. The role the writes protect is the store's own and is bound
+// whoever calls: it is the same for a token, and never what lets one through.
+func TestAnOAuthTokenNeverCarriesThePlatformOverride(t *testing.T) {
+	t.Parallel()
+
+	routes := []struct {
+		name         string
+		scope        string
+		method, path string
+		body         string
+		// results is the answer to the route's one batch.
+		results []store.Result
+		// override is where in the first statement's arguments the override flag is bound; the
+		// protected role follows it.
+		override int
+	}{
+		{"list organizations", "org:read", http.MethodGet, "/api/org", "", []store.Result{{}}, 3},
+		{"get an organization", "org:read", http.MethodGet, "/api/org/" + someID, "", []store.Result{{}}, 2},
+		{"rename an organization", "org:update", http.MethodPatch, "/api/org/" + someID, `{"name":"New"}`,
+			[]store.Result{{}, {}, {}}, 2},
+		{"delete a sandbox", "sandbox:revoke", http.MethodDelete, "/api/org/" + someID, "",
+			[]store.Result{{}, {}, {}}, 2},
+		{"list members", "member:read", http.MethodGet, "/api/org/" + someID + "/member", "", []store.Result{{}, {}}, 2},
+		{"set a member's admin", "member:update", http.MethodPatch, "/api/member/" + someID, `{"admin":true}`,
+			[]store.Result{{}, {}, {}}, 2},
+		{"revoke a member", "member:revoke", http.MethodDelete, "/api/member/" + someID, "",
+			[]store.Result{{}, {}, {}, {}, {}}, 2},
+		{"revoke a user", "user:revoke", http.MethodDelete, "/api/user/" + someID, "",
+			[]store.Result{{}, {}, {}, {}, {}}, 2},
+	}
+
+	for _, tt := range routes {
+		for _, role := range []string{roleAdmin, roleMember} {
+			t.Run(tt.name+" as a "+role+"'s token", func(t *testing.T) {
+				t.Parallel()
+
+				token := newAccessToken(t)
+				// An administrator's token reaches the admin route, where a member's is refused for the
+				// role; the organization routes are the write's to decide for either.
+				if role == roleMember && tt.scope == "user:revoke" {
+					t.Skip("a member's token is refused for the role before the write")
+				}
+
+				h := newHarness(t, fullEnv(), token.tokenStep(memberID, role, "", "", tt.scope),
+					step{match: "", results: tt.results, err: nil})
+
+				h.do(request{method: tt.method, path: tt.path, body: tt.body, headers: token.headers})
+
+				if len(h.exec.calls) != 2 {
+					t.Fatalf("Exec calls = %d, want the credential read and the write", len(h.exec.calls))
+				}
+
+				args := h.exec.calls[1][0].Args
+				if tt.override+1 >= len(args) || args[tt.override] != int64(0) || args[tt.override+1] != store.ProtectedRole {
+					t.Errorf("first statement args = %v, want the override flag 0 at %d and the protected role after it",
+						args, tt.override)
+				}
+			})
+		}
+	}
+}

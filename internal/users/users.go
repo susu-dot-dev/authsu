@@ -66,19 +66,19 @@ func Routes(deps Deps) []auth.Route {
 	return []auth.Route{
 		{
 			Method: http.MethodGet, Path: collectionPath, MaxBody: maxBody,
-			Credential: auth.Authenticated, Access: auth.Needs(scope.UserRead), Handle: api.list,
+			Credential: auth.Authenticated, Access: auth.Needs(scope.UserRead).FromOAuth(), Handle: api.list,
 		},
 		{
 			Method: http.MethodGet, Path: selfPath, MaxBody: maxBody,
-			Credential: auth.Authenticated, Access: auth.Needs(scope.UserRead), Handle: api.self,
+			Credential: auth.Authenticated, Access: auth.Needs(scope.UserRead).FromOAuth(), Handle: api.self,
 		},
 		{
 			Method: http.MethodGet, Path: itemPath, MaxBody: maxBody,
-			Credential: auth.Authenticated, Access: auth.Needs(scope.UserRead), Handle: api.get,
+			Credential: auth.Authenticated, Access: auth.Needs(scope.UserRead).FromOAuth(), Handle: api.get,
 		},
 		{
 			Method: http.MethodDelete, Path: itemPath, MaxBody: maxBody,
-			Credential: auth.Authenticated, Access: auth.Needs(scope.UserRevoke).WithoutAgents(), Handle: api.revoke,
+			Credential: auth.Authenticated, Access: auth.Needs(scope.UserRevoke).WithoutAgents().FromOAuth(), Handle: api.revoke,
 		},
 	}
 }

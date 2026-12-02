@@ -65,13 +65,16 @@ type Error struct {
 	Description string
 	// Data is optional detail for the client, never sent for Internal errors.
 	Data any
+	// Challenge is the WWW-Authenticate value a 401 is sent with; empty for none.
+	// It is fixed text built by the boundary, never anything a client sent.
+	Challenge string
 
 	cause error
 }
 
 // New returns an Error with no cause.
 func New(kind Kind, code, description string) *Error {
-	return &Error{Kind: kind, Code: code, Description: description, Data: nil, cause: nil}
+	return &Error{Kind: kind, Code: code, Description: description, Data: nil, Challenge: "", cause: nil}
 }
 
 func (e *Error) Error() string {
@@ -90,6 +93,14 @@ func (e *Error) Unwrap() error {
 func (e *Error) WithData(data any) *Error {
 	clone := *e
 	clone.Data = data
+
+	return &clone
+}
+
+// WithChallenge returns a copy of e that is sent with the WWW-Authenticate value challenge.
+func (e *Error) WithChallenge(challenge string) *Error {
+	clone := *e
+	clone.Challenge = challenge
 
 	return &clone
 }

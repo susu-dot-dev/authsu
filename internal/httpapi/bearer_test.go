@@ -377,3 +377,43 @@ func TestCORSPathsOverlapPanics(t *testing.T) {
 		})
 	}
 }
+
+// TestAChallengeOfTheFailureIsSentOnlyWithA401: a failure that carries its own challenge sends it
+// with a 401 in any format, and a challenge on any other failure is never sent.
+func TestAChallengeOfTheFailureIsSentOnlyWithA401(t *testing.T) {
+	t.Parallel()
+
+	const own = `Bearer resource_metadata="https://auth.example.com/.well-known/oauth-protected-resource"`
+
+	tests := map[string]struct {
+		kind   apierr.Kind
+		format httpapi.ErrorFormat
+		want   string
+	}{
+		"a 401 in the API's format":  {apierr.Unauthorized, httpapi.ErrorsAPI, own},
+		"a 401 in the bearer format": {apierr.Unauthorized, httpapi.ErrorsBearer, own},
+		"a 403":                      {apierr.Forbidden, httpapi.ErrorsAPI, ""},
+		"a 400":                      {apierr.BadRequest, httpapi.ErrorsAPI, ""},
+		"a 503":                      {apierr.Unavailable, httpapi.ErrorsAPI, ""},
+		"a 500":                      {apierr.Internal, httpapi.ErrorsAPI, ""},
+		"a 403 in the bearer format": {apierr.Forbidden, httpapi.ErrorsBearer, ""},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			failure := apierr.New(tt.kind, "x", "d").WithChallenge(own)
+			h := serveRoute(http.MethodGet, httpapi.MethodRoute{
+				Handler: failWith(failure), MaxBody: 0, Media: httpapi.MediaJSON, Errors: tt.format,
+			})
+
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", nil))
+
+			if got := rec.Header().Get(wwwAuthenticate); got != tt.want {
+				t.Errorf("WWW-Authenticate = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

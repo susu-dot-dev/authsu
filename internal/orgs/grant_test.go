@@ -18,11 +18,13 @@ import (
 
 // everyLoginScope is the token text of an OAuth token that holds every authsu
 // scope an app's grant may name for the organization routes and the agent routes.
-const everyLoginScope = "profile sandbox:create sandbox:revoke org:read agent:create agent:read directory:read"
+const everyLoginScope = "profile sandbox:create sandbox:revoke org:read org:update agent:create agent:read directory:read " +
+	"member:read member:update member:revoke"
 
 // loginAgent is the list of an agent that holds a grant: every scope the token may name.
 func loginAgent() scope.List {
-	return scopes(scope.SandboxCreate, scope.SandboxRevoke, scope.OrgRead, scope.AgentCreate, scope.AgentRead, scope.DirectoryRead)
+	return scopes(scope.SandboxCreate, scope.SandboxRevoke, scope.OrgRead, scope.OrgUpdate, scope.AgentCreate, scope.AgentRead,
+		scope.DirectoryRead, scope.MemberRead, scope.MemberUpdate, scope.MemberRevoke)
 }
 
 // grantCase is one grant presented to one route and what the boundary answers.
@@ -176,6 +178,11 @@ func TestGrantActsAsTheUser(t *testing.T) {
 		{"list orgs", "list orgs", "ListOrgs caller=" + userID + " override=false "},
 		{"get org", "get org", "GetOrg id=" + orgID + " caller=" + userID + " override=false"},
 		{"delete sandbox", "delete sandbox", "DeleteSandbox id=" + orgID + " caller=" + userID + " override=false"},
+		{"rename org", "rename org", "RenameOrg id=" + orgID + " name=New caller=" + userID + " override=false"},
+		{"list members", "list members", "ListMembers id=" + orgID + " caller=" + userID + " override=false"},
+		{"set member admin", "set member admin",
+			"SetMemberAdmin id=" + otherID + " admin=true caller=" + userID + " override=false"},
+		{"revoke member", "revoke member", "RevokeMember id=" + otherID + " caller=" + userID + " override=false"},
 	}
 
 	// Whatever the user's role, and whoever holds the grant: the admin user's
@@ -188,7 +195,8 @@ func TestGrantActsAsTheUser(t *testing.T) {
 			}
 
 			for _, test := range tests {
-				if holder == "held by an agent" && (test.route == "create sandbox" || test.route == "delete sandbox") {
+				at := slices.IndexFunc(catalog(), func(route catalogRoute) bool { return route.name == test.route })
+				if holder == "held by an agent" && !catalog()[at].reads {
 					continue // refused as an agent's: TestGrantHeldByAnAgentIsRefusedWhereAgentsAre
 				}
 

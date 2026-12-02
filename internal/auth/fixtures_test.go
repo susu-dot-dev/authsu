@@ -330,6 +330,8 @@ type request struct {
 	// contentType defaults to application/json; "-" sends none.
 	contentType string
 	cookies     []*http.Cookie
+	// authorization is the Authorization header, or "" for none.
+	authorization string
 	// cancelled sends a request whose client has already gone away.
 	cancelled bool
 }
@@ -370,6 +372,10 @@ func (r *rig) serve(routes []auth.Route, req request) *httptest.ResponseRecorder
 
 	for _, cookie := range req.cookies {
 		httpReq.AddCookie(cookie)
+	}
+
+	if req.authorization != "" {
+		httpReq.Header.Set("Authorization", req.authorization)
 	}
 
 	rec := httptest.NewRecorder()

@@ -1,4 +1,4 @@
-//nolint:goconst,lll,cyclop // table-driven tests repeat case names and inputs on purpose; a constant per row would hide the table
+//nolint:goconst,lll // table-driven tests repeat case names and inputs on purpose; a constant per row would hide the table
 package audience_test
 
 import (
@@ -220,43 +220,4 @@ func checkCases() map[string]checkCase {
 		"the zero resource, a scope":  {resource: audience.Resource{}, requested: scopes("org:read"), index: 0},
 		"the zero resource, no scope": {resource: audience.Resource{}, requested: scopes(), ok: true},
 	}
-}
-
-// ceilingCase is one row of the ceiling table.
-type ceilingCase struct {
-	// auth is whether the resource is the Auth one.
-	auth      bool
-	requested []scope.Scope
-	exceeds   bool
-}
-
-// ceilingCases are the sets ExceedsThirdPartyCeiling is tried with, covering every
-// scope of both resources and each kind of the ceiling.
-func ceilingCases() map[string]ceilingCase {
-	cases := map[string]ceilingCase{
-		"nothing":               {auth: true},
-		"the claims":            {auth: true, requested: scopes("profile", "email")},
-		"an ordinary scope":     {auth: true, requested: scopes("org:read", "agent:create")},
-		"a key and an ordinary": {auth: true, requested: scopes("org:read", "key:read"), exceeds: true},
-		"an unknown name":       {auth: true, requested: scopes("nope:read")},
-		"the bundle of admin":   {auth: true, requested: scopes("default:admin")},
-	}
-
-	for _, name := range wantAuthOwn() {
-		exceeds := name == "key:read" || name == "key:create" || name == "key:update" || name == "key:revoke" ||
-			name == "grant:read" || name == "grant:revoke" ||
-			name == "invitation:read" || name == "invitation:create" || name == "invitation:update" ||
-			name == "invitation:revoke" || name == "user:read" || name == "user:revoke"
-
-		cases["auth "+name] = ceilingCase{auth: true, requested: scopes(name), exceeds: exceeds}
-		// Never the ceiling at the Pages resource, where the name is not even one.
-		cases["app, "+name] = ceilingCase{requested: scopes(name)}
-	}
-
-	for _, name := range wantAppOwn() {
-		cases["app "+name] = ceilingCase{requested: scopes(name)}
-		cases["auth, the app scope "+name] = ceilingCase{auth: true, requested: scopes(name)}
-	}
-
-	return cases
 }

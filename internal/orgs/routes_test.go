@@ -51,18 +51,18 @@ func catalog() []catalogRoute {
 		{name: "get org", method: http.MethodGet, path: "/api/org/{id}", target: "/api/org/" + orgID,
 			scope: scope.OrgRead, reads: true, grant: true, limit: smallCap},
 		{name: "rename org", method: http.MethodPatch, path: "/api/org/{id}", target: "/api/org/" + orgID,
-			body: `{"name":"New"}`, scope: scope.OrgUpdate, reads: false, grant: false, limit: bodyCap},
+			body: `{"name":"New"}`, scope: scope.OrgUpdate, reads: false, grant: true, limit: bodyCap},
 		{name: "delete sandbox", method: http.MethodDelete, path: "/api/org/{id}", target: "/api/org/" + orgID,
 			scope: scope.SandboxRevoke, reads: false, grant: true, limit: smallCap},
 		{name: "directory", method: http.MethodPost, path: "/api/org/{id}/directory",
 			target: "/api/org/" + orgID + "/directory",
 			body:   `{"query":"Pe"}`, scope: scope.DirectoryRead, reads: true, grant: true, limit: smallCap},
 		{name: "list members", method: http.MethodGet, path: "/api/org/{id}/member", target: "/api/org/" + orgID + "/member",
-			scope: scope.MemberRead, reads: true, grant: false, limit: smallCap},
+			scope: scope.MemberRead, reads: true, grant: true, limit: smallCap},
 		{name: "set member admin", method: http.MethodPatch, path: "/api/member/{id}", target: "/api/member/" + otherID,
-			body: `{"admin":true}`, scope: scope.MemberUpdate, reads: false, grant: false, limit: smallCap},
+			body: `{"admin":true}`, scope: scope.MemberUpdate, reads: false, grant: true, limit: smallCap},
 		{name: "revoke member", method: http.MethodDelete, path: "/api/member/{id}", target: "/api/member/" + otherID,
-			scope: scope.MemberRevoke, reads: false, grant: false, limit: smallCap},
+			scope: scope.MemberRevoke, reads: false, grant: true, limit: smallCap},
 	}
 }
 

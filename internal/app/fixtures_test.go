@@ -352,6 +352,44 @@ func (k apiKey) keyRow(row []any) step {
 	return step{match: readAPIKey, results: []store.Result{{Changes: 0, Rows: [][]any{row}}}, err: nil}
 }
 
+// accessToken is an OAuth access token of the Auth resource a test holds: the token and the headers
+// that present it.
+type accessToken struct {
+	issued  auth.Issued
+	headers map[string]string
+}
+
+// newAccessToken issues a real OAuth access token with the fixed id keyRowID.
+func newAccessToken(t *testing.T) accessToken {
+	t.Helper()
+
+	issued, err := auth.IssueAccessToken(rand.Reader, func() string { return keyRowID }, time.Now().Truncate(time.Second))
+	if err != nil {
+		t.Fatalf("issue access token: %v", err)
+	}
+
+	return accessToken{issued: issued, headers: bearer(issued.Token)}
+}
+
+// readAccessToken is the fragment of the lookup of an access token as a credential of the API.
+//
+//nolint:gosec // SQL naming the access token table, not a credential
+const readAccessToken = "JOIN oauth_access_tokens_v3 t"
+
+// tokenStep is the answer to the access token lookup of the auth boundary: the user, their role,
+// the agent that holds the grant and its list (both empty for a grant the user holds), and the
+// token's own scope text.
+func (a accessToken) tokenStep(userID, role, agentID, agentScopes, tokenScope string) step {
+	var agent, agentList any
+	if agentID != "" {
+		agent, agentList = agentID, agentScopes
+	}
+
+	return step{match: readAccessToken, results: []store.Result{{Changes: 0, Rows: [][]any{{
+		a.issued.ID, userID, role, a.issued.ExpiresAt.Unix(), "", agent, agentList, tokenScope, nil,
+	}}}}, err: nil}
+}
+
 // rows is a one-statement answer with the given rows.
 func rows(rows ...[]any) []store.Result {
 	return []store.Result{{Changes: 0, Rows: rows}}

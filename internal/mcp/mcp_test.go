@@ -6,29 +6,67 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
+	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/mcp"
 )
 
-// TestRouteIsDeclaredAsAnyValidCredentialToOneEndpoint pins what the boundary is
-// told: one POST route that needs a credential and nothing more. The route's own
-// declaration is not the access rule (each tool's REST route is), so this table
-// is also the record that the looseness is deliberate.
-func TestRouteIsDeclaredAsAnyValidCredentialToOneEndpoint(t *testing.T) {
+// TestEndpointIsDeclared pins what the boundary is told: the endpoint is one POST route that needs a
+// credential and nothing more, and an OAuth token may use it. Its declaration is not the access
+// rule (each tool's REST route is), so this table is also the record that the looseness is deliberate.
+func TestEndpointIsDeclared(t *testing.T) {
 	t.Parallel()
 
-	routes := mcp.Routes(mcp.Deps{Do: newHarness(t).rest.do})
+	endpoint := mcp.Routes(mcp.Deps{Do: newHarness(t).rest.do, Resources: audience.Select})[0]
 
-	if len(routes) != 1 {
-		t.Fatalf("%d routes, want 1", len(routes))
+	got := map[string]bool{
+		"POST":                             endpoint.Method == http.MethodPost,
+		"the path":                         endpoint.Path == "/mcp",
+		"a credential":                     endpoint.Credential == auth.Authenticated,
+		"nothing more, and an OAuth token": endpoint.Access == auth.Open().FromOAuth(),
+		"the body limit":                   endpoint.MaxBody == mcp.MaxBody,
+		"JSON":                             endpoint.Media == httpapi.MediaJSON,
+		"the API's errors":                 endpoint.Errors == httpapi.ErrorsAPI,
+		"a handler":                        endpoint.Handle != nil,
+		"a challenge":                      endpoint.Challenge != nil,
 	}
 
-	route := routes[0]
-	if route.Method != http.MethodPost || route.Path != "/mcp" || route.Credential != auth.Authenticated ||
-		route.Access != auth.Open() || route.MaxBody != mcp.MaxBody || route.Media != httpapi.MediaJSON ||
-		route.Errors != httpapi.ErrorsAPI || route.Handle == nil {
-		t.Errorf("route = %+v", route)
+	for what, ok := range got {
+		if !ok {
+			t.Errorf("the endpoint does not declare %s: %+v", what, endpoint)
+		}
+	}
+}
+
+// TestMetadataIsDeclared: the resource metadata is open to anyone, takes no body, and is the one
+// path the endpoint publishes to any origin.
+func TestMetadataIsDeclared(t *testing.T) {
+	t.Parallel()
+
+	routes := mcp.Routes(mcp.Deps{Do: newHarness(t).rest.do, Resources: audience.Select})
+	if len(routes) != 2 {
+		t.Fatalf("%d routes, want the endpoint and its metadata", len(routes))
+	}
+
+	metadata := routes[1]
+
+	got := map[string]bool{
+		"GET":           metadata.Method == http.MethodGet,
+		"the path":      metadata.Path == "/.well-known/oauth-protected-resource",
+		"no credential": metadata.Credential == auth.None,
+		"no access":     metadata.Access == auth.Access{},
+		"a handler":     metadata.Handle != nil,
+		"no challenge":  metadata.Challenge == nil,
+		"a small limit": metadata.MaxBody == mcp.MaxDiscoveryBody,
+		"to be public":  len(mcp.PublicPaths()) == 1 && mcp.PublicPaths()[0] == metadata.Path,
+	}
+
+	for what, ok := range got {
+		if !ok {
+			t.Errorf("the metadata does not declare %s: %+v", what, metadata)
+		}
 	}
 }
 
@@ -37,54 +75,97 @@ func TestRouteIsDeclaredAsAnyValidCredentialToOneEndpoint(t *testing.T) {
 func TestRoutesRefuseAMissingDependency(t *testing.T) {
 	t.Parallel()
 
-	defer func() {
-		if recover() == nil {
-			t.Error("Routes did not panic")
-		}
-	}()
+	rest := newHarness(t).rest
 
-	mcp.Routes(mcp.Deps{Do: nil})
+	for name, deps := range map[string]mcp.Deps{
+		"no Do":        {Do: nil, Resources: audience.Select},
+		"no Resources": {Do: rest.do, Resources: nil},
+		"neither":      {Do: nil, Resources: nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			defer func() {
+				if recover() == nil {
+					t.Error("Routes did not panic")
+				}
+			}()
+
+			mcp.Routes(deps)
+		})
+	}
 }
 
-// TestOnlyAnAPIKeyMayCall: a session is refused because the REST routes see only
-// the Authorization header; an OAuth token is refused by the boundary; a key is
-// let through whatever its scopes, since the route a tool reaches decides.
-func TestOnlyAnAPIKeyMayCall(t *testing.T) {
-	t.Parallel()
+const (
+	// unauthenticatedCode is the one code of every 401.
+	unauthenticatedCode = "unauthenticated"
+	// developmentOrigin is the origin of the development table.
+	developmentOrigin = "http://localhost:8787"
+	// metadataChallenge is the WWW-Authenticate value of a 401 under apiOrigin.
+	metadataChallenge = `Bearer resource_metadata="` + apiOrigin + `/.well-known/oauth-protected-resource"`
+	// pingMessage is a message that needs no tool.
+	pingMessage = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	// absentKey is a well-formed key no one holds.
+	absentKey = "Bearer susu_key_" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	// absentToken is a well-formed access token no one holds.
+	absentToken = "Bearer susu_oat_" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+)
 
-	const ping = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+// callerCase is a caller of the endpoint and what the boundary answers.
+type callerCase struct {
+	name      string
+	request   func(*harness) request
+	status    int
+	code      string
+	challenge string
+}
 
-	tests := []struct {
-		name       string
-		request    func(*harness) request
-		status     int
-		code       string
-		wantReaded bool
-	}{
-		{"no credential", func(*harness) request {
-			return request{method: http.MethodPost, body: ping, contentType: jsonType}
-		}, http.StatusUnauthorized, "unauthenticated", false},
-		{"a session", func(h *harness) request {
-			return request{method: http.MethodPost, body: ping, contentType: jsonType, cookie: h.session()}
-		}, http.StatusForbidden, mcp.CodeAPIKeyRequired, false},
-		{"a session with a bogus key header", func(h *harness) request {
-			return request{
-				method: http.MethodPost, body: ping, contentType: jsonType, cookie: h.session(),
-				authorization: "Bearer susu_key_" + strings.Repeat("A", 43),
-			}
-		}, http.StatusUnauthorized, "unauthenticated", false},
-		{"an OAuth token the user holds", func(h *harness) request {
-			return request{method: http.MethodPost, body: ping, contentType: jsonType, authorization: h.oauthToken("")}
-		}, http.StatusForbidden, auth.CodeOAuthNotAccepted, false},
-		{"an OAuth token an agent holds", func(h *harness) request {
-			return request{method: http.MethodPost, body: ping, contentType: jsonType, authorization: h.oauthToken(adminID)}
-		}, http.StatusForbidden, auth.CodeOAuthNotAccepted, false},
-		{"an API key with no scopes", func(h *harness) request {
-			return request{method: http.MethodPost, body: ping, contentType: jsonType, authorization: h.key()}
-		}, http.StatusOK, "", true},
+// ping is a request of the protocol carrying what a caller presents.
+func ping(authorization string, cookie func(*harness) *http.Cookie) func(*harness) request {
+	return func(h *harness) request {
+		req := request{method: http.MethodPost, body: pingMessage, contentType: jsonType, authorization: authorization}
+		if cookie != nil {
+			req.cookie = cookie(h)
+		}
+
+		return req
+	}
+}
+
+// callerCases are everything a caller may present at the endpoint. A key or an OAuth token is let
+// through whatever its scopes; a session is refused; every 401 carries the same challenge.
+func callerCases() []callerCase {
+	session := (*harness).session
+	granted := func(agent string) func(*harness) request {
+		return func(h *harness) request { return ping(h.oauthToken(agent), nil)(h) }
 	}
 
-	for _, tt := range tests {
+	// signedOut is a caller the boundary answers with the one 401 and its challenge.
+	signedOut := func(name string, req func(*harness) request) callerCase {
+		return callerCase{name, req, http.StatusUnauthorized, unauthenticatedCode, metadataChallenge}
+	}
+
+	return []callerCase{
+		signedOut("no credential", ping("", nil)),
+		{"a session", ping("", session), http.StatusForbidden, mcp.CodeSessionRefused, ""},
+		signedOut("a session with a bogus key header", ping(absentKey, session)),
+		signedOut("a key that does not exist", ping(absentKey, nil)),
+		signedOut("an access token that does not exist", ping(absentToken, nil)),
+		signedOut("another scheme", ping("Basic eDp5", nil)),
+		{"an OAuth token the user holds", granted(""), http.StatusOK, "", ""},
+		{"an OAuth token an agent holds", granted(adminID), http.StatusOK, "", ""},
+		{"an API key with no scopes", func(h *harness) request { return ping(h.key(), nil)(h) }, http.StatusOK, "", ""},
+	}
+}
+
+// TestWhoMayCall: a session is refused because the REST routes see only the
+// Authorization header; a key or an OAuth token is let through whatever its
+// scopes, since the route a tool reaches decides. A 401 carries the challenge
+// that points a client at the resource metadata, whether or not it sent anything.
+func TestWhoMayCall(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range callerCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -98,8 +179,147 @@ func TestOnlyAnAPIKeyMayCall(t *testing.T) {
 			if tt.code != "" && !strings.Contains(rec.Body.String(), `"code":"`+tt.code+`"`) {
 				t.Errorf("body = %s, want code %s", rec.Body.String(), tt.code)
 			}
+
+			if got := rec.Header().Get("WWW-Authenticate"); got != tt.challenge {
+				t.Errorf("WWW-Authenticate = %q, want %q", got, tt.challenge)
+			}
+
+			if len(harn.rest.calls) != 0 {
+				t.Errorf("reached the routes: %+v", harn.rest.calls)
+			}
 		})
 	}
+}
+
+// TestChallengeNeedsAValidOrigin: with API_ORIGIN missing or not a bare origin the 401 is still a
+// Bearer challenge, but names no location it cannot vouch for.
+func TestChallengeNeedsAValidOrigin(t *testing.T) {
+	t.Parallel()
+
+	for name, origin := range map[string]string{
+		"missing": "", "not an origin": "https://auth.example.com/x", "upper case": "HTTPS://AUTH.EXAMPLE.COM",
+		"plain http": "http://auth.example.com",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			harn := newHarness(t)
+			harn.env[config.VarAPIOrigin] = origin
+
+			rec := harn.do(request{method: http.MethodPost, body: `{}`, contentType: jsonType})
+
+			if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") != "Bearer" {
+				t.Errorf("= %d %q, want 401 with a bare Bearer challenge", rec.Code, rec.Header().Get("WWW-Authenticate"))
+			}
+		})
+	}
+}
+
+// TestRefusalsAfterAuthenticationCarryNoChallenge: a 403 is no sign-out, so it says nothing about
+// where to sign in.
+func TestRefusalsAfterAuthenticationCarryNoChallenge(t *testing.T) {
+	t.Parallel()
+
+	harn := newHarness(t)
+	rec := harn.do(request{method: http.MethodPost, body: `{}`, contentType: jsonType, cookie: harn.session()})
+
+	if rec.Code != http.StatusForbidden || rec.Header().Get("WWW-Authenticate") != "" {
+		t.Errorf("= %d %q, want a 403 with no challenge", rec.Code, rec.Header().Get("WWW-Authenticate"))
+	}
+}
+
+// TestResourceMetadata is the RFC 9728 document: the resource is authsu's own API as a token names it
+// as its audience, and the authorization server is the issuer, the origin the service is served from.
+// The two are the same text only in development; in production the audience is the service's name and
+// the issuer is wherever it is deployed.
+func TestResourceMetadata(t *testing.T) {
+	t.Parallel()
+
+	wantScopes := []any{
+		"invitation:read", "invitation:update", "invitation:revoke", "user:read", "user:revoke",
+		"org:read", "org:update", "sandbox:revoke", "member:read", "member:update", "member:revoke",
+	}
+
+	tests := map[string]struct {
+		origin string
+		want   map[string]any
+	}{
+		"production": {apiOrigin, map[string]any{
+			"resource": audience.ProductionAuth, "authorization_servers": []any{apiOrigin},
+			"scopes_supported": wantScopes, "bearer_methods_supported": []any{"header"},
+		}},
+		"development": {developmentOrigin, map[string]any{
+			"resource": developmentOrigin, "authorization_servers": []any{developmentOrigin},
+			"scopes_supported": wantScopes, "bearer_methods_supported": []any{"header"},
+		}},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			harn := newHarness(t)
+			harn.env[config.VarAPIOrigin] = tt.origin
+
+			rec := harn.do(request{method: http.MethodGet, path: mcp.PathResourceMetadata})
+
+			if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != jsonType {
+				t.Fatalf("= %d %v: %s", rec.Code, rec.Header(), rec.Body.String())
+			}
+
+			if got := decode(t, rec.Body.String()); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("document = %v\nwant %v", got, tt.want)
+			}
+
+			if len(harn.rest.calls) != 0 {
+				t.Errorf("reached the routes: %+v", harn.rest.calls)
+			}
+		})
+	}
+}
+
+// TestResourceMetadataIsOnlyTheDocument: it takes no credential, so one is never read, and it
+// answers only GET.
+func TestResourceMetadataIsOnlyTheDocument(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a credential is not read", func(t *testing.T) {
+		t.Parallel()
+
+		harn := newHarness(t)
+		rec := harn.do(request{
+			method: http.MethodGet, path: mcp.PathResourceMetadata,
+			authorization: "Bearer susu_key_" + strings.Repeat("A", 43), cookie: harn.session(),
+		})
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("= %d, want 200", rec.Code)
+		}
+	})
+
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+
+			rec := newHarness(t).do(request{method: method, path: mcp.PathResourceMetadata, contentType: jsonType})
+
+			if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET" {
+				t.Errorf("= %d Allow %q, want 405 allowing GET", rec.Code, rec.Header().Get("Allow"))
+			}
+		})
+	}
+
+	t.Run("an unconfigured deployment is 503", func(t *testing.T) {
+		t.Parallel()
+
+		harn := newHarness(t)
+		delete(harn.env, config.SecretHMAC)
+
+		rec := harn.do(request{method: http.MethodGet, path: mcp.PathResourceMetadata})
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "not_configured") {
+			t.Errorf("= %d %s, want 503 not_configured", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 // TestRequestsTheBoundaryRefuses: the method, the media type and the size are

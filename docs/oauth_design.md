@@ -50,7 +50,7 @@ Three deliberate stances are worth recording because each departs from the stric
 Every client is identified, fetched and checked the same way. The only thing trust changes is **who holds the grant it creates**, and so whether there is a consent screen.
 
 - **The one trusted client is the Pages app.** It signs a person in with no consent screen, and the grant is held by the user. The person is using a product they opened, so there is no software to separate from them.
-- **Every other client goes through consent and its grant is held by an agent**: a new one created for the purpose, or one of the person's own. A third party is also held to a ceiling at authsu's own API: whatever the person approves, it can never be handed an admin scope or the means to issue or end credentials.
+- **Every other client goes through consent and its grant is held by an agent**: a new one created for the purpose, or one of the person's own. What a third party's token can do is bounded where it is used, not at consent: by the person's role, the agent's list and each route's own declaration. No token can issue a credential or end one directly; ending an account, which ends its credentials with it, is allowed because a token carries no platform override. Because consent no longer limits the scopes a client may ask for, the consent screen is told which of them are administrator scopes, so the person can see that approving them lets the client act as an administrator.
 
 Trust is a name in code compared whole, never a flag in a document, and it is enforced where the grant is written and not only where it is chosen. After the grant exists nothing branches on who the client was; a token's behaviour follows from the grant. The user is the subject and the agent, when there is one, the actor, exactly as for every agent credential ([agents_design.md](agents_design.md)).
 
@@ -90,7 +90,7 @@ Such a token is treated exactly as an API key is, through the same permission ca
 
 The Pages app holds a user's token for the app and must call authsu's own API as that person. Because the vocabularies are disjoint, that token is no good at authsu. The answer is standard token exchange, available to the app alone, which proves itself with a secret shared between the two services and must also present the person's live token. A leaked secret alone issues nothing.
 
-What is issued is a short-lived token of the subject's own grant for authsu's API, drawn from a small allow-list of reads. It dies with the grant, so revocation reaches it. The subject token's own scope does not limit what is issued: the subject proves the person is signed in and who they and their agent are, and the ceiling is what every credential of authsu's API has.
+What is issued is a short-lived token of the subject's own grant for authsu's API, drawn from a small allow-list of reads. It dies with the grant, so revocation reaches it. The subject token's own scope does not limit what is issued: the subject proves the person is signed in and who they and their agent are, and the bound is what every credential of authsu's API has.
 
 ## Introspection is authenticated, and the audience is the caller's
 
@@ -110,5 +110,4 @@ Four assumptions of the ordinary API do not hold for OAuth and are changed on pu
 
 - **A shared scope namespace**, for the reasons above.
 - **Registration, and secrets for third-party clients.** The one confidential client is the app.
-- **OAuth for the MCP endpoint**, which would need a registered resource of its own ([mcp_design.md](mcp_design.md)).
 - **Reuse detection and signing-key overlap**, for the reasons in the secrets document and above: each trades a simpler, fully testable mechanism for a protection against a narrow case.

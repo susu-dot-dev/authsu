@@ -15,7 +15,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/oauth"
-	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -335,8 +334,8 @@ func appScopeRows() map[string]scopeRow {
 	return rows
 }
 
-// authScopeRows are the requests at the Auth resource that both kinds of client
-// may make: names that are not past the third-party ceiling.
+// authScopeRows are the requests at the Auth resource that both kinds of client may make.
+// There is no ceiling for a third party: what a token may do is bounded where it is used.
 func authScopeRows() map[string]scopeRow {
 	rows := commonScopeRows("org:read", "pages:read")
 
@@ -344,6 +343,9 @@ func authScopeRows() map[string]scopeRow {
 		"no scope is the claims alone":         {absent: true, want: "profile email"},
 		"the ordinary scopes of the old login": {scope: "openid profile sandbox:create sandbox:revoke org:read agent:create agent:read", want: "openid profile sandbox:create sandbox:revoke org:read agent:create agent:read"},
 		"the directory and membership":         {scope: "directory:read member:read", want: "directory:read member:read"},
+		"an admin scope":                       {scope: "invitation:create user:read", want: "invitation:create user:read"},
+		"a key scope":                          {scope: "key:create", want: "key:create"},
+		"a grant scope":                        {scope: "org:read grant:revoke", want: "org:read grant:revoke"},
 		"an mcp scope: the app's":              {scope: "org:read mcp:read"},
 		"a pages scope with the claims":        {scope: "profile pages:write"},
 	})
@@ -409,92 +411,37 @@ func runScopeRows(t *testing.T, target string, rows map[string]scopeRow) {
 	}
 }
 
-// ceilingRows are the Auth scopes past the third-party ceiling: admin, key and grant scopes.
-func ceilingRows() []string {
-	return []string{
-		"user:read", "user:revoke",
-		"invitation:read", "invitation:create", "invitation:update", "invitation:revoke",
-		"key:read", "key:create", "key:update", "key:revoke",
-		"grant:read", "grant:revoke",
-	}
-}
-
-// TestTheThirdPartyCeiling: an untrusted client is refused every admin, key and grant scope at
-// Auth, alone or beside an allowed one; the trusted client is held to what the resource defines.
-func TestTheThirdPartyCeiling(t *testing.T) {
-	t.Parallel()
-
-	for _, name := range ceilingRows() {
-		for _, scopes := range []string{name, "org:read " + name, name + " profile", "openid org:read agent:read " + name} {
-			t.Run("an ordinary client: "+scopes, func(t *testing.T) {
-				t.Parallel()
-
-				r := trustedRig(t)
-				params := askParams(clientKind{"ordinary", false}, authResourceURL, scopes)
-
-				wantClientError(t, r, r.authorize(params), redirectURL, "invalid_scope", descInvalidScope, "xyz")
-			})
-
-			t.Run("the trusted client: "+scopes, func(t *testing.T) {
-				t.Parallel()
-
-				r := trustedRig(t)
-				cookie, _ := r.signIn(userA)
-
-				loginConsent(r, cookie, loginPending(t, r, askParams(clientKind{"trusted", true}, authResourceURL, scopes)))
-
-				if got := r.store.grants[0].Scope.String(); got != scopes {
-					t.Errorf("stored scope %q, want %q", got, scopes)
-				}
-			})
-		}
-
-		for _, kind := range kinds() {
-			t.Run(kind.name+" at the app resource: "+name, func(t *testing.T) {
-				t.Parallel()
-
-				r := trustedRig(t)
-
-				wantClientError(t, r, r.authorize(askParams(kind, appResourceURL, name)), redirectFor(kind),
-					"invalid_scope", descInvalidScope, "xyz")
-			})
-		}
-	}
-}
-
-// TestTheCeilingCoversEveryScopeOfTheAuthResource: every Auth scope is under the ceiling or not by
-// a stated rule and not by omission.
-func TestTheCeilingCoversEveryScopeOfTheAuthResource(t *testing.T) {
+// TestEveryScopeOfTheAuthResourceMayBeRequestedByAnyClient: no client is held to a ceiling at consent, so
+// every scope the resource defines, admin, key and grant scopes included, is accepted for an ordinary
+// client as for the trusted one. What the token may then do is the route's and the agent's to bound.
+func TestEveryScopeOfTheAuthResourceMayBeRequestedByAnyClient(t *testing.T) {
 	t.Parallel()
 
 	for _, s := range audience.Own(audience.Select(apiOrigin).Auth()) {
 		name := string(s)
-		past := scope.IsAdmin(s) || strings.HasPrefix(name, "key:") || strings.HasPrefix(name, "grant:")
 
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+		for _, kind := range kinds() {
+			t.Run(kind.name+": "+name, func(t *testing.T) {
+				t.Parallel()
 
-			r := trustedRig(t)
-			params := askParams(clientKind{"ordinary", false}, authResourceURL, name)
+				r := trustedRig(t)
+				params := askParams(kind, authResourceURL, name)
 
-			if past != slices.Contains(ceilingRows(), name) {
-				t.Fatalf("ceilingRows disagrees with the rule about %q", name)
-			}
+				if kind.trusted {
+					loginPending(t, r, params)
 
-			if past {
-				wantClientError(t, r, r.authorize(params), redirectURL, "invalid_scope", descInvalidScope, "xyz")
+					return
+				}
 
-				return
-			}
-
-			wantConsentRedirect(t, r, r.authorize(params))
-		})
+				wantConsentRedirect(t, r, r.authorize(params))
+			})
+		}
 	}
 }
 
-// TestTheCeilingIsHeldWhereASealedRequestIsReadBack: a validly signed request past the ceiling is
-// refused on read for an untrusted client, so the rule applies to what is read.
-func TestTheCeilingIsHeldWhereASealedRequestIsReadBack(t *testing.T) {
+// TestASealedRequestIsReadBackAgainstTheResourcesScopes: a validly signed request is read through the
+// parsers again, so a scope the resource does not define is refused on read for either kind of client.
+func TestASealedRequestIsReadBackAgainstTheResourcesScopes(t *testing.T) {
 	t.Parallel()
 
 	set := func(member, value string) func(map[string]any) {
@@ -516,9 +463,9 @@ func TestTheCeilingIsHeldWhereASealedRequestIsReadBack(t *testing.T) {
 		"the trusted client with a key scope at auth":       {edit: both(set("resource", authResourceURL), set("scope", "key:create")), wantOK: true},
 		"the trusted client with an admin scope at auth":    {edit: both(set("resource", authResourceURL), set("scope", "user:read")), wantOK: true},
 		"an ordinary client with an ordinary scope at auth": {edit: both(set("clientId", clientURL), set("resource", authResourceURL), set("scope", "org:read")), wantOK: true},
-		"an ordinary client with a key scope at auth":       {edit: both(set("clientId", clientURL), set("resource", authResourceURL), set("scope", "key:create"))},
-		"an ordinary client with a grant scope at auth":     {edit: both(set("clientId", clientURL), set("resource", authResourceURL), set("scope", "org:read grant:read"))},
-		"an ordinary client with an admin scope at auth":    {edit: both(set("clientId", clientURL), set("resource", authResourceURL), set("scope", "user:revoke"))},
+		"an ordinary client with a key scope at auth":       {edit: both(set("clientId", clientURL), set("resource", authResourceURL), set("scope", "key:create")), wantOK: true},
+		"an ordinary client with a grant scope at auth":     {edit: both(set("clientId", clientURL), set("resource", authResourceURL), set("scope", "org:read grant:read")), wantOK: true},
+		"an ordinary client with an admin scope at auth":    {edit: both(set("clientId", clientURL), set("resource", authResourceURL), set("scope", "user:revoke")), wantOK: true},
 		"an ordinary client with an app scope":              {edit: both(set("clientId", clientURL), set("scope", "pages:read")), wantOK: true},
 		"an ordinary client with an app scope at auth":      {edit: both(set("clientId", clientURL), set("resource", authResourceURL), set("scope", "pages:read"))},
 		"an ordinary client with an auth scope at the app":  {edit: both(set("clientId", clientURL), set("scope", "org:read"))},
@@ -551,8 +498,7 @@ func TestTheCeilingIsHeldWhereASealedRequestIsReadBack(t *testing.T) {
 	}
 }
 
-// TestTrustIsExact: only the exact trusted client_id is trusted; lookalikes go to consent and the
-// ceiling.
+// TestTrustIsExact: only the exact trusted client_id is trusted; lookalikes go to consent.
 func TestTrustIsExact(t *testing.T) {
 	t.Parallel()
 
@@ -579,7 +525,7 @@ func TestTrustIsExact(t *testing.T) {
 				return
 			}
 
-			wantClientError(t, r, r.authorize(params), trustedRedirect, "invalid_scope", descInvalidScope, "xyz")
+			wantConsentRedirect(t, r, r.authorize(params))
 		})
 	}
 }

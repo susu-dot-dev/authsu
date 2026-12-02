@@ -64,20 +64,23 @@ func Routes(deps Deps) []auth.Route {
 	handlers := newHandlers(deps)
 
 	return []auth.Route{
-		route(http.MethodGet, CollectionPath, scope.InvitationRead, handlers.list),
-		route(http.MethodPost, CollectionPath, scope.InvitationCreate, handlers.create),
-		route(http.MethodGet, ItemPath, scope.InvitationRead, handlers.get),
-		route(http.MethodPatch, ItemPath, scope.InvitationUpdate, handlers.update),
-		route(http.MethodDelete, ItemPath, scope.InvitationRevoke, handlers.revoke),
+		route(http.MethodGet, CollectionPath, auth.Needs(scope.InvitationRead).FromOAuth(), handlers.list),
+		// Creating an invitation issues a credential, which no access token may do.
+		route(http.MethodPost, CollectionPath, auth.Needs(scope.InvitationCreate), handlers.create),
+		route(http.MethodGet, ItemPath, auth.Needs(scope.InvitationRead).FromOAuth(), handlers.get),
+		route(http.MethodPatch, ItemPath, auth.Needs(scope.InvitationUpdate).FromOAuth(), handlers.update),
+		route(http.MethodDelete, ItemPath, auth.Needs(scope.InvitationRevoke).FromOAuth(), handlers.revoke),
 	}
 }
 
 // route declares one admin route: the scope is an admin scope, so the boundary
 // requires the administrator role as well.
-func route(method, path string, needs scope.Scope, handle func(*auth.Call) result.Result[httpapi.Response]) auth.Route {
+func route(
+	method, path string, access auth.Access, handle func(*auth.Call) result.Result[httpapi.Response],
+) auth.Route {
 	return auth.Route{
 		Method: method, Path: path, MaxBody: MaxBody,
-		Credential: auth.Authenticated, Access: auth.Needs(needs), Handle: handle,
+		Credential: auth.Authenticated, Access: access, Handle: handle,
 	}
 }
 

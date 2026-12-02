@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/challenge"
 	"github.com/susu-dot-dev/authsu/internal/oauth"
 )
@@ -73,31 +74,41 @@ func requestViews() map[string]requestView {
 			edit: nil,
 			want: `{"clientName":"Example Client","clientId":"` + clientURL + `","clientHost":"client.example.com",` +
 				`"redirectHost":"client.example.com","resource":"` + resourceURL + `","resourceName":"Susu Pages",` +
-				`"scopes":["pages:read","pages:write"],"openid":false,"expiresAt":%d}`,
+				`"scopes":["pages:read","pages:write"],"adminScopes":[],"openid":false,"expiresAt":%d}`,
 		},
 		"one scope and openid": {
 			edit: setParam("scope", "openid mcp:write"),
 			want: `{"clientName":"Example Client","clientId":"` + clientURL + `","clientHost":"client.example.com",` +
 				`"redirectHost":"client.example.com","resource":"` + resourceURL + `","resourceName":"Susu Pages",` +
-				`"scopes":["mcp:write"],"openid":true,"expiresAt":%d}`,
+				`"scopes":["mcp:write"],"adminScopes":[],"openid":true,"expiresAt":%d}`,
 		},
 		"scopes in the client's order": {
 			edit: setParam("scope", "mcp:write mcp:read"),
 			want: `{"clientName":"Example Client","clientId":"` + clientURL + `","clientHost":"client.example.com",` +
 				`"redirectHost":"client.example.com","resource":"` + resourceURL + `","resourceName":"Susu Pages",` +
-				`"scopes":["mcp:write","mcp:read"],"openid":false,"expiresAt":%d}`,
+				`"scopes":["mcp:write","mcp:read"],"adminScopes":[],"openid":false,"expiresAt":%d}`,
+		},
+		"admin scopes of the API are named apart": {
+			edit: func(v url.Values) {
+				v.Set("resource", audience.ProductionAuth)
+				v.Set("scope", "user:read org:read invitation:create")
+			},
+			want: `{"clientName":"Example Client","clientId":"` + clientURL + `","clientHost":"client.example.com",` +
+				`"redirectHost":"client.example.com","resource":"` + audience.ProductionAuth + `","resourceName":"Susu",` +
+				`"scopes":["user:read","org:read","invitation:create"],"adminScopes":["user:read","invitation:create"],` +
+				`"openid":false,"expiresAt":%d}`,
 		},
 		"a localhost redirect shows its port": {
 			edit: setParam("redirect_uri", "http://localhost:5555/cb"),
 			want: `{"clientName":"Example Client","clientId":"` + clientURL + `","clientHost":"client.example.com",` +
 				`"redirectHost":"localhost:5555","resource":"` + resourceURL + `","resourceName":"Susu Pages",` +
-				`"scopes":["pages:read","pages:write"],"openid":false,"expiresAt":%d}`,
+				`"scopes":["pages:read","pages:write"],"adminScopes":[],"openid":false,"expiresAt":%d}`,
 		},
 		"a loopback redirect shows its port": {
 			edit: setParam("redirect_uri", "http://127.0.0.1:5555/cb"),
 			want: `{"clientName":"Example Client","clientId":"` + clientURL + `","clientHost":"client.example.com",` +
 				`"redirectHost":"127.0.0.1:5555","resource":"` + resourceURL + `","resourceName":"Susu Pages",` +
-				`"scopes":["pages:read","pages:write"],"openid":false,"expiresAt":%d}`,
+				`"scopes":["pages:read","pages:write"],"adminScopes":[],"openid":false,"expiresAt":%d}`,
 		},
 	}
 }

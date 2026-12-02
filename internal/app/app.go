@@ -92,13 +92,15 @@ func NewHandler(platform Platform) http.Handler {
 
 	// The MCP endpoint runs each tool through a table that does not hold itself.
 	api := auth.Handler(routes, deps)
-	tools := mcp.Routes(mcp.Deps{Do: httpapi.Local(api)})
+	tools := mcp.Routes(mcp.Deps{Do: httpapi.Local(api), Resources: audience.Select})
 
 	handler := auth.Handler(slices.Concat(routes, tools), deps)
 
 	// CORS is outermost so a preflight is answered before routing, which would
 	// otherwise answer OPTIONS with 405.
-	paths := httpapi.CORSPaths{Public: oauth.PublicPaths(), None: oauth.NoCORSPaths(), Split: oauth.SplitPaths()}
+	paths := httpapi.CORSPaths{
+		Public: slices.Concat(oauth.PublicPaths(), mcp.PublicPaths()), None: oauth.NoCORSPaths(), Split: oauth.SplitPaths(),
+	}
 
 	return httpapi.CORS(func() string { return allowedOrigin(platform.Getenv) }, paths, handler)
 }

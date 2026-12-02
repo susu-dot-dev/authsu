@@ -59,7 +59,17 @@ func (r inventoryRoute) request(headers map[string]string) request {
 }
 
 func inventory() []inventoryRoute {
-	return slices.Concat(coreInventory(), oauthInventory())
+	return slices.Concat(coreInventory(), oauthInventory(), mcpInventory())
+}
+
+// mcpInventory is the MCP routes of the inventory.
+func mcpInventory() []inventoryRoute {
+	return []inventoryRoute{
+		{
+			method: http.MethodGet, path: "/.well-known/oauth-protected-resource", public: true,
+			wantStatus: http.StatusOK, wantBody: `"resource":"https://auth.susu.dev"`,
+		},
+	}
 }
 
 // oauthInventory is the OAuth routes of the inventory.
@@ -512,6 +522,7 @@ func TestBodyLimits(t *testing.T) {
 		"member update":     {http.MethodPatch, "/api/member/" + someID, 1024, unauth, nil},
 		"member remove":     {http.MethodDelete, "/api/member/" + someID, 1024, unauth, nil},
 		"mcp":               {http.MethodPost, "/mcp", 16 << 10, unauth, nil},
+		"mcp metadata":      {http.MethodGet, "/.well-known/oauth-protected-resource", 1024, http.StatusOK, nil},
 
 		"oauth metadata":       {http.MethodGet, "/.well-known/oauth-authorization-server", 1024, http.StatusOK, nil},
 		"openid configuration": {http.MethodGet, "/.well-known/openid-configuration", 1024, http.StatusOK, nil},

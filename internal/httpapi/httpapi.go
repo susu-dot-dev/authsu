@@ -414,6 +414,10 @@ func write(writer http.ResponseWriter, logger Logger, req Request, format ErrorF
 		writer.Header().Set("WWW-Authenticate", challenge)
 	}
 
+	if failure.Kind == apierr.Unauthorized && failure.Challenge != "" {
+		writer.Header().Set("WWW-Authenticate", failure.Challenge)
+	}
+
 	writer.WriteHeader(failure.Kind.Status())
 	_, _ = writer.Write(failureBody(failure, format))
 }

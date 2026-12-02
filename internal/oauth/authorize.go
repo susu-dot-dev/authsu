@@ -13,7 +13,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/result"
-	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
 // Why a request was refused, for the log only; the client is told the OAuth code.
@@ -21,7 +20,6 @@ var (
 	errMissingParameter = errors.New("a required parameter is missing")
 	errNotRegistered    = errors.New("the client's document does not register the redirect URI")
 	errNoResourceScope  = errors.New("the scope names no scope of the resource")
-	errAboveCeiling     = errors.New("the scope is one a client that is not trusted may not be given at the resource")
 )
 
 // trusted is a client and a redirect URI that the client's own document vouches
@@ -193,7 +191,7 @@ func (d Deps) parseRequest(req httpapi.Request, table audience.Table, vouched tr
 				Then(step(params, withState)).
 				Then(step(params, withNonce)).
 				Then(step(params, withResource(table))).
-				Then(step(params, withScope(table))).
+				Then(step(params, withScope)).
 				Get()
 		})
 }
@@ -273,40 +271,16 @@ func withResource(table audience.Table) func(httpapi.Params, pendingRequest) res
 }
 
 // withScope reads the scope against the resource's, defaulting an absent one, and
-// refuses one that names nothing to delegate or that exceeds the ceiling.
-func withScope(table audience.Table) func(httpapi.Params, pendingRequest) result.Result[pendingRequest] {
-	return func(params httpapi.Params, req pendingRequest) result.Result[pendingRequest] {
-		raw, present := params.Get("scope")
+// refuses one that names nothing to delegate.
+func withScope(params httpapi.Params, req pendingRequest) result.Result[pendingRequest] {
+	raw, present := params.Get("scope")
 
-		return result.Of(parseScopes(raw, present, req.resource)).
-			Check(requireResourceScope).
-			Check(func(scopes input.OAuthScopes) error { return ceiling(table, req.clientID, req.resource, scopes) }).
-			MapErr(refusing(oauthInvalidScope)).
-			Map(func(scopes input.OAuthScopes) pendingRequest {
-				req.scope = scopes
+	return result.Of(parseScopes(raw, present, req.resource)).
+		Check(requireResourceScope).
+		MapErr(refusing(oauthInvalidScope)).
+		Map(func(scopes input.OAuthScopes) pendingRequest {
+			req.scope = scopes
 
-				return req
-			})
-	}
-}
-
-// ceiling applies audience.ExceedsThirdPartyCeiling to a client that is not
-// trusted. It runs on a new request and again on a sealed one read back.
-func ceiling(
-	table audience.Table, client input.ClientID, target input.ResourceID, scopes input.OAuthScopes,
-) error {
-	if table.Trusted(client.String()) {
-		return nil
-	}
-
-	names := make([]scope.Scope, 0, len(scopes.Names()))
-	for _, name := range scopes.Resource() {
-		names = append(names, scope.Scope(name))
-	}
-
-	if audience.ExceedsThirdPartyCeiling(target.Resource(), names) {
-		return errAboveCeiling
-	}
-
-	return nil
+			return req
+		})
 }

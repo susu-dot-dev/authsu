@@ -53,7 +53,7 @@ func checkDeclared(t *testing.T, got auth.Route, method, path string, needs scop
 		t.Errorf("route = %s %s, want %s %s", got.Method, got.Path, method, path)
 	}
 
-	want := auth.Needs(needs)
+	want := auth.Needs(needs).FromOAuth()
 	if noAgents {
 		want = want.WithoutAgents()
 	}

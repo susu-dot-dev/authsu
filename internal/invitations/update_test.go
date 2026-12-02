@@ -39,7 +39,7 @@ func TestUpdateRefusesInvalidInput(t *testing.T) {
 		{"only an unknown field", `{"revoked":true}`, codeUnknownField},
 		{"repeated field", `{"numInvites":2,"numInvites":3}`, codeDuplicateField},
 		{"empty body", "", "empty_body"},
-		{"not JSON", garbage, "invalid_json"},
+		{notJSON, garbage, "invalid_json"},
 		{"trailing data", updateBody("2") + `{}`, "trailing_data"},
 		{"an array", `[2]`, codeInvalidFieldType},
 	}

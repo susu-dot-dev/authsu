@@ -634,50 +634,6 @@ func TestCheckAcceptsEverySingleScopeAtItsOwnResourceOnly(t *testing.T) {
 	}
 }
 
-// TestExceedsThirdPartyCeiling: at Auth an untrusted client may never get an admin, key or grant
-// scope; at Pages nothing is refused.
-func TestExceedsThirdPartyCeiling(t *testing.T) {
-	t.Parallel()
-
-	table := audience.Select(originProd)
-
-	for name, tt := range ceilingCases() {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			target := table.App()
-			if tt.auth {
-				target = table.Auth()
-			}
-
-			if got := audience.ExceedsThirdPartyCeiling(target, tt.requested); got != tt.exceeds {
-				t.Errorf("ExceedsThirdPartyCeiling(%v, %v) = %v, want %v", target, tt.requested, got, tt.exceeds)
-			}
-		})
-	}
-
-	if audience.ExceedsThirdPartyCeiling(audience.Resource{}, scopes("key:read")) {
-		t.Error("the zero resource has a ceiling")
-	}
-}
-
-// TestCeilingNamesEveryAdminKeyAndGrantScope: the ceiling is derived from the scope package, so
-// a new admin scope is covered.
-func TestCeilingNamesEveryAdminKeyAndGrantScope(t *testing.T) {
-	t.Parallel()
-
-	target := audience.Select(originProd).Auth()
-
-	for _, s := range audience.Own(target) {
-		name := string(s)
-		want := scope.IsAdmin(s) || strings.HasPrefix(name, "key:") || strings.HasPrefix(name, "grant:")
-
-		if got := audience.ExceedsThirdPartyCeiling(target, []scope.Scope{s}); got != want {
-			t.Errorf("ExceedsThirdPartyCeiling(%q) = %v, want %v", s, got, want)
-		}
-	}
-}
-
 func TestErrMessages(t *testing.T) {
 	t.Parallel()
 
