@@ -10,6 +10,7 @@ import (
 	"database/sql/driver"
 	"log"
 	"net/http"
+	"strconv"
 
 	"github.com/syumai/workers-go"
 	"github.com/syumai/workers-go/cloudflare"
@@ -31,8 +32,36 @@ func main() {
 	}
 
 	workers.Serve(app.NewHandler(app.Platform{
-		Exec: batch(db), Getenv: cloudflare.Getenv, Log: logError, Fetch: outbound(),
+		Exec: batch(db), Getenv: cloudflare.Getenv, Log: logError, Fetch: outbound(), Edge: edge,
 	}))
+}
+
+// edge reads what Cloudflare reports of the request's connection, from the cf object of the request being
+// served. nil when there is none (a local run). A property Cloudflare did not send is left for the audit
+// parser to drop, whether the library words it as "" or "<undefined>".
+func edge(req *http.Request) map[string]string {
+	props, err := workersfetch.NewIncomingProperties(req.Context())
+	if err != nil {
+		return nil
+	}
+
+	facts := map[string]string{
+		httpapi.EdgeCountry: props.Country, httpapi.EdgeColo: props.Colo, httpapi.EdgeTLSVersion: props.TLSVersion,
+		httpapi.EdgeTLSCipher: props.TLSCipher, httpapi.EdgeHTTPProtocol: props.HttpProtocol,
+		httpapi.EdgeTLSCiphersSHA1: props.TLSClientCiphersSha1, httpapi.EdgeTLSExtensionsSHA1: props.TLSClientExtensionsSha1,
+		httpapi.EdgeTLSHelloLength: props.TLSClientHelloLength,
+	}
+
+	if props.Asn != 0 {
+		facts[httpapi.EdgeASN] = strconv.Itoa(props.Asn)
+	}
+
+	if props.BotManagement != nil {
+		facts[httpapi.EdgeJA3] = props.BotManagement.JA3Hash
+		facts[httpapi.EdgeJA4] = props.BotManagement.JA4
+	}
+
+	return facts
 }
 
 // outbound returns the outbound HTTP port: the platform's fetch with redirect

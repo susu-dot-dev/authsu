@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +29,44 @@ var now = time.Unix(1_700_000_123, 0)
 //
 //nolint:gochecknoglobals // a fixed time shared by the table tests
 var farFuture = time.Unix(1_900_000_456, 0)
+
+// eventUser is the account an anEvent belongs to unless a test says otherwise.
+const eventUser = "01900000-0000-7000-8000-00000000a0a0"
+
+// anEvent is a valid audit event of the type. Every column the schema constrains is valid, so a write given it
+// fails for its own reasons and never for the event's. The store stamps its id, which a test reads from eventIDs.
+func anEvent(kind string, with ...func(*store.Audit)) store.Audit {
+	event := store.Audit{
+		Type: kind, UserID: eventUser,
+		ActorUserID: "", ActorAgentID: "", CredentialKind: "", SecretID: "", TargetID: "",
+		Client: input.ParseClient(input.ClientFacts{IP: "203.0.113.7", UserAgent: "agent/1", Ray: "r-1", Country: "NL"}),
+	}
+
+	for _, change := range with {
+		change(&event)
+	}
+
+	return event
+}
+
+// eventIDs is the id source the tests give a store: the ids of a fresh counter, in order, so the first event a
+// store records has the first id and a test can name it. Each call returns a source of its own.
+func eventIDs() func() string {
+	var next atomic.Int64
+
+	return func() string { return eventID(next.Add(1)) }
+}
+
+// eventID is the id of the numbered event.
+func eventID(n int64) string { return fmt.Sprintf("01900000-0000-7000-8000-%012d", n) }
+
+// forUser puts the event in the account's history.
+func forUser(user string) func(*store.Audit) { return func(e *store.Audit) { e.UserID = user } }
+
+// withTarget names the thing the event acted on.
+func withTarget(target string) func(*store.Audit) {
+	return func(e *store.Audit) { e.TargetID = target }
+}
 
 // activeFragment is written out on purpose: changing what "active" means is a
 // security change and must change this line with it.
@@ -72,7 +111,7 @@ func (f *fakeExec) exec(_ context.Context, statements ...store.Statement) ([]sto
 	return next.results, next.err
 }
 
-func (f *fakeExec) store() *store.Store { return store.New(f.exec) }
+func (f *fakeExec) store() *store.Store { return store.New(f.exec, eventIDs()) }
 
 func row(values ...any) []any { return values }
 
@@ -86,10 +125,6 @@ func with(base []any, at int, value any) []any {
 
 func returning(rows ...[]any) outcome {
 	return outcome{results: []store.Result{{Changes: 0, Rows: rows}}, err: nil}
-}
-
-func changed(n int64) outcome {
-	return outcome{results: []store.Result{{Changes: n, Rows: nil}}, err: nil}
 }
 
 func applied(n int) outcome { return outcome{results: make([]store.Result, n), err: nil} }
@@ -218,6 +253,47 @@ type wantStatement struct {
 	args      []any
 }
 
+// firstEventID is the id of the first event a test's store records. Each store starts a counter of its own
+// (eventIDs), so the event a one-write test expects has this id.
+//
+//nolint:gochecknoglobals // a fixed id shared by the table tests
+var firstEventID = eventID(1)
+
+// eventArgs are the 14 values of an audit insert for the event, in the column order of the schema, as the
+// store stamps it: the id it drew and the instant of the write.
+func eventArgs(a store.Audit, id string, at time.Time) []any {
+	nullable := func(v string) any {
+		if v == "" {
+			return nil
+		}
+
+		return v
+	}
+
+	return []any{
+		id, at.Unix(), a.Type, a.UserID, nullable(a.ActorUserID), nullable(a.ActorAgentID),
+		nullable(a.CredentialKind), nullable(a.SecretID), nullable(a.TargetID),
+		nullable(a.Client.IP()), nullable(a.Client.UserAgent()), nullable(a.Client.Ray()), nullable(a.Client.Country()),
+		nullable(a.Client.Detail()),
+	}
+}
+
+// wantEvent is the statement that records the event of the write at unconditionally.
+func wantEvent(a store.Audit, at time.Time) wantStatement {
+	return wantStatement{
+		fragments: []string{"INSERT INTO audit_events (id, at, type, user_id"},
+		args:      eventArgs(a, firstEventID, at),
+	}
+}
+
+// wantEventIfChanged is the statement that records the event only when the statement before it changed a row.
+func wantEventIfChanged(a store.Audit, at time.Time) wantStatement {
+	return wantStatement{
+		fragments: []string{"INSERT INTO audit_events (id, at, type, user_id", "WHERE changes() > 0"},
+		args:      eventArgs(a, firstEventID, at),
+	}
+}
+
 // checkStatements asserts the fake saw exactly one batch of the wanted statements,
 // each with as many placeholders as arguments, so a numbering slip is caught.
 func checkStatements(t *testing.T, fake *fakeExec, want ...wantStatement) {
@@ -246,8 +322,10 @@ func checkStatements(t *testing.T, fake *fakeExec, want ...wantStatement) {
 			t.Errorf("statement %d args = %#v, want %#v", i, statement.Args, expected.args)
 		}
 
-		if marks := strings.Count(query, "?"); marks != len(statement.Args) {
-			t.Errorf("statement %d has %d placeholders for %d args:\n%s", i, marks, len(statement.Args), query)
+		// Numbered placeholders count once per number, bare ones once each, as SQLite binds them.
+		marks, err := parameterCount(query)
+		if err != nil || marks != len(statement.Args) {
+			t.Errorf("statement %d has %d placeholders (%v) for %d args:\n%s", i, marks, err, len(statement.Args), query)
 		}
 	}
 }

@@ -246,6 +246,9 @@ type NewAccount struct {
 
 	// CreatedAt is also the time the invitation's expiry is checked against.
 	CreatedAt time.Time
+
+	// Audit is the registration's event, written in the same batch.
+	Audit Audit
 }
 
 // CreateAccount creates the account, its organization and its passkey in one
@@ -285,10 +288,10 @@ func (s *Store) CreateAccount(ctx context.Context, account NewAccount) error {
 			account.OrgID, OrgKindStandard, account.OrgName.String(), created, account.UserID, account.OrgID,
 		}},
 		Statement{Query: insertOrgAdminQuery, Args: []any{created, account.UserID, OrgRoleAdmin}},
-		Statement{Query: insertCredentialQuery, Args: []any{
-			account.CredentialRowID, account.CredentialID, account.UserHandle, account.PublicKey,
-			int64(account.Flags), string(metadataJSON), created,
-		}},
+		// The credential insert fails the batch when no account was written, so it is the one the event follows.
+		Write(insertCredentialQuery, account.CredentialRowID, account.CredentialID, account.UserHandle,
+			account.PublicKey, int64(account.Flags), string(metadataJSON), created).
+			AlwaysAudited(account.Audit, account.CreatedAt),
 	)
 
 	return err

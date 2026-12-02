@@ -100,6 +100,22 @@ type invitationOp struct {
 
 func asIs(values []any) []any { return values }
 
+// Events the invitation tests give and expect back.
+//
+//nolint:gochecknoglobals // fixed events shared by the table tests
+var (
+	invitationCreateEvent = anEvent(store.EventInvitationAdd)
+	invitationEditEvent   = anEvent(store.EventInvitationEdit)
+	invitationEndEvent    = anEvent(store.EventInvitationEnd)
+)
+
+// editedRows is the update's two results: the returned row, then its event, recorded only for a row that came back.
+func editedRows(rows ...[]any) outcome {
+	events := min(int64(len(rows)), 1)
+
+	return outcome{results: []store.Result{{Changes: 0, Rows: rows}, {Changes: events, Rows: nil}}, err: nil}
+}
+
 func readLast(writes int) func(rows ...[]any) outcome {
 	return func(rows ...[]any) outcome {
 		results := make([]store.Result, writes+1)
@@ -132,12 +148,12 @@ func invitationOps(t *testing.T) []invitationOp {
 		{name: "get", shape: asIs, rejected: store.CodeInvitationReadRejected, notFound: true, outcome: returning,
 			call: func(s *store.Store) (store.Invitation, error) { return s.GetInvitation(ctx, id) }},
 		{name: "create", shape: asIs, rejected: store.CodeInvitationCreateRejected, notFound: false,
-			outcome: readLast(2),
+			outcome: readLast(3),
 			call:    func(s *store.Store) (store.Invitation, error) { return s.CreateInvitation(ctx, newInvitation(t)) }},
 		{name: "update", shape: func(values []any) []any { return withVerdict(int64(1), values) },
-			rejected: store.CodeInvitationUpdateRejected, notFound: true, outcome: returning,
+			rejected: store.CodeInvitationUpdateRejected, notFound: true, outcome: editedRows,
 			call: func(s *store.Store) (store.Invitation, error) {
-				invitation, _, err := s.UpdateNumInvites(ctx, id, invNum(t, 5), now)
+				invitation, _, err := s.UpdateNumInvites(ctx, id, invNum(t, 5), now, invitationEditEvent)
 				if err != nil {
 					return store.Invitation{}, fmt.Errorf("update: %w", err)
 				}
@@ -145,8 +161,10 @@ func invitationOps(t *testing.T) []invitationOp {
 				return invitation, nil
 			}},
 		{name: "revoke", shape: asIs, rejected: store.CodeInvitationRevokeRejected, notFound: true,
-			outcome: readLast(1),
-			call:    func(s *store.Store) (store.Invitation, error) { return s.RevokeInvitation(ctx, id, now) }},
+			outcome: readLast(3),
+			call: func(s *store.Store) (store.Invitation, error) {
+				return s.RevokeInvitation(ctx, id, now, invitationEndEvent)
+			}},
 	}
 }
 
@@ -156,6 +174,7 @@ func newInvitation(t *testing.T) store.NewInvitation {
 	return store.NewInvitation{
 		ID: invitationID, TokenHash: invHash(), Type: "member", Label: invLabel(t, "workshop"),
 		NumInvites: invNum(t, 5), ExpiresAt: invExpiry(t, now.Unix()+3600, now), CreatedBy: "admin-1", CreatedAt: now,
+		Audit: invitationCreateEvent,
 	}
 }
 
@@ -442,10 +461,10 @@ func TestUpdateNumInvitesOutcome(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(returning(test.rows...))
+			fake := newFake(editedRows(test.rows...))
 
 			got, applied, err := fake.store().UpdateNumInvites(
-				context.Background(), invID(t), invNum(t, 9), now)
+				context.Background(), invID(t), invNum(t, 9), now, invitationEditEvent)
 
 			if test.missing {
 				if !errors.Is(err, store.ErrNotFound) {
@@ -490,10 +509,10 @@ func TestUpdateNumInvitesVerdictDefects(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(returning(test.rows...))
+			fake := newFake(editedRows(test.rows...))
 
 			got, applied, err := fake.store().UpdateNumInvites(
-				context.Background(), invID(t), invNum(t, 9), now)
+				context.Background(), invID(t), invNum(t, 9), now, invitationEditEvent)
 
 			checkErr(t, err, defectOf(store.CodeInvitationUpdateRejected))
 
@@ -593,7 +612,7 @@ func TestCreateInvitationStatements(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(readLast(2)(invitationRow()))
+			fake := newFake(readLast(3)(invitationRow()))
 
 			invitation := newInvitation(t)
 			test.change(&invitation)
@@ -611,6 +630,8 @@ func TestCreateInvitationStatements(t *testing.T) {
 						"VALUES (?, ?, (SELECT ? FROM users u WHERE u.id = ? AND u.revoked_at IS NULL), ?, ?, ?)"},
 					args: test.inv,
 				},
+				// The invitation row is the write that defines the create, so its event follows it.
+				wantEvent(invitationCreateEvent, now),
 				wantStatement{
 
 					fragments: []string{invitationSelect + " WHERE i.id = ?"},
@@ -632,7 +653,7 @@ func TestCreateInvitationReturnsTheStoredRow(t *testing.T) {
 		ExpiresAt: 99, RevokedAt: nil, CreatedBy: nil, CreatedAt: 42, OrgID: new("stored-org"), OrgRole: new("admin"),
 	}
 
-	fake := newFake(readLast(2)(stored))
+	fake := newFake(readLast(3)(stored))
 
 	got, err := fake.store().CreateInvitation(context.Background(), newInvitation(t))
 	checkErr(t, err, nil)
@@ -666,7 +687,7 @@ func TestCreateInvitationWithAnOrgStatements(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(readLast(3)(named(role)))
+			fake := newFake(readLast(4)(named(role)))
 
 			invitation := newInvitation(t)
 			invitation.Org = newInvitationOrg(t, role)
@@ -688,6 +709,7 @@ func TestCreateInvitationWithAnOrgStatements(t *testing.T) {
 						"VALUES (?, ?, (SELECT ? FROM users u WHERE u.id = ? AND u.revoked_at IS NULL), ?, ?, ?)"},
 					args: []any{invitationID, store.KindInvitation, "member", "admin-1", "workshop", int64(5), "admin-1"},
 				},
+				wantEvent(invitationCreateEvent, now),
 				wantStatement{
 					fragments: []string{
 						"INSERT INTO invitation_orgs (invitation_id, org_id, role, created_at) VALUES (?, " +
@@ -707,13 +729,13 @@ func TestCreateInvitationWithAnOrgStatements(t *testing.T) {
 func TestCreateInvitationWithoutAnOrgWritesNoOrg(t *testing.T) {
 	t.Parallel()
 
-	fake := newFake(readLast(2)(invitationRow()))
+	fake := newFake(readLast(3)(invitationRow()))
 
 	_, err := fake.store().CreateInvitation(context.Background(), newInvitation(t))
 	checkErr(t, err, nil)
 
-	if len(fake.calls[0]) != 3 {
-		t.Fatalf("batch has %d statements, want 3", len(fake.calls[0]))
+	if len(fake.calls[0]) != 4 {
+		t.Fatalf("batch has %d statements, want 4: the secret, the invitation, the event and the read", len(fake.calls[0]))
 	}
 
 	for _, statement := range fake.calls[0] {
@@ -897,7 +919,7 @@ func checkCreateRefusal(t *testing.T, got store.Invitation, err error, revoked, 
 func TestCreateInvitationWithAnOrgFailures(t *testing.T) {
 	t.Parallel()
 
-	for _, f := range infraFailures(4, store.CodeInvitationCreateFailed, store.CodeInvitationCreateRejected,
+	for _, f := range infraFailures(5, store.CodeInvitationCreateFailed, store.CodeInvitationCreateRejected,
 		invitationsDescription) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
@@ -923,7 +945,7 @@ func TestCreateInvitationWithAnOrgFailures(t *testing.T) {
 func TestCreateInvitationWithAnOrgNeedsTheRowBack(t *testing.T) {
 	t.Parallel()
 
-	fake := newFake(readLast(3)())
+	fake := newFake(readLast(4)())
 
 	invitation := newInvitation(t)
 	invitation.Org = newInvitationOrg(t, "member")
@@ -945,9 +967,9 @@ func TestUpdateNumInvitesStatement(t *testing.T) {
 		t.Run(strconv.FormatInt(n, 10), func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(returning())
+			fake := newFake(editedRows())
 
-			_, _, err := fake.store().UpdateNumInvites(context.Background(), invID(t), invNum(t, n), now)
+			_, _, err := fake.store().UpdateNumInvites(context.Background(), invID(t), invNum(t, n), now, invitationEditEvent)
 			if !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("error = %v, want ErrNotFound", err)
 			}
@@ -972,6 +994,13 @@ func TestUpdateNumInvitesStatement(t *testing.T) {
 						"(SELECT o.role FROM invitation_orgs o WHERE o.invitation_id = invitations.id) AS org_role",
 				},
 				args: []any{n, n, invitationID, now.Unix()},
+			}, wantStatement{
+				fragments: []string{
+					"INSERT INTO audit_events (id, at, type, user_id", "WHERE changes() > 0",
+					"EXISTS (SELECT 1 FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind " +
+						"WHERE i.id = ?15 AND i.num_invites = ?16 AND (s.revoked_at IS NULL OR s.revoked_at > ?17))",
+				},
+				args: append(eventArgs(invitationEditEvent, firstEventID, now), invitationID, n, now.Unix()),
 			})
 		})
 	}
@@ -981,14 +1010,19 @@ func TestUpdateNumInvitesStatement(t *testing.T) {
 func TestRevokeInvitationStatements(t *testing.T) {
 	t.Parallel()
 
-	fake := newFake(readLast(1)())
+	fake := newFake(readLast(3)())
 
-	_, err := fake.store().RevokeInvitation(context.Background(), invID(t), now)
+	_, err := fake.store().RevokeInvitation(context.Background(), invID(t), now, invitationEndEvent)
 	if !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("error = %v, want ErrNotFound", err)
 	}
 
 	checkBatch(t, fake,
+		wantStatement{
+			fragments: []string{"UPDATE secrets SET revoked_at = ?1 WHERE id = ?2 AND kind = ?3 AND revoked_at IS NULL"},
+			args:      []any{now.Unix(), invitationID, store.KindInvitation},
+		},
+		wantEventIfChanged(invitationEndEvent, now),
 		wantStatement{
 			fragments: []string{"UPDATE secrets SET revoked_at = min(COALESCE(revoked_at, ?1), ?1) WHERE id = ?2 AND kind = ?3"},
 			args:      []any{now.Unix(), invitationID, store.KindInvitation},
@@ -1017,9 +1051,9 @@ func TestRevokeInvitationReturnsTheRowAsLeft(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(readLast(1)(test.row))
+			fake := newFake(readLast(3)(test.row))
 
-			got, err := fake.store().RevokeInvitation(context.Background(), invID(t), now)
+			got, err := fake.store().RevokeInvitation(context.Background(), invID(t), now, invitationEndEvent)
 			checkErr(t, err, nil)
 
 			if got.RevokedAt == nil || *got.RevokedAt != test.at {
@@ -1037,7 +1071,7 @@ func TestInvitationQueriesNeverReturnTheToken(t *testing.T) {
 
 	for _, name := range []string{
 		"listInvitationsQuery", "readInvitationQuery", "insertInvitationQuery",
-		"updateNumInvitesQuery", "revokeInvitationSecretQuery",
+		"updateNumInvitesQuery", "revokeInvitationSecretQuery", "firstRevokeInvitationSecretQuery",
 	} {
 		query, ok := queries[name]
 		if !ok {
@@ -1068,14 +1102,21 @@ func TestInvitationFailures(t *testing.T) {
 		{name: "get", failed: store.CodeInvitationReadFailed, rejected: store.CodeInvitationReadRejected,
 			run: func(s *store.Store) error { return lastErr(s.GetInvitation(ctx, id)) }},
 		{name: "update", failed: store.CodeInvitationUpdateFailed, rejected: store.CodeInvitationUpdateRejected,
-			run: func(s *store.Store) error { return lastErr2(s.UpdateNumInvites(ctx, id, invNum(t, 3), now)) }},
+			run: func(s *store.Store) error {
+				return lastErr2(s.UpdateNumInvites(ctx, id, invNum(t, 3), now, invitationEditEvent))
+			}},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			runFailures(t, 1, test.failed, test.rejected, invitationsDescription, test.run)
+			statements := 1
+			if test.name == "update" {
+				statements = 2
+			}
+
+			runFailures(t, statements, test.failed, test.rejected, invitationsDescription, test.run)
 		})
 	}
 }
@@ -1085,9 +1126,9 @@ const invitationsDescription = "invitations are temporarily unavailable"
 func TestRevokeInvitationFailures(t *testing.T) {
 	t.Parallel()
 
-	runDefectFailures(t, 2, store.CodeInvitationRevokeFailed, store.CodeInvitationRevokeRejected,
+	runDefectFailures(t, 4, store.CodeInvitationRevokeFailed, store.CodeInvitationRevokeRejected,
 		invitationsDescription, func(s *store.Store) error {
-			return lastErr(s.RevokeInvitation(context.Background(), invID(t), now))
+			return lastErr(s.RevokeInvitation(context.Background(), invID(t), now, invitationEndEvent))
 		})
 }
 
@@ -1095,7 +1136,7 @@ func TestRevokeInvitationFailures(t *testing.T) {
 func TestCreateInvitationFailures(t *testing.T) {
 	t.Parallel()
 
-	for _, f := range infraFailures(3, store.CodeInvitationCreateFailed, store.CodeInvitationCreateRejected,
+	for _, f := range infraFailures(4, store.CodeInvitationCreateFailed, store.CodeInvitationCreateRejected,
 		invitationsDescription) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()

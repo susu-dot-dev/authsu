@@ -49,7 +49,7 @@ type Store interface {
 	// store.ErrConflict.
 	PatchAgent(ctx context.Context, owner string, id input.ID, patch store.AgentPatch) (store.Agent, error)
 	// RevokeAgent revokes an agent and its keys, or returns store.ErrNotFound.
-	RevokeAgent(ctx context.Context, owner string, id input.ID, now time.Time) (store.Agent, error)
+	RevokeAgent(ctx context.Context, owner string, id input.ID, now time.Time, audit store.Audit) (store.Agent, error)
 }
 
 // Deps are the collaborators of Routes. All are required.

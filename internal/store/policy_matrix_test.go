@@ -317,9 +317,9 @@ func checkRevocation(t *testing.T, db testDB, world pmWorld, byMember bool, acto
 
 	var err error
 	if byMember {
-		_, err = db.store().RevokeMember(t.Context(), id, by, now)
+		_, err = db.store().RevokeMember(t.Context(), id, by, now, anEvent(store.EventUserRevoke))
 	} else {
-		_, err = db.store().RevokeUser(t.Context(), id, by, now)
+		_, err = db.store().RevokeUser(t.Context(), id, by, now, anEvent(store.EventUserRevoke))
 	}
 
 	want := world.mayRevoke(actor, overrides, target)

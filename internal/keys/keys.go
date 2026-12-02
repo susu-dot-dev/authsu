@@ -37,7 +37,9 @@ type Store interface {
 	RenameKey(ctx context.Context, owner string, id input.ID, name input.KeyName, now time.Time) (store.Key, error)
 	// RevokeKey revokes a key other than except, the secret the request
 	// presented, or returns store.ErrNotFound (which includes except).
-	RevokeKey(ctx context.Context, owner string, id input.ID, except string, now time.Time) (store.Key, error)
+	RevokeKey(
+		ctx context.Context, owner string, id input.ID, except string, now time.Time, audit store.Audit,
+	) (store.Key, error)
 }
 
 // Deps are the collaborators of Routes. All are required.

@@ -207,6 +207,8 @@ func (h *handlers) createAccount(
 		AAGUID:       formatAAGUID(ok.credential.AAGUID),
 		Transports:   ok.credential.Transports,
 		CreatedAt:    now,
+		// No caller is authenticated yet: the new account is the one the event belongs to.
+		Audit: auth.AuditNoCaller(store.EventAccountRegister, call.Request.Client).ForUser(userID).Target(userID),
 	})
 	if errors.Is(err, store.ErrConflict) {
 		return FinishResponse{}, apierr.Wrap(err, apierr.Conflict, CodeAcceptFailed, descConflict)

@@ -1100,3 +1100,54 @@ func TestServeAnyHasNoContentTypeRule(t *testing.T) {
 		}
 	}
 }
+
+// TestServeObservesTheCaller: the request a handler gets carries what the connection and the headers showed
+// of the caller, and the facts only the Worker can read, as they were given: nothing is trusted or bounded here.
+func TestServeObservesTheCaller(t *testing.T) {
+	t.Parallel()
+
+	edge := map[string]string{httpapi.EdgeCountry: "NL", httpapi.EdgeColo: "AMS"}
+
+	ctx := httpapi.WithEdge(t.Context(), edge)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/x", strings.NewReader(helloBody))
+	req.RemoteAddr = "203.0.113.9"
+	req.Header.Set("Content-Type", jsonType)
+	req.Header.Set("User-Agent", "Tester/1")
+	req.Header.Set("Cf-Ray", "8a1b-AMS")
+
+	var got httpapi.Request
+
+	rec := httptest.NewRecorder()
+	handler := func(r httpapi.Request) result.Result[httpapi.Response] {
+		got = r
+
+		return result.Ok(httpapi.Response{Status: http.StatusNoContent, Body: nil})
+	}
+
+	serve(http.MethodPost, func(httpapi.Request, *apierr.Error) {}, handler).ServeHTTP(rec, req)
+
+	want := httpapi.Client{IP: "203.0.113.9", UserAgent: "Tester/1", Ray: "8a1b-AMS", Edge: edge}
+	if got.Client.IP != want.IP || got.Client.UserAgent != want.UserAgent || got.Client.Ray != want.Ray ||
+		!maps.Equal(got.Client.Edge, want.Edge) {
+		t.Errorf("Client = %+v, want %+v", got.Client, want)
+	}
+}
+
+// TestServeWithoutEdgeFacts: a request that carries none (a local run, a test) has no edge facts and no
+// error, since the audit log records only what it was given.
+func TestServeWithoutEdgeFacts(t *testing.T) {
+	t.Parallel()
+
+	var got httpapi.Request
+
+	run(t, call{method: http.MethodPost, target: "/x", body: helloBody, contentType: nil},
+		func(req httpapi.Request) result.Result[httpapi.Response] {
+			got = req
+
+			return result.Ok(httpapi.Response{Status: http.StatusNoContent, Body: nil})
+		})
+
+	if got.Client.Edge != nil || got.Client.Ray != "" || got.Client.UserAgent != "" {
+		t.Errorf("Client = %+v, want no edge facts, ray or user agent", got.Client)
+	}
+}

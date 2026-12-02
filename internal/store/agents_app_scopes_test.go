@@ -320,6 +320,7 @@ func TestCreateAgentWritesNoAppScopes(t *testing.T) {
 				ID: created, Owner: sqOwner, Name: name, Scopes: `["agent:read"]`, KeyScope: `[]`,
 				CreatedBy: test.createdBy, Profile: profile, MaxActive: 25,
 				KeyID: sqOther, KeyHash: hashOf(91), KeyExpiresAt: farFuture, CreatedAt: now,
+				Audit: anEvent(store.EventAgentCreate),
 			})
 			if err != nil {
 				t.Fatalf("CreateAgent: %v", err)

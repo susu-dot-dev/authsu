@@ -129,6 +129,8 @@ type storeCall struct {
 	n       int64
 	now     time.Time
 	created store.NewInvitation
+	// audit is the event an update or a revoke was given.
+	audit store.Audit
 }
 
 type fakeStore struct {
@@ -185,9 +187,9 @@ func (f *fakeStore) CreateInvitation(_ context.Context, in store.NewInvitation) 
 }
 
 func (f *fakeStore) UpdateNumInvites(
-	_ context.Context, id input.ID, n input.NumInvites, now time.Time,
+	_ context.Context, id input.ID, n input.NumInvites, now time.Time, audit store.Audit,
 ) (store.Invitation, bool, error) {
-	f.calls = append(f.calls, storeCall{op: opUpdate, id: id.String(), n: n.Int64(), now: now})
+	f.calls = append(f.calls, storeCall{op: opUpdate, id: id.String(), n: n.Int64(), now: now, audit: audit})
 
 	if f.err != nil {
 		return store.Invitation{}, false, f.err
@@ -196,8 +198,10 @@ func (f *fakeStore) UpdateNumInvites(
 	return f.updated, f.applied, nil
 }
 
-func (f *fakeStore) RevokeInvitation(_ context.Context, id input.ID, now time.Time) (store.Invitation, error) {
-	f.calls = append(f.calls, storeCall{op: opRevoke, id: id.String(), now: now})
+func (f *fakeStore) RevokeInvitation(
+	_ context.Context, id input.ID, now time.Time, audit store.Audit,
+) (store.Invitation, error) {
+	f.calls = append(f.calls, storeCall{op: opRevoke, id: id.String(), now: now, audit: audit})
 
 	return f.revoked, f.err
 }
@@ -384,6 +388,16 @@ func (h *harness) session(owner, role string) *http.Cookie {
 	}
 
 	return auth.SessionCookie(issued)
+}
+
+// eventFor is the audit event an invitation route is expected to write when an administrator signed in
+// with session() calls it. That session's id is its owner's, so the credential and the account share one.
+// The event is in the caller's own history, and records what the connection showed.
+func eventFor(kind, owner, target string) store.Audit {
+	return store.Audit{
+		Type: kind, UserID: owner, CredentialKind: auth.KindSession, SecretID: owner,
+		TargetID: target, Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
+	}
 }
 
 func (h *harness) admin() *http.Cookie  { return h.session(adminID, auth.RoleAdmin) }

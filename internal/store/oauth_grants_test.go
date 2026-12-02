@@ -227,9 +227,18 @@ type grantRead struct {
 	call func(*store.Store) ([]store.Grant, error)
 }
 
+// Events the grant tests give and expect back.
+//
+//nolint:gochecknoglobals // fixed events shared by the table tests
+var (
+	grantCreateEvent = anEvent(store.EventGrantCreate)
+	grantRevokeEvent = anEvent(store.EventGrantRevoke)
+)
+
+// afterRevokes is the revoke's four results: the grant's revoke, its event, the access token's revoke and the read.
 func afterRevokes(rows ...[]any) outcome {
 	return outcome{results: []store.Result{
-		{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 0, Rows: rows},
+		{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 0, Rows: rows},
 	}, err: nil}
 }
 
@@ -257,7 +266,9 @@ func grantReadOps(t *testing.T) []grantRead {
 		},
 		{
 			name: "revoke", rejected: store.CodeGrantRevokeRejected, one: true, outcome: afterRevokes,
-			call: func(s *store.Store) ([]store.Grant, error) { return single(s.RevokeGrant(ctx, grantOwner, id, now)) },
+			call: func(s *store.Store) ([]store.Grant, error) {
+				return single(s.RevokeGrant(ctx, grantOwner, id, now, grantRevokeEvent))
+			},
 		},
 	}
 }
@@ -535,6 +546,7 @@ func grantRequestOf(t *testing.T) store.GrantRequest {
 		CodeChallenge: mustVerifier(t, strings.Repeat("a", 43)).Challenge(), Nonce: nil,
 		SessionID: grantSession, GrantedFrom: hashOf(2), CodeHash: hashOf(1),
 		RetainUntil: now.Add(10 * time.Minute), CreatedAt: now,
+		Audit: anEvent(store.EventGrantCreate),
 	}
 }
 
@@ -559,6 +571,7 @@ func userGrantCases(t *testing.T) []userGrantCase {
 
 	typical := grantRequestOf(t)
 	typical.ClientID = trustedClientID(t)
+	typical.Audit = grantCreateEvent
 
 	nonce := mustNonce(t, "n-0S6_WzA2Mj")
 
@@ -571,6 +584,7 @@ func userGrantCases(t *testing.T) []userGrantCase {
 	every.CodeChallenge = mustVerifier(t, strings.Repeat("Zy-._~9", 10)).Challenge()
 	every.SessionID, every.GrantedFrom, every.CodeHash = grantIDAt(9), hashOf(4), hashOf(3)
 	every.RetainUntil, every.CreatedAt = now.Add(12*time.Minute), now.Add(time.Second)
+	every.Audit = anEvent(store.EventGrantCreate)
 
 	return []userGrantCase{
 		{name: "the app resource and no nonce", grant: store.UserGrant{GrantRequest: typical, Trusted: trustedList()}},
@@ -592,6 +606,7 @@ func agentGrantCases(t *testing.T) []agentGrantCase {
 	t.Helper()
 
 	typical := store.AgentGrant{GrantRequest: grantRequestOf(t), AgentID: grantAgent, NewAgent: nil}
+	typical.Audit = grantCreateEvent
 
 	nonce := mustNonce(t, "n-0S6_WzA2Mj")
 
@@ -607,12 +622,14 @@ func agentGrantCases(t *testing.T) []agentGrantCase {
 	withAgent.CodeChallenge = mustVerifier(t, strings.Repeat("Zy-._~9", 10)).Challenge()
 	withAgent.SessionID, withAgent.GrantedFrom, withAgent.CodeHash = grantIDAt(9), hashOf(4), hashOf(3)
 	withAgent.RetainUntil, withAgent.CreatedAt = now.Add(12*time.Minute), now.Add(time.Second)
+	withAgent.Audit = anEvent(store.EventGrantCreate)
 
 	onAuth := typical
 	onAuth.ID = grantIDAt(11)
 	onAuth.Resource = mustAuthResourceID(t)
 	onAuth.Scope = mustScopeOf(t, onAuth.Resource, "openid org:read agent:read")
 	onAuth.GrantedFrom, onAuth.CodeHash = hashOf(6), hashOf(5)
+	onAuth.Audit = anEvent(store.EventGrantCreate)
 
 	return []agentGrantCase{
 		{name: "an existing agent and no nonce", grant: typical, newAgent: false},
@@ -655,6 +672,7 @@ func userGrantWant(grant store.UserGrant) []wantStatement {
 				grant.GrantedFrom, jsonList(grant.Trusted),
 			},
 		},
+		wantEvent(grant.Audit, grant.CreatedAt),
 	}
 }
 
@@ -707,18 +725,19 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 				grant.GrantedFrom,
 			},
 		},
+		wantEvent(grant.Audit, grant.CreatedAt),
 	)
 }
 
 func agentGrantStatements(newAgent bool) int {
 	if newAgent {
-		return 3
+		return 4
 	}
 
-	return 2
+	return 3
 }
 
-const userGrantStatements = 2
+const userGrantStatements = 3
 
 func TestCreateUserGrantStatements(t *testing.T) {
 	t.Parallel()
@@ -755,7 +774,7 @@ func TestCreateAgentGrantStatements(t *testing.T) {
 
 			checkBatch(t, fake, agentGrantWant(test.grant)...)
 
-			challenge, _ := fake.calls[0][len(fake.calls[0])-1].Args[9].(string)
+			challenge, _ := fake.calls[0][len(fake.calls[0])-2].Args[9].(string)
 			if len(challenge) != input.CodeChallengeLen {
 				t.Errorf("code_challenge argument = %q, want %d characters", challenge, input.CodeChallengeLen)
 			}
@@ -1140,6 +1159,7 @@ func revokeGrantStatements() []wantStatement {
 			},
 			args: []any{now.Unix(), grantTarget, grantOwner},
 		},
+		wantEventIfChanged(grantRevokeEvent, now),
 		{
 			fragments: []string{
 				// The grant's access token, under the same conditions on the grant.
@@ -1176,7 +1196,8 @@ func TestRevokeGrant(t *testing.T) {
 		{name: "revoked now", outcome: afterRevokes(grantRevokedRow()), want: revoked},
 		{name: "revoked already: the writes changed nothing", want: revoked, outcome: outcome{
 			results: []store.Result{
-				{Changes: 0, Rows: nil}, {Changes: 0, Rows: nil}, {Changes: 0, Rows: [][]any{grantRevokedRow()}},
+				{Changes: 0, Rows: nil}, {Changes: 0, Rows: nil}, {Changes: 0, Rows: nil},
+				{Changes: 0, Rows: [][]any{grantRevokedRow()}},
 			},
 			err: nil,
 		}},
@@ -1189,7 +1210,7 @@ func TestRevokeGrant(t *testing.T) {
 
 			fake := newFake(test.outcome)
 
-			got, err := fake.store().RevokeGrant(context.Background(), grantOwner, mustGrantID(t), now)
+			got, err := fake.store().RevokeGrant(context.Background(), grantOwner, mustGrantID(t), now, grantRevokeEvent)
 
 			if !errors.Is(err, test.err) {
 				t.Fatalf("error = %v, want %v", err, test.err)
@@ -1207,7 +1228,7 @@ func TestRevokeGrant(t *testing.T) {
 func TestRevokeGrantFailures(t *testing.T) {
 	t.Parallel()
 
-	failures := grantWriteFailures(3, store.CodeGrantRevokeFailed, store.CodeGrantRevokeRejected, grantsUnavailable)
+	failures := grantWriteFailures(4, store.CodeGrantRevokeFailed, store.CodeGrantRevokeRejected, grantsUnavailable)
 
 	for _, f := range failures {
 		t.Run(f.name, func(t *testing.T) {
@@ -1215,7 +1236,7 @@ func TestRevokeGrantFailures(t *testing.T) {
 
 			fake := newFake(f.outcome)
 
-			_, err := fake.store().RevokeGrant(context.Background(), grantOwner, mustGrantID(t), now)
+			_, err := fake.store().RevokeGrant(context.Background(), grantOwner, mustGrantID(t), now, grantRevokeEvent)
 
 			checkFailure(t, err, f)
 

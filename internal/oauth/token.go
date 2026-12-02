@@ -255,11 +255,14 @@ func (d Deps) fromCode(tc tokenCall, params httpapi.Params, table audience.Table
 }
 
 func (d Deps) redeem(tc tokenCall, req codeRequest, key config.SigningKey) result.Result[TokenResponse] {
+	// The account and the grant are read from the grant in the write, not taken from here.
+	event := auth.AuditNoCaller(store.EventCodeExchange, tc.call.Request.Client)
+
 	return d.issueTokens(tc.now).
 		Then(func(issued issuedTokens) (TokenResponse, error) {
 			exchanged, err := d.Store.ExchangeCode(tc.call.Request.Context, store.CodeExchange{
 				Code: req.code, ClientID: req.client, RedirectURI: req.redirect, Verifier: req.verifier,
-				Resource: req.resource, CodeLifetime: auth.CodeLifetime, Tokens: issued.newTokens(),
+				Resource: req.resource, CodeLifetime: auth.CodeLifetime, Tokens: issued.newTokens(), Audit: event,
 			}, tc.now)
 			if err != nil {
 				return TokenResponse{}, rejected(err)

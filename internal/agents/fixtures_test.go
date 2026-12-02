@@ -153,6 +153,8 @@ type storeCall struct {
 	// agent's (confined, to its sandbox or to none) and not the user's.
 	confined   bool
 	confinedTo string
+	// audit is the event a create or a revoke was given.
+	audit store.Audit
 }
 
 // fakeSandbox is a sandbox as the fake database holds it: who administers it,
@@ -400,8 +402,10 @@ func mergeProfile(stored, patch string) string {
 
 // RevokeAgent is the contract of store.RevokeAgent: an agent already revoked
 // keeps its earlier time.
-func (f *fakeStore) RevokeAgent(_ context.Context, owner string, id input.ID, now time.Time) (store.Agent, error) {
-	f.calls = append(f.calls, storeCall{method: methodRevoke, owner: owner, id: id.String(), now: now})
+func (f *fakeStore) RevokeAgent(
+	_ context.Context, owner string, id input.ID, now time.Time, audit store.Audit,
+) (store.Agent, error) {
+	f.calls = append(f.calls, storeCall{method: methodRevoke, owner: owner, id: id.String(), now: now, audit: audit})
 
 	err := f.fail(methodRevoke)
 	if err != nil {
@@ -694,6 +698,18 @@ func newRig(t *testing.T) *rig {
 
 // newID is the routes' id source: the new agent's id first, then its key's, and
 // distinct ones after that.
+// firstSessionID is the id of the first session the rig signs in, which is the credential of a request made with it.
+const firstSessionID = "00000000-0000-7000-8000-000000005001"
+
+// eventFor is the audit event an agent route is expected to write: in the owner's history, made with
+// the session the request was signed in with, naming the agent it acted on, and with what the connection showed.
+func eventFor(kind, target, session string) store.Audit {
+	return store.Audit{
+		Type: kind, UserID: userA, CredentialKind: auth.KindSession, SecretID: session, TargetID: target,
+		Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
+	}
+}
+
 func (r *rig) newID() string {
 	r.ids++
 

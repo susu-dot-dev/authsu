@@ -712,6 +712,7 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 	invitation.ExpiresAt = invExpiry(t, now.Add(input.ExpiryHorizon).Unix(), now)
 	invitation.CreatedAt = farthest
 	invitation.Org = newInvitationOrg(t, "admin")
+	invitation.Audit = anEvent(store.EventInvitationAdd)
 
 	return map[string]func(*store.Store){
 		"ResolveSession": func(s *store.Store) {
@@ -723,10 +724,12 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 		"CreateSession": func(s *store.Store) {
 			_ = s.CreateSession(ctx, store.NewSession{
 				ID: "id", Hash: hashOf(1), CredentialRowID: "cred", GrantedFrom: hashOf(2), ExpiresAt: farthest,
-				Flags: 0xff, CreatedAt: farthest,
+				Flags: 0xff, CreatedAt: farthest, Audit: anEvent(store.EventSessionCreate),
 			})
 		},
-		"RevokeSecret": func(s *store.Store) { _, _ = s.RevokeSecret(ctx, "user", "id", farthest) },
+		"RevokeSecret": func(s *store.Store) {
+			_, _ = s.RevokeSecret(ctx, "user", "id", farthest, anEvent(store.EventSessionRevoke))
+		},
 		"RedeemableInvitationType": func(s *store.Store) {
 			_, _, _ = s.RedeemableInvitationType(ctx, mustInvitationToken(t, 3), nil, farthest)
 		},
@@ -735,11 +738,14 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 		},
 		"PasskeyEnrollment": func(s *store.Store) { _, _, _ = s.PasskeyEnrollment(ctx, "user", "session", farthest) },
 		"AddAccountPasskey": func(s *store.Store) {
-			_, _ = s.AddAccountPasskey(ctx, "user", "session", store.NewAccountPasskey{}, farthest)
+			_, _ = s.AddAccountPasskey(ctx, "user", "session", store.NewAccountPasskey{
+				Audit: anEvent(store.EventPasskeyAdd),
+			}, farthest)
 		},
 		"CreateAccount": func(s *store.Store) {
 			_ = s.CreateAccount(ctx, newAccount(t, func(a *store.NewAccount) {
 				a.Flags, a.CreatedAt, a.FirstRunExpiresAt = 0xff, farthest, farthest
+				a.Audit = anEvent(store.EventAccountRegister)
 			}))
 		},
 		"CredentialByID":  func(s *store.Store) { _, _, _ = s.CredentialByID(ctx, []byte{1}) },
@@ -750,15 +756,21 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 			_, _ = s.CreateInvitation(ctx, invitation)
 		},
 		"UpdateNumInvites": func(s *store.Store) {
-			_, _, _ = s.UpdateNumInvites(ctx, invID(t), invNum(t, input.MaxNumInvites), farthest)
+			most := invNum(t, input.MaxNumInvites)
+
+			_, _, _ = s.UpdateNumInvites(ctx, invID(t), most, farthest, anEvent(store.EventInvitationEdit))
 		},
-		"RevokeInvitation": func(s *store.Store) { _, _ = s.RevokeInvitation(ctx, invID(t), farthest) },
+		"RevokeInvitation": func(s *store.Store) {
+			_, _ = s.RevokeInvitation(ctx, invID(t), farthest, anEvent(store.EventInvitationEnd))
+		},
 		"ListUsers": func(s *store.Store) {
 			_, _ = s.ListUsers(ctx, orgCursorOf(t, userID1), orgLimitOf(t, "100"))
 		},
 		"GetUser": func(s *store.Store) { _, _ = s.GetUser(ctx, mustUserID(t, userID1)) },
 		"RevokeUser": func(s *store.Store) {
-			_, _ = s.RevokeUser(ctx, mustUserID(t, userID1), store.ActorFor(userID2, true), farthest)
+			by := store.ActorFor(userID2, true)
+
+			_, _ = s.RevokeUser(ctx, mustUserID(t, userID1), by, farthest, anEvent(store.EventUserRevoke))
 		},
 		"ListAgents": func(s *store.Store) {
 			filter := mustAgentFilter(t, strings.Repeat("z", input.MaxLabelBytes))
@@ -775,10 +787,13 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 				ID: "id", Owner: "owner", Name: mustAgentName(t, "agent"), Scopes: "[]", KeyScope: "[]", MaxActive: 1 << 30,
 				KeyID: "key-id", KeyHash: hashOf(1), KeyExpiresAt: farthest, CreatedAt: farthest,
 				Labels: mustAgentLabelSet(t, longestLabelSet()...), Sandbox: mustAgentSandboxID(t, agentSandbox),
+				Audit: anEvent(store.EventAgentCreate),
 			})
 		},
-		"PatchAgent":  func(s *store.Store) { _, _ = s.PatchAgent(ctx, "owner", agentID, largestPatch(t)) },
-		"RevokeAgent": func(s *store.Store) { _, _ = s.RevokeAgent(ctx, "owner", agentID, farthest) },
+		"PatchAgent": func(s *store.Store) { _, _ = s.PatchAgent(ctx, "owner", agentID, largestPatch(t)) },
+		"RevokeAgent": func(s *store.Store) {
+			_, _ = s.RevokeAgent(ctx, "owner", agentID, farthest, anEvent(store.EventAgentRevoke))
+		},
 		"ListKeys": func(s *store.Store) {
 			_, _ = s.ListKeys(ctx, "owner", mustAgentCursor(t, agentIDAt(1)), mustAgentLimit(t, "100"))
 		},
@@ -787,6 +802,7 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 			_ = s.CreateKey(ctx, store.NewKey{
 				ID: "key-id", Owner: "owner", Name: mustKeyName(t, strings.Repeat("\U00010000", input.MaxKeyNameRunes)),
 				Scope: "[]", Hash: hashOf(1), ExpiresAt: farthest, MaxActive: 1 << 30, CreatedAt: farthest,
+				Audit: anEvent(store.EventKeyCreate),
 			})
 		},
 		"RenameKey": func(s *store.Store) {
@@ -794,7 +810,9 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 
 			_, _ = s.RenameKey(ctx, "owner", agentID, worst, farthest)
 		},
-		"RevokeKey": func(s *store.Store) { _, _ = s.RevokeKey(ctx, "owner", agentID, "presented", farthest) },
+		"RevokeKey": func(s *store.Store) {
+			_, _ = s.RevokeKey(ctx, "owner", agentID, "presented", farthest, anEvent(store.EventKeyRevoke))
+		},
 		"CreateAgentGrant": func(s *store.Store) {
 			_ = s.CreateAgentGrant(ctx, oauthWorstGrant(t, farthest))
 		},
@@ -804,11 +822,14 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 		"ListGrants": func(s *store.Store) {
 			_, _ = s.ListGrants(ctx, "owner", mustAgentCursor(t, agentIDAt(1)), mustAgentLimit(t, "100"))
 		},
-		"GetGrant":    func(s *store.Store) { _, _ = s.GetGrant(ctx, "owner", agentID) },
-		"RevokeGrant": func(s *store.Store) { _, _ = s.RevokeGrant(ctx, "owner", agentID, farthest) },
+		"GetGrant": func(s *store.Store) { _, _ = s.GetGrant(ctx, "owner", agentID) },
+		"RevokeGrant": func(s *store.Store) {
+			_, _ = s.RevokeGrant(ctx, "owner", agentID, farthest, anEvent(store.EventGrantRevoke))
+		},
 		"ExchangeCode": func(s *store.Store) {
 			exchange := exchangeCases(t)[0].exchange
 			exchange.Tokens = oauthWorstTokens(farthest)
+			exchange.Audit = anEvent(store.EventCodeExchange)
 
 			_, _ = s.ExchangeCode(ctx, exchange, farthest)
 		},
@@ -838,10 +859,14 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 			})
 		},
 		"RevokeRefreshToken": func(s *store.Store) {
-			_ = s.RevokeRefreshToken(ctx, mustRefreshToken(t, 3), oauthWorstClientID(t), farthest)
+			client, event := oauthWorstClientID(t), anEvent(store.EventTokenRevoke)
+
+			_ = s.RevokeRefreshToken(ctx, mustRefreshToken(t, 3), client, farthest, event)
 		},
 		"RevokeAccessToken": func(s *store.Store) {
-			_ = s.RevokeAccessToken(ctx, mustAccessToken(t, 3), oauthWorstClientID(t), farthest)
+			client, event := oauthWorstClientID(t), anEvent(store.EventTokenRevoke)
+
+			_ = s.RevokeAccessToken(ctx, mustAccessToken(t, 3), client, farthest, event)
 		},
 		"CreateSandbox": func(s *store.Store) {
 			_, _ = s.CreateSandbox(ctx, store.NewSandbox{
@@ -871,7 +896,9 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 		"SetMemberAdmin": func(s *store.Store) {
 			_, _ = s.SetMemberAdmin(ctx, agentID, true, store.ActorFor("owner", true), farthest)
 		},
-		"RevokeMember": func(s *store.Store) { _, _ = s.RevokeMember(ctx, agentID, store.ActorFor("owner", true), farthest) },
+		"RevokeMember": func(s *store.Store) {
+			_, _ = s.RevokeMember(ctx, agentID, store.ActorFor("owner", true), farthest, anEvent(store.EventUserRevoke))
+		},
 	}
 }
 

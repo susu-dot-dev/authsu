@@ -189,9 +189,10 @@ func (f *fakeStore) SetMemberAdmin(
 }
 
 func (f *fakeStore) RevokeMember(
-	_ context.Context, id input.ID, by store.Actor, now time.Time,
+	_ context.Context, id input.ID, by store.Actor, now time.Time, audit store.Audit,
 ) (store.Member, error) {
-	f.recordf("RevokeMember id=%s %s at=%d", id, actorText(by), now.Unix())
+	f.recordf("RevokeMember id=%s %s at=%d audit=%s user=%s actor=%s target=%s", id, actorText(by), now.Unix(),
+		audit.Type, audit.UserID, audit.ActorUserID, audit.TargetID)
 
 	return f.revokeMember.value, f.revokeMember.err
 }

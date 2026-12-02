@@ -242,6 +242,7 @@ func (tt validCase) stored(t *testing.T, creator string) store.NewInvitation {
 	want := store.NewInvitation{
 		ID: newInvID, TokenHash: hashOf(codeOf(sequence(0, secret.BodyBytes))), Type: typeCustom,
 		Label: label, NumInvites: num, ExpiresAt: expiry, CreatedBy: creator, CreatedAt: fixedNow(),
+		Audit: eventFor(store.EventInvitationAdd, creator, newInvID),
 	}
 
 	return want

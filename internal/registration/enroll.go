@@ -125,8 +125,10 @@ func (h *handlers) addPasskey(
 	call *auth.Call, account store.EnrollmentAccount, ok verified, now time.Time,
 ) (enrollResult, error) {
 	hash := sha256.Sum256(ok.challenge)
+	rowID := h.newID()
 	key := store.NewAccountPasskey{
-		UserHandle: account.UserHandle, ChallengeHash: hash[:], CredentialRowID: h.newID(),
+		UserHandle: account.UserHandle, ChallengeHash: hash[:], CredentialRowID: rowID,
+		Audit:        call.Audit(store.EventPasskeyAdd).Target(rowID),
 		CredentialID: ok.credential.ID, PublicKey: ok.credential.PublicKey, Flags: ok.credential.Flags.Stored(),
 		AAGUID: formatAAGUID(ok.credential.AAGUID), Transports: ok.credential.Transports,
 	}

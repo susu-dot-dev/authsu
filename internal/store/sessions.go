@@ -31,6 +31,9 @@ type NewSession struct {
 	ExpiresAt time.Time
 
 	CreatedAt time.Time
+
+	// Audit is the login's event, written in the same batch.
+	Audit Audit
 }
 
 // CreateSession records the login's flags and issues the session atomically.
@@ -43,9 +46,8 @@ func (s *Store) CreateSession(ctx context.Context, session NewSession) error {
 	_, err := s.run(ctx, o,
 		Statement{Query: updateFlagsQuery, Args: []any{int64(session.Flags), session.CredentialRowID}},
 		insertSecret(session.ID, KindSession, session.Hash, session.ExpiresAt.Unix(), session.CreatedAt.Unix()),
-		Statement{Query: insertSessionQuery, Args: []any{
-			session.ID, KindSession, session.CredentialRowID, session.CredentialRowID, session.GrantedFrom,
-		}},
+		Write(insertSessionQuery, session.ID, KindSession, session.CredentialRowID, session.CredentialRowID,
+			session.GrantedFrom).AlwaysAudited(session.Audit, session.CreatedAt),
 	)
 
 	return err

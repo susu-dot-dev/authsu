@@ -121,8 +121,12 @@ func toolCases() []toolCase {
 		{
 			tool: "revoke_invitation", arguments: `{"id":"` + someID + `"}`, scope: "invitation:revoke",
 			db: step{
-				match:   "UPDATE secrets",
-				results: []store.Result{{Changes: 1, Rows: nil}, {Changes: 0, Rows: [][]any{invitationRow()}}}, err: nil,
+				match: "UPDATE secrets",
+				results: []store.Result{
+					{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
+					{Changes: 0, Rows: [][]any{invitationRow()}},
+				},
+				err: nil,
 			},
 			wantStructured: memberStatus,
 		},
@@ -132,7 +136,8 @@ func toolCases() []toolCase {
 			db: step{
 				match: "INSERT INTO secrets",
 				results: []store.Result{
-					{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 0, Rows: [][]any{invitationRow()}},
+					{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
+					{Changes: 0, Rows: [][]any{invitationRow()}},
 				},
 				err: nil,
 			},
@@ -154,7 +159,7 @@ func toolCases() []toolCase {
 				match: selectTarget,
 				results: []store.Result{
 					{Changes: 0, Rows: [][]any{append(memberRow(), int64(0), int64(1), int64(1))}},
-					{}, {}, {Changes: 1, Rows: [][]any{userRow(someID)}}, callerStanding(),
+					{}, {}, {Changes: 1, Rows: [][]any{userRow(someID)}}, {Changes: 1, Rows: nil}, callerStanding(),
 				},
 				err: nil,
 			},
@@ -225,7 +230,7 @@ func toolCases() []toolCase {
 				match: selectTarget,
 				results: []store.Result{
 					{Changes: 0, Rows: [][]any{append(memberRow(), int64(0), int64(1), int64(1))}},
-					{}, {}, {Changes: 1, Rows: [][]any{userRow(someID)}}, callerStanding(),
+					{}, {}, {Changes: 1, Rows: [][]any{userRow(someID)}}, {Changes: 1, Rows: nil}, callerStanding(),
 				},
 				err: nil,
 			},

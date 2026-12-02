@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -168,4 +169,34 @@ func TestRevokeReadsTheClockOncePerRequest(t *testing.T) {
 	}
 
 	wantCalls(t, rg.store.calls, want)
+}
+
+// TestRevokeRecordsItsEvent: an administrator revoking an account is recorded in the history of the
+// account revoked, with the administrator as the actor and the account as the target. The event is dated by the
+// write it is attached to, which takes the request's instant.
+func TestRevokeRecordsItsEvent(t *testing.T) {
+	t.Parallel()
+
+	rg := newRig(t)
+	cookie := rg.signIn(adminID, roleAdmin)
+	rg.store.revoked = userRow(targetID)
+	rg.store.revoked.RevokedAt = new(int64(1))
+	rg.now = clockAt
+
+	rg.as(cookie, http.MethodDelete, itemPrefix+targetID)
+
+	if len(rg.store.audits) != 1 {
+		t.Fatalf("events = %d, want 1", len(rg.store.audits))
+	}
+
+	got := rg.store.audits[0]
+
+	if got.Type != store.EventUserRevoke || got.UserID != targetID || got.ActorUserID != adminID ||
+		got.TargetID != targetID || got.CredentialKind != auth.KindSession {
+		t.Errorf("event = %+v, want %s on %s by %s", got, store.EventUserRevoke, targetID, adminID)
+	}
+
+	if at := rg.store.calls[0].now; !at.Equal(clockAt) {
+		t.Errorf("revoked at %v, want %v", at, clockAt)
+	}
 }

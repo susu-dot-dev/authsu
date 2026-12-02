@@ -288,11 +288,12 @@ func TestCreateSession(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(applied(3))
+			fake := newFake(applied(4))
+			event := anEvent(store.EventSessionCreate)
 
 			err := fake.store().CreateSession(context.Background(), store.NewSession{
 				ID: "session-1", Hash: hashOf(7), CredentialRowID: "cred-row-1", GrantedFrom: granted,
-				Flags: test.flags, ExpiresAt: expires, CreatedAt: now,
+				Flags: test.flags, ExpiresAt: expires, CreatedAt: now, Audit: event,
 			})
 			checkErr(t, err, nil)
 
@@ -315,17 +316,19 @@ func TestCreateSession(t *testing.T) {
 					},
 					args: []any{"session-1", store.KindSession, "cred-row-1", "cred-row-1", granted},
 				},
+				// Last, so a login that cannot stand records nothing, and a login that stands records itself.
+				wantEvent(event, now),
 			)
 		})
 	}
 }
 
-// TestCreateSessionOrder: the session row is written last, so its failure undoes
-// the flags and the secret.
+// TestCreateSessionOrder: the session row is written before its event, so its failure undoes
+// the flags and the secret and no event is recorded for a login that did not happen.
 func TestCreateSessionOrder(t *testing.T) {
 	t.Parallel()
 
-	fake := newFake(applied(3))
+	fake := newFake(applied(4))
 
 	err := fake.store().CreateSession(context.Background(), store.NewSession{
 		ID: "session-1", Hash: hashOf(7), CredentialRowID: "cred-row-1", GrantedFrom: hashOf(8),
@@ -340,7 +343,8 @@ func TestCreateSessionOrder(t *testing.T) {
 		tables = append(tables, fields[1]+" "+fields[2])
 	}
 
-	if want := []string{"credentials SET", "INTO secrets", "INTO sessions"}; !reflect.DeepEqual(tables, want) {
+	want := []string{"credentials SET", "INTO secrets", "INTO sessions", "INTO audit_events"}
+	if !reflect.DeepEqual(tables, want) {
 		t.Errorf("statements write %q, want %q", tables, want)
 	}
 }
@@ -348,7 +352,7 @@ func TestCreateSessionOrder(t *testing.T) {
 func TestCreateSessionFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 3, store.CodeLoginAcceptFailed, store.CodeLoginAcceptRejected, loginDescription,
+	runFailures(t, 4, store.CodeLoginAcceptFailed, store.CodeLoginAcceptRejected, loginDescription,
 		func(s *store.Store) error {
 			return passErr(s.CreateSession(context.Background(), store.NewSession{
 				ID: "session-1", Hash: hashOf(7), CredentialRowID: "cred-row-1", GrantedFrom: hashOf(8),
@@ -376,9 +380,10 @@ func TestRevokeSecret(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(changed(test.changes))
+			fake := newFake(outcome{results: []store.Result{{Changes: test.changes}, {Changes: min(test.changes, 1)}}})
+			event := anEvent(store.EventSessionRevoke)
 
-			revoked, err := fake.store().RevokeSecret(context.Background(), "user-1", "secret-1", now)
+			revoked, err := fake.store().RevokeSecret(context.Background(), "user-1", "secret-1", now, event)
 
 			checkErr(t, err, test.err)
 
@@ -388,7 +393,7 @@ func TestRevokeSecret(t *testing.T) {
 
 			// Only a not-yet-revoked secret is changed, so revoking twice cannot move a
 			// revocation later; ownership is checked in the write.
-			checkBatch(t, fake, wantStatement{
+			checkStatements(t, fake, wantStatement{
 				fragments: []string{
 					"UPDATE secrets SET revoked_at = ?1",
 					"WHERE id = ?2",
@@ -397,7 +402,10 @@ func TestRevokeSecret(t *testing.T) {
 						"UNION ALL SELECT id FROM api_keys WHERE user_id = ?3)",
 				},
 				args: []any{now.Unix(), "secret-1", "user-1"},
-			})
+			},
+				// Directly after the revoke, so its change count is the revoke's: a no-op records nothing.
+				wantEventIfChanged(event, now),
+			)
 		})
 	}
 }
@@ -405,9 +413,9 @@ func TestRevokeSecret(t *testing.T) {
 func TestRevokeSecretFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 1, store.CodeSessionLogoutFailed, store.CodeSessionLogoutRejected, sessionsDescription,
+	runFailures(t, 2, store.CodeSessionLogoutFailed, store.CodeSessionLogoutRejected, sessionsDescription,
 		func(s *store.Store) error {
-			return lastErr(s.RevokeSecret(context.Background(), "user-1", "secret-1", now))
+			return lastErr(s.RevokeSecret(context.Background(), "user-1", "secret-1", now, anEvent(store.EventSessionRevoke)))
 		})
 }
 

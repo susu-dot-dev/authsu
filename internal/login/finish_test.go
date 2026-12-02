@@ -19,6 +19,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/challenge"
 	"github.com/susu-dot-dev/authsu/internal/config"
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/login"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -505,7 +506,7 @@ func TestFinishSucceeds(t *testing.T) {
 			rec := r.post(login.PathFinish, mustJSON(body))
 
 			checkLoggedIn(t, r, rec, tc.user, tc.role)
-			checkSessionWrite(t, r, unb64(t, options.PublicKey.Challenge), tc.flags)
+			checkSessionWrite(t, r, unb64(t, options.PublicKey.Challenge), tc.flags, tc.user)
 		})
 	}
 }
@@ -572,7 +573,7 @@ func checkSessionCookie(t *testing.T, rec *httptest.ResponseRecorder, issued aut
 }
 
 // checkSessionWrite: the write carries the hash of the cookie's token, never the token.
-func checkSessionWrite(t *testing.T, r *rig, challengeBytes []byte, flags uint8) {
+func checkSessionWrite(t *testing.T, r *rig, challengeBytes []byte, flags uint8, user string) {
 	t.Helper()
 
 	if len(r.store.looked) != 1 || string(r.store.looked[0]) != string(testCredID()) {
@@ -601,6 +602,12 @@ func checkSessionWrite(t *testing.T, r *rig, challengeBytes []byte, flags uint8)
 		Flags:           flags,
 		ExpiresAt:       expires,
 		CreatedAt:       r.now,
+		// No caller is authenticated at login: the account is the passkey's owner and there is no
+		// credential, so the event names the session it created and what was seen of the connection.
+		Audit: store.Audit{
+			Type: store.EventSessionCreate, UserID: user, TargetID: issued.ID,
+			Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
+		},
 	}
 
 	if len(r.store.created) != 1 || !reflect.DeepEqual(r.store.created[0], want) {

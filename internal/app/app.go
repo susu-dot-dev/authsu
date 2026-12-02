@@ -45,6 +45,9 @@ type Platform struct {
 	Log httpapi.Logger
 	// Fetch sends an outbound HTTP request; it must not follow redirects.
 	Fetch fetch.Doer
+	// Edge reads what Cloudflare reports of a request's connection, by the httpapi.Edge names. It returns nil
+	// when there is nothing to report. Only the Worker can read it.
+	Edge httpapi.EdgeReader
 }
 
 // NewHandler returns the Worker's HTTP handler, built from platform. It panics
@@ -52,14 +55,14 @@ type Platform struct {
 func NewHandler(platform Platform) http.Handler {
 	for name, missing := range map[string]bool{
 		"Exec": platform.Exec == nil, "Getenv": platform.Getenv == nil, "Log": platform.Log == nil,
-		"Fetch": platform.Fetch == nil,
+		"Fetch": platform.Fetch == nil, "Edge": platform.Edge == nil,
 	} {
 		if missing {
 			panic("app: Platform." + name + " is required")
 		}
 	}
 
-	db := store.New(platform.Exec)
+	db := store.New(platform.Exec, newID)
 
 	routes := slices.Concat(
 		[]auth.Route{healthRoute()},
@@ -102,7 +105,15 @@ func NewHandler(platform Platform) http.Handler {
 		Public: slices.Concat(oauth.PublicPaths(), mcp.PublicPaths()), None: oauth.NoCORSPaths(), Split: oauth.SplitPaths(),
 	}
 
-	return httpapi.CORS(func() string { return allowedOrigin(platform.Getenv) }, paths, handler)
+	return withEdge(platform.Edge, httpapi.CORS(func() string { return allowedOrigin(platform.Getenv) }, paths, handler))
+}
+
+// withEdge puts what the platform reports of each request's connection on its context, where the HTTP
+// boundary reads it for the audit log.
+func withEdge(edge httpapi.EdgeReader, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(httpapi.WithEdge(r.Context(), edge(r))))
+	})
 }
 
 // newID returns a fresh UUIDv7 in canonical text form.

@@ -129,7 +129,10 @@ func (d Deps) getGrant(call *auth.Call) result.Result[httpapi.Response] {
 // revokeGrant answers DELETE /api/grant/{id}. It is idempotent, and does not
 // touch the agent that holds the grant.
 func (d Deps) revokeGrant(call *auth.Call) result.Result[httpapi.Response] {
-	return result.Of(d.Store.RevokeGrant(call.Request.Context, call.Principal.UserID, call.ID(), d.Now())).
+	now := d.Now()
+	event := call.Audit(store.EventGrantRevoke).Target(call.ID().String())
+
+	return result.Of(d.Store.RevokeGrant(call.Request.Context, call.Principal.UserID, call.ID(), now, event)).
 		MapErr(grantNotFound).
 		Map(presentGrant).
 		Map(func(out GrantView) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })

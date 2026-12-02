@@ -74,8 +74,14 @@ func samplePasskey() store.NewAccountPasskey {
 	return store.NewAccountPasskey{
 		UserHandle: []byte{4}, ChallengeHash: hashOf(5), CredentialID: []byte{6}, PublicKey: []byte{7},
 		CredentialRowID: "new-row", AAGUID: "aaguid", Flags: 5, Transports: []string{"internal"},
+		Audit: passkeyAddEvent,
 	}
 }
+
+// passkeyAddEvent is the event the enrollment tests give and expect back.
+//
+//nolint:gochecknoglobals // a fixed event shared by the table tests
+var passkeyAddEvent = anEvent(store.EventPasskeyAdd)
 
 func TestAddAccountPasskey(t *testing.T) {
 	t.Parallel()
@@ -100,7 +106,8 @@ func TestAddAccountPasskey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			fake := newFake(outcome{results: []store.Result{
-				{Changes: tt.changes, Rows: nil}, {Rows: [][]any{row(tt.atCap)}, Changes: 0},
+				{Changes: tt.changes, Rows: nil}, {Changes: min(tt.changes, 1), Rows: nil},
+				{Rows: [][]any{row(tt.atCap)}, Changes: 0},
 			}, err: nil})
 			ok, err := fake.store().AddAccountPasskey(t.Context(), "user", enrollSessionID, key, now)
 			switch {
@@ -127,6 +134,7 @@ func TestAddAccountPasskey(t *testing.T) {
 					"WHERE a.user_handle = ?5 AND typeof(?12) = 'blob' AND length(?12) = 32",
 					"(SELECT count(*) FROM credentials c WHERE c.user_id = a.id) < ?6"},
 					args: args},
+				wantEventIfChanged(passkeyAddEvent, now),
 				wantStatement{fragments: []string{"WHERE a.user_handle = ?5",
 					"(SELECT count(*) FROM credentials c WHERE c.user_id = a.id) >= ?6"}, args: args[:6]})
 		})
@@ -137,7 +145,7 @@ func TestAddAccountPasskeyFailures(t *testing.T) {
 	t.Parallel()
 
 	key := samplePasskey()
-	runFailures(t, 2, store.CodePasskeyEnrollmentFailed, store.CodePasskeyEnrollmentRejected, enrollmentDescription,
+	runFailures(t, 3, store.CodePasskeyEnrollmentFailed, store.CodePasskeyEnrollmentRejected, enrollmentDescription,
 		func(s *store.Store) error {
 			return lastErr(s.AddAccountPasskey(context.Background(), "user", enrollSessionID, key, now))
 		})

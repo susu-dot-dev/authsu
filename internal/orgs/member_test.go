@@ -185,8 +185,9 @@ func TestRevokeMember(t *testing.T) {
 	t.Parallel()
 
 	call := func(id string) string {
-		return fmt.Sprintf("RevokeMember id=%s caller=%s override=true at=%d",
-			id, userID, now)
+		// The event is in the account revoked's history, with the caller as its actor and that account as its target.
+		return fmt.Sprintf("RevokeMember id=%s caller=%s override=true at=%d audit=%s user=%s actor=%s target=%s",
+			id, userID, now, store.EventUserRevoke, id, userID, id)
 	}
 
 	target := "/api/member/" + otherID

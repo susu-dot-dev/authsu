@@ -106,6 +106,9 @@ type GrantRequest struct {
 
 	// CreatedAt is the instant "active" is judged at.
 	CreatedAt time.Time
+
+	// Audit is the consent's event, written in the same batch as the grant.
+	Audit Audit
 }
 
 // UserGrant is a grant held by the user and no agent: a trusted client's. The
@@ -180,11 +183,11 @@ func (s *Store) CreateUserGrant(ctx context.Context, grant UserGrant) error {
 
 	_, err := s.run(ctx, o,
 		insertSecret(grant.ID, KindOAuthGrant, grant.CodeHash, grant.RetainUntil.Unix(), created),
-		Statement{Query: insertUserGrantQuery, Args: []any{
-			grant.ID, KindOAuthGrant, grant.Owner, grant.ClientID.String(), grant.ClientName,
+		// The grant insert fails the batch when a condition is not met, so its event is written only for a grant.
+		Write(insertUserGrantQuery, grant.ID, KindOAuthGrant, grant.Owner, grant.ClientID.String(), grant.ClientName,
 			grant.RedirectURI.String(), grant.Resource.String(), grant.Scope.String(), grant.CodeChallenge.String(),
-			grant.nonce(), grant.SessionID, KindSession, created, grant.GrantedFrom, trusted,
-		}},
+			grant.nonce(), grant.SessionID, KindSession, created, grant.GrantedFrom, trusted).
+			AlwaysAudited(grant.Audit, grant.CreatedAt),
 	)
 
 	return refuseGrant(err, userGrantRefusals())
@@ -210,11 +213,11 @@ func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 
 	statements = append(statements,
 		insertSecret(grant.ID, KindOAuthGrant, grant.CodeHash, grant.RetainUntil.Unix(), created),
-		Statement{Query: insertAgentGrantQuery, Args: []any{
-			grant.ID, KindOAuthGrant, grant.Owner, grant.AgentID, grant.ClientID.String(), grant.ClientName,
-			grant.RedirectURI.String(), grant.Resource.String(), grant.Scope.String(), grant.CodeChallenge.String(),
-			grant.nonce(), grant.SessionID, KindSession, created, grant.GrantedFrom,
-		}},
+		// The grant insert fails the batch when a condition is not met, so its event is written only for a grant.
+		Write(insertAgentGrantQuery, grant.ID, KindOAuthGrant, grant.Owner, grant.AgentID, grant.ClientID.String(),
+			grant.ClientName, grant.RedirectURI.String(), grant.Resource.String(), grant.Scope.String(),
+			grant.CodeChallenge.String(), grant.nonce(), grant.SessionID, KindSession, created, grant.GrantedFrom).
+			AlwaysAudited(grant.Audit, grant.CreatedAt),
 	)
 
 	_, err := s.run(ctx, o, statements...)
@@ -401,13 +404,15 @@ WHERE (revoked_at IS NULL OR revoked_at > ?1)
 // RevokeGrant revokes one of the user's grants and its access token as of now and
 // returns it as left. It is idempotent and returns ErrNotFound for a grant the
 // user does not have, touching nothing.
-func (s *Store) RevokeGrant(ctx context.Context, owner string, id input.ID, now time.Time) (Grant, error) {
+func (s *Store) RevokeGrant(
+	ctx context.Context, owner string, id input.ID, now time.Time, audit Audit,
+) (Grant, error) {
 	o := op{failed: CodeGrantRevokeFailed, rejected: CodeGrantRevokeRejected, description: grantsDescription}
 
 	results, err := s.run(ctx, o,
-		Statement{Query: grantRevokeQuery, Args: []any{now.Unix(), id.String(), owner}},
-		Statement{Query: grantRevokeAccessQuery, Args: []any{now.Unix(), id.String(), owner}},
-		Statement{Query: grantGetQuery, Args: []any{id.String(), owner}},
+		Write(grantRevokeQuery, now.Unix(), id.String(), owner).Audited(audit, now),
+		Write(grantRevokeAccessQuery, now.Unix(), id.String(), owner),
+		Read(grantGetQuery, id.String(), owner),
 	)
 	if err != nil {
 		return Grant{}, rejectGrantConflict(o, err)

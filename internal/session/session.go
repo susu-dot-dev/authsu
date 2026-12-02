@@ -11,6 +11,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/result"
+	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
 // PathLogout is the path of POST /api/logout.
@@ -21,7 +22,7 @@ const PathLogout = "/api/logout"
 type Store interface {
 	// RevokeSecret ends the user's secret id, a session or an API key. It reports
 	// false when it was already revoked.
-	RevokeSecret(ctx context.Context, userID, id string, now time.Time) (bool, error)
+	RevokeSecret(ctx context.Context, userID, id string, now time.Time, audit store.Audit) (bool, error)
 }
 
 // Deps are the collaborators of Routes. All are required.
@@ -52,7 +53,12 @@ func Routes(deps Deps) []auth.Route {
 // A revocation that changes nothing means a concurrent request got there first,
 // and is answered as any request without a credential.
 func (d Deps) logout(call *auth.Call) result.Result[httpapi.Response] {
-	return result.Of(d.Store.RevokeSecret(call.Request.Context, call.Principal.UserID, call.Principal.SecretID, d.Now())).
+	now := d.Now()
+	event := call.Audit(store.EventSessionRevoke).Target(call.Principal.SecretID)
+
+	user, secret := call.Principal.UserID, call.Principal.SecretID
+
+	return result.Of(d.Store.RevokeSecret(call.Request.Context, user, secret, now, event)).
 		Then(func(revoked bool) (httpapi.Response, error) {
 			if !revoked {
 				return httpapi.Response{}, auth.Unauthenticated(errRevokedFirst)

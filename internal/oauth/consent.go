@@ -327,6 +327,7 @@ func (d Deps) approved(call *auth.Call, pending opened, code auth.Issued, now ti
 		Resource: request.resource, Scope: request.scope, CodeChallenge: request.challenge, Nonce: request.nonce,
 		SessionID: call.Principal.SecretID, GrantedFrom: hashOf(pending.sealed),
 		CodeHash: code.Hash, RetainUntil: now.Add(PendingLifetime), CreatedAt: now,
+		Audit: call.Audit(store.EventGrantCreate).Target(code.ID),
 	}
 }
 

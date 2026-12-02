@@ -50,6 +50,12 @@ func TestRevoke(t *testing.T) {
 				t.Errorf("store calls = %+v, want one %+v", rg.store.calls, want)
 			}
 
+			// The event is in the owner's history and names the agent it ended.
+			wantEvent := eventFor(store.EventAgentRevoke, agentA1, firstSessionID)
+			if rg.store.calls[0].audit != wantEvent {
+				t.Errorf("event = %+v, want %+v", rg.store.calls[0].audit, wantEvent)
+			}
+
 			// Only the one agent.
 			if other := rg.store.agent(t, agentA2); other.RevokedAt != nil {
 				t.Errorf("another agent was revoked: %+v", other)

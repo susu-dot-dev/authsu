@@ -72,6 +72,19 @@ func afterWrite(n int64, rows ...[]any) outcome {
 	return outcome{results: []store.Result{{Changes: n, Rows: nil}, {Changes: 0, Rows: rows}}, err: nil}
 }
 
+// afterWriteAndEvent is afterWrite for a batch that records an event between the write and the read: the
+// event's own change count follows the write's, since it is written only when the write changed a row.
+// keyRevokeEvent is the event the revoke tests give and expect back.
+//
+//nolint:gochecknoglobals // a fixed event shared by the table tests
+var keyRevokeEvent = anEvent(store.EventKeyRevoke)
+
+func afterWriteAndEvent(n int64, rows ...[]any) outcome {
+	return outcome{
+		results: []store.Result{{Changes: n}, {Changes: min(n, 1)}, {Changes: 0, Rows: rows}}, err: nil,
+	}
+}
+
 func keyReadOps(t *testing.T) []keyRead {
 	t.Helper()
 
@@ -103,9 +116,9 @@ func keyReadOps(t *testing.T) []keyRead {
 		},
 		{
 			name: "revoke", rejected: store.CodeKeyRevokeRejected, one: true,
-			outcome: func(rows ...[]any) outcome { return afterWrite(1, rows...) },
+			outcome: func(rows ...[]any) outcome { return afterWriteAndEvent(1, rows...) },
 			call: func(s *store.Store) ([]store.Key, error) {
-				return single(s.RevokeKey(ctx, keyOwner, id, keyPresented, now))
+				return single(s.RevokeKey(ctx, keyOwner, id, keyPresented, now, keyRevokeEvent))
 			},
 		},
 	}
@@ -434,11 +447,12 @@ func createKeyCases(t *testing.T) []createKeyCase {
 	return []createKeyCase{
 		{name: "a typical key", key: store.NewKey{
 			ID: keyTarget, Owner: keyOwner, Name: mustKeyName(t, "ci"), Scope: `["agent:read"]`, Hash: hashOf(1),
-			ExpiresAt: expires, MaxActive: 50, CreatedAt: now,
+			ExpiresAt: expires, MaxActive: 50, CreatedAt: now, Audit: anEvent(store.EventKeyCreate),
 		}},
 		{name: "a multibyte name, no scopes and another limit", key: store.NewKey{
 			ID: keyIDAt(7), Owner: "user-2", Name: mustKeyName(t, "デプロイ 🔑"), Scope: `[]`, Hash: hashOf(2),
 			ExpiresAt: expires.Add(time.Hour), MaxActive: 1, CreatedAt: now.Add(time.Minute),
+			Audit: anEvent(store.EventKeyCreate),
 		}},
 	}
 }
@@ -452,7 +466,7 @@ func TestCreateKeyStatements(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(applied(2))
+			fake := newFake(applied(3))
 
 			err := fake.store().CreateKey(context.Background(), test.key)
 			checkErr(t, err, nil)
@@ -481,6 +495,9 @@ func TestCreateKeyStatements(t *testing.T) {
 						key.CreatedAt.Unix(), key.Owner,
 					},
 				},
+				// Last: the key insert fails the batch for a revoked owner or one at the limit, so an event is
+				// recorded only for a key that exists.
+				wantEvent(key.Audit, key.CreatedAt),
 			)
 
 			for i := range 2 {
@@ -497,7 +514,7 @@ func TestCreateKeyFailures(t *testing.T) {
 
 	key := createKeyCases(t)[0].key
 
-	runFailures(t, 2, store.CodeKeyCreateFailed, store.CodeKeyCreateRejected, keysUnavailable,
+	runFailures(t, 3, store.CodeKeyCreateFailed, store.CodeKeyCreateRejected, keysUnavailable,
 		func(s *store.Store) error { return passErr(s.CreateKey(context.Background(), key)) })
 }
 
@@ -607,6 +624,8 @@ func revokeKeyStatements() []wantStatement {
 			},
 			args: []any{now.Unix(), keyTarget, keyOwner, keyPresented},
 		},
+		// Directly after the revoke, so its change count is the revoke's: a repeat or a miss records nothing.
+		wantEventIfChanged(keyRevokeEvent, now),
 		{
 			fragments: []string{
 				"FROM api_keys k",
@@ -633,9 +652,9 @@ func TestRevokeKey(t *testing.T) {
 		want    store.Key
 		err     error
 	}{
-		{name: "revoked now", outcome: afterWrite(1, keyRevokedRow()), want: revoked},
-		{name: "revoked already: the write changed nothing", outcome: afterWrite(0, keyRevokedRow()), want: revoked},
-		{name: "no such key, or the presented credential", outcome: afterWrite(0), err: store.ErrNotFound},
+		{name: "revoked now", outcome: afterWriteAndEvent(1, keyRevokedRow()), want: revoked},
+		{name: "revoked already: the write changed nothing", outcome: afterWriteAndEvent(0, keyRevokedRow()), want: revoked},
+		{name: "no such key, or the presented credential", outcome: afterWriteAndEvent(0), err: store.ErrNotFound},
 	}
 
 	for _, test := range tests {
@@ -644,7 +663,7 @@ func TestRevokeKey(t *testing.T) {
 
 			fake := newFake(test.outcome)
 
-			got, err := fake.store().RevokeKey(context.Background(), keyOwner, mustKeyID(t), keyPresented, now)
+			got, err := fake.store().RevokeKey(context.Background(), keyOwner, mustKeyID(t), keyPresented, now, keyRevokeEvent)
 
 			if !errors.Is(err, test.err) {
 				t.Fatalf("error = %v, want %v", err, test.err)
@@ -662,13 +681,13 @@ func TestRevokeKey(t *testing.T) {
 func TestRevokeKeyFailures(t *testing.T) {
 	t.Parallel()
 
-	for _, f := range keyWriteFailures(2, store.CodeKeyRevokeFailed, store.CodeKeyRevokeRejected) {
+	for _, f := range keyWriteFailures(3, store.CodeKeyRevokeFailed, store.CodeKeyRevokeRejected) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 
 			fake := newFake(f.outcome)
 
-			_, err := fake.store().RevokeKey(context.Background(), keyOwner, mustKeyID(t), keyPresented, now)
+			_, err := fake.store().RevokeKey(context.Background(), keyOwner, mustKeyID(t), keyPresented, now, keyRevokeEvent)
 
 			checkFailure(t, err, f)
 

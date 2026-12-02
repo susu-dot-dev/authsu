@@ -164,7 +164,10 @@ func TestRevoke(t *testing.T) {
 
 			wantOK(t, rg, rec, keyJSON(keyA1, nameCI, 100, new(tt.revokedAt(rg)))+"\n")
 
-			want := []storeCall{{method: methodRevoke, owner: userA, id: keyA1, except: session, now: rg.now}}
+			want := []storeCall{{
+				method: methodRevoke, owner: userA, id: keyA1, except: session, now: rg.now,
+				audit: eventFor(store.EventKeyRevoke, keyA1, session),
+			}}
 			if !reflect.DeepEqual(rg.store.calls, want) {
 				t.Errorf("store calls = %+v, want %+v", rg.store.calls, want)
 			}

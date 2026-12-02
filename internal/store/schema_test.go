@@ -180,7 +180,7 @@ func worstNewAccount(t *testing.T) (string, string) {
 		transports[i] = strings.Repeat(`"`, 32)
 	}
 
-	fake := newFake(applied(6))
+	fake := newFake(applied(7))
 
 	err := fake.store().CreateAccount(context.Background(), store.NewAccount{
 		UserID: "u", UserHandle: []byte{1}, Role: "admin", OrgID: "o",
@@ -189,6 +189,7 @@ func worstNewAccount(t *testing.T) (string, string) {
 		Token: mustInvitationToken(t, 1), InvitationType: "member", CredentialRowID: "c", CredentialID: []byte{1},
 		PublicKey: []byte{1}, Flags: 0, AAGUID: strings.Repeat("0", 36), Transports: transports, CreatedAt: now,
 		FirstRunID: "f", FirstRunLabel: "l", FirstRunExpiresAt: now,
+		Audit: anEvent(store.EventAccountRegister),
 	})
 	if err != nil {
 		t.Fatalf("create worst-case account: %v", err)
@@ -208,6 +209,12 @@ func worstNewAccount(t *testing.T) (string, string) {
 const secretHashCheck = `CHECK \(typeof\(hash\) = 'blob' AND length\(hash\) = (\d+)\)`
 
 func schemaBounds(t *testing.T) []bound {
+	t.Helper()
+
+	return slices.Concat(coreBounds(t), auditBounds())
+}
+
+func coreBounds(t *testing.T) []bound {
 	t.Helper()
 
 	profile, metadata := worstNewAccount(t)
@@ -337,5 +344,33 @@ func TestSchemaBoundsAreMeaningful(t *testing.T) {
 
 	if len(metadata) < webauthn.MaxTransports*32 {
 		t.Errorf("worst-case metadata is only %d bytes", len(metadata))
+	}
+}
+
+// auditBounds are the audit table's bounded columns. user_agent is the one client-chosen string, and the
+// parser caps it; the rest are server-chosen or observed and refused when they do not fit.
+func auditBounds() []bound {
+	text := func(column string) string {
+		return `length\(cast\(` + column + ` AS BLOB\)\) BETWEEN (\d+) AND (\d+)`
+	}
+
+	kinds := []int{
+		len(store.KindInvitation), len(store.KindSession), len(store.KindAPIKey),
+		len(store.KindOAuthGrant), len(store.KindOAuthAccess),
+	}
+
+	return []bound{
+		{name: "audit event type", pattern: text("type"), lowest: 1, highest: input.MaxEventTypeBytes, exact: false},
+		{name: "audit client IP", pattern: text("ip"), lowest: 1, highest: input.MaxClientIPBytes, exact: false},
+		{name: "audit user agent", pattern: text("user_agent"), lowest: 1, highest: input.MaxClientUserAgentBytes,
+			exact: false},
+		{name: "audit ray id", pattern: text("ray_id"), lowest: 1, highest: input.MaxClientRayBytes, exact: false},
+		{name: "audit country", pattern: text("country"), lowest: 1, highest: input.MaxClientCountryBytes, exact: false},
+		{name: "audit client detail JSON",
+			pattern: `typeof\(client\) = 'text' AND json_valid\(client\) AND length\(client\) <= (\d+)`,
+			lowest:  0, highest: input.MaxClientDetailBytes, exact: false},
+		{name: "audit credential kind",
+			pattern: `typeof\(credential_kind\) = 'text' AND length\(credential_kind\) BETWEEN (\d+) AND (\d+)`,
+			lowest:  slices.Min(kinds), highest: slices.Max(kinds), exact: false},
 	}
 }

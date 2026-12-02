@@ -290,6 +290,10 @@ type CodeExchange struct {
 	CodeLifetime time.Duration
 
 	Tokens NewTokens
+
+	// Audit is the sign-in's event. Its UserID and TargetID are read from the
+	// grant in the write, so the caller leaves them empty.
+	Audit Audit
 }
 
 // ExchangeCode exchanges an authorization code for the grant's first refresh and
@@ -306,9 +310,12 @@ func (s *Store) ExchangeCode(ctx context.Context, exchange CodeExchange, now tim
 		exchange.Verifier.Challenge().String(), int64(exchange.CodeLifetime / time.Second), resourceArg(exchange.Resource),
 	}
 
-	rotate := Statement{Query: rotateCodeQuery, Args: append(slices.Clone(conditions),
-		tokens.RefreshHash, tokens.RefreshExpiresAt.Unix())}
-	diagnose := Statement{Query: diagnoseCodeQuery, Args: conditions}
+	// The event names the account and grant from the grant whose secret now holds the new refresh hash, a value
+	// only this exchange's rotation can have written, so it is recorded only if the code was spent.
+	rotating := append(slices.Clone(conditions), tokens.RefreshHash, tokens.RefreshExpiresAt.Unix())
+	rotate := Write(rotateCodeQuery, rotating...).
+		AuditedFrom(exchange.Audit, now, grantOfRefresh, tokens.RefreshHash, KindOAuthGrant)
+	diagnose := Read(diagnoseCodeQuery, conditions...)
 
 	return s.rotate(ctx, o, rotationOf{
 		rotate: rotate, diagnose: diagnose, scope: nil, after: supersedeStatements(tokens, now),
@@ -615,16 +622,30 @@ WHERE (revoked_at IS NULL OR revoked_at > ?1)
              JOIN secrets gs ON gs.id = g.id AND gs.kind = ?4
              WHERE gs.hash = ?2 AND g.client_id = ?3)`
 
+// grantOfRefresh selects the account, agent and grant whose secret holds the refresh token with the hash, as the
+// user_id, agent_id and target_id of an event. Its parameters are the hash then the grant's kind.
+const grantOfRefresh = `SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.id AS target_id
+FROM oauth_grants_v3 g JOIN secrets gs ON gs.id = g.id AND gs.kind = ?2 AND gs.hash = ?1`
+
+// grantOfAccessToken is grantOfRefresh for an access token, which names its grant through its own row; the
+// event's target is the token. Its parameters are the hash then the access token's kind.
+//
+//nolint:gosec // SQL naming the hash column of the secrets table, not a credential
+const grantOfAccessToken = `SELECT g.user_id AS user_id, g.agent_id AS agent_id, t.id AS target_id
+FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id
+JOIN secrets ts ON ts.id = t.id AND ts.kind = ?2 AND ts.hash = ?1`
+
 // RevokeRefreshToken revokes the grant the refresh token belongs to, and its
 // access token, if it is the client's. An unusable token is not an error.
 func (s *Store) RevokeRefreshToken(
-	ctx context.Context, token input.RefreshToken, client input.ClientID, now time.Time,
+	ctx context.Context, token input.RefreshToken, client input.ClientID, now time.Time, audit Audit,
 ) error {
 	o := op{failed: CodeOAuthRevokeFailed, rejected: CodeOAuthRevokeRejected, description: tokensDescription}
 
 	_, err := s.run(ctx, o,
-		Statement{Query: revokeRefreshTokenQuery, Args: []any{now.Unix(), token.Hash(), KindOAuthGrant, client.String()}},
-		Statement{Query: revokeRefreshAccessQuery, Args: []any{now.Unix(), token.Hash(), client.String(), KindOAuthGrant}},
+		Write(revokeRefreshTokenQuery, now.Unix(), token.Hash(), KindOAuthGrant, client.String()).
+			AuditedFrom(audit, now, grantOfRefresh, token.Hash(), KindOAuthGrant),
+		Write(revokeRefreshAccessQuery, now.Unix(), token.Hash(), client.String(), KindOAuthGrant),
 	)
 
 	return rejectGrantConflict(o, err)
@@ -644,12 +665,13 @@ WHERE hash = ?2 AND kind = ?3
 // RevokeAccessToken revokes only the access token, if it was issued to the client.
 // An unusable token is not an error.
 func (s *Store) RevokeAccessToken(
-	ctx context.Context, token input.AccessToken, client input.ClientID, now time.Time,
+	ctx context.Context, token input.AccessToken, client input.ClientID, now time.Time, audit Audit,
 ) error {
 	o := op{failed: CodeOAuthRevokeFailed, rejected: CodeOAuthRevokeRejected, description: tokensDescription}
 
 	_, err := s.run(ctx, o,
-		Statement{Query: revokeAccessTokenQuery, Args: []any{now.Unix(), token.Hash(), KindOAuthAccess, client.String()}},
+		Write(revokeAccessTokenQuery, now.Unix(), token.Hash(), KindOAuthAccess, client.String()).
+			AuditedFrom(audit, now, grantOfAccessToken, token.Hash(), KindOAuthAccess),
 	)
 
 	return rejectGrantConflict(o, err)

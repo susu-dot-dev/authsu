@@ -58,13 +58,25 @@ func wantRevoked(t *testing.T, harn *harness, rec *httptest.ResponseRecorder, re
 		t.Errorf("response = %+v, want revoked at %d", got, revokedAt)
 	}
 
-	if len(harn.store.calls) != 1 || harn.store.calls[0].op != opRevoke ||
-		harn.store.calls[0].id != invID || !harn.store.calls[0].now.Equal(fixedNow()) {
-		t.Errorf("store calls = %+v, want one revoke of %s at %v", harn.store.calls, invID, fixedNow())
-	}
+	wantOneRevoke(t, harn)
 
 	if harn.clock.calls != 1 {
 		t.Errorf("the clock was read %d times, want once", harn.clock.calls)
+	}
+}
+
+// wantOneRevoke asserts the store was asked once to revoke the invitation at the request's instant, with the
+// event of the revoking administrator's history naming the invitation.
+func wantOneRevoke(t *testing.T, harn *harness) {
+	t.Helper()
+
+	if len(harn.store.calls) != 1 || harn.store.calls[0].op != opRevoke ||
+		harn.store.calls[0].id != invID || !harn.store.calls[0].now.Equal(fixedNow()) {
+		t.Fatalf("store calls = %+v, want one revoke of %s at %v", harn.store.calls, invID, fixedNow())
+	}
+
+	if want := eventFor(store.EventInvitationEnd, adminID, invID); harn.store.calls[0].audit != want {
+		t.Errorf("event = %+v, want %+v", harn.store.calls[0].audit, want)
 	}
 }
 

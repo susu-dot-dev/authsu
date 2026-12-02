@@ -301,6 +301,7 @@ const (
 	tableKeys        = "api_keys"
 	tableSessions    = "sessions"
 	tableSecrets     = "secrets"
+	tableAudit       = "audit_events"
 	tableUsers       = "users"
 	tableInvitations = "invitations"
 
@@ -317,7 +318,7 @@ const (
 func tables() []string {
 	return []string{
 		tableOAuthAccess, tableOAuthGrants, tableKeys, tableLabels, tableAgents, tableSessions, tableCredentials,
-		tableInvOrgs, tableOrgAdmins, tableOrgs, tableUsers, tableInvitations, tableSecrets,
+		tableInvOrgs, tableOrgAdmins, tableOrgs, tableUsers, tableInvitations, tableSecrets, tableAudit,
 	}
 }
 

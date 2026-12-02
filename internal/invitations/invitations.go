@@ -40,10 +40,10 @@ type Store interface {
 	// UpdateNumInvites sets the cap and returns the row as the write left it and
 	// whether it applied.
 	UpdateNumInvites(
-		ctx context.Context, id input.ID, n input.NumInvites, now time.Time,
+		ctx context.Context, id input.ID, n input.NumInvites, now time.Time, audit store.Audit,
 	) (store.Invitation, bool, error)
 	// RevokeInvitation revokes as of now and returns the row as the write left it.
-	RevokeInvitation(ctx context.Context, id input.ID, now time.Time) (store.Invitation, error)
+	RevokeInvitation(ctx context.Context, id input.ID, now time.Time, audit store.Audit) (store.Invitation, error)
 }
 
 // Deps are the collaborators of the routes. All are required.

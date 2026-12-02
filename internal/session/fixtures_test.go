@@ -55,6 +55,25 @@ type revokeCall struct {
 	userID string
 	id     string
 	now    time.Time
+	audit  store.Audit
+}
+
+// withoutAudit is the call as the contract of the revocation itself, so a test of
+// who is revoked need not repeat the event, which TestLogoutRecordsItsEvent pins.
+func (c revokeCall) withoutAudit() revokeCall {
+	c.audit = store.Audit{}
+
+	return c
+}
+
+// withoutAudits maps withoutAudit over calls.
+func withoutAudits(calls []revokeCall) []revokeCall {
+	out := make([]revokeCall, len(calls))
+	for i, call := range calls {
+		out[i] = call.withoutAudit()
+	}
+
+	return out
 }
 
 type fakeStore struct {
@@ -67,8 +86,10 @@ type fakeStore struct {
 	calls []revokeCall
 }
 
-func (f *fakeStore) RevokeSecret(_ context.Context, userID, id string, now time.Time) (bool, error) {
-	f.calls = append(f.calls, revokeCall{userID: userID, id: id, now: now})
+func (f *fakeStore) RevokeSecret(
+	_ context.Context, userID, id string, now time.Time, audit store.Audit,
+) (bool, error) {
+	f.calls = append(f.calls, revokeCall{userID: userID, id: id, now: now, audit: audit})
 
 	if f.err != nil {
 		return false, f.err
@@ -249,6 +270,11 @@ type request struct {
 	// authorization values are sent as Authorization headers.
 	authorization []string
 	body          string
+	// headers are sent as they are, and remote is the connection's address.
+	headers map[string]string
+	remote  string
+	// edge is what Cloudflare reported of the connection.
+	edge map[string]string
 }
 
 func (r *rig) serve(req request) *httptest.ResponseRecorder {
@@ -270,6 +296,18 @@ func (r *rig) serve(req request) *httptest.ResponseRecorder {
 
 	for _, value := range req.authorization {
 		httpReq.Header.Add("Authorization", value)
+	}
+
+	for name, value := range req.headers {
+		httpReq.Header.Set(name, value)
+	}
+
+	if req.remote != "" {
+		httpReq.RemoteAddr = req.remote
+	}
+
+	if req.edge != nil {
+		httpReq = httpReq.WithContext(httpapi.WithEdge(httpReq.Context(), req.edge))
 	}
 
 	rec := httptest.NewRecorder()

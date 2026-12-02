@@ -334,6 +334,27 @@ type request struct {
 	authorization string
 	// cancelled sends a request whose client has already gone away.
 	cancelled bool
+	// headers are set as they are, remote is the connection's address, and edge is what Cloudflare reported.
+	headers map[string]string
+	remote  string
+	edge    map[string]string
+}
+
+// observed gives httpReq what req says the connection and the platform showed of the caller.
+func (req request) observed(httpReq *http.Request) *http.Request {
+	for name, value := range req.headers {
+		httpReq.Header.Set(name, value)
+	}
+
+	if req.remote != "" {
+		httpReq.RemoteAddr = req.remote
+	}
+
+	if req.edge != nil {
+		httpReq = httpReq.WithContext(httpapi.WithEdge(httpReq.Context(), req.edge))
+	}
+
+	return httpReq
 }
 
 // serve sends req to the boundary built over routes and returns the response.
@@ -373,6 +394,8 @@ func (r *rig) serve(routes []auth.Route, req request) *httptest.ResponseRecorder
 	for _, cookie := range req.cookies {
 		httpReq.AddCookie(cookie)
 	}
+
+	httpReq = req.observed(httpReq)
 
 	if req.authorization != "" {
 		httpReq.Header.Set("Authorization", req.authorization)

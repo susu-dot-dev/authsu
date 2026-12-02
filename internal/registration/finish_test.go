@@ -560,6 +560,15 @@ func checkTokenHash(t *testing.T, r *rig) {
 }
 
 // TestFinishSucceeds pins the response and exactly what is written, for each authenticator shape.
+// registrationEvent is the event a registration writes. Nobody is authenticated yet: it is in the new account's
+// own history, names it as the target and records only what was seen of the connection.
+func registrationEvent() store.Audit {
+	return store.Audit{
+		Type: store.EventAccountRegister, UserID: userID1, TargetID: userID1,
+		Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
+	}
+}
+
 func TestFinishSucceeds(t *testing.T) {
 	t.Parallel()
 
@@ -612,6 +621,7 @@ func TestFinishSucceeds(t *testing.T) {
 				FirstRunID:        firstRunID3,
 				FirstRunLabel:     registration.FirstRunLabel,
 				FirstRunExpiresAt: r.now.Add(input.ExpiryHorizon),
+				Audit:             registrationEvent(),
 			}
 
 			if len(r.store.created) != 1 || !sameAccount(r.store.created[0], wantAccount) {

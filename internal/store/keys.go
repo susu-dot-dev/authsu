@@ -153,6 +153,9 @@ type NewKey struct {
 
 	// CreatedAt is also the instant "active" is judged at for the limit.
 	CreatedAt time.Time
+
+	// Audit is the create's event, written in the same batch.
+	Audit Audit
 }
 
 // CreateKey writes a user's own key and its secret as one batch. It returns
@@ -162,9 +165,8 @@ func (s *Store) CreateKey(ctx context.Context, key NewKey) error {
 
 	secret := insertSecret(key.ID, KindAPIKey, key.Hash, key.ExpiresAt.Unix(), key.CreatedAt.Unix())
 
-	row := Statement{Query: insertUserKeyQuery, Args: []any{
-		key.ID, KindAPIKey, key.Name.String(), key.Scope, int64(key.MaxActive), key.CreatedAt.Unix(), key.Owner,
-	}}
+	row := Write(insertUserKeyQuery, key.ID, KindAPIKey, key.Name.String(), key.Scope, int64(key.MaxActive),
+		key.CreatedAt.Unix(), key.Owner).AlwaysAudited(key.Audit, key.CreatedAt)
 
 	_, err := s.run(ctx, o, secret, row)
 
@@ -221,12 +223,14 @@ WHERE k.id = ?1 AND k.user_id = ?2 AND k.agent_id IS NULL AND k.id <> ?3`
 // RevokeKey revokes one of the user's own keys as of now and returns it as left. It
 // is idempotent. except is the presented secret's id, which is answered as ErrNotFound
 // like an unknown key.
-func (s *Store) RevokeKey(ctx context.Context, owner string, id input.ID, except string, now time.Time) (Key, error) {
+func (s *Store) RevokeKey(
+	ctx context.Context, owner string, id input.ID, except string, now time.Time, audit Audit,
+) (Key, error) {
 	o := op{failed: CodeKeyRevokeFailed, rejected: CodeKeyRevokeRejected, description: keysDescription}
 
 	results, err := s.run(ctx, o,
-		Statement{Query: keyRevokeQuery, Args: []any{now.Unix(), id.String(), owner, except}},
-		Statement{Query: keyRevokeReadQuery, Args: []any{id.String(), owner, except}},
+		Write(keyRevokeQuery, now.Unix(), id.String(), owner, except).Audited(audit, now),
+		Read(keyRevokeReadQuery, id.String(), owner, except),
 	)
 	if err != nil {
 		return Key{}, rejectKeyConflict(o, err)

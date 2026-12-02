@@ -105,6 +105,7 @@ func oauthWorstRequest(t *testing.T, farthest time.Time) store.GrantRequest {
 		Resource: mustResourceID(t), Scope: oauthWorstScope(t),
 		CodeChallenge: mustVerifier(t, strings.Repeat("a", input.MaxCodeVerifierLen)).Challenge(), Nonce: &nonce,
 		SessionID: grantSession, GrantedFrom: hashOf(2), CodeHash: hashOf(1), RetainUntil: farthest, CreatedAt: farthest,
+		Audit: anEvent(store.EventGrantCreate),
 	}
 }
 

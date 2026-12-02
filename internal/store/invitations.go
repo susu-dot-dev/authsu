@@ -151,6 +151,9 @@ type NewInvitation struct {
 
 	// Org is the organization the invitation names, or nil.
 	Org *NewInvitationOrg
+
+	// Audit is the create's event, written in the same batch.
+	Audit Audit
 }
 
 // NewInvitationOrg is the organization an invitation names.
@@ -195,7 +198,8 @@ func (s *Store) CreateInvitation(ctx context.Context, invitation NewInvitation) 
 		}})
 	}
 
-	statements = append(statements, Statement{Query: readInvitationQuery, Args: []any{invitation.ID}})
+	statements[1] = statements[1].AlwaysAudited(invitation.Audit, invitation.CreatedAt)
+	statements = append(statements, Read(readInvitationQuery, invitation.ID))
 
 	return outcome(result.Of(s.run(ctx, o, statements...)).
 		MapErr(func(err error) error { return invitationCreateRefused(o, err) }).
@@ -258,7 +262,7 @@ RETURNING
 // UpdateNumInvites sets an invitation's cap and returns the invitation as left and
 // whether the change applied. It returns ErrNotFound for an unknown invitation.
 func (s *Store) UpdateNumInvites(
-	ctx context.Context, id input.ID, n input.NumInvites, now time.Time,
+	ctx context.Context, id input.ID, n input.NumInvites, now time.Time, audit Audit,
 ) (Invitation, bool, error) {
 	o := op{failed: CodeInvitationUpdateFailed, rejected: CodeInvitationUpdateRejected,
 		description: invitationsDescription}
@@ -268,17 +272,31 @@ func (s *Store) UpdateNumInvites(
 		invitation Invitation
 	}
 
-	got, err := queryOne(ctx, s, o,
-		Statement{Query: updateNumInvitesQuery, Args: []any{n.Int64(), n.Int64(), id.String(), now.Unix()}},
-		func(r *row) verdict {
-			return verdict{applied: r.boolean(), invitation: readInvitation(r)}
-		})
+	// The update matches a refused change too, since that is how it reports why, so its change count cannot say
+	// whether it applied. The event also requires the invitation to now hold the asked cap and not be revoked.
+	results, err := s.run(ctx, o,
+		Write(updateNumInvitesQuery, n.Int64(), n.Int64(), id.String(), now.Unix()).
+			AuditedIf(audit, now, numInvitesApplied, id.String(), n.Int64(), now.Unix()),
+	)
+	if err != nil {
+		return Invitation{}, false, err
+	}
+
+	got, err := one(results[0].Rows, o, func(r *row) verdict {
+		return verdict{applied: r.boolean(), invitation: readInvitation(r)}
+	})
 	if err != nil {
 		return Invitation{}, false, err
 	}
 
 	return got.invitation, got.applied, nil
 }
+
+// numInvitesApplied holds when the cap update just before an event applied: the invitation is not revoked and
+// holds the cap that was asked for. An update to the cap it already held is applied too. Its parameters are the
+// invitation's id, the cap and the instant.
+const numInvitesApplied = `EXISTS (SELECT 1 FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind
+              WHERE i.id = ?1 AND i.num_invites = ?2 AND (s.revoked_at IS NULL OR s.revoked_at > ?3))`
 
 // revokeInvitationSecretQuery keeps the earlier of the stored time and now, so a
 // revoke is never moved later and always takes effect at once. The kind in the
@@ -288,15 +306,23 @@ UPDATE secrets
 SET revoked_at = min(COALESCE(revoked_at, ?1), ?1)
 WHERE id = ?2 AND kind = ?3`
 
+// firstRevokeInvitationSecretQuery revokes the invitation only if it is not revoked yet, so its
+// change count says whether this call is the one that revoked it.
+const firstRevokeInvitationSecretQuery = `
+UPDATE secrets
+SET revoked_at = ?1
+WHERE id = ?2 AND kind = ?3 AND revoked_at IS NULL`
+
 // RevokeInvitation revokes an invitation as of now and returns it as left. It is
 // idempotent and returns ErrNotFound for an unknown invitation.
-func (s *Store) RevokeInvitation(ctx context.Context, id input.ID, now time.Time) (Invitation, error) {
+func (s *Store) RevokeInvitation(ctx context.Context, id input.ID, now time.Time, audit Audit) (Invitation, error) {
 	o := op{failed: CodeInvitationRevokeFailed, rejected: CodeInvitationRevokeRejected,
 		description: invitationsDescription}
 
 	results, err := s.run(ctx, o,
-		Statement{Query: revokeInvitationSecretQuery, Args: []any{now.Unix(), id.String(), KindInvitation}},
-		Statement{Query: readInvitationQuery, Args: []any{id.String()}},
+		Write(firstRevokeInvitationSecretQuery, now.Unix(), id.String(), KindInvitation).Audited(audit, now),
+		Write(revokeInvitationSecretQuery, now.Unix(), id.String(), KindInvitation),
+		Read(readInvitationQuery, id.String()),
 	)
 	if errors.Is(err, ErrConflict) {
 		return Invitation{}, o.defect(err)
@@ -306,5 +332,5 @@ func (s *Store) RevokeInvitation(ctx context.Context, id input.ID, now time.Time
 		return Invitation{}, err
 	}
 
-	return one(results[1].Rows, o, readInvitation)
+	return one(results[2].Rows, o, readInvitation)
 }

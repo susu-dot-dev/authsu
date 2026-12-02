@@ -447,13 +447,23 @@ func standingOf(id string, revoked any, platform, administers, may int64) []any 
 	return append(memberRowOf(id, 0, revoked), platform, administers, may)
 }
 
+// userRevokeEvent is the event the revoke tests give and expect back.
+//
+//nolint:gochecknoglobals // a fixed event shared by the table tests
+var userRevokeEvent = anEvent(store.EventUserRevoke)
+
+// revokeBatch is the six results of a revoke: the standing, the secrets, the agents, the user, the event
+// and the caller's standing. The event's change count is that of the user write, at most one.
 func revokeBatch(standing []any, rows ...[]any) outcome {
 	results := map[int][][]any{3: rows}
 	if standing != nil {
 		results[0] = [][]any{standing}
 	}
 
-	return batchOf(5, results)
+	out := batchOf(6, results)
+	out.results[4].Changes = min(int64(len(rows)), 1)
+
+	return out
 }
 
 func revokeStandingKinds() []string {
@@ -469,7 +479,7 @@ func TestRevokeUserOutcomes(t *testing.T) {
 
 	revoking := func(id, caller string) func(*store.Store) (store.User, error) {
 		return func(s *store.Store) (store.User, error) {
-			return s.RevokeUser(context.Background(), mustUserID(t, id), store.ActorFor(caller, true), now)
+			return s.RevokeUser(context.Background(), mustUserID(t, id), store.ActorFor(caller, true), now, userRevokeEvent)
 		}
 	}
 
@@ -526,7 +536,7 @@ func TestRevokeUserOutcomes(t *testing.T) {
 
 	for name, rows := range defectResults(standingOf(userID2, nil, 0, 1, 1), revokeStandingKinds()...) {
 		cases = append(cases, opCase[store.User]{name: "a defective standing: " + name,
-			out: batchOf(5, map[int][][]any{0: rows, 3: {revokedUserRow()}}), defect: true})
+			out: batchOf(6, map[int][][]any{0: rows, 3: {revokedUserRow()}}), defect: true})
 	}
 
 	for _, defect := range userDefects() {
@@ -534,7 +544,7 @@ func TestRevokeUserOutcomes(t *testing.T) {
 			out: revokeBatch(standingOf(userID2, nil, 0, 1, 1), defect.row), defect: true})
 	}
 
-	cases = append(cases, callerDefectCases[store.User](5)...)
+	cases = append(cases, callerDefectCases[store.User](6)...)
 
 	runOpCases(t, cases, store.CodeUserRevokeRejected, revoking(userID2, userID1))
 }
@@ -576,7 +586,8 @@ func TestRevokeUserStatements(t *testing.T) {
 			fake := newFake(revokeBatch(standingOf(test.id, nil, 0, 1, 1), userRowOf(test.id, "member", test.at, 1)))
 
 			_, err := fake.store().RevokeUser(
-				context.Background(), mustUserID(t, test.id), store.ActorFor(test.caller, test.overrides), time.Unix(test.at, 0))
+				context.Background(), mustUserID(t, test.id), store.ActorFor(test.caller, test.overrides),
+				time.Unix(test.at, 0), userRevokeEvent)
 			checkErr(t, err, nil)
 
 			flag := int64(0)
@@ -628,6 +639,7 @@ func TestRevokeUserStatements(t *testing.T) {
 					}, revokeAllowedFragments()...),
 					args: append(slices.Clone(actorArgs), test.at),
 				},
+				wantEventIfChanged(userRevokeEvent, time.Unix(test.at, 0)),
 				wantStatement{
 					fragments: callerStandingStatement().fragments,
 					args:      []any{test.caller},
@@ -644,11 +656,18 @@ func TestRevokeUserGuardIsNotABareLiteral(t *testing.T) {
 
 	fake := newFake(revokeBatch(standingOf(userID2, nil, 0, 1, 1), revokedUserRow()))
 
-	_, err := fake.store().RevokeUser(context.Background(), mustUserID(t, userID2), store.ActorFor(userID1, true), now)
+	by := store.ActorFor(userID1, true)
+
+	_, err := fake.store().RevokeUser(context.Background(), mustUserID(t, userID2), by, now, userRevokeEvent)
 	checkErr(t, err, nil)
 
 	for i, statement := range fake.calls[0] {
 		query := squash(statement.Query)
+
+		// The event carries the audit's own values, not the guard's.
+		if strings.HasPrefix(query, "INSERT INTO audit_events") {
+			continue
+		}
 
 		if strings.Contains(query, "'"+store.ProtectedRole+"'") {
 			t.Errorf("statement %d writes the protected role into the SQL:\n%s", i, query)
@@ -665,10 +684,10 @@ func TestRevokeUserGuardIsNotABareLiteral(t *testing.T) {
 func TestRevokeUserFailures(t *testing.T) {
 	t.Parallel()
 
-	runDefectFailures(t, 5, store.CodeUserRevokeFailed, store.CodeUserRevokeRejected, usersDescription,
+	runDefectFailures(t, 6, store.CodeUserRevokeFailed, store.CodeUserRevokeRejected, usersDescription,
 		func(s *store.Store) error {
 			return lastErr(s.RevokeUser(
-				context.Background(), mustUserID(t, userID1), store.ActorFor(userID1, true), now))
+				context.Background(), mustUserID(t, userID1), store.ActorFor(userID1, true), now, userRevokeEvent))
 		})
 }
 

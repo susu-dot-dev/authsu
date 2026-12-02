@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,10 +23,14 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/result"
 )
 
-// Statement is one SQL statement with its bound arguments.
+// Statement is one SQL statement with its bound arguments and, optionally, the audit event that records the
+// change it makes.
 type Statement struct {
 	Query string
 	Args  []any
+
+	// audit is recorded in the same batch, directly after this statement. See Audited.
+	audit *auditOf
 }
 
 // Result is the outcome of one statement in a batch.
@@ -110,13 +115,17 @@ const InvitationFirstRun = "first_run"
 type Store struct {
 	exec Exec
 
+	// newID gives an audit event its id. The store reads neither a clock nor entropy of its own: a caller
+	// injects both, as it does the time of every write.
+	newID func() string
+
 	// marshal is json.Marshal, a field only so a test can make encoding fail.
 	marshal func(any) ([]byte, error)
 }
 
-// New returns a Store that runs every statement through exec.
-func New(exec Exec) *Store {
-	return &Store{exec: exec, marshal: json.Marshal}
+// New returns a Store that runs every statement through exec and gives each audit event the id newID returns.
+func New(exec Exec, newID func() string) *Store {
+	return &Store{exec: exec, newID: newID, marshal: json.Marshal}
 }
 
 const internalDescription = "internal error"
@@ -150,7 +159,9 @@ var (
 // rejection or a result-count mismatch is a defect, and any other failure is
 // Unavailable.
 func (s *Store) run(ctx context.Context, o op, statements ...Statement) ([]Result, error) {
-	results, err := s.exec(ctx, statements...)
+	batch, events := s.withEvents(statements)
+
+	results, err := s.exec(ctx, batch...)
 
 	switch {
 	case err == nil:
@@ -162,11 +173,50 @@ func (s *Store) run(ctx context.Context, o op, statements ...Statement) ([]Resul
 		return nil, o.unavailable(err)
 	}
 
-	if len(results) != len(statements) {
-		return nil, o.defect(fmt.Errorf("%w: %d results for %d statements", errResultSize, len(results), len(statements)))
+	if len(results) != len(batch) {
+		return nil, o.defect(fmt.Errorf("%w: %d results for %d statements", errResultSize, len(results), len(batch)))
 	}
 
-	return results, nil
+	return without(results, events), nil
+}
+
+// withEvents is statements with each audited one followed by the statement that records its event, and the
+// positions in that batch the events took, so run can hand back only the results the caller asked for.
+func (s *Store) withEvents(statements []Statement) ([]Statement, []int) {
+	batch := make([]Statement, 0, len(statements))
+
+	var events []int
+
+	for _, statement := range statements {
+		audit := statement.audit
+		statement.audit = nil
+
+		batch = append(batch, statement)
+
+		if audit != nil {
+			events = append(events, len(batch))
+			batch = append(batch, audit.stamped(s.newID()))
+		}
+	}
+
+	return batch, events
+}
+
+// without is results with those at the given positions removed.
+func without(results []Result, positions []int) []Result {
+	if len(positions) == 0 {
+		return results
+	}
+
+	kept := make([]Result, 0, len(results)-len(positions))
+
+	for i, result := range results {
+		if !slices.Contains(positions, i) {
+			kept = append(kept, result)
+		}
+	}
+
+	return kept
 }
 
 // changedOnce reports whether a write changed its row; any count other than 0 or 1 is a defect.

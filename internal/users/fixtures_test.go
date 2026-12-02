@@ -124,6 +124,8 @@ type fakeStore struct {
 	revokeErr error
 
 	calls []storeCall
+	// audits are the events revocations were given, in order.
+	audits []store.Audit
 }
 
 func (f *fakeStore) ListUsers(_ context.Context, cursor input.Cursor, limit input.PageLimit) (store.UserPage, error) {
@@ -142,11 +144,12 @@ func (f *fakeStore) GetUser(_ context.Context, id input.ID) (store.User, error) 
 }
 
 func (f *fakeStore) RevokeUser(
-	_ context.Context, id input.ID, by store.Actor, now time.Time,
+	_ context.Context, id input.ID, by store.Actor, now time.Time, audit store.Audit,
 ) (store.User, error) {
 	f.calls = append(f.calls, storeCall{
 		op: opRevoke, id: id.String(), caller: by.ID(), override: by.Overrides(), now: now, cursor: "", limit: 0,
 	})
+	f.audits = append(f.audits, audit)
 
 	return f.revoked, f.revokeErr
 }
@@ -261,7 +264,8 @@ func newRig(t *testing.T) *rig {
 
 	clock := func() time.Time { return rg.now }
 
-	rg.handler = auth.Handler(users.Routes(users.Deps{Store: rg.store, Now: clock, Log: rg.log}), auth.Deps{
+	deps := users.Deps{Store: rg.store, Now: clock, Log: rg.log}
+	rg.handler = auth.Handler(users.Routes(deps), auth.Deps{
 		Credentials: rg.creds,
 		Resources:   audience.Select,
 		Now:         clock,

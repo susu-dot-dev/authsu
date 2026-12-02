@@ -135,6 +135,8 @@ type storeCall struct {
 	// key is the NewKey of a create, name the KeyName of a rename.
 	key  store.NewKey
 	name string
+	// audit is the event a revoke was given.
+	audit store.Audit
 }
 
 // ownedKey is a key as the fake database holds it: with its owner, and the
@@ -258,10 +260,10 @@ func (f *fakeStore) RenameKey(
 // RevokeKey is the contract of store.RevokeKey: the presented secret is never
 // revoked and is not found, and a key already revoked keeps its earlier time.
 func (f *fakeStore) RevokeKey(
-	_ context.Context, owner string, id input.ID, except string, now time.Time,
+	_ context.Context, owner string, id input.ID, except string, now time.Time, audit store.Audit,
 ) (store.Key, error) {
 	f.calls = append(f.calls,
-		storeCall{method: methodRevoke, owner: owner, id: id.String(), except: except, now: now})
+		storeCall{method: methodRevoke, owner: owner, id: id.String(), except: except, now: now, audit: audit})
 
 	err := f.fail(methodRevoke)
 	if err != nil {
@@ -441,6 +443,15 @@ func (r *rig) newID() string {
 	}
 
 	return fmt.Sprintf("00000000-0000-7000-8000-%012x", 0x1000+r.ids)
+}
+
+// eventFor is the audit event a key route is expected to write: in the owner's history, made with the
+// session the request was signed in with, naming the key it acted on, and with what the connection showed.
+func eventFor(kind, target, session string) store.Audit {
+	return store.Audit{
+		Type: kind, UserID: userA, CredentialKind: auth.KindSession, SecretID: session, TargetID: target,
+		Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
+	}
 }
 
 // deps are the key routes' dependencies, over the rig's fakes. The entropy is

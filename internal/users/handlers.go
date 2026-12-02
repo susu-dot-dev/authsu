@@ -125,7 +125,11 @@ func (h handlers) get(call *auth.Call) result.Result[httpapi.Response] {
 // revoke answers DELETE /api/user/{id}. Revoking a revoked account succeeds and
 // reports the earlier time.
 func (h handlers) revoke(call *auth.Call) result.Result[httpapi.Response] {
-	return result.Of(h.store.RevokeUser(call.Request.Context, call.ID(), call.Principal.Actor(), h.now())).
+	now := h.now()
+	// The event is in the history of the account revoked, with the administrator as its actor.
+	event := call.Audit(store.EventUserRevoke).For(call.ID().String()).Target(call.ID().String())
+
+	return result.Of(h.store.RevokeUser(call.Request.Context, call.ID(), call.Principal.Actor(), now, event)).
 		MapErr(outcome).
 		Map(func(stored store.User) User { return h.present(call.Request, stored) }).
 		Map(ok)

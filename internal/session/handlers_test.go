@@ -10,6 +10,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/session"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -92,8 +93,8 @@ func TestLogout(t *testing.T) {
 				}
 
 				wantRevokes := []revokeCall{{userID: userID, id: id, now: rig.logoutNow}}
-				if !slices.Equal(rig.store.calls, wantRevokes) {
-					t.Errorf("revocations = %v, want %v", rig.store.calls, wantRevokes)
+				if got := withoutAudits(rig.store.calls); !slices.Equal(got, wantRevokes) {
+					t.Errorf("revocations = %v, want %v", got, wantRevokes)
 				}
 
 				if len(rig.logged) != 0 {
@@ -120,8 +121,8 @@ func TestLogoutByAnAgentsKeyEndsThatKey(t *testing.T) {
 	}
 
 	wantRevokes := []revokeCall{{userID: userID, id: id, now: rig.logoutNow}}
-	if !slices.Equal(rig.store.calls, wantRevokes) {
-		t.Errorf("revocations = %v, want %v", rig.store.calls, wantRevokes)
+	if got := withoutAudits(rig.store.calls); !slices.Equal(got, wantRevokes) {
+		t.Errorf("revocations = %v, want %v", got, wantRevokes)
 	}
 }
 
@@ -151,8 +152,8 @@ func checkLogoutOutcome(t *testing.T, p present, tt logoutOutcome) {
 	}
 
 	wantRevokes := []revokeCall{{userID: userID, id: id, now: rig.logoutNow}}
-	if !slices.Equal(rig.store.calls, wantRevokes) {
-		t.Errorf("revocations = %v, want %v", rig.store.calls, wantRevokes)
+	if got := withoutAudits(rig.store.calls); !slices.Equal(got, wantRevokes) {
+		t.Errorf("revocations = %v, want %v", got, wantRevokes)
 	}
 
 	if tt.wantCookies {
@@ -557,5 +558,54 @@ func TestHTTPContract(t *testing.T) {
 				t.Errorf("a refused request touched the database: revokes %v, reads %v", rig.store.calls, rig.creds.calls)
 			}
 		})
+	}
+}
+
+// TestLogoutRecordsItsEvent: the event that goes in the revoking batch names the account and the
+// secret it ended, with the caller as seen at the edge and nothing a client chose beyond the capped
+// user agent. The body and the cookie value never reach it.
+func TestLogoutRecordsItsEvent(t *testing.T) {
+	t.Parallel()
+
+	rig := newRig(t)
+	req, id := rig.secretFor(presenters()[0], roleMember, rig.authNow.Add(time.Hour))
+	req.method, req.target = http.MethodPost, session.PathLogout
+	req.body = `{"secret":"do-not-store"}`
+	req.remote = "203.0.113.9"
+	req.headers = map[string]string{"User-Agent": "TestAgent/1.0", "Cf-Ray": "8a1b2c3d4e5f-AMS"}
+	req.edge = map[string]string{httpapi.EdgeCountry: "NL", httpapi.EdgeColo: "AMS", httpapi.EdgeTLSVersion: "TLSv1.3"}
+
+	rec := rig.serve(req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", rec.Code)
+	}
+
+	if len(rig.store.calls) != 1 {
+		t.Fatalf("revocations = %d, want 1", len(rig.store.calls))
+	}
+
+	got := rig.store.calls[0].audit
+	want := store.Audit{
+		Type: store.EventSessionRevoke, UserID: userID,
+		CredentialKind: auth.KindSession, SecretID: id, TargetID: id,
+		Client: input.ParseClient(input.ClientFacts{
+			IP: "203.0.113.9", UserAgent: "TestAgent/1.0", Ray: "8a1b2c3d4e5f-AMS", Country: "NL",
+			Detail: map[string]string{httpapi.EdgeColo: "AMS", httpapi.EdgeTLSVersion: "TLSv1.3"},
+		}),
+	}
+
+	if got != want {
+		t.Errorf("event = %+v, want %+v", got, want)
+	}
+
+	// The event is dated by the write it is attached to, which the logout takes at the request's instant.
+	if at := rig.store.calls[0].now; !at.Equal(rig.logoutNow) {
+		t.Errorf("revoked at %v, want %v", at, rig.logoutNow)
+	}
+
+	for _, field := range []string{got.TargetID, got.Client.UserAgent(), got.Client.Detail()} {
+		if strings.Contains(field, "do-not-store") || strings.Contains(field, req.cookies[0].Value) {
+			t.Errorf("event field %q carries request data", field)
+		}
 	}
 }

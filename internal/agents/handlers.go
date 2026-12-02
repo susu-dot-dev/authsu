@@ -512,6 +512,7 @@ func (d Deps) plan(call *auth.Call, req request) result.Result[creation] {
 			AppScopes: req.appScopes.AppScopes(), AppScopesBoundBy: call.Principal.AgentID,
 			MaxActive: MaxAgentsPerUser,
 			KeyID:     issued.ID, KeyHash: issued.Hash, KeyExpiresAt: issued.ExpiresAt, CreatedAt: now,
+			Audit: call.Audit(store.EventAgentCreate).Target(id),
 		},
 		token:     token,
 		sealed:    sealed,
@@ -686,7 +687,10 @@ func labelLimit(cause error) *apierr.Error {
 }
 
 func (d Deps) revoke(call *auth.Call) result.Result[httpapi.Response] {
-	return result.Of(d.Store.RevokeAgent(call.Request.Context, call.Principal.UserID, call.ID(), d.Now())).
+	now := d.Now()
+	event := call.Audit(store.EventAgentRevoke).Target(call.ID().String())
+
+	return result.Of(d.Store.RevokeAgent(call.Request.Context, call.Principal.UserID, call.ID(), now, event)).
 		MapErr(notFound).
 		Map(func(stored store.Agent) Agent { return d.present(call.Request, stored) }).
 		Map(func(out Agent) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })
