@@ -98,9 +98,11 @@ A resource server learns what a token means by asking. The only other resource s
 
 ## The ID token is the only JWT, and authsu only signs it
 
-OpenID Connect requires a signed ID token. It is the one place a JWT appears, and it says who signed in and grants nothing. authsu only *signs*; it never reads one, so there is no algorithm to confuse and no claim to trust, and the signer is a few lines of standard library with a fixed header. **If authsu ever has to read or verify a JWT, replace the signer with a vetted library; do not extend it to parse.** Parsing and verifying are where JWT vulnerabilities live, and a test makes that change a visible one.
+OpenID Connect requires a signed ID token. It is the one place a JWT appears, and it says who signed in and grants nothing. authsu only *signs*; it never reads one, so there is no algorithm to confuse and no claim to trust, and the signer is a few lines of standard library with an issuer-selected algorithm. **If authsu ever has to read or verify a JWT, replace the signer with a vetted library; do not extend it to parse.** Parsing and verifying are where JWT vulnerabilities live, and a test makes that change a visible one.
 
-The signing key is its own secret, never derived from the root key, and is loaded only by the routes that need it because parsing it is expensive under wasm. Rotating it invalidates ID tokens already issued, which is accepted because they are short-lived and read once.
+The signing key is its own secret, never derived from the root key, and is loaded only by the routes that need it because parsing it is expensive under wasm. During planned rotation, clients need time to discover the next public key and finish sign-ins that began with the previous one. Publishing both keys across that window lets a client finish either sign-in. A retired key only needs its public half for verification.
+
+RS256 is the default for clients that have made no other agreement with the issuer. A trusted client can opt into ML-DSA for post-quantum signatures once it can verify them. The issuer binds that choice to the client so adding support for one relying party leaves other clients able to sign in.
 
 ## The OAuth boundary differs from the rest of the API, deliberately
 
@@ -110,4 +112,4 @@ Four assumptions of the ordinary API do not hold for OAuth and are changed on pu
 
 - **A shared scope namespace**, for the reasons above.
 - **Registration, and secrets for third-party clients.** The one confidential client is the app.
-- **Reuse detection and signing-key overlap**, for the reasons in the secrets document and above: each trades a simpler, fully testable mechanism for a protection against a narrow case.
+- **Reuse detection**, for the reasons in the secrets document.
