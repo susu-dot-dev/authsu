@@ -249,15 +249,19 @@ func (d Deps) settle(
 	call *auth.Call, cfg config.Config, pending opened, chosen answer, now time.Time,
 ) result.Result[ConsentResponse] {
 	if !chosen.approve {
-		return result.Ok(ConsentResponse{Redirect: responseURL(cfg, pending.request, url.Values{
-			paramError: {oauthAccessDenied}, "error_description": {describe(oauthAccessDenied)},
-		})})
+		return result.Ok(ConsentResponse{Redirect: cancelResponseURL(cfg, pending.request)})
 	}
 
 	return d.grant(call, cfg, pending, chosen, now).
 		Map(func(code string) ConsentResponse {
 			return ConsentResponse{Redirect: responseURL(cfg, pending.request, url.Values{paramCode: {code}})}
 		})
+}
+
+func cancelResponseURL(cfg config.Config, request pendingRequest) string {
+	return responseURL(cfg, request, url.Values{
+		paramError: {oauthAccessDenied}, "error_description": {describe(oauthAccessDenied)},
+	})
 }
 
 func responseURL(cfg config.Config, request pendingRequest, params url.Values) string {

@@ -32,6 +32,8 @@ type RequestView struct {
 
 	// ExpiresAt is in Unix seconds.
 	ExpiresAt int64 `json:"expiresAt"`
+	// CancelRedirect returns to the checked client with access_denied, without granting access.
+	CancelRedirect string `json:"cancelRedirect"`
 }
 
 // request answers GET /api/oauth/request. It needs no credential: it reveals only
@@ -40,8 +42,10 @@ func (d Deps) request(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
 
 	return result.Of(call.Config()).
-		Then(func(cfg config.Config) (opened, error) { return d.openQuery(call.Request, cfg, now).Get() }).
-		Map(viewOf).
+		Then(func(cfg config.Config) (RequestView, error) {
+			return d.openQuery(call.Request, cfg, now).
+				Map(func(pending opened) RequestView { return viewOf(cfg, pending) }).Get()
+		}).
 		Map(func(view RequestView) httpapi.Response { return httpapi.JSON(http.StatusOK, view) })
 }
 
@@ -52,7 +56,7 @@ func (d Deps) openQuery(req httpapi.Request, cfg config.Config, now time.Time) r
 		Then(func(raw string) (opened, error) { return d.open(cfg, raw, now).Get() })
 }
 
-func viewOf(pending opened) RequestView {
+func viewOf(cfg config.Config, pending opened) RequestView {
 	request := pending.request
 
 	admin := []string{}
@@ -67,7 +71,8 @@ func viewOf(pending opened) RequestView {
 		ClientName: request.clientName.String(), ClientID: request.clientID.String(), ClientHost: request.clientID.Host(),
 		RedirectHost: request.redirectURI.Host(), Resource: request.resource.String(),
 		ResourceName: request.resource.Resource().Name(), Scopes: request.scope.Resource(), AdminScopes: admin,
-		OpenID:    request.scope.OpenID(),
-		ExpiresAt: request.expiresAt,
+		OpenID:         request.scope.OpenID(),
+		ExpiresAt:      request.expiresAt,
+		CancelRedirect: cancelResponseURL(cfg, request),
 	}
 }
