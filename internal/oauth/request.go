@@ -2,7 +2,6 @@ package oauth
 
 import (
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
@@ -72,10 +71,8 @@ func viewOf(cfg config.Config, pending opened) RequestView {
 		ClientName: request.clientName.String(), ClientID: request.clientID.String(), ClientHost: request.clientID.Host(),
 		RedirectHost: request.redirectURI.Host(), Resource: request.resource.String(),
 		ResourceName: request.resource.Resource().Name(), Scopes: request.scope.Resource(), AdminScopes: admin,
-		OpenID:    request.scope.OpenID(),
-		ExpiresAt: request.expiresAt,
-		CancelRedirect: responseURL(cfg, request, url.Values{
-			paramError: {oauthAccessDenied}, "error_description": {describe(oauthAccessDenied)},
-		}),
+		OpenID:         request.scope.OpenID(),
+		ExpiresAt:      request.expiresAt,
+		CancelRedirect: cancelResponseURL(cfg, request),
 	}
 }

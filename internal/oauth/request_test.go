@@ -133,13 +133,8 @@ func TestRequestView(t *testing.T) {
 
 			want := fmt.Sprintf(tt.want, expiresAt) + "\n"
 
-			var gotView, wantView oauth.RequestView
-			if err := json.Unmarshal(rec.Body.Bytes(), &gotView); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal([]byte(want), &wantView); err != nil {
-				t.Fatal(err)
-			}
+			gotView := decodeRequestView(t, rec.Body.Bytes())
+			wantView := decodeRequestView(t, []byte(want))
 			params := authorizeParams()
 			if tt.edit != nil {
 				tt.edit(params)
@@ -177,17 +172,17 @@ func TestRequestCancellationReturnsToCheckedClientWithoutCredentials(t *testing.
 				}
 			})
 			rec := r.get(requestTarget(text))
-			var view oauth.RequestView
-			if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
-				t.Fatal(err)
-			}
+			view := decodeRequestView(t, rec.Body.Bytes())
 			address, err := url.Parse(view.CancelRedirect)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rec.Code != http.StatusOK || address.Scheme+"://"+address.Host+address.Path != redirectURL ||
-				address.Query().Get("error") != "access_denied" || address.Query().Get("state") != state ||
-				address.Query().Get("iss") != r.config().API.String || address.Query().Has("code") {
+			want := url.Values{"error": {"access_denied"}, "error_description": {"the user denied the request"},
+				"iss": {r.config().API.String}}
+			if state != "" {
+				want.Set("state", state)
+			}
+			if rec.Code != http.StatusOK || address.String() != redirectURL+"?"+want.Encode() {
 				t.Fatalf("cancel redirect = %q, status = %d", view.CancelRedirect, rec.Code)
 			}
 			if len(r.store.calls) != 0 {
@@ -595,4 +590,14 @@ func TestRequestFitsTheBounds(t *testing.T) {
 	if rec := r.get(requestTarget(largest)); rec.Code == http.StatusRequestEntityTooLarge {
 		t.Error("the largest sealed value is over the query bound")
 	}
+}
+
+func decodeRequestView(t *testing.T, body []byte) oauth.RequestView {
+	t.Helper()
+	var view oauth.RequestView
+	err := json.Unmarshal(body, &view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return view
 }
