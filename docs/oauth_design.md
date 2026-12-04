@@ -117,3 +117,8 @@ therefore carries a denial callback built from the checked request. It grants
 nothing and does not relax the consent route's credential requirement. The
 client uses its own browser-bound transaction to recover the original destination;
 the sign-in UI need not learn or choose that destination.
+The holder of a sealed request can consequently see its full checked callback
+and state, including any registered callback query. That is the intended browser
+handoff boundary; deployments must not put credentials in registered callback
+URLs. The callback retains its issuer and registered query rather than changing
+the client's response contract.
