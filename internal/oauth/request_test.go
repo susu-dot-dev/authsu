@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -132,7 +133,22 @@ func TestRequestView(t *testing.T) {
 
 			want := fmt.Sprintf(tt.want, expiresAt) + "\n"
 
-			if rec.Code != http.StatusOK || rec.Body.String() != want {
+			var gotView, wantView oauth.RequestView
+			if err := json.Unmarshal(rec.Body.Bytes(), &gotView); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(want), &wantView); err != nil {
+				t.Fatal(err)
+			}
+			params := authorizeParams()
+			if tt.edit != nil {
+				tt.edit(params)
+			}
+			wantView.CancelRedirect = params.Get("redirect_uri") + "?" + url.Values{
+				"error": {"access_denied"}, "error_description": {"the user denied the request"},
+				"iss": {r.config().API.String}, "state": {params.Get("state")},
+			}.Encode()
+			if rec.Code != http.StatusOK || !reflect.DeepEqual(gotView, wantView) {
 				t.Errorf("= %d %s, want 200 %s", rec.Code, rec.Body, want)
 			}
 
@@ -143,6 +159,39 @@ func TestRequestView(t *testing.T) {
 
 			if len(r.logged) != 0 || len(r.store.calls) != 0 {
 				t.Errorf("logged %v, store calls %v", r.loggedCodes(), r.store.calls)
+			}
+		})
+	}
+}
+
+func TestRequestCancellationReturnsToCheckedClientWithoutCredentials(t *testing.T) {
+	t.Parallel()
+	for name, state := range map[string]string{"with state": "shared-page&section=one", "without state": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			text := r.pending(func(v url.Values) {
+				v.Del("state")
+				if state != "" {
+					v.Set("state", state)
+				}
+			})
+			rec := r.get(requestTarget(text))
+			var view oauth.RequestView
+			if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+				t.Fatal(err)
+			}
+			address, err := url.Parse(view.CancelRedirect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != http.StatusOK || address.Scheme+"://"+address.Host+address.Path != redirectURL ||
+				address.Query().Get("error") != "access_denied" || address.Query().Get("state") != state ||
+				address.Query().Get("iss") != r.config().API.String || address.Query().Has("code") {
+				t.Fatalf("cancel redirect = %q, status = %d", view.CancelRedirect, rec.Code)
+			}
+			if len(r.store.calls) != 0 {
+				t.Fatal("cancellation view wrote or read account state")
 			}
 		})
 	}
