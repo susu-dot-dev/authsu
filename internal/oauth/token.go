@@ -120,6 +120,41 @@ func target(params httpapi.Params, table audience.Table) result.Result[*input.Re
 	})).MapErr(refusing(oauthInvalidTarget))
 }
 
+// identifiersOf is every identifier of the resource id names, id's first.
+func identifiersOf(table audience.Table, id input.ResourceID) []input.ResourceID {
+	return parseAll(table, table.Identifiers(id.Resource()))
+}
+
+// classesOf is every identifier of the table, grouped by the resource it names.
+func classesOf(table audience.Table) [][]input.ResourceID {
+	classes := table.Classes()
+	out := make([][]input.ResourceID, len(classes))
+
+	for i, class := range classes {
+		out[i] = parseAll(table, class)
+	}
+
+	return out
+}
+
+// parseAll reads each resource as the identifier of the table that it is, so none
+// can fail to parse.
+func parseAll(table audience.Table, resources []audience.Resource) []input.ResourceID {
+	out := make([]input.ResourceID, 0, len(resources))
+
+	for _, r := range resources {
+		parsed, err := input.ParseResourceID(r.String(), table)
+		// coverage:ignore: every identifier of a resource is an entry of its table
+		if err != nil {
+			continue
+		}
+
+		out = append(out, parsed)
+	}
+
+	return out
+}
+
 func resourceTargets(table audience.Table, named *input.ResourceID) []audience.Resource {
 	if named != nil {
 		return []audience.Resource{named.Resource()}
@@ -263,6 +298,7 @@ func (d Deps) redeem(tc tokenCall, req codeRequest, key config.SigningKey) resul
 			exchanged, err := d.Store.ExchangeCode(tc.call.Request.Context, store.CodeExchange{
 				Code: req.code, ClientID: req.client, RedirectURI: req.redirect, Verifier: req.verifier,
 				Resource: req.resource, CodeLifetime: auth.CodeLifetime, Tokens: issued.newTokens(), Audit: event,
+				Resources: classesOf(d.table(tc.cfg)),
 			}, tc.now)
 			if err != nil {
 				return TokenResponse{}, rejected(err)

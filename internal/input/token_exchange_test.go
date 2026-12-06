@@ -63,6 +63,8 @@ func TestParseExchangeAudience(t *testing.T) {
 		{"the development auth audience", devAuth, false, true},
 		same("the production app audience", prodApp, false),
 		same("the development app audience", devApp, false),
+		same("the production app's MCP endpoint", prodMCP, false),
+		same("the development app's MCP endpoint", devMCP, false),
 		same("a bare host", "auth.susu.dev", false),
 		same("the old bare app host", "app.susu.dev", false),
 		same("a trailing slash", prodAuth+"/", false),

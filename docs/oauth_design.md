@@ -29,6 +29,8 @@ So authsu's scopes and the app's scopes are different kinds of thing, held in di
 
 A request that names no scope never widens: it gets a resource's defaults, written out in full, and for authsu's own API that is identity only.
 
+**A resource may have more than one identifier and is still one resource.** A client discovering the app's MCP endpoint is told to name that endpoint's address as the resource, so it must be accepted and a token bound to it, or the client's resource and the token's audience disagree. A second address is not a second service: it has the same scopes, defaults and name, and a grant for either ends an older grant for the other. A third resource with its own vocabulary would split one application's authority across two lists on every agent and make a client hold two grants to use one product.
+
 **Accepted cost.** A client that wants both authsu and the app asks twice, once per resource. That is the same cost the protocol imposes on any client of two services.
 
 ## Clients are public, and identified by a document they host
@@ -94,7 +96,7 @@ What is issued is a short-lived token of the subject's own grant for authsu's AP
 
 ## Introspection is authenticated, and the audience is the caller's
 
-A resource server learns what a token means by asking. The only other resource server is the app, and it already holds a secret, so introspection requires it as the standard says it must. The audience comes from who authenticated and never from the request, so a token for another resource is simply inactive, which is also how a token that leaked from one service is of no use at another. The reported scope is the effective one: the token's, the resource's and the matching agent list, computed at each question and never stored.
+A resource server learns what a token means by asking. The only other resource server is the app, and it already holds a secret, so introspection requires it as the standard says it must. The audience comes from who authenticated and never from the request, so a token for another resource is simply inactive (every identifier of the app's own resource is the app's), which is also how a token that leaked from one service is of no use at another. The reported scope is the effective one: the token's, the resource's and the matching agent list, computed at each question and never stored.
 
 ## The ID token is the only JWT, and authsu only signs it
 

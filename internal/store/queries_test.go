@@ -840,7 +840,7 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 			_, _ = s.Refresh(ctx, exchange, farthest)
 		},
 		"IntrospectAccessToken": func(s *store.Store) {
-			_, _, _ = s.IntrospectAccessToken(ctx, mustAccessToken(t, 3), mustResourceID(t), farthest)
+			_, _, _ = s.IntrospectAccessToken(ctx, mustAccessToken(t, 3), appIdentifiers(t), farthest)
 		},
 		"ResolveAPIAccessToken": func(s *store.Store) {
 			_, _, _ = s.ResolveAPIAccessToken(ctx, mustAccessToken(t, 3), mustAuthResourceID(t), farthest)
@@ -853,7 +853,7 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 		},
 		"CreateExchangedToken": func(s *store.Store) {
 			_ = s.CreateExchangedToken(ctx, store.ExchangedToken{
-				Subject: mustAccessToken(t, 3), SubjectResource: mustResourceID(t), Resource: mustAuthResourceID(t),
+				Subject: mustAccessToken(t, 3), SubjectResource: appIdentifiers(t), Resource: mustAuthResourceID(t),
 				ID: "token-id", Scope: mustExchangeScopes(t, "org:read directory:read"), Hash: hashOf(1),
 				ExpiresAt: farthest, CreatedAt: farthest,
 			})

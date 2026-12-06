@@ -68,8 +68,15 @@ const (
 	oauthClient   = "https://client.example.com/app"
 	oauthRedirect = "https://client.example/cb"
 
-	oauthAppResource  = "https://app.susu.dev"
-	oauthAuthResource = "https://auth.susu.dev"
+	oauthAppResource = "https://app.susu.dev"
+	oauthMCPResource = "https://app.susu.dev/mcp"
+
+	// appIdentifiersJSON is appIdentifiers as the queries are given them.
+	appIdentifiersJSON = `["https://app.susu.dev","https://app.susu.dev/mcp"]`
+
+	// resourceClassesJSON is resourceClasses as the supersession is given them.
+	resourceClassesJSON = `[["https://auth.susu.dev"],["https://app.susu.dev","https://app.susu.dev/mcp"]]`
+	oauthAuthResource   = "https://auth.susu.dev"
 
 	// oauthTrustedClient is the trusted client of the production table.
 	oauthTrustedClient = "https://app.susu.dev/oauth/client.json"
@@ -119,6 +126,41 @@ func mustResourceID(tb testing.TB) input.ResourceID {
 	}
 
 	return id
+}
+
+// mustMCPResourceID is the production App resource by its MCP endpoint's identifier.
+func mustMCPResourceID(tb testing.TB) input.ResourceID {
+	tb.Helper()
+
+	id, err := input.ParseResourceID(oauthMCPResource, oauthTable)
+	if err != nil {
+		tb.Fatalf("parse resource: %v", err)
+	}
+
+	return id
+}
+
+// appIdentifiers is both identifiers of the production App resource, as the App's
+// introspection and exchange name them.
+func appIdentifiers(tb testing.TB) []input.ResourceID {
+	tb.Helper()
+
+	return []input.ResourceID{mustResourceID(tb), mustMCPResourceID(tb)}
+}
+
+// resourceClasses is every identifier of the production table grouped by resource, as the
+// exchange of a code is given them.
+func resourceClasses(tb testing.TB) [][]input.ResourceID {
+	tb.Helper()
+
+	return [][]input.ResourceID{authIdentifiers(tb), appIdentifiers(tb)}
+}
+
+// authIdentifiers is the one identifier of the production Auth resource.
+func authIdentifiers(tb testing.TB) []input.ResourceID {
+	tb.Helper()
+
+	return []input.ResourceID{mustAuthResourceID(tb)}
 }
 
 func mustOAuthScopes(tb testing.TB, raw string) input.OAuthScopes {

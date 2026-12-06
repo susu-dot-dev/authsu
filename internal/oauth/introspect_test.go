@@ -96,7 +96,7 @@ func TestIntrospectActive(t *testing.T) {
 	}
 
 	call := r.store.calls[len(r.store.calls)-1]
-	if !all(call.op == opIntrospect, call.token == tokens.access, call.resource.String() == resourceURL,
+	if !all(call.op == opIntrospect, call.token == tokens.access, sameResources(call.identifiers, resourceURL, mcpResourceURL),
 		call.now.Equal(r.now), len(r.logged) == 0) {
 		t.Errorf("store call = %+v, logged %v, want the token, the app resource and %v", call, r.loggedCodes(), r.now)
 	}
@@ -556,7 +556,7 @@ func TestIntrospectIgnoresUnknownParameters(t *testing.T) {
 			}
 
 			call := r.store.calls[len(r.store.calls)-1]
-			if call.op != opIntrospect || call.resource.String() != resourceURL {
+			if call.op != opIntrospect || !sameResources(call.identifiers, resourceURL, mcpResourceURL) {
 				t.Errorf("store call = %+v, want an introspection for the app resource", call)
 			}
 		})

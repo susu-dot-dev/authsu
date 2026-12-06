@@ -215,12 +215,22 @@ func supersededBefore(tt supersedeScenario, i int) bool {
 
 	for newer := i + 1; newer < len(tt.grants); newer++ {
 		earlier, exchanged := position[newer]
-		if exchanged && earlier < position[i] && tt.grants[newer] == tt.grants[i] {
+		if exchanged && earlier < position[i] && sameSupersedeKey(tt.grants[newer], tt.grants[i]) {
 			return true
 		}
 	}
 
 	return false
+}
+
+// sameSupersedeKey reports whether two grants are for the same user, client and resource, the
+// App's two identifiers being one resource.
+func sameSupersedeKey(a, b grantSpec) bool {
+	isApp := func(resource string) bool { return resource == resourceURL || resource == mcpResourceURL }
+
+	sameResource := a.resource == b.resource || (isApp(a.resource) && isApp(b.resource))
+
+	return a.user == b.user && a.client == b.client && sameResource
 }
 
 // TestFailedExchangeSupersedesNothing: a refused exchange ends no other grant.

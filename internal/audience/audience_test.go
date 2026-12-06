@@ -26,24 +26,28 @@ func TestSelect(t *testing.T) {
 				t.Fatalf("Development = %v, want %v", table.Development(), tt.development)
 			}
 
-			wantAuth, wantApp := prodAuth, prodApp
+			wantAuth, wantApp, wantMCP := prodAuth, prodApp, prodMCP
 			if tt.development {
-				wantAuth, wantApp = devAuth, devApp
+				wantAuth, wantApp, wantMCP = devAuth, devApp, devMCP
 			}
 
-			if table.Auth().String() != wantAuth || table.App().String() != wantApp {
-				t.Errorf("resources = %q, %q; want %q, %q", table.Auth(), table.App(), wantAuth, wantApp)
+			if table.Auth().String() != wantAuth || table.App().String() != wantApp ||
+				table.AppMCP().String() != wantMCP {
+				t.Errorf("identifiers = %q, %q, %q; want %q, %q, %q",
+					table.Auth(), table.App(), table.AppMCP(), wantAuth, wantApp, wantMCP)
 			}
 
-			if got := table.Resources(); len(got) != 2 || got[0] != table.Auth() || got[1] != table.App() {
-				t.Errorf("Resources = %v, want Auth then App", got)
+			if got := table.Resources(); len(got) != 3 || got[0] != table.Auth() || got[1] != table.App() ||
+				got[2] != table.AppMCP() {
+				t.Errorf("Resources = %v, want Auth, App, then the App's MCP endpoint", got)
 			}
 		})
 	}
 }
 
-// TestIdentifiersAreAbsoluteURIs: every identifier is a bare origin (RFC 8707): scheme, host,
-// optional port, nothing else.
+// TestIdentifiersAreAbsoluteURIs: every identifier is an absolute URI (RFC 8707) with no
+// query, fragment or userinfo and no trailing slash. Only the App's MCP endpoint has a path,
+// and it is exactly the App's origin and /mcp.
 func TestIdentifiersAreAbsoluteURIs(t *testing.T) {
 	t.Parallel()
 
@@ -52,9 +56,14 @@ func TestIdentifiersAreAbsoluteURIs(t *testing.T) {
 
 		for _, r := range table.Resources() {
 			u, err := url.Parse(r.String())
-			if err != nil || !u.IsAbs() || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" ||
+			wantPath := ""
+			if r == table.AppMCP() {
+				wantPath = "/mcp"
+			}
+
+			if err != nil || !u.IsAbs() || u.Host == "" || u.Path != wantPath || u.RawQuery != "" || u.Fragment != "" ||
 				u.User != nil || u.String() != r.String() || strings.HasSuffix(r.String(), "/") {
-				t.Errorf("%q is not a bare absolute origin (%v)", r, err)
+				t.Errorf("%q is not an absolute URI of the expected shape (%v)", r, err)
 			}
 
 			if len(r.String()) > 128 {
@@ -72,7 +81,8 @@ func TestTheTablesAreTheSameResources(t *testing.T) {
 	prod, dev := audience.Select(originProd), audience.Select(originLocal)
 
 	if prod.Auth().Kind() != audience.KindAuth || dev.Auth().Kind() != audience.KindAuth ||
-		prod.App().Kind() != audience.KindApp || dev.App().Kind() != audience.KindApp {
+		prod.App().Kind() != audience.KindApp || dev.App().Kind() != audience.KindApp ||
+		prod.AppMCP().Kind() != audience.KindApp || dev.AppMCP().Kind() != audience.KindApp {
 		t.Error("the tables' resources are not of the same kinds")
 	}
 
@@ -95,8 +105,16 @@ func TestZeroTable(t *testing.T) {
 
 	var table audience.Table
 
+	if got := table.Classes(); got == nil || len(got) != 0 {
+		t.Errorf("the zero table's classes = %v, want none and not nil", got)
+	}
+
+	if got := table.Identifiers(audience.Select(originProd).App()); got == nil || len(got) != 0 {
+		t.Errorf("the zero table's identifiers of the App = %v, want none and not nil", got)
+	}
+
 	if table.Development() || table.Auth() != (audience.Resource{}) || table.App() != (audience.Resource{}) ||
-		len(table.Resources()) != 0 || table.Resources() == nil {
+		table.AppMCP() != (audience.Resource{}) || len(table.Resources()) != 0 || table.Resources() == nil {
 		t.Errorf("the zero table = %v, %v, %v", table.Development(), table.Auth(), table.Resources())
 	}
 
@@ -139,7 +157,7 @@ func TestParse(t *testing.T) {
 					return
 				}
 
-				if err != nil || got.String() != want || (got != spec.table.Auth() && got != spec.table.App()) {
+				if err != nil || got.String() != want || !slices.Contains(spec.table.Resources(), got) {
 					t.Errorf("Parse(%q) = %v, %v; want %q", tt.in, got, err, want)
 				}
 			})
@@ -429,6 +447,7 @@ func TestEveryConstantIsDefinedExactlyOnce(t *testing.T) {
 	t.Parallel()
 
 	table := audience.Select(originProd)
+	resources := []audience.Resource{table.Auth(), table.App()}
 
 	for _, s := range everyConstant() {
 		t.Run(string(s), func(t *testing.T) {
@@ -436,7 +455,7 @@ func TestEveryConstantIsDefinedExactlyOnce(t *testing.T) {
 
 			var definers []audience.Resource
 
-			for _, r := range table.Resources() {
+			for _, r := range resources {
 				if audience.Has(r, s) {
 					definers = append(definers, r)
 				}
@@ -653,5 +672,82 @@ func TestErrMessages(t *testing.T) {
 				t.Errorf("Error() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestTheAppHasTwoIdentifiersAndIsOneResource: the App's origin and its MCP endpoint are
+// two identifiers of one resource, so nothing but the identifier tells them apart.
+func TestTheAppHasTwoIdentifiersAndIsOneResource(t *testing.T) {
+	t.Parallel()
+
+	for _, origin := range []string{originProd, originLocal} {
+		table := audience.Select(origin)
+		app, mcp := table.App(), table.AppMCP()
+
+		if app == mcp || app.String() == mcp.String() {
+			t.Fatalf("the App's identifiers are the same: %v, %v", app, mcp)
+		}
+
+		if app.Kind() != mcp.Kind() || !app.IsApp() || !mcp.IsApp() || app.IsAuth() || mcp.IsAuth() ||
+			app.Name() != mcp.Name() {
+			t.Errorf("the App's identifiers differ in kind or name: %v %q, %v %q", app.Kind(), app.Name(), mcp.Kind(), mcp.Name())
+		}
+
+		if !slices.Equal(audience.Allowed(app), audience.Allowed(mcp)) ||
+			!slices.Equal(audience.Own(app), audience.Own(mcp)) ||
+			!slices.Equal(audience.Defaults(app), audience.Defaults(mcp)) {
+			t.Error("the App's identifiers differ in scopes or defaults")
+		}
+
+		for _, s := range everyConstant() {
+			if audience.Has(app, s) != audience.Has(mcp, s) {
+				t.Errorf("%q is defined at one identifier of the App and not the other", s)
+			}
+		}
+
+		if audience.Check(mcp, scopes("pages:read", "mcp:write")) != nil ||
+			audience.Check(mcp, scopes("org:read")) == nil {
+			t.Error("the MCP identifier does not check scopes as the App does")
+		}
+	}
+}
+
+// TestIdentifiers: the identifiers of a resource are all of its own, whichever of them is
+// asked about, and none is another resource's.
+func TestIdentifiers(t *testing.T) {
+	t.Parallel()
+
+	for _, origin := range []string{originProd, originLocal} {
+		table := audience.Select(origin)
+
+		foreign := audience.Select(originLocal)
+		if origin == originLocal {
+			foreign = audience.Select(originProd)
+		}
+
+		tests := map[string]struct {
+			of   audience.Resource
+			want []audience.Resource
+		}{
+			"the App's origin":       {table.App(), []audience.Resource{table.App(), table.AppMCP()}},
+			"the App's MCP endpoint": {table.AppMCP(), []audience.Resource{table.AppMCP(), table.App()}},
+			"Auth":                   {table.Auth(), []audience.Resource{table.Auth()}},
+			"the zero resource":      {audience.Resource{}, []audience.Resource{}},
+			"another table's App":    {foreign.App(), []audience.Resource{}},
+		}
+
+		for name, tt := range tests {
+			got := table.Identifiers(tt.of)
+
+			if got == nil || !slices.Equal(got, tt.want) {
+				t.Errorf("%s: Identifiers = %v, want %v", name, got, tt.want)
+			}
+
+			for _, r := range got {
+				if r.Kind() != tt.of.Kind() {
+					t.Errorf("%s: %v is of another kind than %v", name, r, tt.of)
+				}
+			}
+		}
 	}
 }
