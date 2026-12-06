@@ -100,6 +100,8 @@ func TestRevokeRefusesAMemberWhateverTheCredential(t *testing.T) {
 			if len(rg.store.calls) != 0 {
 				t.Errorf("store calls = %+v, want none", rg.store.calls)
 			}
+
+			wantNoApprovals(t, rg)
 		})
 	}
 }

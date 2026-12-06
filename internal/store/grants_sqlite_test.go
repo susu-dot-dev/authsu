@@ -152,8 +152,8 @@ func (d testDB) seedAll(statements ...store.Statement) {
 // auditRow is one stored audit event. A nullable column is "" when the column is NULL, so a test that must tell
 // NULL from empty reads it with nullCount instead.
 type auditRow struct {
-	typ, user, actor, agent, kind, secretID, target, ip, userAgent, ray, country, client string
-	at                                                                                   int64
+	typ, user, actor, agent, kind, secretID, target, ip, userAgent, ray, country, client, approval string
+	at                                                                                             int64
 }
 
 // events returns the stored events of the type, oldest id first.
@@ -163,7 +163,7 @@ func (d testDB) events(typ string) []auditRow {
 	rows, err := d.db.QueryContext(d.t.Context(),
 		"SELECT type, user_id, COALESCE(actor_user_id, ''), COALESCE(actor_agent_id, ''), COALESCE(credential_kind, ''), "+
 			"COALESCE(secret_id, ''), COALESCE(target_id, ''), COALESCE(ip, ''), COALESCE(user_agent, ''), "+
-			"COALESCE(ray_id, ''), COALESCE(country, ''), COALESCE(client, ''), at "+
+			"COALESCE(ray_id, ''), COALESCE(country, ''), COALESCE(client, ''), COALESCE(approval_id, ''), at "+
 			"FROM audit_events WHERE type = ? ORDER BY id", typ)
 	if err != nil {
 		d.t.Fatalf("read events: %v", err)
@@ -177,7 +177,7 @@ func (d testDB) events(typ string) []auditRow {
 		var r auditRow
 
 		err = rows.Scan(&r.typ, &r.user, &r.actor, &r.agent, &r.kind, &r.secretID, &r.target, &r.ip, &r.userAgent,
-			&r.ray, &r.country, &r.client, &r.at)
+			&r.ray, &r.country, &r.client, &r.approval, &r.at)
 		if err != nil {
 			d.t.Fatalf("scan event: %v", err)
 		}

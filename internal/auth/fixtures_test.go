@@ -229,12 +229,14 @@ func (s *sequence) Read(p []byte) (int, error) {
 // rig is one deployment under test: the real boundary over a fake credential
 // store, and a route that records whether and how it ran.
 type rig struct {
-	t       *testing.T
-	creds   *fakeCredentials
-	env     map[string]string
-	now     time.Time
-	entropy *sequence
-	ids     int
+	t     *testing.T
+	creds *fakeCredentials
+	// approvals is what the boundary's step-up asks for approvals.
+	approvals *fakeApprovals
+	env       map[string]string
+	now       time.Time
+	entropy   *sequence
+	ids       int
 
 	// handled records every call a route's Handle received.
 	handled []*auth.Call
@@ -250,8 +252,9 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 
 	return &rig{
-		t:     t,
-		creds: newFakeCredentials(),
+		t:         t,
+		creds:     newFakeCredentials(),
+		approvals: &fakeApprovals{},
 		env: map[string]string{
 			config.SecretHMAC: testSecret, config.VarAPIOrigin: apiOrigin, config.VarUIOrigin: uiOrigin,
 		},
@@ -278,7 +281,8 @@ func (r *rig) deps() auth.Deps {
 
 			return r.env[name]
 		},
-		Log: func(_ httpapi.Request, failure *apierr.Error) { r.logged = append(r.logged, failure) },
+		Log:    func(_ httpapi.Request, failure *apierr.Error) { r.logged = append(r.logged, failure) },
+		StepUp: auth.StepUpDeps{Approvals: r.approvals, NewID: func() string { return newApprovalID }},
 	}
 }
 
@@ -739,4 +743,46 @@ func (r *rig) serveWithDepsCarried(
 	auth.Handler(routes, deps).ServeHTTP(rec, httpReq)
 
 	return rec
+}
+
+// newApprovalID is the id a new approval is stored with.
+const newApprovalID = "00000000-0000-7000-8000-0000000000ef"
+
+// fakeApprovals is the approvals the boundary's gate asks. A test programs what is found, whether the approval is
+// still there to redeem, and what fails.
+type fakeApprovals struct {
+	// match is what MatchApproval answers, and found whether it answers one.
+	match store.ApprovalMatch
+	found bool
+	// gone is whether the approval is no longer there when it is redeemed.
+	gone bool
+	// matchErr, redeemErr and createErr fail the call.
+	matchErr, redeemErr, createErr error
+
+	// users and hashes are what each lookup asked about, redeemed every redemption, and created every approval
+	// stored, in order.
+	users    []string
+	hashes   [][]byte
+	redeemed []store.Redeem
+	created  []store.NewApproval
+}
+
+func (f *fakeApprovals) MatchApproval(
+	_ context.Context, userID string, hash input.RequestHash, _ time.Time,
+) (store.ApprovalMatch, bool, error) {
+	f.users, f.hashes = append(f.users, userID), append(f.hashes, hash.Bytes())
+
+	return f.match, f.found, f.matchErr
+}
+
+func (f *fakeApprovals) RedeemApproval(_ context.Context, redeem store.Redeem) (bool, error) {
+	f.redeemed = append(f.redeemed, redeem)
+
+	return !f.gone && f.redeemErr == nil, f.redeemErr
+}
+
+func (f *fakeApprovals) CreateApproval(_ context.Context, approval store.NewApproval) error {
+	f.created = append(f.created, approval)
+
+	return f.createErr
 }

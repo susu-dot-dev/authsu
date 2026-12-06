@@ -439,6 +439,7 @@ func newRig(t *testing.T) *rig {
 
 			rg.logged = append(rg.logged, failure)
 		},
+		StepUp: auth.StepUpDeps{Approvals: noApprovals{}, NewID: func() string { return "" }},
 	})
 
 	return rg
@@ -936,4 +937,21 @@ func wantAudit(t *testing.T, audit store.Audit, kind string, who session) {
 	if got != want {
 		t.Errorf("audit = %v, want %v: the caller's session and what the connection showed", got, want)
 	}
+}
+
+// noApprovals is the approvals of a package whose routes ask for none: any use of it is a mistake in the test.
+type noApprovals struct{}
+
+func (noApprovals) MatchApproval(
+	context.Context, string, input.RequestHash, time.Time,
+) (store.ApprovalMatch, bool, error) {
+	panic("this package's routes take no approval")
+}
+
+func (noApprovals) RedeemApproval(context.Context, store.Redeem) (bool, error) {
+	panic("this package's routes take no approval")
+}
+
+func (noApprovals) CreateApproval(context.Context, store.NewApproval) error {
+	panic("this package's routes take no approval")
 }

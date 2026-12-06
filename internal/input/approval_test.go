@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -169,4 +170,121 @@ func TestRequestHashIsACopy(t *testing.T) {
 	if input.RequestHashLen != sha256.Size {
 		t.Errorf("RequestHashLen = %d, want SHA-256's size", input.RequestHashLen)
 	}
+}
+
+// hashRoute parses a route that the test wrote.
+func hashRoute(t *testing.T, raw string) input.ApprovalRoute {
+	t.Helper()
+
+	parsed, err := input.ParseApprovalRoute(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return parsed
+}
+
+// hashDetails parses details that the test wrote.
+func hashDetails(t *testing.T, raw string) input.ApprovalDetails {
+	t.Helper()
+
+	parsed, err := input.ParseApprovalDetails(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return parsed
+}
+
+// TestHashRequest: the hash binds the administrator, the route and the details, and no two requests, including
+// ones that move text between the parts, share a hash.
+func TestHashRequest(t *testing.T) {
+	t.Parallel()
+
+	const (
+		admin   = "01900000-0000-7000-8000-000000000001"
+		deleteU = "DELETE /api/user/{id}"
+		details = `{"a":"b"}`
+	)
+
+	reference := input.HashRequest(admin, hashRoute(t, deleteU), hashDetails(t, details))
+
+	if again := input.HashRequest(admin, hashRoute(t, deleteU), hashDetails(t, details)); again != reference {
+		t.Error("the same request has two hashes")
+	}
+
+	others := []struct {
+		name    string
+		admin   string
+		route   string
+		details string
+	}{
+		{"another administrator", "01900000-0000-7000-8000-000000000002", deleteU, details},
+		{"another route", admin, "DELETE /api/invitation/{id}", details},
+		{"another method on the route", admin, "PATCH /api/user/{id}", details},
+		{"other details", admin, deleteU, `{"a":"c"}`},
+		{"empty details", admin, deleteU, `{}`},
+		{"a byte moved from the route into the details", admin, deleteU[:len(deleteU)-1], `{"a":"b"}`},
+		{"the administrator moved into the route", "", admin + " " + deleteU, details},
+	}
+
+	seen := map[input.RequestHash]string{reference: "the reference"}
+
+	for _, tt := range others {
+		hash := input.HashRequest(tt.admin, hashRoute(t, tt.route), hashDetails(t, tt.details))
+
+		if other, clash := seen[hash]; clash {
+			t.Errorf("%s has the hash of %s", tt.name, other)
+		}
+
+		seen[hash] = tt.name
+	}
+
+	if len(reference.Bytes()) != input.RequestHashLen {
+		t.Errorf("a hash is %d bytes, want %d", len(reference.Bytes()), input.RequestHashLen)
+	}
+}
+
+// TestHashRequestIsNotAPlainDigestOfItsParts: the hash is domain separated, so a SHA-256 of the same text made
+// elsewhere in the service is not a hash of any request.
+func TestHashRequestIsNotAPlainDigestOfItsParts(t *testing.T) {
+	t.Parallel()
+
+	route, details := hashRoute(t, "DELETE /api/user/{id}"), hashDetails(t, `{}`)
+	plain := sha256.Sum256([]byte("admin" + route.String() + details.String()))
+
+	if got := input.HashRequest("admin", route, details).Bytes(); slices.Equal(got, plain[:]) {
+		t.Error("the hash is the plain digest of its parts")
+	}
+}
+
+func FuzzHashRequest(f *testing.F) {
+	f.Add("admin", "a")
+	f.Add("", "")
+	f.Add("a\x00", "é")
+
+	route, err := input.ParseApprovalRoute("POST /api/invitation")
+	if err != nil {
+		f.Fatal(err)
+	}
+
+	f.Fuzz(func(t *testing.T, admin, text string) {
+		details, err := input.ParseApprovalDetails(`{"v":` + strconv.Quote(text) + `}`)
+		if err != nil {
+			t.Skip()
+		}
+
+		hash := input.HashRequest(admin, route, details)
+
+		// Whatever the parts hold, a hash is a valid RequestHash, and moving a byte from the administrator to the
+		// route's side changes it.
+		_, err = input.ParseRequestHash(hash.Bytes())
+		if err != nil {
+			t.Fatalf("not a request hash: %v", err)
+		}
+
+		if admin != "" && input.HashRequest(admin[:len(admin)-1], route, details) == hash {
+			t.Errorf("dropping the last byte of %q kept the hash", admin)
+		}
+	})
 }

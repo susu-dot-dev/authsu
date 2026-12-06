@@ -259,7 +259,7 @@ type wantStatement struct {
 //nolint:gochecknoglobals // a fixed id shared by the table tests
 var firstEventID = eventID(1)
 
-// eventArgs are the 14 values of an audit insert for the event, in the column order of the schema, as the
+// eventArgs are the 15 values of an audit insert for the event, in the column order of the schema, as the
 // store stamps it: the id it drew and the instant of the write.
 func eventArgs(a store.Audit, id string, at time.Time) []any {
 	nullable := func(v string) any {
@@ -274,7 +274,7 @@ func eventArgs(a store.Audit, id string, at time.Time) []any {
 		id, at.Unix(), a.Type, a.UserID, nullable(a.ActorUserID), nullable(a.ActorAgentID),
 		nullable(a.CredentialKind), nullable(a.SecretID), nullable(a.TargetID),
 		nullable(a.Client.IP()), nullable(a.Client.UserAgent()), nullable(a.Client.Ray()), nullable(a.Client.Country()),
-		nullable(a.Client.Detail()),
+		nullable(a.Client.Detail()), nullable(a.ApprovalID),
 	}
 }
 

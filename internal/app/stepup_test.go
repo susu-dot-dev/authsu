@@ -1,0 +1,254 @@
+package app_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/susu-dot-dev/authsu/internal/store"
+)
+
+// insertApproval is the fragment of the statement that stores a pending approval.
+const insertApproval = "INSERT INTO approvals"
+
+// insertEvent is the fragment of the statement that records an audit event.
+const insertEvent = "INSERT INTO audit_events"
+
+const (
+	revokeUserName       = "revoke a user"
+	revokeInvitationName = "revoke an invitation"
+)
+
+// gatedRoute is a route that needs an administrator's approval, as the real app serves it: how a client reaches it
+// over REST and as an MCP tool, and a fragment of the statement of its change, which must never run without one.
+type gatedRoute struct {
+	name, method, path, body string
+	// scope is what an API key needs to reach it, and tool and arguments are how the MCP endpoint reaches it.
+	scope, tool, arguments string
+	// change is a fragment of the statement the change runs.
+	change string
+	// noAgents is whether the route refuses an agent's credential.
+	noAgents bool
+}
+
+func gatedRoutes() []gatedRoute {
+	return []gatedRoute{
+		{
+			name: revokeUserName, method: http.MethodDelete, path: "/api/user/" + someID, scope: scopeUserRevoke,
+			tool: "revoke_user", arguments: `{"id":"` + someID + `"}`, change: selectTarget, noAgents: true,
+		},
+		{
+			name: revokeInvitationName, method: http.MethodDelete, path: "/api/invitation/" + someID,
+			scope: "invitation:revoke", tool: "revoke_invitation", arguments: `{"id":"` + someID + `"}`,
+			change: revokeToken, noAgents: false,
+		},
+	}
+}
+
+// pendingStep is the lookup that finds the request's approval still waiting for its administrator.
+func pendingStep() step {
+	return step{match: matchApproval, results: rows([]any{approvalRowID, nil}), err: nil}
+}
+
+// noneStep is the lookup that finds no approval of the request.
+func noneStep() step { return step{match: matchApproval, results: rows(), err: nil} }
+
+// storedStep is the batch that stores a pending approval, and the event that records it.
+func storedStep() step {
+	return step{
+		match:   "DELETE FROM approvals WHERE id IN",
+		results: []store.Result{{Changes: 0, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}}, err: nil,
+	}
+}
+
+// lostStep is the batch that uses an approval up when another request used it first: nothing was deleted.
+func lostStep() step {
+	return step{match: redeemApproval, results: []store.Result{{Changes: 0, Rows: nil}, {Changes: 0, Rows: nil}}, err: nil}
+}
+
+// approvalNeeded is the approval a 403 approval_needed names, failing the test for any other answer.
+func approvalNeeded(t *testing.T, code int, body string) string {
+	t.Helper()
+
+	var got struct {
+		Error struct {
+			Code string            `json:"code"`
+			Data map[string]string `json:"data"`
+		} `json:"error"`
+	}
+
+	err := json.Unmarshal([]byte(body), &got)
+	if code != http.StatusForbidden || err != nil || got.Error.Code != "approval_needed" ||
+		got.Error.Data["approvalId"] == "" {
+		t.Fatalf("response = %d %s (%v), want 403 approval_needed naming an approval", code, body, err)
+	}
+
+	return got.Error.Data["approvalId"]
+}
+
+// TestAGatedRouteWithoutAnApprovalWritesNothing: for each gated route, a request that finds no approval stores a
+// pending one and is refused naming it; one that finds its approval still waiting is refused naming that one and
+// stores none; and one whose approval another request used first is told it needs one. In none of them is the
+// change sent to the database.
+func TestAGatedRouteWithoutAnApprovalWritesNothing(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		// steps follow the session read and are all the database is asked.
+		steps []step
+		// wantID is the approval the refusal names, or "" for one the app chose.
+		wantID string
+		// stored is whether a pending approval is stored.
+		stored bool
+	}{
+		{"no approval is found", []step{noneStep(), storedStep()}, "", true},
+		{"the approval is still waiting", []step{pendingStep()}, approvalRowID, false},
+		{"the approval was used by another request first",
+			[]step{approvedSteps()[0], lostStep(), storedStep()}, "", true},
+	}
+
+	for _, route := range gatedRoutes() {
+		for _, tc := range cases {
+			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				signedIn := newSession(t, adminID)
+				script := append([]step{signedIn.activeSessionStep(roleAdmin)}, tc.steps...)
+
+				h := newHarness(t, fullEnv(), script...)
+				rec := h.do(request{
+					method: route.method, path: route.path, body: route.body, cookies: []*http.Cookie{signedIn.cookie},
+				})
+
+				id := approvalNeeded(t, rec.Code, rec.Body.String())
+				if tc.wantID != "" && id != tc.wantID {
+					t.Errorf("the refusal names %s, want the waiting approval %s", id, tc.wantID)
+				}
+
+				if got := h.exec.callCount(); got != len(script) {
+					t.Errorf("Exec calls = %d, want the %d scripted", got, len(script))
+				}
+
+				if h.ran(route.change) {
+					t.Errorf("the change ran without an approval")
+				}
+
+				if h.ran(insertApproval) != tc.stored {
+					t.Errorf("stored a pending approval = %t, want %t", h.ran(insertApproval), tc.stored)
+				}
+			})
+		}
+	}
+}
+
+// toolError is the error a tool call answered with, decoded from its text, failing the test for any other answer.
+func toolError(t *testing.T, rec *httptest.ResponseRecorder) (string, map[string]string) {
+	t.Helper()
+
+	var got mcpResult
+
+	err := json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusOK || err != nil || !got.Result.IsError || len(got.Result.Content) != 1 {
+		t.Fatalf("response = %d %s (%v), want a tool error", rec.Code, rec.Body.String(), err)
+	}
+
+	var carried struct {
+		Error struct {
+			Code string            `json:"code"`
+			Data map[string]string `json:"data"`
+		} `json:"error"`
+	}
+
+	err = json.Unmarshal([]byte(got.Result.Content[0].Text), &carried)
+	if err != nil {
+		t.Fatalf("tool error %s is not the route's error: %v", got.Result.Content[0].Text, err)
+	}
+
+	return carried.Error.Code, carried.Error.Data
+}
+
+// TestAGatedMCPToolWithoutAnApprovalReportsItAndWritesNothing: the MCP endpoint reaches the same gated routes, so a
+// tool call without an approval is a tool error that carries the approval to decide, and the change is not run.
+func TestAGatedMCPToolWithoutAnApprovalReportsItAndWritesNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, route := range gatedRoutes() {
+		t.Run(route.tool, func(t *testing.T) {
+			t.Parallel()
+
+			key := newAPIKey(t)
+			read := key.keyStep(adminID, roleAdmin, "", "", `["`+route.scope+`"]`)
+
+			// The key is read for the tool call and again for the route the tool reaches.
+			h := newHarness(t, fullEnv(), read, read, noneStep(), storedStep())
+
+			code, data := toolError(t, h.do(request{
+				method: http.MethodPost, path: mcpPath, body: mcpCall(route.tool, route.arguments), headers: key.headers,
+			}))
+
+			if code != "approval_needed" || data["approvalId"] == "" {
+				t.Errorf("tool error = %s %v, want approval_needed naming the approval to decide", code, data)
+			}
+
+			if h.ran(route.change) || !h.ran(insertApproval) {
+				t.Errorf("the change ran = %t and a pending approval was stored = %t, want false and true",
+					h.ran(route.change), h.ran(insertApproval))
+			}
+		})
+	}
+}
+
+// TestAnApprovedRequestNamesTheApprovalInTheEventOfItsChange: the batch that uses the approval up records an
+// approval.use event, and the change's own event, in the batch after it, carries the approval's id, in the column
+// the migration added.
+func TestAnApprovedRequestNamesTheApprovalInTheEventOfItsChange(t *testing.T) {
+	t.Parallel()
+
+	for _, route := range gatedRoutes() {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+
+			signedIn := newSession(t, adminID)
+			change := step{match: route.change, results: batchOf(6), err: nil}
+
+			h := newHarness(t, fullEnv(), append([]step{signedIn.activeSessionStep(roleAdmin)},
+				append(approvedSteps(), change)...)...)
+
+			h.do(request{method: route.method, path: route.path, body: route.body, cookies: []*http.Cookie{signedIn.cookie}})
+
+			calls := h.allCalls()
+			if len(calls) != 4 {
+				t.Fatalf("Exec calls = %d, want the session, the lookup, the use and the change", len(calls))
+			}
+
+			use := eventOf(t, calls[2])
+			if use[eventArgType] != store.EventApprovalUse || use[eventArgApproval] != approvalRowID ||
+				use[eventArgTarget] != approvalRowID {
+				t.Errorf("the use's event = %v, want approval.use naming and targeting %s", use, approvalRowID)
+			}
+
+			changed := eventOf(t, calls[3])
+			if changed[eventArgApproval] != approvalRowID {
+				t.Errorf("the change's event = %v, want it to name approval %s", changed, approvalRowID)
+			}
+		})
+	}
+}
+
+// eventOf is the arguments of the audit event statement in a batch.
+func eventOf(t *testing.T, batch []store.Statement) []any {
+	t.Helper()
+
+	for _, statement := range batch {
+		if strings.Contains(statement.Query, insertEvent) {
+			return statement.Args
+		}
+	}
+
+	t.Fatalf("no audit event in the batch %s", describe(batch))
+
+	return nil
+}

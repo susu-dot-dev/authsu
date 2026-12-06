@@ -31,6 +31,7 @@ const (
 	EventApprovalCreate  = "approval.create"
 	EventApprovalApprove = "approval.approve"
 	EventApprovalReject  = "approval.reject"
+	EventApprovalUse     = "approval.use"
 )
 
 // Audit is what a change says about itself for the audit log: what happened, to what, and for whom. A route
@@ -53,6 +54,8 @@ type Audit struct {
 	SecretID       string
 	// TargetID is the thing acted on when it is not the account, or "".
 	TargetID string
+	// ApprovalID is the approval that authorised the change, or "".
+	ApprovalID string
 	// Client is what was observed of the caller.
 	Client input.Client
 }
@@ -94,6 +97,13 @@ func (a Audit) For(user string) Audit {
 // owner of the passkey that logged in, the account just registered.
 func (a Audit) ForUser(user string) Audit {
 	a.UserID = user
+
+	return a
+}
+
+// Approved names the approval that authorised the change.
+func (a Audit) Approved(id string) Audit {
+	a.ApprovalID = id
 
 	return a
 }
@@ -148,10 +158,10 @@ const unconditional = "1"
 
 // auditColumns are the columns of an event, in the order of the values of args.
 const auditColumns = `id, at, type, user_id, actor_user_id, actor_agent_id, credential_kind, secret_id, target_id,
-                          ip, user_agent, ray_id, country, client`
+                          ip, user_agent, ray_id, country, client, approval_id`
 
 // auditValues are the placeholders for auditColumns, starting at ?1.
-const auditValues = `?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14`
+const auditValues = `?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15`
 
 // auditWhenChanged is the condition of an event recorded only if the statement just before it changed a row.
 // changes() is the row count of the last INSERT, UPDATE or DELETE that ran in the connection, so the event must
@@ -182,7 +192,7 @@ func (a *auditOf) stamped(id string) Statement {
 		id, a.at.Unix(), e.Type, e.UserID, nullable(e.ActorUserID), nullable(e.ActorAgentID),
 		nullable(e.CredentialKind), nullable(e.SecretID), nullable(e.TargetID),
 		nullable(e.Client.IP()), nullable(e.Client.UserAgent()), nullable(e.Client.Ray()), nullable(e.Client.Country()),
-		nullable(e.Client.Detail()),
+		nullable(e.Client.Detail()), nullable(e.ApprovalID),
 	}
 
 	where := auditWhenChanged

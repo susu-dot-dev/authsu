@@ -141,6 +141,7 @@ func newHarness(t *testing.T) *harness {
 		Credentials: harn.creds, Resources: audience.Select, Now: time.Now,
 		Getenv: func(name string) string { return harn.env[name] },
 		Log:    func(_ httpapi.Request, failure *apierr.Error) { harn.logged = append(harn.logged, failure) },
+		StepUp: auth.StepUpDeps{Approvals: noApprovals{}, NewID: func() string { return "" }},
 	})
 
 	return harn
@@ -277,4 +278,21 @@ func decode(t *testing.T, body string) any {
 	}
 
 	return out
+}
+
+// noApprovals is the approvals of a package whose routes ask for none: any use of it is a mistake in the test.
+type noApprovals struct{}
+
+func (noApprovals) MatchApproval(
+	context.Context, string, input.RequestHash, time.Time,
+) (store.ApprovalMatch, bool, error) {
+	panic("this package's routes take no approval")
+}
+
+func (noApprovals) RedeemApproval(context.Context, store.Redeem) (bool, error) {
+	panic("this package's routes take no approval")
+}
+
+func (noApprovals) CreateApproval(context.Context, store.NewApproval) error {
+	panic("this package's routes take no approval")
 }

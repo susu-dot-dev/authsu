@@ -40,7 +40,8 @@ func programmed(harn *harness) {
 
 // TestRoutesAreDeclaredAsAdminOnlySessions: a route that lost its requirement would be callable by
 // any member. Each but the create route opts in to an OAuth token, which the role gate and the
-// scope still bound; creating an invitation issues a credential, which no token may do.
+// scope still bound; creating an invitation issues a credential, which no token may do. Every route
+// that changes an invitation needs an administrator's approval of the exact request; reading does not.
 func TestRoutesAreDeclaredAsAdminOnlySessions(t *testing.T) {
 	t.Parallel()
 
@@ -51,12 +52,13 @@ func TestRoutesAreDeclaredAsAdminOnlySessions(t *testing.T) {
 		method, path string
 		scope        scope.Scope
 		oauth        bool
+		stepUp       bool
 	}{
-		{http.MethodGet, "/api/invitation", scope.InvitationRead, true},
-		{http.MethodPost, "/api/invitation", scope.InvitationCreate, false},
-		{http.MethodGet, itemPattern, scope.InvitationRead, true},
-		{http.MethodPatch, itemPattern, scope.InvitationUpdate, true},
-		{http.MethodDelete, itemPattern, scope.InvitationRevoke, true},
+		{http.MethodGet, "/api/invitation", scope.InvitationRead, true, false},
+		{http.MethodPost, "/api/invitation", scope.InvitationCreate, false, true},
+		{http.MethodGet, itemPattern, scope.InvitationRead, true, false},
+		{http.MethodPatch, itemPattern, scope.InvitationUpdate, true, true},
+		{http.MethodDelete, itemPattern, scope.InvitationRevoke, true, true},
 	}
 
 	if len(routes) != len(want) {
@@ -71,12 +73,14 @@ func TestRoutesAreDeclaredAsAdminOnlySessions(t *testing.T) {
 		t.Run(want[i].method+" "+want[i].path, func(t *testing.T) {
 			t.Parallel()
 
-			wantDeclared(t, route, want[i].method, want[i].path, want[i].scope, want[i].oauth)
+			wantDeclared(t, route, want[i].method, want[i].path, want[i].scope, want[i].oauth, want[i].stepUp)
 		})
 	}
 }
 
-func wantDeclared(t *testing.T, route auth.Route, method, path string, needs scope.Scope, oauth bool) {
+func wantDeclared(
+	t *testing.T, route auth.Route, method, path string, needs scope.Scope, oauth, stepUp bool,
+) {
 	t.Helper()
 
 	if route.Method != method || route.Path != path {
@@ -100,8 +104,14 @@ func wantDeclared(t *testing.T, route auth.Route, method, path string, needs sco
 		t.Errorf("%s is not an admin scope: a member could use the route", needs)
 	}
 
-	if route.MaxBody != invitations.MaxBody || route.Handle == nil {
-		t.Errorf("MaxBody = %d (want %d), Handle nil = %t", route.MaxBody, invitations.MaxBody, route.Handle == nil)
+	// A gated route has its approved handler and no plain one, so it cannot be reached without the approval.
+	if (route.Approved != nil) != stepUp || (route.Handle != nil) == stepUp {
+		t.Errorf("Approved set = %t, Handle set = %t, want a gated handler = %t",
+			route.Approved != nil, route.Handle != nil, stepUp)
+	}
+
+	if route.MaxBody != invitations.MaxBody {
+		t.Errorf("MaxBody = %d, want %d", route.MaxBody, invitations.MaxBody)
 	}
 }
 
@@ -164,6 +174,8 @@ func TestEveryRouteRequiresAnAdmin(t *testing.T) {
 					t.Errorf("a refused request ran the handler: entropy %d, ids %d, clock %d",
 						harn.entropy.taken, harn.idCalls, harn.clock.calls)
 				}
+
+				harn.wantNoApprovals()
 			})
 		}
 	}
@@ -190,6 +202,7 @@ func TestAMemberIsRefusedBeforeValidation(t *testing.T) {
 			rec := harn.do(request{method: tt.method, target: tt.target, body: tt.body, cookie: harn.member(), contentType: ""})
 
 			wantError(t, harn, rec, http.StatusForbidden, auth.CodeForbidden, auth.CodeForbidden)
+			harn.wantNoApprovals()
 
 			if len(harn.store.calls) != 0 {
 				t.Errorf("reached the store: %v", harn.opsCalled())
@@ -247,11 +260,9 @@ func TestUnknownMethodsAreRefusedWithTheMethodsAPathHas(t *testing.T) {
 	}
 }
 
-func TestRequestsAreRefusedByTheBoundaryBeforeTheStore(t *testing.T) {
-	t.Parallel()
-
-	// Only the canonical lower-case UUID is accepted.
-	badIDs := map[string]string{
+// badIDs are the ids the boundary refuses: only the canonical lower-case UUID is accepted.
+func badIDs() map[string]string {
+	return map[string]string{
 		"upper case":      strings.ToUpper(invID),
 		"too short":       "abc",
 		"too long":        invID + "0",
@@ -265,9 +276,13 @@ func TestRequestsAreRefusedByTheBoundaryBeforeTheStore(t *testing.T) {
 		"dashes misplace": "0000000-00000-7000-8000-0000000000aa",
 		"null byte":       "%00" + invID[3:],
 	}
+}
+
+func TestRequestsAreRefusedByTheBoundaryBeforeTheStore(t *testing.T) {
+	t.Parallel()
 
 	for _, route := range allRoutes()[2:] {
-		for name, id := range badIDs {
+		for name, id := range badIDs() {
 			t.Run(route.name+"/"+name, func(t *testing.T) {
 				t.Parallel()
 
@@ -281,6 +296,8 @@ func TestRequestsAreRefusedByTheBoundaryBeforeTheStore(t *testing.T) {
 				if len(harn.store.calls) != 0 {
 					t.Errorf("reached the store: %v", harn.opsCalled())
 				}
+
+				harn.wantNoApprovals()
 			})
 		}
 	}
@@ -305,6 +322,8 @@ func TestRequestsAreRefusedByTheBoundaryBeforeTheStore(t *testing.T) {
 			if len(harn.store.calls) != 0 {
 				t.Errorf("reached the store: %v", harn.opsCalled())
 			}
+
+			harn.wantNoApprovals()
 		})
 	}
 }
@@ -360,6 +379,8 @@ func TestBodiesAreLimited(t *testing.T) {
 			if len(harn.store.calls) != 0 || harn.entropy.taken != 0 {
 				t.Errorf("an oversized request was handled: %v", harn.opsCalled())
 			}
+
+			harn.wantNoApprovals()
 		})
 	}
 }

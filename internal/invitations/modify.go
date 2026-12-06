@@ -31,30 +31,54 @@ type updateBody struct {
 	NumInvites *int64 `json:"numInvites"`
 }
 
-// update answers PATCH /api/invitation/{id}. The write reports its own outcome,
-// so there is no second read to race with.
-func (h *handlers) update(call *auth.Call) result.Result[httpapi.Response] {
+// updateCommand is a parsed update: the invitation and its new cap.
+type updateCommand struct {
+	id input.ID
+	n  input.NumInvites
+}
+
+// updateSubject is what an approval of an update covers.
+type updateSubject struct {
+	Action     string `json:"action"`
+	Invitation string `json:"invitation"`
+	NumInvites int64  `json:"numInvites"`
+}
+
+// parseUpdateRequest is the update route's parse: the body into the new cap, and the subject the approval covers.
+func parseUpdateRequest(call *auth.Call) (updateCommand, auth.Subject, error) {
+	n, err := httpapi.Decode[updateBody](call.Request).Then(parseUpdate).Get()
+	if err != nil {
+		return updateCommand{}, nil, err //nolint:wrapcheck // every error in the chain is already classified
+	}
+
 	id := call.ID()
 
-	return httpapi.Decode[updateBody](call.Request).
-		Then(parseUpdate).
-		Then(func(n input.NumInvites) (Invitation, error) {
-			now := h.now()
+	return updateCommand{id: id, n: n}, updateSubject{
+		Action: "change how many accounts an invitation may create", Invitation: id.String(), NumInvites: n.Int64(),
+	}, nil
+}
 
-			event := call.Audit(store.EventInvitationEdit).Target(id.String())
+// update answers PATCH /api/invitation/{id}. The write reports its own outcome,
+// so there is no second read to race with.
+func (h *handlers) update(call *auth.Call, cmd updateCommand) result.Result[httpapi.Response] {
+	now := h.now()
+	event := call.Audit(store.EventInvitationEdit).Target(cmd.id.String())
 
-			row, applied, err := h.store.UpdateNumInvites(call.Request.Context, id, n, now, event)
-			if err != nil {
-				return Invitation{}, missing(err)
-			}
-
-			if !applied {
-				return Invitation{}, refusal(row, now)
-			}
-
-			return present(row, now), nil
-		}).
+	return result.Of(h.updated(call, cmd, now, event)).
 		Map(func(out Invitation) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })
+}
+
+func (h *handlers) updated(call *auth.Call, cmd updateCommand, now time.Time, event store.Audit) (Invitation, error) {
+	row, applied, err := h.store.UpdateNumInvites(call.Request.Context, cmd.id, cmd.n, now, event)
+	if err != nil {
+		return Invitation{}, missing(err)
+	}
+
+	if !applied {
+		return Invitation{}, refusal(row, now)
+	}
+
+	return present(row, now), nil
 }
 
 func parseUpdate(body updateBody) (input.NumInvites, error) {
@@ -89,14 +113,26 @@ func missing(err error) error {
 	return err
 }
 
+// revokeSubject is what an approval of a revocation covers.
+type revokeSubject struct {
+	Action     string `json:"action"`
+	Invitation string `json:"invitation"`
+}
+
+func parseRevokeRequest(call *auth.Call) (input.ID, auth.Subject, error) {
+	id := call.ID()
+
+	return id, revokeSubject{Action: "revoke an invitation", Invitation: id.String()}, nil
+}
+
 // revoke answers DELETE /api/invitation/{id}. It is idempotent: a retry reports
 // the earlier revocation.
-func (h *handlers) revoke(call *auth.Call) result.Result[httpapi.Response] {
+func (h *handlers) revoke(call *auth.Call, id input.ID) result.Result[httpapi.Response] {
 	now := h.now()
 
-	event := call.Audit(store.EventInvitationEnd).Target(call.ID().String())
+	event := call.Audit(store.EventInvitationEnd).Target(id.String())
 
-	return result.Of(h.store.RevokeInvitation(call.Request.Context, call.ID(), now, event)).
+	return result.Of(h.store.RevokeInvitation(call.Request.Context, id, now, event)).
 		MapErr(missing).
 		Map(func(row store.Invitation) httpapi.Response { return httpapi.JSON(http.StatusOK, present(row, now)) })
 }

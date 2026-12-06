@@ -335,6 +335,7 @@ func reset(t *testing.T) {
 	}
 
 	seedAll(t, statements...)
+	forgetLogins()
 }
 
 // deleteAccounts deletes every account and organization; their credentials and

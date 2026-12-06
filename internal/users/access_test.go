@@ -139,6 +139,7 @@ func TestAccess(t *testing.T) {
 
 				wantResponse(t, rg, rec, actor.status, actor.body, actor.logged)
 				wantCalls(t, rg.store.calls, nil)
+				wantNoApprovals(t, rg)
 			})
 		}
 	}
@@ -223,11 +224,9 @@ func TestRoleIsReadOnEveryRequest(t *testing.T) {
 	wantCalls(t, rg.store.calls, []storeCall{listCall("", input.DefaultPageLimit)})
 }
 
-// TestInvalidIDs: the boundary parses path ids first, so even without a session the answer is 400.
-func TestInvalidIDs(t *testing.T) {
-	t.Parallel()
-
-	ids := map[string]string{
+// malformedIDs are ids the boundary refuses.
+func malformedIDs() map[string]string {
+	return map[string]string{
 		"not an id":            "abc",
 		"upper case":           strings.ToUpper(targetID),
 		"one upper-case digit": "01890000-0000-7000-8000-0000000000AA",
@@ -244,6 +243,13 @@ func TestInvalidIDs(t *testing.T) {
 		"a NUL":                targetID[:35] + "\x00",
 		"SQL":                  "' OR '1'='1",
 	}
+}
+
+// TestInvalidIDs: the boundary parses path ids first, so even without a session the answer is 400.
+func TestInvalidIDs(t *testing.T) {
+	t.Parallel()
+
+	ids := malformedIDs()
 
 	actors := []struct {
 		name    string
@@ -283,6 +289,7 @@ func TestInvalidIDs(t *testing.T) {
 					}
 
 					wantCalls(t, rg.store.calls, nil)
+					wantNoApprovals(t, rg)
 				})
 			}
 		}
@@ -459,6 +466,7 @@ func TestRequestShape(t *testing.T) {
 
 			wantResponse(t, rg, rec, tc.status, tc.body, tc.logged)
 			wantCalls(t, rg.store.calls, nil)
+			wantNoApprovals(t, rg)
 		})
 	}
 }

@@ -296,6 +296,24 @@ func newSession(t *testing.T, userID string) session {
 // agentRowID is an agent id for rows that name one.
 const agentRowID = "00000000-0000-7000-8000-0000000000a1"
 
+// matchApproval is the fragment of the step-up lookup of an approval.
+const matchApproval = "FROM approvals a"
+
+// approvalRowID is the approval the step-up lookup finds.
+const approvalRowID = "00000000-0000-7000-8000-0000000000e1"
+
+// redeemApproval is the fragment of the statement that uses an approval up.
+const redeemApproval = "DELETE FROM approvals"
+
+// approvedSteps are the answers to a gated route's two approval reads: the lookup that finds the request approved,
+// then the batch that uses the approval up, which deletes it and records the event.
+func approvedSteps() []step {
+	return []step{
+		{match: matchApproval, results: rows([]any{approvalRowID, int64(1)}), err: nil},
+		{match: redeemApproval, results: []store.Result{{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}}, err: nil},
+	}
+}
+
 // activeSessionStep is the answer to the session lookup of the auth boundary, as D1 returns it.
 func (s session) activeSessionStep(role string) step {
 	return s.activeSessionRow([]any{s.issued.ID, s.userID, role, s.issued.ExpiresAt.Unix(), ""})
@@ -420,6 +438,8 @@ const (
 	eventArgTarget  = 8
 	eventArgCountry = 12
 	eventArgClient  = 13
+	// eventArgApproval is the approval that authorised the change, or nil.
+	eventArgApproval = 14
 )
 
 // wantEventStatement asserts that the statement writes an audit event of the type, and returns its arguments.
@@ -468,6 +488,27 @@ func (h *harness) lastCall() []store.Statement {
 	defer h.exec.mu.Unlock()
 
 	return h.exec.calls[len(h.exec.calls)-1]
+}
+
+// allCalls is every call the app made to the database, in order.
+func (h *harness) allCalls() [][]store.Statement {
+	h.exec.mu.Lock()
+	defer h.exec.mu.Unlock()
+
+	return slices.Clone(h.exec.calls)
+}
+
+// ran is whether any call to the database had a statement that contains the fragment.
+func (h *harness) ran(fragment string) bool {
+	for _, call := range h.allCalls() {
+		for _, statement := range call {
+			if strings.Contains(statement.Query, fragment) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // batchOf is the answer of a batch of n statements that all took effect.

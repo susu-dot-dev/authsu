@@ -268,6 +268,8 @@ var mayDelete = map[string]string{
 
 	// An approval is short-lived and nothing refers to it: a rejection deletes it, and every write deletes a few
 	// expired ones, so the table needs no cleanup job.
+	// The approval a request holds is deleted when it is used, so it covers one attempt.
+	"redeemApprovalQuery": "approvals",
 	"rejectQuery":         "approvals",
 	"sweepApprovalsQuery": "approvals",
 }
@@ -987,6 +989,15 @@ func approvalOperations(t *testing.T) map[string]func(*store.Store) {
 		},
 		"RejectApproval": func(s *store.Store) {
 			_ = s.RejectApproval(ctx, "owner", agentID, farthest, anEvent(store.EventApprovalReject))
+		},
+		"MatchApproval": func(s *store.Store) {
+			_, _, _ = s.MatchApproval(ctx, "owner", mustRequestHash(t, reqHash(1)), farthest)
+		},
+		"RedeemApproval": func(s *store.Store) {
+			_, _ = s.RedeemApproval(ctx, store.Redeem{
+				ID: "approval", UserID: "owner", RequestHash: mustRequestHash(t, reqHash(1)), At: farthest,
+				Audit: anEvent(store.EventApprovalUse),
+			})
 		},
 	}
 }

@@ -79,8 +79,11 @@ func newPublicKey(t *testing.T) string {
 // toolCase is a tool and what the database answers to the route it reaches.
 type toolCase struct {
 	tool, arguments, scope string
-	// db is the database's answer to the route, after the two credential reads.
+	// db is the database's answer to the route, after the two credential reads. For a tool that needs an approval it
+	// is the answer to the change's batch alone: dbSteps adds the approval's lookup and use before it.
 	db step
+	// stepUp is true for a tool whose route needs an administrator's approval of the exact request.
+	stepUp bool
 	// wantStructured is a member the route's JSON answer must have.
 	wantStructured string
 	// memberOK is true for a tool whose route needs no admin role, so a member
@@ -92,6 +95,19 @@ type toolCase struct {
 	// noToken is true for a tool whose route takes no OAuth access token, because it issues a credential.
 	noToken bool
 }
+
+// dbSteps are the database's answers to the route after the two credential reads: the batch, preceded for a route
+// that needs an approval by the lookup that finds the request approved and the batch that uses the approval up.
+func (tt toolCase) dbSteps() []step {
+	if !tt.stepUp {
+		return []step{tt.db}
+	}
+
+	return append(approvedSteps(), tt.db)
+}
+
+// withDB is steps followed by the database's answers to the route.
+func (tt toolCase) withDB(steps ...step) []step { return append(steps, tt.dbSteps()...) }
 
 // Members of the routes' answers that the cases look for, and the statement fragments that tell which route ran.
 const (
@@ -119,9 +135,9 @@ func toolCases() []toolCase {
 			wantStructured: "uses",
 		},
 		{
-			tool: "revoke_invitation", arguments: `{"id":"` + someID + `"}`, scope: "invitation:revoke",
+			tool: "revoke_invitation", arguments: `{"id":"` + someID + `"}`, scope: "invitation:revoke", stepUp: true,
 			db: step{
-				match: "UPDATE secrets",
+				match: revokeToken,
 				results: []store.Result{
 					{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
 					{Changes: 0, Rows: [][]any{invitationRow()}},
@@ -131,7 +147,7 @@ func toolCases() []toolCase {
 			wantStructured: memberStatus,
 		},
 		{
-			tool: "create_invitation", scope: "invitation:create", noToken: true,
+			tool: "create_invitation", scope: "invitation:create", noToken: true, stepUp: true,
 			arguments: `{"type":"member","numInvites":1,"publicKey":"KEY"}`,
 			db: step{
 				match: "INSERT INTO secrets",
@@ -154,7 +170,7 @@ func toolCases() []toolCase {
 			wantStructured: "invitationId",
 		},
 		{
-			tool: "revoke_user", arguments: `{"id":"` + someID + `"}`, scope: scopeUserRevoke, noAgents: true,
+			tool: "revoke_user", arguments: `{"id":"` + someID + `"}`, scope: scopeUserRevoke, noAgents: true, stepUp: true,
 			db: step{
 				match: selectTarget,
 				results: []store.Result{
@@ -277,7 +293,7 @@ func (tt toolCase) adminWithScope(t *testing.T) {
 	scopes := `["` + tt.scope + `"]`
 	key := newAPIKey(t)
 	h := newHarness(t, fullEnv(),
-		key.keyStep(adminID, roleAdmin, "", "", scopes), key.keyStep(adminID, roleAdmin, "", "", scopes), tt.db)
+		tt.withDB(key.keyStep(adminID, roleAdmin, "", "", scopes), key.keyStep(adminID, roleAdmin, "", "", scopes))...)
 
 	rec := h.do(request{
 		method: http.MethodPost, path: mcpPath, body: mcpCall(tt.tool, tt.arguments), headers: key.headers,
@@ -432,7 +448,7 @@ func (tt toolCase) tokenAdminWithScope(t *testing.T) {
 
 	token := newAccessToken(t)
 	read := token.tokenStep(adminID, roleAdmin, "", "", tt.scope)
-	h := newHarness(t, fullEnv(), read, read, tt.db)
+	h := newHarness(t, fullEnv(), tt.withDB(read, read)...)
 
 	got := tt.callWith(h, token)
 	if got.Result.IsError {
@@ -517,7 +533,7 @@ func (tt toolCase) tokenAgentWithScope(t *testing.T) {
 
 	token := newAccessToken(t)
 	read := token.tokenStep(adminID, roleAdmin, agentRowID, `["`+tt.scope+`"]`, tt.scope)
-	h := newHarness(t, fullEnv(), read, read, tt.db)
+	h := newHarness(t, fullEnv(), tt.withDB(read, read)...)
 
 	if got := tt.callWith(h, token); got.Result.IsError {
 		t.Fatalf("result = %+v, want the route's own answer", got.Result)

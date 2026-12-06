@@ -93,6 +93,7 @@ func NewHandler(platform Platform) http.Handler {
 
 	deps := auth.Deps{
 		Credentials: db, Resources: audience.Select, Now: time.Now, Getenv: platform.Getenv, Log: platform.Log,
+		StepUp: auth.StepUpDeps{Approvals: db, NewID: newID},
 	}
 
 	// The MCP endpoint runs each tool through a table that does not hold itself.
