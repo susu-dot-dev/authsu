@@ -122,14 +122,27 @@ func (h handlers) get(call *auth.Call) result.Result[httpapi.Response] {
 		Map(ok)
 }
 
+// revokeSubject is what an approval of a revocation covers.
+type revokeSubject struct {
+	Action string `json:"action"`
+	User   string `json:"user"`
+}
+
+// parseRevoke is the route's parse: the account is named by the id the boundary parsed.
+func parseRevoke(call *auth.Call) (input.ID, auth.Subject, error) {
+	id := call.ID()
+
+	return id, revokeSubject{Action: "revoke an account", User: id.String()}, nil
+}
+
 // revoke answers DELETE /api/user/{id}. Revoking a revoked account succeeds and
 // reports the earlier time.
-func (h handlers) revoke(call *auth.Call) result.Result[httpapi.Response] {
+func (h handlers) revoke(call *auth.Call, id input.ID) result.Result[httpapi.Response] {
 	now := h.now()
 	// The event is in the history of the account revoked, with the administrator as its actor.
-	event := call.Audit(store.EventUserRevoke).For(call.ID().String()).Target(call.ID().String())
+	event := call.Audit(store.EventUserRevoke).For(id.String()).Target(id.String())
 
-	return result.Of(h.store.RevokeUser(call.Request.Context, call.ID(), call.Principal.Actor(), now, event)).
+	return result.Of(h.store.RevokeUser(call.Request.Context, id, call.Principal.Actor(), now, event)).
 		MapErr(outcome).
 		Map(func(stored store.User) User { return h.present(call.Request, stored) }).
 		Map(ok)

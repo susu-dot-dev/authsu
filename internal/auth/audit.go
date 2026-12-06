@@ -13,13 +13,15 @@ import (
 //	call.Audit(store.EventKeyRevoke).Target(id)
 //
 // Only what is unique to the change is stated: what it acted on (Target) and, when it changed someone else's
-// account, whose history it is (For). The store stamps the event's id, and the write supplies its instant.
+// account, whose history it is (For). A gated route's events name the approval that authorised it. The store
+// stamps the event's id, and the write supplies its instant.
 func (c *Call) Audit(kind string) store.Audit {
 	principal := c.Principal
 
 	return store.Audit{
 		Type: kind, UserID: principal.UserID, ActorUserID: "", ActorAgentID: principal.AgentID,
-		CredentialKind: principal.Kind, SecretID: principal.SecretID, TargetID: "", Client: ClientOf(c.Request.Client),
+		CredentialKind: principal.Kind, SecretID: principal.SecretID, TargetID: "", ApprovalID: c.approvalID,
+		Client: ClientOf(c.Request.Client),
 	}
 }
 
@@ -30,7 +32,7 @@ func (c *Call) Audit(kind string) store.Audit {
 func AuditNoCaller(kind string, observed httpapi.Client) store.Audit {
 	return store.Audit{
 		Type: kind, UserID: "", ActorUserID: "", ActorAgentID: "", CredentialKind: "", SecretID: "", TargetID: "",
-		Client: ClientOf(observed),
+		ApprovalID: "", Client: ClientOf(observed),
 	}
 }
 

@@ -429,6 +429,22 @@ func TestApprovalFailures(t *testing.T) {
 			func(s *store.Store) error { return s.CreateApproval(ctx, anApproval(t, 1)) })
 	})
 
+	t.Run("match", func(t *testing.T) {
+		t.Parallel()
+
+		runFailures(t, 1, store.CodeApprovalMatchFailed, store.CodeApprovalMatchRejected, approvalsUnavailable,
+			func(s *store.Store) error {
+				return lastErr2(s.MatchApproval(ctx, apAdmin, mustRequestHash(t, reqHash(1)), now))
+			})
+	})
+
+	t.Run("redeem", func(t *testing.T) {
+		t.Parallel()
+
+		runFailures(t, 2, store.CodeApprovalRedeemFailed, store.CodeApprovalRedeemRejected, approvalsUnavailable,
+			func(s *store.Store) error { return lastErr(s.RedeemApproval(ctx, aRedeem(t, 1))) })
+	})
+
 	t.Run("approve", func(t *testing.T) {
 		t.Parallel()
 
@@ -444,4 +460,107 @@ func TestApprovalFailures(t *testing.T) {
 				return s.RejectApproval(ctx, apAdmin, mustApprovalID(t, 1), now, anEvent(store.EventApprovalReject))
 			})
 	})
+}
+
+// aRedeem is the redemption of the numbered approval of apAdmin at now, made with an API key of an agent.
+func aRedeem(tb testing.TB, n int) store.Redeem {
+	tb.Helper()
+
+	return store.Redeem{
+		ID: apID(n), UserID: apAdmin, RequestHash: mustRequestHash(tb, reqHash(n)), At: now,
+		Audit: anEvent(store.EventApprovalUse, forUser(apAdmin), asRequester),
+	}
+}
+
+// TestRedeemApprovalStatements: the redemption is one delete followed by its event, bound to the approval, its
+// owner, its hash and the instant, and the event names the approval twice, as what was used and what authorised.
+func TestRedeemApprovalStatements(t *testing.T) {
+	t.Parallel()
+
+	fake := newFake(outcome{results: []store.Result{{Changes: 1}, {Changes: 1}}})
+
+	redeemed, err := fake.store().RedeemApproval(t.Context(), aRedeem(t, 1))
+	if err != nil || !redeemed {
+		t.Fatalf("RedeemApproval = %t, %v, want true", redeemed, err)
+	}
+
+	batch := fake.calls[0]
+	if len(batch) != 2 {
+		t.Fatalf("batch = %d statements, want the delete and its event", len(batch))
+	}
+
+	mustArgs(t, batch[0], apID(1), apAdmin, reqHash(1), now.Unix(), store.ProtectedRole)
+
+	want := anEvent(store.EventApprovalUse, forUser(apAdmin), asRequester, withTarget(apID(1)))
+	want.ApprovalID = apID(1)
+
+	mustArgs(t, batch[1], eventArgs(want, firstEventID, now)...)
+
+	if !strings.Contains(batch[1].Query, "WHERE changes() > 0") {
+		t.Errorf("event = %q, want it written only if the approval was deleted", batch[1].Query)
+	}
+}
+
+func TestRedeemApprovalOutcomes(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		out    outcome
+		want   bool
+		defect bool
+	}{
+		{name: "redeemed", out: outcome{results: []store.Result{{Changes: 1}, {Changes: 1}}}, want: true},
+		{name: "nothing to redeem", out: outcome{results: []store.Result{{}, {}}}},
+		{name: "two rows deleted", out: outcome{results: []store.Result{{Changes: 2}, {Changes: 1}}}, defect: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := newFake(tt.out).store().RedeemApproval(t.Context(), aRedeem(t, 1))
+
+			if tt.defect {
+				checkErr(t, err, defectOf(store.CodeApprovalRedeemRejected))
+
+				return
+			}
+
+			if err != nil || got != tt.want {
+				t.Errorf("RedeemApproval = %t, %v, want %t", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestMatchApprovalStatement(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		rows [][]any
+		want store.ApprovalMatch
+		ok   bool
+	}{
+		{name: "none"},
+		{name: "a pending approval", rows: [][]any{{apID(1), nil}}, want: store.ApprovalMatch{ID: apID(1)}, ok: true},
+		{name: "an approved approval", rows: [][]any{{apID(1), int64(5)}},
+			want: store.ApprovalMatch{ID: apID(1), Approved: true}, ok: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFake(returning(tt.rows...))
+
+			got, ok, err := fake.store().MatchApproval(t.Context(), apAdmin, mustRequestHash(t, reqHash(1)), now)
+			if err != nil || ok != tt.ok || got != tt.want {
+				t.Errorf("MatchApproval = %+v, %t, %v, want %+v, %t", got, ok, err, tt.want, tt.ok)
+			}
+
+			mustArgs(t, onlyStatement(t, fake), apAdmin, reqHash(1), now.Unix(), store.ProtectedRole)
+		})
+	}
 }

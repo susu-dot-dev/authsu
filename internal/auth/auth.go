@@ -110,8 +110,12 @@ type Route struct {
 	Challenge func(getenv func(string) string) string
 	// Access is required for an Authenticated route and must be the zero value for any other.
 	Access Access
-	// Handle answers the request, after every check has passed.
+	// Handle answers the request, after every check has passed. A route that needs an administrator's approval
+	// declares Approved instead, and exactly one of the two is set.
 	Handle func(*Call) result.Result[httpapi.Response]
+	// Approved is the handler of a route that runs only with an administrator's approval of the exact request, made
+	// with WithApproval. Declaring it is what gates the route, so a gated route and an enforced one cannot differ.
+	Approved *Gate
 }
 
 // Call is what a route's Handle sees: the request, the verified caller, and the path id.
@@ -133,6 +137,8 @@ type Call struct {
 	signing       config.SigningKey
 	signingErr    error
 	signingLoaded bool
+
+	approvalID string
 }
 
 // ID returns the parsed value of the route's {id} wildcard. It panics on a
@@ -185,6 +191,8 @@ type Deps struct {
 	Getenv func(string) string
 	// Log records an error the boundary turned into a response.
 	Log httpapi.Logger
+	// StepUp is what a route that declares Approved uses to find, create and use up approvals.
+	StepUp StepUpDeps
 }
 
 // credentials are the kinds of Credential a route may declare.
@@ -212,7 +220,10 @@ func Handler(routes []Route, deps Deps) http.Handler {
 	checkDeps(deps)
 
 	paths := groupRoutes(routes)
-	router := &router{creds: deps.Credentials, resources: deps.Resources, now: deps.Now, getenv: deps.Getenv}
+	router := &router{
+		creds: deps.Credentials, resources: deps.Resources, now: deps.Now, getenv: deps.Getenv,
+		steps: &stepUps{approvals: deps.StepUp.Approvals, newID: deps.StepUp.NewID, now: deps.Now},
+	}
 	mux := http.NewServeMux()
 
 	for _, path := range slices.Sorted(maps.Keys(paths)) {
@@ -240,6 +251,7 @@ func checkDeps(deps Deps) {
 	for name, missing := range map[string]bool{
 		"Credentials": deps.Credentials == nil, "Resources": deps.Resources == nil, "Now": deps.Now == nil,
 		"Getenv": deps.Getenv == nil, "Log": deps.Log == nil,
+		"StepUp.Approvals": deps.StepUp.Approvals == nil, "StepUp.NewID": deps.StepUp.NewID == nil,
 	} {
 		if missing {
 			panic("auth: Deps." + name + " is required")
@@ -292,8 +304,8 @@ func routeProblem(route Route) string {
 		return "the method is not GET, HEAD, POST, PUT, PATCH or DELETE"
 	case !strings.HasPrefix(route.Path, "/"):
 		return "the path must start with /"
-	case route.Handle == nil:
-		return "Handle is nil"
+	case handlerProblem(route) != "":
+		return handlerProblem(route)
 	case !slices.Contains(credentials(), route.Credential):
 		return "Credential must be None, Authenticated, Identified or IdentifiedBearer"
 
@@ -302,6 +314,20 @@ func routeProblem(route Route) string {
 	}
 
 	return mediaProblem(route)
+}
+
+// handlerProblem describes what is wrong with how a route declares its handler, or returns "".
+func handlerProblem(route Route) string {
+	switch {
+	case route.Handle == nil && route.Approved == nil:
+		return "Handle is nil"
+	case route.Handle != nil && route.Approved != nil:
+		return "a route declares Handle or Approved, not both"
+	case route.Approved != nil && route.Credential != Authenticated:
+		return "Approved is for an Authenticated route: an approval is an administrator's"
+	}
+
+	return ""
 }
 
 // mediaProblem describes what is wrong with a route's Media or Errors, or returns "".
@@ -391,6 +417,7 @@ type router struct {
 	resources func(apiOrigin string) audience.Table
 	now       func() time.Time
 	getenv    func(string) string
+	steps     *stepUps
 }
 
 // handler returns the httpapi handler for route. The credential is judged
@@ -409,8 +436,17 @@ func (r *router) handler(route Route, wildcards []string) httpapi.Handler {
 			return result.Fail[httpapi.Response](err)
 		}
 
+		return r.handle(route, call)
+	}
+}
+
+// handle runs the route's handler: a gated one only once the approval of its request has been used up.
+func (r *router) handle(route Route, call *Call) result.Result[httpapi.Response] {
+	if route.Approved == nil {
 		return route.Handle(call)
 	}
+
+	return route.Approved.run(call, route.Method+" "+route.Path, *r.steps)
 }
 
 // newCall builds the Call for req. Its id is not parsed yet.

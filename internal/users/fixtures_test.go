@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,6 +44,8 @@ const (
 	targetID = "01890000-0000-7000-8000-0000000000aa"
 	// otherID is never named as the caller.
 	otherID = "01890000-0000-7000-8000-0000000000cc"
+	// approvalID is the approval the routes find approved.
+	approvalID = "01890000-0000-7000-8000-0000000000ee"
 	// invitationID is the invitation every account came from.
 	invitationID = "01890000-0000-7000-8000-0000000000bb"
 
@@ -80,6 +83,8 @@ const (
 		`"id must be a lower-case UUID such as 01234567-89ab-cdef-0123-456789abcdef"}}` + "\n"
 	bodyUnavailableSession = `{"error":{"code":"session_verify_failed",` +
 		`"message":"sessions are temporarily unavailable"}}` + "\n"
+	bodyUnavailableApprovals = `{"error":{"code":"approval_unavailable",` +
+		`"message":"approvals are temporarily unavailable"}}` + "\n"
 	bodyNoRoute  = `{"error":{"code":"not_found","message":"no such route"}}` + "\n"
 	bodyTooLarge = `{"error":{"code":"body_too_large","message":"request body is too large"}}` + "\n"
 )
@@ -123,6 +128,8 @@ type fakeStore struct {
 	revoked   store.User
 	revokeErr error
 
+	// mu guards calls and audits, which a test that sends requests concurrently appends to from many goroutines.
+	mu    sync.Mutex
 	calls []storeCall
 	// audits are the events revocations were given, in order.
 	audits []store.Audit
@@ -146,6 +153,9 @@ func (f *fakeStore) GetUser(_ context.Context, id input.ID) (store.User, error) 
 func (f *fakeStore) RevokeUser(
 	_ context.Context, id input.ID, by store.Actor, now time.Time, audit store.Audit,
 ) (store.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	f.calls = append(f.calls, storeCall{
 		op: opRevoke, id: id.String(), caller: by.ID(), override: by.Overrides(), now: now, cursor: "", limit: 0,
 	})
@@ -161,14 +171,15 @@ type fakeCredentials struct {
 	grants map[string]store.ActiveOAuthAccess
 	// err, when set, fails every read.
 	err error
-	// reads counts credential resolutions.
+	// reads counts credential resolutions, guarded by mu for a test that sends requests concurrently.
 	reads int
+	mu    sync.Mutex
 }
 
 func (f *fakeCredentials) ResolveSession(
 	_ context.Context, token input.SessionToken, _ time.Time,
 ) (store.ActiveSession, bool, error) {
-	f.reads++
+	f.read()
 
 	if f.err != nil {
 		return store.ActiveSession{}, false, f.err
@@ -182,7 +193,7 @@ func (f *fakeCredentials) ResolveSession(
 func (f *fakeCredentials) ResolveAPIKey(
 	_ context.Context, token input.APIKeyToken, _ time.Time,
 ) (store.ActiveAPIKey, bool, error) {
-	f.reads++
+	f.read()
 
 	row, ok := f.keys[token.String()]
 
@@ -192,7 +203,7 @@ func (f *fakeCredentials) ResolveAPIKey(
 func (f *fakeCredentials) ResolveAPIAccessToken(
 	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
-	f.reads++
+	f.read()
 
 	row, ok := f.grants[token.String()]
 
@@ -202,14 +213,27 @@ func (f *fakeCredentials) ResolveAPIAccessToken(
 func (f *fakeCredentials) ResolveAccessToken(
 	context.Context, input.AccessToken, time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
-	f.reads++
+	f.read()
 
 	return store.ActiveOAuthAccess{}, false, f.err
 }
 
-type sequence struct{ reads uint64 }
+func (f *fakeCredentials) read() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.reads++
+}
+
+type sequence struct {
+	mu    sync.Mutex
+	reads uint64
+}
 
 func (s *sequence) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	s.reads++
 
 	sum := sha256.Sum256(binary.BigEndian.AppendUint64(nil, s.reads))
@@ -221,6 +245,10 @@ type rig struct {
 	t     *testing.T
 	store *fakeStore
 	creds *fakeCredentials
+	// approvals is what the routes ask for approvals. A test that follows a request through the life of its approval
+	// puts a ledger in as its approvals instead, with realApprovals.
+	approvals *fakeApprovals
+	ledger    *ledger
 	// now is the clock of the boundary and the routes.
 	now     time.Time
 	entropy *sequence
@@ -228,11 +256,23 @@ type rig struct {
 	// logged is every error the boundary turned into a response.
 	logged  []*apierr.Error
 	handler http.Handler
+	// build makes the handler over the rig's current approvals.
+	build func() http.Handler
+	// mu guards ids and logged, for a test that sends requests concurrently.
+	mu sync.Mutex
 }
 
-func (r *rig) log(_ httpapi.Request, failure *apierr.Error) { r.logged = append(r.logged, failure) }
+func (r *rig) log(_ httpapi.Request, failure *apierr.Error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.logged = append(r.logged, failure)
+}
 
 func (r *rig) newID() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	r.ids++
 
 	return fmt.Sprintf("01890000-0000-7000-8000-%012x", 0x1000+r.ids)
@@ -248,8 +288,9 @@ func newRig(t *testing.T) *rig {
 	}
 
 	rg := &rig{
-		t:     t,
-		store: &fakeStore{},
+		t:         t,
+		store:     &fakeStore{},
+		approvals: approvedApprovals(),
 		creds: &fakeCredentials{
 			rows:   map[string]store.ActiveSession{},
 			keys:   map[string]store.ActiveAPIKey{},
@@ -265,15 +306,35 @@ func newRig(t *testing.T) *rig {
 	clock := func() time.Time { return rg.now }
 
 	deps := users.Deps{Store: rg.store, Now: clock, Log: rg.log}
-	rg.handler = auth.Handler(users.Routes(deps), auth.Deps{
-		Credentials: rg.creds,
-		Resources:   audience.Select,
-		Now:         clock,
-		Getenv:      func(name string) string { return env[name] },
-		Log:         rg.log,
-	})
+	rg.build = func() http.Handler {
+		stepUp := auth.StepUpDeps{Approvals: rg.approvals, NewID: rg.newID}
+		if rg.ledger != nil {
+			stepUp = auth.StepUpDeps{Approvals: rg.ledger, NewID: rg.ledger.newID}
+		}
+
+		return auth.Handler(users.Routes(deps), auth.Deps{
+			Credentials: rg.creds,
+			Resources:   audience.Select,
+			Now:         clock,
+			Getenv:      func(name string) string { return env[name] },
+			Log:         rg.log,
+			StepUp:      stepUp,
+		})
+	}
+	rg.handler = rg.build()
 
 	return rg
+}
+
+// realApprovals makes the rig keep approvals as the store does, so a request is found, decided and used up across
+// calls. It replaces the programmed fake, and the clock the approvals expire by is the rig's.
+func (r *rig) realApprovals() *ledger {
+	r.t.Helper()
+
+	r.ledger = newLedger(func() time.Time { return r.now })
+	r.handler = r.build()
+
+	return r.ledger
 }
 
 func (r *rig) signIn(owner, role string) *http.Cookie {
@@ -502,6 +563,18 @@ func wantResponse(t *testing.T, r *rig, rec *httptest.ResponseRecorder, status i
 	wantLogged(t, r, logged)
 }
 
+// wantNoApprovals fails the test if the request just made looked up, made or used an approval: a request refused
+// before the gate, for its syntax, its size, or who sent it, must cost no approval and make none.
+func wantNoApprovals(t *testing.T, r *rig) {
+	t.Helper()
+
+	a := r.approvals
+	if len(a.matched) != 0 || len(a.created) != 0 || len(a.redeemed) != 0 {
+		t.Errorf("a refused request looked up %d, made %d and used %d approvals, want none",
+			len(a.matched), len(a.created), len(a.redeemed))
+	}
+}
+
 func wantLogged(t *testing.T, r *rig, code string) {
 	t.Helper()
 
@@ -636,4 +709,47 @@ func runOutcomes(t *testing.T, rt route, cases []outcomeCase) {
 			}
 		})
 	}
+}
+
+// fakeApprovals is the approvals the routes ask. By default it holds an approved approval of whatever is asked, so
+// a test of the revocation itself is not about approvals; a test of the gate programs it.
+type fakeApprovals struct {
+	// match is what MatchApproval answers, and found whether it answers one.
+	match store.ApprovalMatch
+	found bool
+	// gone is whether the approval is no longer there when it is redeemed.
+	gone bool
+	// matchErr, redeemErr and createErr fail the call.
+	matchErr, redeemErr, createErr error
+
+	// matched is every request hash asked about, redeemed every redemption and created every approval stored, in
+	// order.
+	matched  [][]byte
+	redeemed []store.Redeem
+	created  []store.NewApproval
+}
+
+func (f *fakeApprovals) MatchApproval(
+	_ context.Context, _ string, hash input.RequestHash, _ time.Time,
+) (store.ApprovalMatch, bool, error) {
+	f.matched = append(f.matched, hash.Bytes())
+
+	return f.match, f.found, f.matchErr
+}
+
+func (f *fakeApprovals) RedeemApproval(_ context.Context, redeem store.Redeem) (bool, error) {
+	f.redeemed = append(f.redeemed, redeem)
+
+	return !f.gone && f.redeemErr == nil, f.redeemErr
+}
+
+func (f *fakeApprovals) CreateApproval(_ context.Context, approval store.NewApproval) error {
+	f.created = append(f.created, approval)
+
+	return f.createErr
+}
+
+// approvedApprovals is a fake that holds an approved approval for every request.
+func approvedApprovals() *fakeApprovals {
+	return &fakeApprovals{match: store.ApprovalMatch{ID: approvalID, Approved: true}, found: true}
 }

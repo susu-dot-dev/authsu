@@ -18,6 +18,10 @@ const (
 	CodeApprovalApproveReject  = "approval_approve_rejected"
 	CodeApprovalRejectFailed   = "approval_reject_failed"
 	CodeApprovalRejectRejected = "approval_reject_rejected"
+	CodeApprovalMatchFailed    = "approval_match_failed"
+	CodeApprovalMatchRejected  = "approval_match_rejected"
+	CodeApprovalRedeemFailed   = "approval_redeem_failed"
+	CodeApprovalRedeemRejected = "approval_redeem_rejected"
 )
 
 const approvalsDescription = "approvals are temporarily unavailable"
@@ -311,4 +315,81 @@ func (s *Store) decide(
 	default:
 		return Approval{}, ErrConflict
 	}
+}
+
+// matchApprovalQuery finds the administrator's unexpired approval of exactly this request. The hash binds the
+// administrator, the route and the parsed request, so the id, the owner and the hash together are one request. An
+// approved row sorts before a pending one, and the newest first within each, so a request that was approved is
+// found rather than a duplicate that was made while it waited.
+const matchApprovalQuery = `
+SELECT a.id AS id, a.approved_at AS approved_at
+FROM approvals a
+WHERE a.user_id = ?1 AND a.request_hash = ?2 AND a.expires_at > ?3
+  AND ` + approvalAdmin4Of + `
+ORDER BY a.approved_at IS NULL, a.created_at DESC, a.id DESC
+LIMIT 1`
+
+// approvalAdmin4Of is approvalAdmin4 for a statement whose owner is bound to ?1 and whose role is bound to ?4.
+const approvalAdmin4Of = `a.user_id IN (SELECT u.id FROM users u WHERE u.revoked_at IS NULL AND u.role = ?4)`
+
+// ApprovalMatch is the approval a request found: the one that covers it, or the one waiting for its administrator.
+type ApprovalMatch struct {
+	// ID is the approval.
+	ID string
+	// Approved is whether the administrator has approved it. An approved match is redeemed before the attempt it covers.
+	Approved bool
+}
+
+// MatchApproval finds the unexpired approval the administrator userID holds for exactly the request hash, and
+// reports false when there is none. It reads; RedeemApproval uses it up.
+func (s *Store) MatchApproval(
+	ctx context.Context, userID string, hash input.RequestHash, now time.Time,
+) (ApprovalMatch, bool, error) {
+	o := op{failed: CodeApprovalMatchFailed, rejected: CodeApprovalMatchRejected, description: approvalsDescription}
+
+	return find(ctx, s, o,
+		Read(matchApprovalQuery, userID, hash.Bytes(), now.Unix(), ProtectedRole),
+		func(r *row) ApprovalMatch {
+			id, approvedAt := r.text(), r.optInteger()
+
+			return ApprovalMatch{ID: id, Approved: approvedAt != nil}
+		})
+}
+
+// redeemApprovalQuery deletes the one approved, unexpired approval of this administrator for this request, who must
+// still be an administrator, so an approval is used once and only while its owner still holds the standing it was
+// given for.
+const redeemApprovalQuery = `
+DELETE FROM approvals
+WHERE id = ?1 AND user_id = ?2 AND request_hash = ?3 AND approved_at IS NOT NULL AND expires_at > ?4
+  AND user_id IN (SELECT u.id FROM users u WHERE u.revoked_at IS NULL AND u.role = ?5)`
+
+// Redeem is an approved approval being used for the one attempt it covers.
+type Redeem struct {
+	// ID and UserID name the approval and its owner.
+	ID     string
+	UserID string
+	// RequestHash is the request the approval covers; the attempt holds the same one.
+	RequestHash input.RequestHash
+	// At is the instant of the attempt.
+	At time.Time
+	// Audit is the use's event, written only if the approval was there to delete. It names the credential that
+	// presents the approval.
+	Audit Audit
+}
+
+// RedeemApproval deletes an approved approval and records its use, in one batch of its own, before the attempt it
+// covers. It reports whether the approval was there: false means it was used by another request, expired, or its
+// administrator was demoted or revoked, and the caller treats that as having no approval.
+func (s *Store) RedeemApproval(ctx context.Context, in Redeem) (bool, error) {
+	o := op{failed: CodeApprovalRedeemFailed, rejected: CodeApprovalRedeemRejected, description: approvalsDescription}
+
+	results, err := s.run(ctx, o,
+		Write(redeemApprovalQuery, in.ID, in.UserID, in.RequestHash.Bytes(), in.At.Unix(), ProtectedRole).
+			Audited(in.Audit.Approved(in.ID).Target(in.ID), in.At))
+	if err != nil {
+		return false, err
+	}
+
+	return changedOnce(o, results[0])
 }

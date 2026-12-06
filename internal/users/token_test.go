@@ -146,6 +146,7 @@ func TestEveryRouteJudgesAnOAuthToken(t *testing.T) {
 				}
 
 				wantCalls(t, rg.store.calls, nil)
+				wantNoApprovals(t, rg)
 			})
 		}
 	}

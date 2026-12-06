@@ -58,6 +58,8 @@ func TestUpdateRefusesInvalidInput(t *testing.T) {
 			if len(harn.store.calls) != 0 {
 				t.Errorf("a refused request reached the store: %v", harn.opsCalled())
 			}
+
+			harn.wantNoApprovals()
 		})
 	}
 }

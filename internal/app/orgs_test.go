@@ -118,6 +118,8 @@ type revokedCallerRoute struct {
 	// statements is the size of the route's batch, and notFound the code of its 404.
 	statements int
 	notFound   string
+	// stepUp is whether the route first finds the administrator's approval and uses it up, in two batches of their own.
+	stepUp bool
 }
 
 // writeRoutes are the routes whose write is refused to a revoked caller.
@@ -134,7 +136,7 @@ func writeRoutes() []revokedCallerRoute {
 		{name: "revoke a member", role: roleMember, method: http.MethodDelete, path: "/api/member/" + someID,
 			statements: 6, notFound: "member_not_found"},
 		{name: "revoke a user", role: roleAdmin, method: http.MethodDelete, path: "/api/user/" + someID,
-			statements: 6, notFound: "user_not_found"},
+			statements: 6, notFound: "user_not_found", stepUp: true},
 	}
 }
 
@@ -162,10 +164,16 @@ func TestRevokedCallerIsUnauthenticatedOnWrites(t *testing.T) {
 
 				signedIn := newSession(t, memberID)
 				results := batchOf(route.statements)
-				results[route.statements-1] = store.Result{Changes: 0, Rows: standing.rows}
+				script := []step{signedIn.activeSessionStep(route.role)}
 
-				h := newHarness(t, fullEnv(), signedIn.activeSessionStep(route.role),
-					step{match: "", results: results, err: nil})
+				if route.stepUp {
+					script = append(script, approvedSteps()...)
+				}
+
+				results[len(results)-1] = store.Result{Changes: 0, Rows: standing.rows}
+				script = append(script, step{match: "", results: results, err: nil})
+
+				h := newHarness(t, fullEnv(), script...)
 
 				rec := h.do(request{method: route.method, path: route.path, body: route.body,
 					cookies: []*http.Cookie{signedIn.cookie}})
@@ -179,8 +187,9 @@ func TestRevokedCallerIsUnauthenticatedOnWrites(t *testing.T) {
 					t.Errorf("= %d %s, want %d %q", rec.Code, rec.Body, standing.status, wantCode)
 				}
 
-				if got := h.exec.callCount(); got != 2 {
-					t.Errorf("Exec calls = %d, want the session read and one batch", got)
+				wantCalls := len(script)
+				if got := h.exec.callCount(); got != wantCalls {
+					t.Errorf("Exec calls = %d, want %d: the session read, any approval lookup, and one batch", got, wantCalls)
 				}
 
 				// The last statement is the caller's standing, for the token's account.
@@ -265,8 +274,8 @@ func TestInvitationCreateOfARevokedAdmin(t *testing.T) {
 			t.Parallel()
 
 			signedIn := newSession(t, adminID)
-			h := newHarness(t, fullEnv(), signedIn.activeSessionStep(roleAdmin),
-				step{match: "", results: nil, err: store.Classify(tt.err)})
+			h := newHarness(t, fullEnv(), append([]step{signedIn.activeSessionStep(roleAdmin)}, append(approvedSteps(),
+				step{match: "", results: nil, err: store.Classify(tt.err)})...)...)
 
 			rec := h.do(request{method: http.MethodPost, path: "/api/invitation", body: tt.body,
 				cookies: []*http.Cookie{signedIn.cookie}})
@@ -301,6 +310,8 @@ type accessRoute struct {
 	body         string
 	needs        scope.Scope
 	statements   int
+	// stepUp is whether the route first finds an approval and uses it up, in two batches of their own.
+	stepUp bool
 }
 
 // TestDefaultUserKeysAndAgentsAtTheRevokingRoutes is the permission-confusion
@@ -312,11 +323,11 @@ func TestDefaultUserKeysAndAgentsAtTheRevokingRoutes(t *testing.T) {
 	t.Parallel()
 
 	routes := []accessRoute{
-		{"rename an org", http.MethodPatch, "/api/org/" + someID, `{"name":"New"}`, scope.OrgUpdate, 3},
-		{"delete a sandbox", http.MethodDelete, "/api/org/" + someID, "", scope.SandboxRevoke, 3},
-		{"set member admin", http.MethodPatch, "/api/member/" + someID, `{"admin":true}`, scope.MemberUpdate, 3},
-		{"revoke a member", http.MethodDelete, "/api/member/" + someID, "", scope.MemberRevoke, 6},
-		{"revoke a user", http.MethodDelete, "/api/user/" + someID, "", scope.UserRevoke, 6},
+		{"rename an org", http.MethodPatch, "/api/org/" + someID, `{"name":"New"}`, scope.OrgUpdate, 3, false},
+		{"delete a sandbox", http.MethodDelete, "/api/org/" + someID, "", scope.SandboxRevoke, 3, false},
+		{"set member admin", http.MethodPatch, "/api/member/" + someID, `{"admin":true}`, scope.MemberUpdate, 3, false},
+		{"revoke a member", http.MethodDelete, "/api/member/" + someID, "", scope.MemberRevoke, 6, false},
+		{"revoke a user", http.MethodDelete, "/api/user/" + someID, "", scope.UserRevoke, 6, true},
 	}
 
 	everything := []scope.Scope{
@@ -427,8 +438,17 @@ func checkAccess(t *testing.T, route accessRoute, cred credentialCase, role stri
 	want := expectedAccess(route, cred, role)
 
 	script := []step{first}
+	calls := want.calls
+
 	if want.calls == 2 {
-		script = append(script, step{match: "", results: batchOf(route.statements), err: nil})
+		results := batchOf(route.statements)
+
+		if route.stepUp {
+			script = append(script, approvedSteps()...)
+			calls += len(approvedSteps())
+		}
+
+		script = append(script, step{match: "", results: results, err: nil})
 	}
 
 	h := newHarness(t, fullEnv(), script...)
@@ -439,9 +459,23 @@ func checkAccess(t *testing.T, route accessRoute, cred credentialCase, role stri
 		t.Errorf("= %d %s, want %d containing %q", rec.Code, rec.Body, want.status, want.code)
 	}
 
-	if got := h.exec.callCount(); got != want.calls {
-		t.Errorf("Exec calls = %d, want %d", got, want.calls)
+	if got := h.exec.callCount(); got != calls {
+		t.Errorf("Exec calls = %d, want %d", got, calls)
 	}
+}
+
+// steppedScript is the credential read and the answer to the route's batch. A route that needs an approval finds it
+// and uses it up first, in two batches of their own; calls is how many times the database is asked.
+func steppedScript(read step, results []store.Result, stepUp bool) ([]step, int) {
+	script := []step{read}
+
+	if stepUp {
+		script = append(script, approvedSteps()...)
+	}
+
+	script = append(script, step{match: "", results: results, err: nil})
+
+	return script, len(script)
 }
 
 // TestAnOAuthTokenNeverCarriesThePlatformOverride: the administrator's override over every
@@ -463,20 +497,23 @@ func TestAnOAuthTokenNeverCarriesThePlatformOverride(t *testing.T) {
 		// override is where in the first statement's arguments the override flag is bound; the
 		// protected role follows it.
 		override int
+		// stepUp is whether the route first finds an approval and uses it up.
+		stepUp bool
 	}{
-		{"list organizations", "org:read", http.MethodGet, "/api/org", "", []store.Result{{}}, 3},
-		{"get an organization", "org:read", http.MethodGet, "/api/org/" + someID, "", []store.Result{{}}, 2},
+		{"list organizations", "org:read", http.MethodGet, "/api/org", "", []store.Result{{}}, 3, false},
+		{"get an organization", "org:read", http.MethodGet, "/api/org/" + someID, "", []store.Result{{}}, 2, false},
 		{"rename an organization", "org:update", http.MethodPatch, "/api/org/" + someID, `{"name":"New"}`,
-			[]store.Result{{}, {}, {}}, 2},
+			[]store.Result{{}, {}, {}}, 2, false},
 		{"delete a sandbox", "sandbox:revoke", http.MethodDelete, "/api/org/" + someID, "",
-			[]store.Result{{}, {}, {}}, 2},
-		{"list members", "member:read", http.MethodGet, "/api/org/" + someID + "/member", "", []store.Result{{}, {}}, 2},
+			[]store.Result{{}, {}, {}}, 2, false},
+		{"list members", "member:read", http.MethodGet, "/api/org/" + someID + "/member", "",
+			[]store.Result{{}, {}}, 2, false},
 		{"set a member's admin", "member:update", http.MethodPatch, "/api/member/" + someID, `{"admin":true}`,
-			[]store.Result{{}, {}, {}}, 2},
+			[]store.Result{{}, {}, {}}, 2, false},
 		{"revoke a member", "member:revoke", http.MethodDelete, "/api/member/" + someID, "",
-			[]store.Result{{}, {}, {}, {}, {}}, 2},
+			[]store.Result{{}, {}, {}, {}, {}}, 2, false},
 		{"revoke a user", "user:revoke", http.MethodDelete, "/api/user/" + someID, "",
-			[]store.Result{{}, {}, {}, {}, {}}, 2},
+			[]store.Result{{}, {}, {}, {}, {}}, 2, true},
 	}
 
 	for _, tt := range routes {
@@ -491,16 +528,18 @@ func TestAnOAuthTokenNeverCarriesThePlatformOverride(t *testing.T) {
 					t.Skip("a member's token is refused for the role before the write")
 				}
 
-				h := newHarness(t, fullEnv(), token.tokenStep(memberID, role, "", "", tt.scope),
-					step{match: "", results: tt.results, err: nil})
+				script, wantCalls := steppedScript(token.tokenStep(memberID, role, "", "", tt.scope), tt.results, tt.stepUp)
+
+				h := newHarness(t, fullEnv(), script...)
 
 				h.do(request{method: tt.method, path: tt.path, body: tt.body, headers: token.headers})
 
-				if len(h.exec.calls) != 2 {
-					t.Fatalf("Exec calls = %d, want the credential read and the write", len(h.exec.calls))
+				if len(h.exec.calls) != wantCalls {
+					t.Fatalf("Exec calls = %d, want %d: the credential read, any approval lookup and the write",
+						len(h.exec.calls), wantCalls)
 				}
 
-				args := h.exec.calls[1][0].Args
+				args := h.exec.calls[wantCalls-1][0].Args
 				if tt.override+1 >= len(args) || args[tt.override] != int64(0) || args[tt.override+1] != store.ProtectedRole {
 					t.Errorf("first statement args = %v, want the override flag 0 at %d and the protected role after it",
 						args, tt.override)

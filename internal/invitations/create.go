@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
@@ -70,13 +71,57 @@ type createCommand struct {
 	recipient input.PublicKey
 	// now is the one clock reading the expiry was checked against.
 	now time.Time
+	// explicitExpiry is whether the client chose the expiry, as opposed to taking the default. An approval covers
+	// the choice and not the instant: a default is the horizon from whenever the request is made, so the instant
+	// would make a retry never match the approval it was given.
+	explicitExpiry bool
+}
+
+// createSubject is what an approval of a create covers. The label is text a client chose, and is encoded, never
+// joined into text.
+type createSubject struct {
+	Action           string `json:"action"`
+	Type             string `json:"type"`
+	NumInvites       int64  `json:"numInvites"`
+	Label            string `json:"label"`
+	Expires          string `json:"expires"`
+	SealedToYourKey  bool   `json:"sealedToYourKey"`
+	Organization     string `json:"organization,omitempty"`
+	OrganizationRole string `json:"organizationRole,omitempty"`
+	// SealedTo is the key the token is sealed to, so an approval cannot send the token to another key.
+	SealedTo string `json:"sealedTo,omitempty"`
+}
+
+// parseCreateRequest is the create route's parse: the body into a command, and the subject the approval covers.
+func (h *handlers) parseCreateRequest(call *auth.Call) (createCommand, auth.Subject, error) {
+	cmd, err := httpapi.Decode[createBody](call.Request).
+		Then(func(body createBody) (createCommand, error) { return h.parseCreate(call.Principal, body).Get() }).
+		Get()
+	if err != nil {
+		return createCommand{}, nil, err //nolint:wrapcheck // every error in the chain is already classified
+	}
+
+	expires := "default"
+	if cmd.explicitExpiry {
+		expires = strconv.FormatInt(cmd.expires.Unix(), 10)
+	}
+
+	subject := createSubject{
+		Action: "create an invitation", Type: cmd.invitationType, NumInvites: cmd.numInvites.Int64(),
+		Label: cmd.label.String(), Expires: expires, SealedToYourKey: cmd.recipient.Present(),
+		Organization: "", OrganizationRole: "", SealedTo: cmd.recipient.String(),
+	}
+
+	if cmd.org.Named() {
+		subject.Organization, subject.OrganizationRole = cmd.org.OrgID().String(), cmd.org.Role().String()
+	}
+
+	return cmd, subject, nil
 }
 
 // create answers POST /api/invitation. Only the token's hash is stored.
-func (h *handlers) create(call *auth.Call) result.Result[httpapi.Response] {
-	return httpapi.Decode[createBody](call.Request).
-		Then(func(body createBody) (createCommand, error) { return h.parseCreate(call.Principal, body).Get() }).
-		Then(func(cmd createCommand) (Created, error) { return h.createInvitation(call, cmd).Get() }).
+func (h *handlers) create(call *auth.Call, cmd createCommand) result.Result[httpapi.Response] {
+	return h.createInvitation(call, cmd).
 		Map(func(out Created) httpapi.Response { return httpapi.JSON(http.StatusCreated, out) })
 }
 
@@ -96,7 +141,7 @@ func (h *handlers) parseCreate(principal auth.Principal, body createBody) result
 
 	expiresAt := cmd.now.Add(input.ExpiryHorizon).Unix()
 	if body.ExpiresAt != nil {
-		expiresAt = *body.ExpiresAt
+		expiresAt, cmd.explicitExpiry = *body.ExpiresAt, true
 	}
 
 	return result.Of(input.ParseNumInvites(body.NumInvites)).

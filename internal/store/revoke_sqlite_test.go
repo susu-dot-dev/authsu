@@ -78,11 +78,20 @@ type repeatCase struct {
 
 // userRevoke is a revocation of the second account by the numbered caller, through RevokeUser or RevokeMember.
 func userRevoke(caller int, byMember bool) func(*testing.T, testDB, time.Time) error {
+	return userRevokeUnder(caller, byMember, "")
+}
+
+// userRevokeUnder is userRevoke whose event names the approval, when there is one.
+func userRevokeUnder(caller int, byMember bool, approval string) func(*testing.T, testDB, time.Time) error {
 	return func(t *testing.T, db testDB, at time.Time) error {
 		t.Helper()
 
 		id, by := mustUserID(t, rvAccount(2)), store.ActorFor(rvAccount(caller), false)
 		event := anEvent(store.EventUserRevoke)
+
+		if approval != "" {
+			event = event.Approved(approval)
+		}
 
 		var err error
 		if byMember {
@@ -103,13 +112,32 @@ func userRevoke(caller int, byMember bool) func(*testing.T, testDB, time.Time) e
 func capSet(t *testing.T, db testDB, at time.Time) error {
 	t.Helper()
 
+	return setCap(t, db, at, "")
+}
+
+// capSetUnder is capSet whose event names the approval, when there is one.
+func capSetUnder(approval string) func(*testing.T, testDB, time.Time) error {
+	return func(t *testing.T, db testDB, at time.Time) error {
+		t.Helper()
+
+		return setCap(t, db, at, approval)
+	}
+}
+
+func setCap(t *testing.T, db testDB, at time.Time, approval string) error {
+	t.Helper()
+
 	num, err := input.ParseNumInvites(5)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	_, _, err = db.store().UpdateNumInvites(t.Context(), mustIDOf(t, rvInvitation), num, at,
-		anEvent(store.EventInvitationEdit))
+	event := anEvent(store.EventInvitationEdit)
+	if approval != "" {
+		event = event.Approved(approval)
+	}
+
+	_, _, err = db.store().UpdateNumInvites(t.Context(), mustIDOf(t, rvInvitation), num, at, event)
 	if err != nil {
 		return fmt.Errorf("update: %w", err)
 	}
@@ -148,5 +176,66 @@ func TestAcceptedRepeatsRecordAgain(t *testing.T) {
 				t.Errorf("%s events = %d, want %d", test.event, got, test.want)
 			}
 		})
+	}
+}
+
+// revokeInvitationUnder is a revocation of the invitation whose event names the approval, when there is one.
+func revokeInvitationUnder(approval string) func(*testing.T, testDB, time.Time) error {
+	return func(t *testing.T, db testDB, at time.Time) error {
+		t.Helper()
+
+		event := anEvent(store.EventInvitationEnd)
+		if approval != "" {
+			event = event.Approved(approval)
+		}
+
+		_, err := db.store().RevokeInvitation(t.Context(), mustIDOf(t, rvInvitation), at, event)
+		if err != nil {
+			return fmt.Errorf("revoke invitation: %w", err)
+		}
+
+		return nil
+	}
+}
+
+// TestAGatedChangeRecordsTheApprovalThatAuthorisedIt: the event of each change that needs an approval is stored with
+// that approval's id in the audit log's own column, which refers to no row since the approval is deleted when it is
+// used; a change that names none is stored with none.
+func TestAGatedChangeRecordsTheApprovalThatAuthorisedIt(t *testing.T) {
+	t.Parallel()
+
+	const approval = "01900000-0000-7000-8000-00000000abcd"
+
+	changes := []struct {
+		name  string
+		event string
+		write func(approval string) func(*testing.T, testDB, time.Time) error
+	}{
+		{"revoking an account", store.EventUserRevoke, func(a string) func(*testing.T, testDB, time.Time) error {
+			return userRevokeUnder(1, false, a)
+		}},
+		{"changing an invitation's cap", store.EventInvitationEdit, capSetUnder},
+		{"revoking an invitation", store.EventInvitationEnd, revokeInvitationUnder},
+	}
+
+	for _, change := range changes {
+		for _, named := range []string{approval, ""} {
+			t.Run(change.name+"/named "+named, func(t *testing.T) {
+				t.Parallel()
+
+				db := openDB(t, "")
+				pmWorldOf([3]pmTrait{{administers: true}, {}, {}}, [3]int{1, 1, 1}).write(db)
+
+				err := change.write(named)(t, db, now)
+				if err != nil {
+					t.Fatalf("the change failed: %v", err)
+				}
+
+				events := db.events(change.event)
+				if len(events) != 1 || events[0].approval != named {
+					t.Errorf("%s events = %+v, want one that names approval %q", change.event, events, named)
+				}
+			})
+		}
 	}
 }

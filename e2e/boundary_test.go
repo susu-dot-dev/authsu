@@ -1946,6 +1946,8 @@ func bndRestore(t *testing.T, world bndWorld) {
 	// The events an accepted request wrote go with the rows it changed, which this puts back. The ones the
 	// world was made with are older than the world's first request, so the high-water mark keeps them.
 	seed(t, "DELETE FROM audit_events WHERE id > ?", world.auditMark)
+	// A request that reaches a gated route is asked for an approval, which it leaves pending.
+	seed(t, "DELETE FROM approvals")
 	seed(
 		t,
 		"UPDATE secrets SET revoked_at = NULL WHERE id IN (?, ?, ?)",

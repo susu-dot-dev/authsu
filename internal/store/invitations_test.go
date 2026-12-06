@@ -998,7 +998,7 @@ func TestUpdateNumInvitesStatement(t *testing.T) {
 				fragments: []string{
 					"INSERT INTO audit_events (id, at, type, user_id", "WHERE changes() > 0",
 					"EXISTS (SELECT 1 FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind " +
-						"WHERE i.id = ?15 AND i.num_invites = ?16 AND (s.revoked_at IS NULL OR s.revoked_at > ?17))",
+						"WHERE i.id = ?16 AND i.num_invites = ?17 AND (s.revoked_at IS NULL OR s.revoked_at > ?18))",
 				},
 				args: append(eventArgs(invitationEditEvent, firstEventID, now), invitationID, n, now.Unix()),
 			})

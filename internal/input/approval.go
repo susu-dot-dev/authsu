@@ -3,6 +3,7 @@ package input
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"unicode/utf8"
 )
@@ -91,3 +92,25 @@ func ParseRequestHash(raw []byte) (RequestHash, error) {
 
 // Bytes returns a copy of the hash.
 func (h RequestHash) Bytes() []byte { return bytes.Clone(h.raw[:]) }
+
+// requestHashDomain keeps a digest made here from equalling any other SHA-256 the service computes.
+const requestHashDomain = "authsu/request/v1"
+
+// HashRequest is the digest of one request: the administrator it is for, the route, and the details the server
+// wrote from what it parsed, which are the bytes the approval shows. Every part is length-prefixed, so no two
+// requests give the same bytes.
+func HashRequest(userID string, route ApprovalRoute, details ApprovalDetails) RequestHash {
+	digest := sha256.New()
+
+	for _, part := range []string{requestHashDomain, userID, route.String(), details.String()} {
+		var length [8]byte
+
+		binary.BigEndian.PutUint64(length[:], uint64(len(part)))
+
+		// A hash.Hash's Write never fails.
+		_, _ = digest.Write(length[:])
+		_, _ = digest.Write([]byte(part))
+	}
+
+	return RequestHash{raw: [RequestHashLen]byte(digest.Sum(nil))}
+}

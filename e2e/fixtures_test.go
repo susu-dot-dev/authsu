@@ -119,6 +119,9 @@ type request struct {
 	keepRedirect bool
 	// noSeal skips the client's publicKey and unsealing (sealclient_test.go).
 	noSeal bool
+	// noApprove returns a gated route's approval_needed as it is, instead of having the signed-in administrator
+	// approve it and retrying (approve_test.go).
+	noApprove bool
 }
 
 func (r request) build(t *testing.T) *http.Request {
@@ -187,6 +190,10 @@ func send(t *testing.T, r request) reply {
 	}
 
 	got := sendRaw(t, r)
+	if !r.noApprove {
+		got = approvedAs(t, r, got)
+	}
+
 	if sealing {
 		got = pair.opened(t, member, got)
 	}
@@ -762,6 +769,8 @@ func login(t *testing.T, pk passkey) string {
 	if token == "" {
 		t.Fatalf("login set no session cookie: %v", got.setCookies)
 	}
+
+	remember(token, pk)
 
 	return token
 }

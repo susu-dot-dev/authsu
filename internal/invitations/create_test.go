@@ -161,6 +161,8 @@ func TestCreateRefusesInvalidInput(t *testing.T) {
 				t.Errorf("a refused request did work: store %v, entropy %d bytes, %d ids",
 					harn.opsCalled(), harn.entropy.taken, harn.idCalls)
 			}
+
+			harn.wantNoApprovals()
 		})
 	}
 }

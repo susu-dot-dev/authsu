@@ -259,6 +259,7 @@ func (r *rig) handler() http.Handler {
 		Now:         func() time.Time { return r.authNow },
 		Getenv:      func(string) string { return "" },
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { r.logged = append(r.logged, failure) },
+		StepUp:      auth.StepUpDeps{Approvals: noApprovals{}, NewID: func() string { return "" }},
 	})
 }
 
@@ -366,4 +367,21 @@ func tokenHash(token string) string {
 	hash := secret.Hash(token)
 
 	return string(hash[:])
+}
+
+// noApprovals is the approvals of a package whose routes ask for none: any use of it is a mistake in the test.
+type noApprovals struct{}
+
+func (noApprovals) MatchApproval(
+	context.Context, string, input.RequestHash, time.Time,
+) (store.ApprovalMatch, bool, error) {
+	panic("this package's routes take no approval")
+}
+
+func (noApprovals) RedeemApproval(context.Context, store.Redeem) (bool, error) {
+	panic("this package's routes take no approval")
+}
+
+func (noApprovals) CreateApproval(context.Context, store.NewApproval) error {
+	panic("this package's routes take no approval")
 }
