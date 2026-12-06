@@ -187,6 +187,8 @@ func TestParseOrigin(t *testing.T) {
 
 // TestLoadDerivesTheChallengeKeys pins each key to its context, spelled out as a
 // literal because the strings are part of the signed format.
+//
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestLoadDerivesTheChallengeKeys(t *testing.T) {
 	t.Parallel()
 
@@ -209,6 +211,16 @@ func TestLoadDerivesTheChallengeKeys(t *testing.T) {
 			secret:  testSecret,
 			context: "authsu/oauth-request/v1",
 			key:     func(c config.Config) []byte { return c.OAuthRequestKey },
+		},
+		"approval": {
+			secret:  testSecret,
+			context: "authsu/approval-challenge/v1",
+			key:     func(c config.Config) []byte { return c.ApprovalKey },
+		},
+		"approval, another secret": {
+			secret:  strings.Repeat("z", config.MinSecretLen),
+			context: "authsu/approval-challenge/v1",
+			key:     func(c config.Config) []byte { return c.ApprovalKey },
 		},
 		"oauth request, another secret": {
 			secret:  strings.Repeat("z", config.MinSecretLen),
@@ -267,6 +279,8 @@ func TestChallengeKeysAreIndependent(t *testing.T) {
 		"registration":                first.RegistrationKey,
 		"login":                       first.LoginKey,
 		"oauth request":               first.OAuthRequestKey,
+		"approval":                    first.ApprovalKey,
+		"approval, another root":      second.ApprovalKey,
 		"registration, another root":  second.RegistrationKey,
 		"login, another root":         second.LoginKey,
 		"oauth request, another root": second.OAuthRequestKey,

@@ -302,6 +302,7 @@ const (
 	tableSessions    = "sessions"
 	tableSecrets     = "secrets"
 	tableAudit       = "audit_events"
+	tableApprovals   = "approvals"
 	tableUsers       = "users"
 	tableInvitations = "invitations"
 
@@ -317,8 +318,8 @@ const (
 // foreign key blocks a delete (users before invitations: no ON DELETE action).
 func tables() []string {
 	return []string{
-		tableOAuthAccess, tableOAuthGrants, tableKeys, tableLabels, tableAgents, tableSessions, tableCredentials,
-		tableInvOrgs, tableOrgAdmins, tableOrgs, tableUsers, tableInvitations, tableSecrets, tableAudit,
+		tableApprovals, tableOAuthAccess, tableOAuthGrants, tableKeys, tableLabels, tableAgents, tableSessions,
+		tableCredentials, tableInvOrgs, tableOrgAdmins, tableOrgs, tableUsers, tableInvitations, tableSecrets, tableAudit,
 	}
 }
 

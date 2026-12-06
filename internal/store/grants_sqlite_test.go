@@ -193,6 +193,26 @@ func (d testDB) events(typ string) []auditRow {
 	return out
 }
 
+// cells returns the columns of the one row the query returns, as the platform port reports them: nil, int64, text
+// and blob.
+func (d testDB) cells(query string, args ...any) []any {
+	d.t.Helper()
+
+	tx, err := d.db.BeginTx(d.t.Context(), nil)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := runStatement(d.t.Context(), tx, store.Statement{Query: query, Args: args})
+	if err != nil || len(result.Rows) != 1 {
+		d.t.Fatalf("read %q: %d rows, %v", query, len(result.Rows), err)
+	}
+
+	return result.Rows[0]
+}
+
 // foreignKeysOf is how many foreign keys the table declares.
 func (d testDB) foreignKeysOf(table string) int {
 	d.t.Helper()
@@ -305,7 +325,30 @@ func runStatement(ctx context.Context, tx *sql.Tx, statement store.Statement) (s
 		result.Rows = append(result.Rows, values)
 	}
 
-	return result, rows.Err() //nolint:wrapcheck // the driver's error, which d1Error words
+	err = rows.Err()
+	if err != nil {
+		return result, err //nolint:wrapcheck // the driver's error, which d1Error words
+	}
+
+	return withChanges(ctx, tx, statement, result)
+}
+
+// withChanges sets the count of rows a write changed, as D1 reports it. changes() is only meaningful after an
+// INSERT, UPDATE or DELETE, so a read leaves the count at zero.
+func withChanges(
+	ctx context.Context, tx *sql.Tx, statement store.Statement, result store.Result,
+) (store.Result, error) {
+	verb, _, _ := strings.Cut(strings.ToUpper(strings.TrimSpace(statement.Query)), " ")
+	if verb != "INSERT" && verb != "UPDATE" && verb != "DELETE" {
+		return result, nil
+	}
+
+	err := tx.QueryRowContext(ctx, "SELECT changes()").Scan(&result.Changes)
+	if err != nil {
+		return result, fmt.Errorf("changes: %w", err)
+	}
+
+	return result, nil
 }
 
 func (d testDB) store() *store.Store { return store.New(d.exec, d.ids) }

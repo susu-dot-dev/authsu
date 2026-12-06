@@ -81,6 +81,8 @@ linters:
               desc: "foundation packages are the lowest layer and import nothing above it: no input, store, auth, feature or app"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
               desc: "foundation packages are the lowest layer and import nothing above it: no input, store, auth, feature or app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
+              desc: "foundation packages are the lowest layer and import nothing above it: no input, store, auth, feature or app"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "foundation packages are the lowest layer and import nothing above it: no input, store, auth, feature or app"
             - pkg: github.com/susu-dot-dev/authsu/internal/orgs
@@ -113,6 +115,8 @@ linters:
               desc: "input holds the parsers of inbound values and sits just above the foundation: it imports only the foundation, nothing above it"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
               desc: "input holds the parsers of inbound values and sits just above the foundation: it imports only the foundation, nothing above it"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
+              desc: "input holds the parsers of inbound values and sits just above the foundation: it imports only the foundation, nothing above it"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "input holds the parsers of inbound values and sits just above the foundation: it imports only the foundation, nothing above it"
             - pkg: github.com/susu-dot-dev/authsu/internal/orgs
@@ -143,6 +147,8 @@ linters:
               desc: "store holds all SQL and sits below auth and the features: it imports only input and the foundation"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
               desc: "store holds all SQL and sits below auth and the features: it imports only input and the foundation"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
+              desc: "store holds all SQL and sits below auth and the features: it imports only input and the foundation"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "store holds all SQL and sits below auth and the features: it imports only input and the foundation"
             - pkg: github.com/susu-dot-dev/authsu/internal/orgs
@@ -171,6 +177,8 @@ linters:
               desc: "auth is the route boundary and sits below the features: it never imports a feature or app"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
               desc: "auth is the route boundary and sits below the features: it never imports a feature or app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
+              desc: "auth is the route boundary and sits below the features: it never imports a feature or app"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "auth is the route boundary and sits below the features: it never imports a feature or app"
             - pkg: github.com/susu-dot-dev/authsu/internal/orgs
@@ -196,6 +204,8 @@ linters:
             - pkg: github.com/susu-dot-dev/authsu/internal/agents
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
@@ -223,6 +233,8 @@ linters:
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/orgs
@@ -248,6 +260,8 @@ linters:
             - pkg: github.com/susu-dot-dev/authsu/internal/agents
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
@@ -275,6 +289,8 @@ linters:
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/orgs
@@ -300,6 +316,8 @@ linters:
             - pkg: github.com/susu-dot-dev/authsu/internal/agents
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
@@ -327,6 +345,8 @@ linters:
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/orgs
@@ -353,6 +373,8 @@ linters:
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/orgs
@@ -364,6 +386,8 @@ linters:
             - "**/internal/keys/**"
           deny:
             - pkg: github.com/susu-dot-dev/authsu/internal/app
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/registration
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
@@ -407,6 +431,8 @@ linters:
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/orgs
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/mcp
@@ -432,6 +458,8 @@ linters:
             - pkg: github.com/susu-dot-dev/authsu/internal/agents
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
@@ -459,9 +487,39 @@ linters:
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/keys
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/stepup
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/oauth
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
             - pkg: github.com/susu-dot-dev/authsu/internal/orgs
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+        feature-approvals:
+          files:
+            - "**/internal/stepup/**"
+          deny:
+            - pkg: github.com/susu-dot-dev/authsu/internal/app
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/registration
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/login
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/session
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/firstrun
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/invitations
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/users
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/agents
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/keys
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/oauth
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/orgs
+              desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
+            - pkg: github.com/susu-dot-dev/authsu/internal/mcp
               desc: "a feature imports only auth, store, input and the foundation: never another feature, and never app"
         only-the-worker-imports-app:
           files:

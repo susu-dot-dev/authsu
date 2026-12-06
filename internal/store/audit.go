@@ -28,6 +28,9 @@ const (
 	EventInvitationEdit  = "invitation.update"
 	EventInvitationEnd   = "invitation.revoke"
 	EventUserRevoke      = "user.revoke"
+	EventApprovalCreate  = "approval.create"
+	EventApprovalApprove = "approval.approve"
+	EventApprovalReject  = "approval.reject"
 )
 
 // Audit is what a change says about itself for the audit log: what happened, to what, and for whom. A route

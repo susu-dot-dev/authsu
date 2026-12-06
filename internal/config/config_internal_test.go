@@ -43,7 +43,7 @@ func TestDeriveKey(t *testing.T) {
 func TestDerivationContextsAreDistinct(t *testing.T) {
 	t.Parallel()
 
-	if got := len(derivationContexts()); got != 3 {
+	if got := len(derivationContexts()); got != 4 {
 		t.Fatalf("registry has %d contexts; update this test and Config together", got)
 	}
 
@@ -76,6 +76,7 @@ func TestDerivationContextsAreRegistered(t *testing.T) {
 		"registration": registrationContext,
 		"login":        loginContext,
 		"oauth":        oauthRequestContext,
+		"approval":     approvalContext,
 	} {
 		if !registered[context] {
 			t.Errorf("%s context %q is not in derivationContexts()", name, context)

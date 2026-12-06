@@ -213,6 +213,9 @@ func coreInventory() []inventoryRoute {
 		sessionRoute(http.MethodGet, "/api/org/"+someID+"/member"),
 		sessionRoute(http.MethodPatch, "/api/member/"+someID),
 		sessionRoute(http.MethodDelete, "/api/member/"+someID),
+		sessionRoute(http.MethodGet, "/api/approval/"+someID),
+		sessionRoute(http.MethodPatch, "/api/approval/"+someID),
+		sessionRoute(http.MethodPost, "/api/approval/"+someID+"/begin"),
 		// The MCP endpoint answers a request with no credential as every Authenticated route does.
 		sessionRoute(http.MethodPost, "/mcp"),
 	}
@@ -521,6 +524,9 @@ func TestBodyLimits(t *testing.T) {
 		"member list":       {http.MethodGet, "/api/org/" + someID + "/member", 1024, unauth, nil},
 		"member update":     {http.MethodPatch, "/api/member/" + someID, 1024, unauth, nil},
 		"member remove":     {http.MethodDelete, "/api/member/" + someID, 1024, unauth, nil},
+		"approval get":      {http.MethodGet, "/api/approval/" + someID, 16 << 10, unauth, nil},
+		"approval decide":   {http.MethodPatch, "/api/approval/" + someID, 16 << 10, unauth, nil},
+		"approval begin":    {http.MethodPost, "/api/approval/" + someID + "/begin", 1 << 10, unauth, nil},
 		"mcp":               {http.MethodPost, "/mcp", 16 << 10, unauth, nil},
 		"mcp metadata":      {http.MethodGet, "/.well-known/oauth-protected-resource", 1024, http.StatusOK, nil},
 

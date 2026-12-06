@@ -508,6 +508,15 @@ func (r *row) blob() []byte {
 	return bytes
 }
 
+// optBlob reads a nullable blob column: NULL is nil.
+func (r *row) optBlob() []byte {
+	if r.skipNull() {
+		return nil
+	}
+
+	return r.blob()
+}
+
 // labels reads a JSON array of strings, as json_group_array produces it.
 func (r *row) labels() []string {
 	text := r.text()

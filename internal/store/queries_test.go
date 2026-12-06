@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"reflect"
 	"regexp"
@@ -264,6 +265,11 @@ var mayDelete = map[string]string{
 	// member is demoted.
 	"deleteSandboxQuery": "orgs",
 	"demoteMemberQuery":  "org_admins",
+
+	// An approval is short-lived and nothing refers to it: a rejection deletes it, and every write deletes a few
+	// expired ones, so the table needs no cleanup job.
+	"rejectQuery":         "approvals",
+	"sweepApprovalsQuery": "approvals",
 }
 
 func TestNoQueryDeletes(t *testing.T) {
@@ -698,11 +704,19 @@ func largestPatch(t *testing.T) store.AgentPatch {
 	return store.AgentPatch{Name: &name, Labels: mustAgentLabelPatch(t, added, removed), MaxLabels: 1 << 30}
 }
 
-// A method added to the Store must be added here: TestEveryOperationIsListed fails until it is.
-// The fake fails each call after recording its statements.
-//
-//nolint:funlen // one line per operation; splitting it would only scatter the table
+// operations is every operation of the Store: a method added to it must be added to one of the tables behind this,
+// and TestEveryOperationIsListed fails until it is. The fake fails each call after recording its statements.
 func operations(t *testing.T) map[string]func(*store.Store) {
+	t.Helper()
+
+	ops := coreOperations(t)
+	maps.Copy(ops, approvalOperations(t))
+
+	return ops
+}
+
+//nolint:funlen // one line per operation; splitting it would only scatter the table
+func coreOperations(t *testing.T) map[string]func(*store.Store) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -949,5 +963,30 @@ func TestEveryArgumentIsPortable(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// approvalOperations are the approval operations, called with the worst values their callers can send.
+func approvalOperations(t *testing.T) map[string]func(*store.Store) {
+	t.Helper()
+
+	ctx := context.Background()
+	agentID := mustAgentID(t)
+	farthest := time.Unix(input.MaxSafeInteger, 0)
+
+	return map[string]func(*store.Store){
+		"GetApproval": func(s *store.Store) { _, _ = s.GetApproval(ctx, "owner", agentID, farthest) },
+		"CreateApproval": func(s *store.Store) {
+			_ = s.CreateApproval(ctx, anApproval(t, 1, func(a *store.NewApproval) { a.CreatedAt = farthest }))
+		},
+		"ApproveApproval": func(s *store.Store) {
+			_, _ = s.ApproveApproval(ctx, store.Approve{
+				UserID: "owner", ID: agentID, RequestHash: mustRequestHash(t, reqHash(1)), ChallengeHash: hashOf(2),
+				CredentialRowID: "credential", At: farthest, Audit: anEvent(store.EventApprovalApprove),
+			})
+		},
+		"RejectApproval": func(s *store.Store) {
+			_ = s.RejectApproval(ctx, "owner", agentID, farthest, anEvent(store.EventApprovalReject))
+		},
 	}
 }
