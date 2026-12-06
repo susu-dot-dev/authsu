@@ -112,11 +112,12 @@ const (
 	registrationContext = "authsu/registration-challenge/v1"
 	loginContext        = "authsu/login-challenge/v1"
 	oauthRequestContext = "authsu/oauth-request/v1"
+	approvalContext     = "authsu/approval-challenge/v1"
 )
 
 // derivationContexts is the one registry of contexts; the tests assert that no two are equal.
 func derivationContexts() []string {
-	return []string{registrationContext, loginContext, oauthRequestContext}
+	return []string{registrationContext, loginContext, oauthRequestContext, approvalContext}
 }
 
 // Config is the deployment configuration for one request.
@@ -128,6 +129,8 @@ type Config struct {
 	// OAuthRequestKey seals and opens the pending authorization request that
 	// travels through the UI between /oauth/authorize and consent.
 	OAuthRequestKey []byte
+	// ApprovalKey signs and opens the challenges of an approval's passkey ceremony.
+	ApprovalKey []byte
 	// API is the origin this Worker is served from.
 	API Origin
 	// UI is the origin the UI is served from.
@@ -161,6 +164,7 @@ func Load(getenv func(string) string) (Config, error) {
 		RegistrationKey: deriveKey(secret, registrationContext),
 		LoginKey:        deriveKey(secret, loginContext),
 		OAuthRequestKey: deriveKey(secret, oauthRequestContext),
+		ApprovalKey:     deriveKey(secret, approvalContext),
 		API:             api,
 		UI:              ui,
 		RP:              webauthn.RelyingParty{ID: ui.Host, Origin: ui.String},

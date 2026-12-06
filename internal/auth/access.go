@@ -24,11 +24,14 @@ const (
 // Sandboxed agents and OAuth access tokens are refused on every authenticated
 // route unless it opts in with InSandbox or FromOAuth. The checks run in order,
 // all 403 and all after the credential is known valid: OAuth, sandbox, role and
-// scope (Authority.Permits), SessionOnly, NoAgents. See docs/orgs_design.md and
+// scope (Authority.Permits), AdminOnly, SessionOnly, NoAgents. See docs/orgs_design.md and
 // docs/permissions_design.md.
 type Access struct {
 	// Scope is the scope the route needs; empty means a valid credential only.
 	Scope scope.Scope
+
+	// AdminOnly requires the administrator role, for a route that needs no scope of its own.
+	AdminOnly bool
 
 	// SessionOnly requires the credential to be a passkey session.
 	SessionOnly bool
@@ -52,6 +55,13 @@ func Open() Access { return Access{declared: true} }
 
 // Needs declares a route that needs the scope s.
 func Needs(s scope.Scope) Access { return Access{Scope: s, declared: true} }
+
+// Admin returns a copy of a that is only for administrators, whatever scopes the credential names.
+func (a Access) Admin() Access {
+	a.AdminOnly = true
+
+	return a
+}
 
 // Sessions returns a copy of a that is only for passkey sessions.
 func (a Access) Sessions() Access {
@@ -108,6 +118,8 @@ func (a Access) checkCaller(who Principal) error {
 	}
 
 	switch {
+	case a.AdminOnly && who.Role != RoleAdmin:
+		return forbidden("administrator access is required")
 	case a.SessionOnly && who.Kind != KindSession:
 		return forbidden("a signed-in session is required")
 	case a.NoAgents && who.AgentID != "":

@@ -16,6 +16,7 @@ import (
 
 	"github.com/susu-dot-dev/authsu/internal/challenge"
 	"github.com/susu-dot-dev/authsu/internal/input"
+	"github.com/susu-dot-dev/authsu/internal/seal"
 	"github.com/susu-dot-dev/authsu/internal/store"
 	"github.com/susu-dot-dev/authsu/internal/webauthn"
 )
@@ -211,7 +212,7 @@ const secretHashCheck = `CHECK \(typeof\(hash\) = 'blob' AND length\(hash\) = (\
 func schemaBounds(t *testing.T) []bound {
 	t.Helper()
 
-	return slices.Concat(coreBounds(t), auditBounds())
+	return slices.Concat(coreBounds(t), auditBounds(), approvalBounds())
 }
 
 func coreBounds(t *testing.T) []bound {
@@ -372,5 +373,47 @@ func auditBounds() []bound {
 		{name: "audit credential kind",
 			pattern: `typeof\(credential_kind\) = 'text' AND length\(credential_kind\) BETWEEN (\d+) AND (\d+)`,
 			lowest:  slices.Min(kinds), highest: slices.Max(kinds), exact: false},
+	}
+}
+
+// approvalBounds are the approval table's bounded columns. The route, details and hash are the server's own
+// values, parsed in internal/input; the client text columns are what ParseClient kept.
+func approvalBounds() []bound {
+	text := func(column string) string {
+		return `length\(cast\(` + column + ` AS BLOB\)\) BETWEEN (\d+) AND (\d+)`
+	}
+
+	kinds := []int{
+		len(store.KindInvitation), len(store.KindSession), len(store.KindAPIKey),
+		len(store.KindOAuthGrant), len(store.KindOAuthAccess),
+	}
+
+	return []bound{
+		{name: "approval route", pattern: text("route"), lowest: 1, highest: input.MaxApprovalRouteBytes, exact: false},
+		{name: "approval details", pattern: text("details"), lowest: len("{}"), highest: input.MaxApprovalDetailsBytes,
+			exact: false},
+		{name: "approval request hash",
+			pattern: `typeof\(request_hash\) = 'blob' AND length\(request_hash\) = (\d+)`,
+			lowest:  input.RequestHashLen, highest: input.RequestHashLen, exact: true},
+		{name: "approval sealing key", pattern: `typeof\(sealing_key\) = 'blob' AND length\(sealing_key\) = (\d+)`,
+			lowest: seal.RecipientLen, highest: seal.RecipientLen, exact: true},
+		{name: "approval proof challenge",
+			pattern: `typeof\(proof_challenge\) = 'blob' AND length\(proof_challenge\) = (\d+)`,
+			lowest:  sha256.Size, highest: sha256.Size, exact: true},
+		{name: "approval requester credential kind",
+			pattern: `typeof\(requester_kind\) = 'text' AND length\(requester_kind\) BETWEEN (\d+) AND (\d+)`,
+			lowest:  slices.Min(kinds), highest: slices.Max(kinds), exact: false},
+		{name: "approval requester IP", pattern: text("requester_ip"), lowest: 1, highest: input.MaxClientIPBytes,
+			exact: false},
+		{name: "approval requester user agent", pattern: text("requester_user_agent"), lowest: 1,
+			highest: input.MaxClientUserAgentBytes, exact: false},
+		{name: "approval requester country", pattern: text("requester_country"), lowest: 1,
+			highest: input.MaxClientCountryBytes, exact: false},
+		{name: "approval approver IP", pattern: text("approver_ip"), lowest: 1, highest: input.MaxClientIPBytes,
+			exact: false},
+		{name: "approval approver user agent", pattern: text("approver_user_agent"), lowest: 1,
+			highest: input.MaxClientUserAgentBytes, exact: false},
+		{name: "approval approver country", pattern: text("approver_country"), lowest: 1,
+			highest: input.MaxClientCountryBytes, exact: false},
 	}
 }

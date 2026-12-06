@@ -28,6 +28,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/seal"
 	"github.com/susu-dot-dev/authsu/internal/session"
+	"github.com/susu-dot-dev/authsu/internal/stepup"
 	"github.com/susu-dot-dev/authsu/internal/store"
 	"github.com/susu-dot-dev/authsu/internal/users"
 )
@@ -81,6 +82,7 @@ func NewHandler(platform Platform) http.Handler {
 		}),
 		invitations.Routes(invitations.Deps{Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, Seal: seal.Seal}),
 		users.Routes(users.Deps{Store: db, Now: time.Now, Log: platform.Log}),
+		stepup.Routes(stepup.Deps{Store: db, Now: time.Now, Entropy: rand.Reader}),
 		orgs.Routes(orgs.Deps{Store: db, Now: time.Now, NewID: newID}),
 		oauth.Routes(oauth.Deps{
 			Store: db, Resources: audience.Select, Fetch: platform.Fetch, Now: time.Now, Entropy: rand.Reader,
