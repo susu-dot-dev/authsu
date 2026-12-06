@@ -70,7 +70,8 @@ func approverSession(t *testing.T, r request, pk passkey) string {
 const maxAttempts = 40
 
 // approvedAs answers a gated request that was told approval_needed by approving it as its administrator and sending
-// it again, until it is answered by anything else.
+// it again, until it is answered by anything else. The approver is found only once an approval is needed, so a
+// request that is refused leaves the database as it was.
 func approvedAs(t *testing.T, r request, got reply) reply {
 	t.Helper()
 
@@ -80,17 +81,50 @@ func approvedAs(t *testing.T, r request, got reply) reply {
 			return got
 		}
 
-		approver, ok := approverOf(t, r)
+		who, ok := approverFor(t, r)
 		if !ok {
 			return got
 		}
 
-		approveNeeded(t, r, approver, got)
+		approveNeeded(t, r, who, got)
 
 		got = sendRaw(t, r)
 	}
 
 	return got
+}
+
+// approver is who decides a request's approvals: the passkey of the account whose credential made it, and the
+// session the approval page is visited with.
+type approver struct {
+	pk      passkey
+	session string
+}
+
+// approverFor is the approver of a request, or false for one with no account to approve it. It may write the
+// database (enrolling a passkey, logging in), which the Worker's connection does not wait on, so requests that race
+// are given their approvers by prepareApprovers before they are released.
+func approverFor(t *testing.T, r request) (approver, bool) {
+	t.Helper()
+
+	pk, ok := approverOf(t, r)
+	if !ok {
+		return approver{}, false
+	}
+
+	return approver{pk: pk, session: approverSession(t, r, pk)}, true
+}
+
+// prepareApprovers gives each account its passkey and its approval session now, while the Worker is idle, so that
+// requests sent together only make requests. Otherwise the first of them to be told approval_needed finds its
+// approver on its own goroutine while the others are in flight, and enrolling a passkey or logging in writes the
+// database, which the Worker's connection does not wait on.
+func prepareApprovers(t *testing.T, users ...string) {
+	t.Helper()
+
+	for _, user := range users {
+		approverSession(t, request{}, passkeyOf(t, user))
+	}
 }
 
 // gatedRequest reports whether the request is for a route whose changes need an administrator's approval: an MCP
@@ -110,9 +144,7 @@ func gatedRoute(r request) bool {
 }
 
 // approverOf is the passkey of the account whose credential made the request: its session, its key or its access
-// token. The approval page takes only the administrator's own session, so the approval is made with the passkey. An
-// account that was seeded and not logged in has no passkey the test holds, so one is installed for it, as a person
-// who enrolled one would hold it.
+// token. The approval page takes only the administrator's own session, so the approval is made with the passkey.
 func approverOf(t *testing.T, r request) (passkey, bool) {
 	t.Helper()
 
@@ -121,16 +153,24 @@ func approverOf(t *testing.T, r request) (passkey, bool) {
 		return passkey{}, false
 	}
 
+	return passkeyOf(t, user), true
+}
+
+// passkeyOf is the passkey the test holds for the account. An account that was seeded and not logged in has none, so
+// one is installed for it, as a person who enrolled one would hold it.
+func passkeyOf(t *testing.T, user string) passkey {
+	t.Helper()
+
 	if holder, ok := passkeys.Load(user); ok {
 		pk, _ := holder.(passkey)
 
-		return pk, true
+		return pk
 	}
 
 	pk := enrol(t, user)
 	passkeys.Store(user, pk)
 
-	return pk, true
+	return pk
 }
 
 // ownerOf is the account whose credential the request presents, or "" for none.
@@ -187,15 +227,14 @@ var deciding sync.Mutex //nolint:gochecknoglobals // serialises the run's approv
 // session no longer stands. Neither is this request's failure, and neither can be a test failure either, since this
 // runs on the goroutine of a racing request. The request is sent again, which is how it learns the answer that
 // matters: a new approval to decide, the success of another's, or the refusal of an administrator who is gone.
-func approveNeeded(t *testing.T, r request, pk passkey, needed reply) {
+func approveNeeded(t *testing.T, _ request, who approver, needed reply) {
 	t.Helper()
 
 	deciding.Lock()
 	defer deciding.Unlock()
 
 	id := approvalNamed(t, needed.body)
-
-	session := approverSession(t, r, pk)
+	pk, session := who.pk, who.session
 
 	begun := post(t, pathApproval+id+"/begin", []byte(`{}`), session)
 	if begun.status != http.StatusOK {
