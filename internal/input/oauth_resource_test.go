@@ -15,8 +15,10 @@ import (
 const (
 	prodAuth = "https://auth.susu.dev"
 	prodApp  = "https://app.susu.dev"
+	prodMCP  = "https://app.susu.dev/mcp"
 	devAuth  = "http://localhost:8787"
 	devApp   = "http://localhost:9894"
+	devMCP   = "http://localhost:9894/mcp"
 )
 
 // resourceRows is the table of ParseResourceID, with the outcome in each of the
@@ -27,6 +29,14 @@ func resourceRows() []tableCase {
 		{"the production app resource", prodApp, true, false},
 		{"the development auth resource", devAuth, false, true},
 		{"the development app resource", devApp, false, true},
+		{"the production app resource by its MCP endpoint", prodMCP, true, false},
+		{"the development app resource by its MCP endpoint", devMCP, false, true},
+		same("a trailing slash on the MCP endpoint", prodMCP+"/", false),
+		same("a path under the MCP endpoint", prodMCP+"/x", false),
+		same("the MCP endpoint in upper case", prodApp+"/MCP", false),
+		same("an encoded MCP path", prodApp+"/%6dcp", false),
+		same("a dot segment into the MCP path", prodApp+"/x/../mcp", false),
+		same("the MCP endpoint twice", prodMCP+" "+prodMCP, false),
 		same("a trailing slash", prodAuth+"/", false),
 		same("a trailing slash on the development one", devAuth+"/", false),
 		same("a bare host", "auth.susu.dev", false),
@@ -36,7 +46,7 @@ func resourceRows() []tableCase {
 		same("the default port written out", "https://auth.susu.dev:443", false),
 		same("a query", prodAuth+"?a=1", false),
 		same("a fragment", prodAuth+"#f", false),
-		same("a path", prodApp+"/mcp", false),
+		same("a path", prodApp+"/pages", false),
 		same("the old MCP resource", prodAuth+"/mcp", false),
 		same("the old development MCP resource", "http://localhost:8788/mcp", false),
 		same("a subdomain", "https://x.auth.susu.dev", false),

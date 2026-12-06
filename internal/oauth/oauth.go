@@ -112,10 +112,10 @@ type Store interface {
 	// UserProfile returns the stored profile (JSON text) of an account that is not
 	// revoked, and reports false otherwise.
 	UserProfile(ctx context.Context, id string) (string, bool, error)
-	// IntrospectAccessToken reads a live access token for exactly this resource,
-	// and reports false for any other.
+	// IntrospectAccessToken reads a live access token for exactly one of these
+	// identifiers of one resource, and reports false for any other.
 	IntrospectAccessToken(
-		ctx context.Context, token input.AccessToken, resource input.ResourceID, now time.Time,
+		ctx context.Context, token input.AccessToken, identifiers []input.ResourceID, now time.Time,
 	) (store.ActiveAccessToken, bool, error)
 	// RevokeRefreshToken revokes the grant a refresh token belongs to, if it is
 	// the client's. A token that is not one is no error.

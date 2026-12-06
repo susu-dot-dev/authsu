@@ -1,6 +1,7 @@
 // Package audience is the one place that names the two OAuth resources authsu is
-// an authorization server for (its own API and the Pages app), the disjoint
-// scope set each defines, and the trusted client. Select picks the production or
+// an authorization server for (its own API and the Pages app), the identifiers
+// each is addressed by, the disjoint scope set each defines, and the trusted
+// client. Select picks the production or
 // development table from API_ORIGIN; the scope vocabulary itself is
 // internal/scope's.
 //
@@ -29,8 +30,10 @@ const (
 	KindApp
 )
 
-// Resource identifies one of the two resources: an audience, by its absolute
-// URI. The zero Resource is no resource.
+// Resource identifies one of the two resources by one of its identifiers: an
+// audience, as an absolute URI. The zero Resource is no resource. The Pages app
+// has two identifiers, its origin and its MCP endpoint, which are the same
+// resource: they share a kind, so scopes, defaults and name never tell them apart.
 type Resource struct {
 	kind Kind
 	uri  string
@@ -41,10 +44,12 @@ const (
 	// ProductionAuth and ProductionApp are the production table's resources.
 	ProductionAuth = "https://auth.susu.dev"
 	ProductionApp  = "https://app.susu.dev"
+	ProductionMCP  = ProductionApp + "/mcp"
 
 	// DevelopmentAuth and DevelopmentApp are the development table's resources.
 	DevelopmentAuth = "http://localhost:8787"
 	DevelopmentApp  = "http://localhost:9894"
+	DevelopmentMCP  = DevelopmentApp + "/mcp"
 
 	// ProductionClientID and DevelopmentClientID are the trusted client of each
 	// table.
@@ -61,6 +66,7 @@ const (
 type Table struct {
 	development bool
 	auth, app   Resource
+	appMCP      Resource
 	trusted     string
 }
 
@@ -73,6 +79,7 @@ func Select(apiOrigin string) Table {
 			development: true,
 			auth:        Resource{kind: KindAuth, uri: DevelopmentAuth},
 			app:         Resource{kind: KindApp, uri: DevelopmentApp},
+			appMCP:      Resource{kind: KindApp, uri: DevelopmentMCP},
 			trusted:     DevelopmentClientID,
 		}
 	}
@@ -80,6 +87,7 @@ func Select(apiOrigin string) Table {
 	return Table{
 		auth:    Resource{kind: KindAuth, uri: ProductionAuth},
 		app:     Resource{kind: KindApp, uri: ProductionApp},
+		appMCP:  Resource{kind: KindApp, uri: ProductionMCP},
 		trusted: ProductionClientID,
 	}
 }
@@ -90,16 +98,44 @@ func (t Table) Development() bool { return t.development }
 // Auth returns the table's resource of authsu's own API.
 func (t Table) Auth() Resource { return t.auth }
 
-// App returns the table's resource of the Pages application.
+// App returns the Pages application, by its origin.
 func (t Table) App() Resource { return t.app }
 
-// Resources returns both resources, Auth first. It is empty for the zero Table.
+// AppMCP returns the Pages application, by the address of its MCP endpoint.
+func (t Table) AppMCP() Resource { return t.appMCP }
+
+// Resources returns every identifier of every resource, Auth's first, then the
+// App's origin, then the App's MCP endpoint. It is empty for the zero Table.
 func (t Table) Resources() []Resource {
 	if t.auth == (Resource{}) {
 		return []Resource{}
 	}
 
-	return []Resource{t.auth, t.app}
+	return []Resource{t.auth, t.app, t.appMCP}
+}
+
+// Classes returns the identifiers of every resource, grouped by the resource they
+// name: Auth's, then the App's origin and its MCP endpoint. It is empty for the
+// zero Table.
+func (t Table) Classes() [][]Resource {
+	if t.auth == (Resource{}) {
+		return [][]Resource{}
+	}
+
+	return [][]Resource{{t.auth}, {t.app, t.appMCP}}
+}
+
+// Identifiers returns every identifier of the resource r is an identifier of, r's
+// own first. A token bound to any of them is a token for that resource. It is empty
+// for a Resource that is not one of the table's.
+func (t Table) Identifiers(r Resource) []Resource {
+	for _, class := range t.Classes() {
+		if i := slices.Index(class, r); i >= 0 {
+			return slices.Concat([]Resource{r}, class[:i], class[i+1:])
+		}
+	}
+
+	return []Resource{}
 }
 
 // ErrUnknownResource is why Parse refused a value.

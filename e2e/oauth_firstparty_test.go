@@ -193,7 +193,8 @@ func TestFirstPartyRefusals(t *testing.T) {
 
 	t.Run("an unknown resource is invalid_target", func(t *testing.T) {
 		for _, unknown := range []string{
-			"http://localhost:9895", loginResource + "/", loginResource + "/mcp", "https://app.susu.dev", "https://auth.susu.dev",
+			"http://localhost:9895", loginResource + "/", loginResource + "/mcp/", loginResource + "/mcp/x", loginResource + "/MCP",
+			"http://localhost:9895/mcp", "https://app.susu.dev", "https://app.susu.dev/mcp", "https://auth.susu.dev",
 		} {
 			for _, client := range []*oauthClient{ordinary, trusted} {
 				query := client.authorizeQuery(newPKCE())

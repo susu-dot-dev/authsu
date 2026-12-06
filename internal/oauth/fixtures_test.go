@@ -85,14 +85,15 @@ const (
 
 	// The client under test: its metadata document's URL, and the redirect URIs
 	// the document registers.
-	clientURL    = "https://client.example.com/oauth/client.json"
-	clientHost   = "client.example.com"
-	redirectURL  = "https://client.example.com/callback"
-	loopbackURL  = "http://127.0.0.1/cb"
-	localhostURL = "http://localhost/cb"
-	clientName   = "Example Client"
-	resourceURL  = audience.ProductionApp
-	challengeVal = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+	clientURL      = "https://client.example.com/oauth/client.json"
+	clientHost     = "client.example.com"
+	redirectURL    = "https://client.example.com/callback"
+	loopbackURL    = "http://127.0.0.1/cb"
+	localhostURL   = "http://localhost/cb"
+	clientName     = "Example Client"
+	resourceURL    = audience.ProductionApp
+	mcpResourceURL = audience.ProductionMCP
+	challengeVal   = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 
 	userA   = "00000000-0000-7000-8000-00000000000a"
 	userB   = "00000000-0000-7000-8000-00000000000b"
@@ -146,17 +147,17 @@ type storeCall struct {
 	op  string
 	now time.Time
 
-	grant    grantData
-	issued   store.ExchangedToken
-	exchange store.CodeExchange
-	refresh  store.RefreshExchange
-	token    string
-	client   input.ClientID
-	resource input.ResourceID
-	owner    string
-	id       input.ID
-	cursor   input.Cursor
-	limit    input.PageLimit
+	grant       grantData
+	issued      store.ExchangedToken
+	exchange    store.CodeExchange
+	refresh     store.RefreshExchange
+	token       string
+	client      input.ClientID
+	identifiers []input.ResourceID
+	owner       string
+	id          input.ID
+	cursor      input.Cursor
+	limit       input.PageLimit
 	// audit is the event a write was given.
 	audit store.Audit
 }
@@ -383,7 +384,7 @@ func (f *fakeStore) ExchangeCode(
 		}
 
 		rotate(g, exchange.Tokens, g.grant.Scope.String(), now)
-		f.supersede(g, now)
+		f.supersede(g, now, exchange.Resources)
 
 		return f.exchanged(g), nil
 	}
@@ -437,9 +438,9 @@ func refreshedScope(g *grantRow, exchange store.RefreshExchange) (string, error)
 
 // IntrospectAccessToken models store.IntrospectAccessToken.
 func (f *fakeStore) IntrospectAccessToken(
-	_ context.Context, token input.AccessToken, target input.ResourceID, now time.Time,
+	_ context.Context, token input.AccessToken, identifiers []input.ResourceID, now time.Time,
 ) (store.ActiveAccessToken, bool, error) {
-	f.calls = append(f.calls, storeCall{op: opIntrospect, token: token.String(), resource: target, now: now})
+	f.calls = append(f.calls, storeCall{op: opIntrospect, token: token.String(), identifiers: identifiers, now: now})
 
 	if f.failure != nil {
 		return store.ActiveAccessToken{}, false, f.failure
@@ -447,7 +448,7 @@ func (f *fakeStore) IntrospectAccessToken(
 
 	for _, g := range f.rows {
 		held, found := f.liveToken(g, token.Hash(), now)
-		if found && held.resource == target.String() {
+		if found && slices.ContainsFunc(identifiers, func(id input.ResourceID) bool { return id.String() == held.resource }) {
 			return store.ActiveAccessToken{
 				UserID: g.grant.Owner, AgentID: g.grant.AgentID, ClientID: g.grant.ClientID.String(),
 				Resource: held.resource, Scope: held.scope, AgentScopes: f.agentList(g.grant.AgentID),
@@ -489,7 +490,9 @@ func (f *fakeStore) CreateExchangedToken(_ context.Context, token store.Exchange
 	for _, g := range f.rows {
 		primary := g.rotated && bytes.Equal(g.accessHash, token.Subject.Hash()) && !g.accessRevoked &&
 			g.accessExpires.After(token.CreatedAt) && g.alive(token.CreatedAt) && f.usable(g) &&
-			g.grant.Resource.String() == token.SubjectResource.String()
+			slices.ContainsFunc(token.SubjectResource, func(id input.ResourceID) bool {
+				return id.String() == g.grant.Resource.String()
+			})
 		if primary {
 			f.tokens = append(f.tokens, token)
 			g.issued = append(g.issued, &issuedToken{
@@ -707,10 +710,10 @@ func (f *fakeStore) record(data grantData) {
 
 // supersede models store.supersedeGrantQuery: older grants of the same user, client and
 // resource are revoked, keeping an earlier revocation time.
-func (f *fakeStore) supersede(exchanged *grantRow, now time.Time) {
+func (f *fakeStore) supersede(exchanged *grantRow, now time.Time, classes [][]input.ResourceID) {
 	for _, g := range f.rows {
 		older := g.grant.Owner == exchanged.grant.Owner && g.grant.ClientID == exchanged.grant.ClientID &&
-			g.grant.Resource.String() == exchanged.grant.Resource.String() && g.grant.ID < exchanged.grant.ID
+			sameResource(classes, g.grant.Resource, exchanged.grant.Resource) && g.grant.ID < exchanged.grant.ID
 		if !older {
 			continue
 		}
@@ -1772,3 +1775,44 @@ func wantFormEndpoint(t *testing.T, path string, maxBody int64) {
 // all reports whether every condition holds: a test asserts a grant of facts with
 // it, so that the assertion is one statement.
 func all(conditions ...bool) bool { return !slices.Contains(conditions, false) }
+
+// sameResources reports whether identifiers are exactly the given texts, in order.
+func sameResources(identifiers []input.ResourceID, want ...string) bool {
+	got := make([]string, len(identifiers))
+	for i, id := range identifiers {
+		got[i] = id.String()
+	}
+
+	return slices.Equal(got, want)
+}
+
+// sameResource reports whether a and b are identifiers of one resource: both in one class.
+func sameResource(classes [][]input.ResourceID, a, b input.ResourceID) bool {
+	return slices.ContainsFunc(classes, func(class []input.ResourceID) bool {
+		return slices.Contains(class, a) && slices.Contains(class, b)
+	})
+}
+
+// productionClasses is every identifier of the production table grouped by the resource it names,
+// as the exchange of a code is given them.
+func productionClasses() [][]input.ResourceID {
+	table := audience.Select(audience.ProductionAuth)
+	out := make([][]input.ResourceID, 0, len(table.Classes()))
+
+	for _, class := range table.Classes() {
+		ids := make([]input.ResourceID, 0, len(class))
+
+		for _, r := range class {
+			id, err := input.ParseResourceID(r.String(), table)
+			if err != nil {
+				panic(err)
+			}
+
+			ids = append(ids, id)
+		}
+
+		out = append(out, ids)
+	}
+
+	return out
+}

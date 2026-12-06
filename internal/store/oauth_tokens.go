@@ -238,12 +238,18 @@ func accessStatements(tokens NewTokens, scope any, now time.Time) []Statement {
 }
 
 // supersededGrants selects the same user's grants for the same client and
-// resource consented before the exchanged one. Order is by id (a UUIDv7 made at
-// consent), best effort across isolates. See docs/oauth_design.md.
+// resource consented before the exchanged one. ?4 is the JSON array of the
+// resources' identifier classes, each an array of the identifiers of one resource:
+// two grants are for the same resource when both of their identifiers are in one
+// class. Order is by id (a UUIDv7 made at consent), best effort across isolates.
+// See docs/oauth_design.md.
 const supersededGrants = `SELECT g.id FROM oauth_grants_v3 g
              JOIN oauth_grants_v3 ng ON ng.user_id = g.user_id AND ng.client_id = g.client_id
-                                 AND ng.resource = g.resource AND g.id < ng.id
-             JOIN secrets ns ON ns.id = ng.id AND ns.kind = ?2 AND ns.hash = ?1`
+                                 AND g.id < ng.id
+             JOIN secrets ns ON ns.id = ng.id AND ns.kind = ?2 AND ns.hash = ?1
+             WHERE EXISTS (SELECT 1 FROM json_each(?4) c
+                           WHERE g.resource IN (SELECT m.value FROM json_each(c.value) m)
+                             AND ng.resource IN (SELECT m.value FROM json_each(c.value) m))`
 
 // supersedeGrantQuery revokes the secrets of the superseded grants; it matches
 // only when the rotation did.
@@ -263,8 +269,8 @@ WHERE (revoked_at IS NULL OR revoked_at > ?3)
 
 // supersedeStatements end the grants a code exchange supersedes. A refresh
 // supersedes nothing.
-func supersedeStatements(tokens NewTokens, now time.Time) []Statement {
-	args := []any{tokens.RefreshHash, KindOAuthGrant, now.Unix()}
+func supersedeStatements(tokens NewTokens, now time.Time, classes [][]input.ResourceID) []Statement {
+	args := []any{tokens.RefreshHash, KindOAuthGrant, now.Unix(), classesJSON(classes)}
 
 	return []Statement{
 		{Query: supersedeGrantQuery, Args: args},
@@ -288,6 +294,10 @@ type CodeExchange struct {
 	// CodeLifetime is how long after consent the code can be exchanged; zero refuses
 	// every code.
 	CodeLifetime time.Duration
+
+	// Resources groups every identifier of the deployment by the resource it names,
+	// so that grants for two identifiers of one resource supersede each other.
+	Resources [][]input.ResourceID
 
 	Tokens NewTokens
 
@@ -318,7 +328,7 @@ func (s *Store) ExchangeCode(ctx context.Context, exchange CodeExchange, now tim
 	diagnose := Read(diagnoseCodeQuery, conditions...)
 
 	return s.rotate(ctx, o, rotationOf{
-		rotate: rotate, diagnose: diagnose, scope: nil, after: supersedeStatements(tokens, now),
+		rotate: rotate, diagnose: diagnose, scope: nil, after: supersedeStatements(tokens, now, exchange.Resources),
 	}, tokens, now)
 }
 
@@ -461,14 +471,22 @@ WHERE s.hash = ?1
 const tokenForResource = `
   AND t.resource = ?4`
 
-// introspectQuery reads an access token live for exactly the resource the CALLER
-// is, as derived by the feature and never taken from the request.
+// tokenForAnyOf is tokenForResource for a resource with several identifiers: ?4 is
+// a JSON array of them, and the token's own resource must be one.
+//
+//nolint:gosec // SQL naming the token's resource column, not a credential
+const tokenForAnyOf = `
+  AND t.resource IN (SELECT j.value FROM json_each(?4) j)`
+
+// introspectQuery reads an access token live for one of the identifiers of the
+// resource the CALLER is, as derived by the feature and never taken from the
+// request.
 const introspectQuery = `
 SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.client_id AS client_id,
        t.resource AS resource, t.scope AS scope, a.scopes AS agent_scopes,
        a.app_scopes AS agent_app_scopes,
        s.created_at AS issued_at, s.expires_at AS expires_at, u.org_id AS org_id
-` + liveAccessTokenConditions + tokenForResource
+` + liveAccessTokenConditions + tokenForAnyOf
 
 // ActiveAccessToken is an access token that may be used, with what it was granted.
 type ActiveAccessToken struct {
@@ -495,15 +513,16 @@ type ActiveAccessToken struct {
 }
 
 // IntrospectAccessToken reads the access token if it is live at now for exactly
-// this resource. It reports false for any unusable token without saying why.
+// one of these identifiers of one resource. It reports false for any unusable
+// token without saying why.
 func (s *Store) IntrospectAccessToken(
-	ctx context.Context, token input.AccessToken, resource input.ResourceID, now time.Time,
+	ctx context.Context, token input.AccessToken, identifiers []input.ResourceID, now time.Time,
 ) (ActiveAccessToken, bool, error) {
 	o := op{failed: CodeOAuthIntrospectFailed, rejected: CodeOAuthIntrospectRejected, description: tokensDescription}
 
 	return find(ctx, s, o,
 		Statement{Query: introspectQuery, Args: []any{
-			token.Hash(), KindOAuthAccess, now.Unix(), resource.String(), KindOAuthGrant,
+			token.Hash(), KindOAuthAccess, now.Unix(), identifiersJSON(identifiers), KindOAuthGrant,
 		}},
 		func(r *row) ActiveAccessToken {
 			return ActiveAccessToken{
@@ -512,6 +531,41 @@ func (s *Store) IntrospectAccessToken(
 				IssuedAt: r.timestamp(), ExpiresAt: r.timestamp(), OrgID: r.text(),
 			}
 		})
+}
+
+// classesJSON is classes as a JSON array of arrays of text, for json_each.
+func classesJSON(classes [][]input.ResourceID) string {
+	groups := make([][]string, len(classes))
+	for i, class := range classes {
+		groups[i] = make([]string, len(class))
+		for j, id := range class {
+			groups[i][j] = id.String()
+		}
+	}
+
+	encoded, err := json.Marshal(groups)
+	// coverage:ignore: marshalling a slice of slices of strings cannot fail
+	if err != nil {
+		panic("store: resource classes: " + err.Error())
+	}
+
+	return string(encoded)
+}
+
+// identifiersJSON is identifiers as a JSON array of their text, for json_each.
+func identifiersJSON(identifiers []input.ResourceID) string {
+	names := make([]string, len(identifiers))
+	for i, id := range identifiers {
+		names[i] = id.String()
+	}
+
+	encoded, err := json.Marshal(names)
+	// coverage:ignore: marshalling a slice of strings cannot fail
+	if err != nil {
+		panic("store: resource identifiers: " + err.Error())
+	}
+
+	return string(encoded)
 }
 
 // resolveAPIAccessTokenQuery reads an access token as a credential of authsu's own
@@ -691,8 +745,8 @@ var ErrSubjectInactive = errors.New("the subject token is not a live access toke
 
 // exchangedSubjectConditions make a live access token a subject of a token
 // exchange: the grant's primary token (so exchanged tokens cannot be chained) and
-// for exactly the subject resource ?4.
-const exchangedSubjectConditions = tokenForResource + `
+// for one of the identifiers of the subject resource, the JSON array ?4.
+const exchangedSubjectConditions = tokenForAnyOf + `
   AND t.exchanged = 0`
 
 // insertExchangedTokenQuery writes the issued token's row. grant_id is a subselect
@@ -711,9 +765,10 @@ type ExchangedToken struct {
 	// Subject must be the grant's primary token and for SubjectResource.
 	Subject input.AccessToken
 
-	// SubjectResource is the resource the subject must be for, Resource the one the
-	// issued token is for. They are never the same.
-	SubjectResource input.ResourceID
+	// SubjectResource is the identifiers of the resource the subject must be for (any
+	// one of them), Resource the one the issued token is for. They are never the
+	// same resource.
+	SubjectResource []input.ResourceID
 	Resource        input.ResourceID
 
 	ID    string
@@ -738,7 +793,7 @@ func (s *Store) CreateExchangedToken(ctx context.Context, token ExchangedToken) 
 	_, err := s.run(ctx, o,
 		insertSecret(token.ID, KindOAuthAccess, token.Hash, token.ExpiresAt.Unix(), created),
 		Statement{Query: insertExchangedTokenQuery, Args: []any{
-			token.Subject.Hash(), KindOAuthAccess, created, token.SubjectResource.String(), KindOAuthGrant,
+			token.Subject.Hash(), KindOAuthAccess, created, identifiersJSON(token.SubjectResource), KindOAuthGrant,
 			token.ID, KindOAuthAccess, token.Resource.String(), token.Scope.String(),
 		}},
 	)

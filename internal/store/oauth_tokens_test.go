@@ -160,7 +160,8 @@ func exchangeCases(t *testing.T) []exchangeCase {
 		{name: "a typical exchange", exchange: store.CodeExchange{
 			Code: mustAuthorizationCode(t, 1), ClientID: mustClientID(t, oauthClient, oauthTable),
 			RedirectURI: mustRedirectURI(t, oauthRedirect), Verifier: mustVerifier(t, strings.Repeat("a", 43)),
-			Resource: nil, CodeLifetime: time.Minute, Tokens: exchangeTokens(10), Audit: exchangeEvent,
+			Resource: nil, CodeLifetime: time.Minute, Resources: resourceClasses(t), Tokens: exchangeTokens(10),
+			Audit: exchangeEvent,
 		}},
 		{name: "another client, redirect, verifier, resource, life and tokens", exchange: store.CodeExchange{
 			Code:        mustAuthorizationCode(t, 2),
@@ -168,7 +169,7 @@ func exchangeCases(t *testing.T) []exchangeCase {
 			RedirectURI: mustRedirectURI(t, "http://127.0.0.1:8123/callback"),
 			Verifier:    mustVerifier(t, strings.Repeat("Zy-._~9", 18)),
 			Resource:    &target, CodeLifetime: 90*time.Second + 500*time.Millisecond,
-			Tokens: exchangeTokens(20), Audit: exchangeEvent,
+			Resources: resourceClasses(t), Tokens: exchangeTokens(20), Audit: exchangeEvent,
 		}},
 	}
 }
@@ -258,12 +259,15 @@ func grantEventArgs(a store.Audit, kind string, hash []byte, at time.Time) []any
 // supersededGrants is the text the two superseding statements share.
 const supersededGrants = "SELECT g.id FROM oauth_grants_v3 g " +
 	"JOIN oauth_grants_v3 ng ON ng.user_id = g.user_id AND ng.client_id = g.client_id " +
-	"AND ng.resource = g.resource AND g.id < ng.id " +
-	"JOIN secrets ns ON ns.id = ng.id AND ns.kind = ?2 AND ns.hash = ?1"
+	"AND g.id < ng.id " +
+	"JOIN secrets ns ON ns.id = ng.id AND ns.kind = ?2 AND ns.hash = ?1 " +
+	"WHERE EXISTS (SELECT 1 FROM json_each(?4) c " +
+	"WHERE g.resource IN (SELECT m.value FROM json_each(c.value) m) " +
+	"AND ng.resource IN (SELECT m.value FROM json_each(c.value) m))"
 
 // supersedeStatements end the older grants and their access tokens.
 func supersedeStatements(tokens store.NewTokens) []wantStatement {
-	args := []any{tokens.RefreshHash, store.KindOAuthGrant, now.Unix()}
+	args := []any{tokens.RefreshHash, store.KindOAuthGrant, now.Unix(), resourceClassesJSON}
 
 	return []wantStatement{
 		{
@@ -620,7 +624,9 @@ func TestRotationQueryGuards(t *testing.T) {
 			queries: []string{"supersedeGrantQuery", "supersedeAccessQuery"},
 			prefix:  "UPDATE secrets SET revoked_at = ?3 WHERE (revoked_at IS NULL OR revoked_at > ?3) AND id IN (",
 			mustContain: []string{
-				"g.id < ng.id", "ng.user_id = g.user_id", "ng.client_id = g.client_id", "ng.resource = g.resource",
+				"g.id < ng.id", "ng.user_id = g.user_id", "ng.client_id = g.client_id",
+				"g.resource IN (SELECT m.value FROM json_each(c.value) m)",
+				"ng.resource IN (SELECT m.value FROM json_each(c.value) m)",
 			},
 			mustNotContain: []string{"INSERT", "DELETE", "agents"},
 		},
@@ -660,7 +666,7 @@ func TestIntrospectAccessToken(t *testing.T) {
 
 	fake := newFake(returning(introspectRow()))
 
-	got, found, err := fake.store().IntrospectAccessToken(context.Background(), token, mustResourceID(t), now)
+	got, found, err := fake.store().IntrospectAccessToken(context.Background(), token, appIdentifiers(t), now)
 	checkErr(t, err, nil)
 
 	want := store.ActiveAccessToken{
@@ -691,14 +697,14 @@ func TestIntrospectAccessToken(t *testing.T) {
 			// The TOKEN's own resource is compared, never its grant's, which an exchanged
 			// token's is not.
 			"AND u.revoked_at IS NULL AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL)) " +
-				"AND t.resource = ?4",
+				"AND t.resource IN (SELECT j.value FROM json_each(?4) j)",
 			// The resource reported is the token's, and the scope list of the agent that
 			// holds the grant is read in the same statement, as stored now.
 			"t.resource AS resource", "t.scope AS scope, a.scopes AS agent_scopes",
 			// and so is its list of the app's scopes, which bounds the app's names.
 			"a.app_scopes AS agent_app_scopes",
 		},
-		args: []any{token.Hash(), store.KindOAuthAccess, now.Unix(), oauthAppResource, store.KindOAuthGrant},
+		args: []any{token.Hash(), store.KindOAuthAccess, now.Unix(), appIdentifiersJSON, store.KindOAuthGrant},
 	})
 
 	if strings.Contains(squash(fake.calls[0][0].Query), "s.hash AS") {
@@ -714,7 +720,7 @@ func TestIntrospectAccessTokenOutcomes(t *testing.T) {
 	t.Parallel()
 
 	call := func(fake *fakeExec) (store.ActiveAccessToken, bool, error) {
-		return fake.store().IntrospectAccessToken(context.Background(), mustAccessToken(t, 3), mustResourceID(t), now)
+		return fake.store().IntrospectAccessToken(context.Background(), mustAccessToken(t, 3), appIdentifiers(t), now)
 	}
 
 	t.Run("no row", func(t *testing.T) {
@@ -750,7 +756,7 @@ func TestIntrospectAccessTokenOfAGrantTheUserHolds(t *testing.T) {
 
 	fake := newFake(returning(with(with(with(introspectRow(), 1, nil), 5, nil), 6, nil)))
 
-	token, target := mustAccessToken(t, 3), mustResourceID(t)
+	token, target := mustAccessToken(t, 3), appIdentifiers(t)
 	got, found, err := fake.store().IntrospectAccessToken(context.Background(), token, target, now)
 	checkErr(t, err, nil)
 
@@ -765,7 +771,7 @@ func TestIntrospectAccessTokenFailures(t *testing.T) {
 
 	runFailures(t, 1, store.CodeOAuthIntrospectFailed, store.CodeOAuthIntrospectRejected, tokensUnavailable,
 		func(s *store.Store) error {
-			return lastErr2(s.IntrospectAccessToken(context.Background(), mustAccessToken(t, 3), mustResourceID(t), now))
+			return lastErr2(s.IntrospectAccessToken(context.Background(), mustAccessToken(t, 3), appIdentifiers(t), now))
 		})
 }
 
@@ -847,6 +853,10 @@ func TestResolveGrant(t *testing.T) {
 func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 	t.Parallel()
 
+	// Introspection and the exchange's subject take any identifier of the resource;
+	// resolution at authsu's own API takes exactly one.
+	const anyOfAudience = " AND t.resource IN (SELECT j.value FROM json_each(?4) j)"
+
 	queries := packageQueries(t)
 	// The shared text follows the select list, up to the audience condition.
 	_, whole, found := strings.Cut(squash(queries["introspectQuery"]), " FROM ")
@@ -854,7 +864,7 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 		t.Fatal("introspectQuery has no FROM")
 	}
 
-	live, ok := strings.CutSuffix("FROM "+whole, " AND t.resource = ?4")
+	live, ok := strings.CutSuffix("FROM "+whole, anyOfAudience)
 	if !ok {
 		t.Fatal("introspectQuery does not end in the condition on the token's resource")
 	}
@@ -868,7 +878,7 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 		{"introspection", "introspectQuery",
 			"SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.client_id AS client_id, " +
 				"t.resource AS resource, t.scope AS scope, a.scopes AS agent_scopes, a.app_scopes AS agent_app_scopes, " +
-				"s.created_at AS issued_at, s.expires_at AS expires_at, u.org_id AS org_id", " AND t.resource = ?4"},
+				"s.created_at AS issued_at, s.expires_at AS expires_at, u.org_id AS org_id", anyOfAudience},
 		{"resolution", "resolveAPIAccessTokenQuery",
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
 				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id",
@@ -1374,7 +1384,7 @@ func exchangedToken(t *testing.T) store.ExchangedToken {
 	t.Helper()
 
 	return store.ExchangedToken{
-		Subject: mustAccessToken(t, 3), SubjectResource: mustResourceID(t), Resource: mustAuthResourceID(t),
+		Subject: mustAccessToken(t, 3), SubjectResource: appIdentifiers(t), Resource: mustAuthResourceID(t),
 		ID: "token-1", Scope: mustExchangeScopes(t, "directory:read org:read"), Hash: hashOf(4),
 		ExpiresAt: now.Add(5 * time.Minute), CreatedAt: now,
 	}
@@ -1405,7 +1415,7 @@ func TestCreateExchangedToken(t *testing.T) {
 		"AND u.revoked_at IS NULL AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL))",
 		// The subject: for the app resource, by its own row, and the grant's primary
 		// token and not an exchanged one.
-		"AND t.resource = ?4 AND t.exchanged = 0",
+		"AND t.resource IN (SELECT j.value FROM json_each(?4) j) AND t.exchanged = 0",
 	}
 
 	checkBatch(t, fake,
@@ -1420,7 +1430,7 @@ func TestCreateExchangedToken(t *testing.T) {
 				"VALUES (?6, ?7, ?9, (SELECT g.id ", "), ?8, 1)",
 			}, live...),
 			args: []any{
-				token.Subject.Hash(), store.KindOAuthAccess, now.Unix(), oauthAppResource, store.KindOAuthGrant,
+				token.Subject.Hash(), store.KindOAuthAccess, now.Unix(), appIdentifiersJSON, store.KindOAuthGrant,
 				token.ID, store.KindOAuthAccess, oauthAuthResource, "directory:read org:read",
 			},
 		},

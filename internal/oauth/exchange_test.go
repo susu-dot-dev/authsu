@@ -144,7 +144,8 @@ func TestExchangeSucceeds(t *testing.T) {
 	issued := r.store.tokens[0]
 	if !slices.Equal(issued.Hash, hashOfToken(token)) || issued.ExpiresAt != r.now.Add(oauth.ExchangeLifetime) ||
 		issued.CreatedAt != r.now || issued.Subject.String() != r.subject ||
-		issued.SubjectResource.String() != appResourceURL || issued.Resource.String() != authResourceURL {
+		!sameResources(issued.SubjectResource, appResourceURL, mcpResourceURL) ||
+		issued.Resource.String() != authResourceURL {
 		t.Errorf("token = %+v", issued)
 	}
 
@@ -772,7 +773,7 @@ func subjectEndings() map[string]subjectEnding {
 				newer := *g
 				newer.grant.ID = "ffffffff-ffff-7fff-8fff-ffffffffffff"
 				newer.rotated = true
-				r.store.supersede(&newer, r.now)
+				r.store.supersede(&newer, r.now, productionClasses())
 			}, user: true, agent: true,
 		},
 	}
@@ -876,9 +877,10 @@ func TestExchangeIssuedTokenAudience(t *testing.T) {
 	issued := wantExchange(t, r.post(r.exchangeForm(), ""), allowedScopes)
 	token := r.store.tokens[len(r.store.tokens)-1]
 
-	if token.Resource.String() != authResourceURL || token.SubjectResource.String() != appResourceURL {
-		t.Errorf("the token is for %s from a subject for %s, want %s from %s",
-			token.Resource, token.SubjectResource, authResourceURL, appResourceURL)
+	if token.Resource.String() != authResourceURL ||
+		!sameResources(token.SubjectResource, appResourceURL, mcpResourceURL) {
+		t.Errorf("the token is for %s from a subject for %v, want %s from %s and %s",
+			token.Resource, token.SubjectResource, authResourceURL, appResourceURL, mcpResourceURL)
 	}
 
 	// Introspected as the app's, the token is inactive; as authsu's own API it is

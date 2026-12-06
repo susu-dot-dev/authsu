@@ -935,7 +935,8 @@ func TestResourceIsExact(t *testing.T) {
 		for _, target := range []string{
 			appResourceURL + "/", appResourceURL + "/oidc", "https://APP.susu.dev", "https://app.susu.dev:443",
 			"http://app.susu.dev", audience.DevelopmentApp, "https://app.susu.dev.evil.com", "app.susu.dev",
-			authResourceURL + "/", "auth.susu.dev", authResourceURL + "/mcp", appResourceURL + "/mcp", "",
+			authResourceURL + "/", "auth.susu.dev", authResourceURL + "/mcp", mcpResourceURL + "/", mcpResourceURL + "/x", appResourceURL + "/MCP",
+			"https://APP.susu.dev/mcp", "https://app.susu.dev:443/mcp", audience.DevelopmentMCP, "",
 		} {
 			t.Run(kind.name+": "+target, func(t *testing.T) {
 				t.Parallel()

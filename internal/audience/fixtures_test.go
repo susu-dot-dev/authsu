@@ -76,8 +76,10 @@ func names(in []scope.Scope) []string {
 const (
 	prodAuth = "https://auth.susu.dev"
 	prodApp  = "https://app.susu.dev"
+	prodMCP  = "https://app.susu.dev/mcp"
 	devAuth  = "http://localhost:8787"
 	devApp   = "http://localhost:9894"
+	devMCP   = "http://localhost:9894/mcp"
 )
 
 // selectCase is one row of the Select table.
@@ -147,8 +149,13 @@ func parseResourceCases() map[string]parseCase {
 		"a bare host":                 {in: "auth.susu.dev"},
 		"a bare app host":             {in: "app.susu.dev"},
 		"the default port":            {in: "https://app.susu.dev:443"},
-		"a path":                      {in: "https://app.susu.dev/mcp"},
-		"the old MCP resource":        {in: "https://auth.susu.dev/mcp"},
+		"the app's MCP endpoint":      {in: prodMCP, production: prodMCP},
+		"the development app's MCP":   {in: devMCP, development: devMCP},
+		"a trailing slash on MCP":     {in: "https://app.susu.dev/mcp/"},
+		"an MCP sub-path":             {in: "https://app.susu.dev/mcp/x"},
+		"an upper-case MCP path":      {in: "https://app.susu.dev/MCP"},
+		"MCP on the auth host":        {in: "https://auth.susu.dev/mcp"},
+		"another path":                {in: "https://app.susu.dev/pages"},
 		"a query":                     {in: "https://auth.susu.dev?a=1"},
 		"a fragment":                  {in: "https://auth.susu.dev#f"},
 		"http for production":         {in: "http://auth.susu.dev"},

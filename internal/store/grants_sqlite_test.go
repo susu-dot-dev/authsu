@@ -1037,8 +1037,8 @@ func (d testDB) makeGrant(t *testing.T, seed byte, id string, byUser bool) (inpu
 
 	_, err = d.store().ExchangeCode(t.Context(), store.CodeExchange{
 		Code: code, ClientID: request.ClientID, RedirectURI: request.RedirectURI,
-		Verifier: mustVerifier(t, strings.Repeat("a", 43)), Resource: nil, CodeLifetime: time.Minute, Tokens: tokens,
-		Audit: anEvent(store.EventCodeExchange),
+		Verifier: mustVerifier(t, strings.Repeat("a", 43)), Resource: nil, CodeLifetime: time.Minute,
+		Resources: resourceClasses(t), Tokens: tokens, Audit: anEvent(store.EventCodeExchange),
 	}, now)
 	if err != nil {
 		t.Fatalf("exchange the code of %s: %v", id, err)
@@ -1048,7 +1048,8 @@ func (d testDB) makeGrant(t *testing.T, seed byte, id string, byUser bool) (inpu
 }
 
 func (d testDB) exchange(
-	t *testing.T, subject input.AccessToken, subjectResource, issuedResource input.ResourceID, seed byte, at time.Time,
+	t *testing.T, subject input.AccessToken, subjectResource []input.ResourceID, issuedResource input.ResourceID,
+	seed byte, at time.Time,
 ) (input.AccessToken, error) {
 	t.Helper()
 
@@ -1091,7 +1092,7 @@ func (d testDB) liveAnywhere(t *testing.T, token input.AccessToken, at time.Time
 	return found
 }
 
-func (d testDB) introspected(t *testing.T, token input.AccessToken, target input.ResourceID, at time.Time) bool {
+func (d testDB) introspected(t *testing.T, token input.AccessToken, target []input.ResourceID, at time.Time) bool {
 	t.Helper()
 
 	_, found, err := d.store().IntrospectAccessToken(t.Context(), token, target, at)
@@ -1123,11 +1124,24 @@ func (d testDB) exchanged() exchangedCounts {
 	}
 }
 
+// appOriginIdentifier and appMCPIdentifier are each of the App's identifiers alone.
+func appOriginIdentifier(tb testing.TB) []input.ResourceID {
+	tb.Helper()
+
+	return appIdentifiers(tb)[:1]
+}
+
+func appMCPIdentifier(tb testing.TB) []input.ResourceID {
+	tb.Helper()
+
+	return appIdentifiers(tb)[1:]
+}
+
 type exchangeScenario struct {
 	name    string
 	subject func(exchangeWorld) input.AccessToken
 	// resource is what the exchange accepts as the subject's resource.
-	resource func(testing.TB) input.ResourceID
+	resource func(testing.TB) []input.ResourceID
 	change   func(*testing.T, exchangeWorld)
 	at       time.Time
 	want     error
@@ -1138,7 +1152,8 @@ func exchangeScenarios(t *testing.T) []exchangeScenario {
 
 	same := func(w exchangeWorld) input.AccessToken { return w.userToken }
 	agents := func(w exchangeWorld) input.AccessToken { return w.agentToken }
-	app, authsu := mustResourceID, mustAuthResourceID
+	app, authsu := appIdentifiers, authIdentifiers
+	appOrigin, appMCP := appOriginIdentifier, appMCPIdentifier
 	refused := store.ErrSubjectInactive
 
 	revoke := func(id string) func(*testing.T, exchangeWorld) {
@@ -1177,6 +1192,11 @@ func exchangeScenarios(t *testing.T) []exchangeScenario {
 			func(_ *testing.T, w exchangeWorld) { w.revokeAgent() }, now, nil},
 		{"the agent is in a sandbox", agents, app, inSandbox, now, refused},
 		{"a token for the other resource is no subject", same, authsu, nil, now, refused},
+		{"the App's MCP identifier alone is not the subject's", same, appMCP, nil, now, refused},
+		{"the App's origin alone is the subject's", same, appOrigin, nil, now, nil},
+		{"a token bound to the MCP identifier is a subject by either", same, app, func(_ *testing.T, w exchangeWorld) {
+			w.must("UPDATE oauth_access_tokens_v3 SET resource = ? WHERE exchanged = 0", oauthMCPResource)
+		}, now, nil},
 		{"a token that does not exist", nobody, app, nil, now, refused},
 	}
 }
@@ -1242,13 +1262,13 @@ func TestExchangedTokenIsNotASubject(t *testing.T) {
 
 	world := newExchangeWorld(t)
 
-	first, err := world.exchange(t, world.userToken, mustResourceID(t), mustAuthResourceID(t), 60, now)
+	first, err := world.exchange(t, world.userToken, appIdentifiers(t), mustAuthResourceID(t), 60, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	for name, subjectResource := range map[string]input.ResourceID{
-		"as the app's subject": mustResourceID(t), "as authsu's own subject": mustAuthResourceID(t),
+	for name, subjectResource := range map[string][]input.ResourceID{
+		"as the app's subject": appIdentifiers(t), "as authsu's own subject": authIdentifiers(t),
 	} {
 		_, err = world.exchange(t, first, subjectResource, mustAuthResourceID(t), 61, now)
 		if !errors.Is(err, store.ErrSubjectInactive) {
@@ -1280,7 +1300,7 @@ func TestExchangedTokenAtTheAPIAndIntrospection(t *testing.T) {
 			world := newExchangeWorld(t)
 			subject := grant.subject(world)
 
-			issued, err := world.exchange(t, subject, mustResourceID(t), mustAuthResourceID(t), 60, now)
+			issued, err := world.exchange(t, subject, appIdentifiers(t), mustAuthResourceID(t), 60, now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1320,20 +1340,24 @@ func (d testDB) holdsAudiences(t *testing.T, issued, subject input.AccessToken, 
 	for _, want := range []struct {
 		what   string
 		token  input.AccessToken
-		target input.ResourceID
+		target []input.ResourceID
 		active bool
 	}{
-		{"the exchanged token for the Auth resource", issued, mustAuthResourceID(t), true},
-		{"the exchanged token for the App resource", issued, mustResourceID(t), false},
-		{"the grant's own token for the App resource", subject, mustResourceID(t), true},
-		{"the grant's own token for the Auth resource", subject, mustAuthResourceID(t), false},
+		{"the exchanged token for the Auth resource", issued, authIdentifiers(t), true},
+		{"the exchanged token for the App resource", issued, appIdentifiers(t), false},
+		{"the grant's own token for the App resource", subject, appIdentifiers(t), true},
+		{"the grant's own token for the Auth resource", subject, authIdentifiers(t), false},
+		// Each identifier of the App is the App: the grant's token is for its origin, and
+		// asking for either alone finds it only under that identifier.
+		{"the grant's own token for the App's origin alone", subject, appIdentifiers(t)[:1], true},
+		{"the grant's own token for the App's MCP endpoint alone", subject, appIdentifiers(t)[1:], false},
 	} {
 		if got := d.introspected(t, want.token, want.target, now); got != want.active {
 			t.Errorf("%s: active %t, want %t", want.what, got, want.active)
 		}
 	}
 
-	read, _, err := d.store().IntrospectAccessToken(t.Context(), issued, mustAuthResourceID(t), now)
+	read, _, err := d.store().IntrospectAccessToken(t.Context(), issued, authIdentifiers(t), now)
 	if err != nil || read.Resource != oauthAuthResource || read.AgentID != agent ||
 		read.Scope != "directory:read org:read" {
 		t.Errorf("introspected %+v, %v: want the token's own resource and scope", read, err)
@@ -1453,7 +1477,7 @@ func TestRevocationReachesExchangedTokens(t *testing.T) {
 			every := append([]input.AccessToken{test.subject(world)}, issued...)
 
 			for _, token := range issued {
-				if !world.live(t, token, late) || !world.introspected(t, token, mustAuthResourceID(t), late) {
+				if !world.live(t, token, late) || !world.introspected(t, token, authIdentifiers(t), late) {
 					t.Fatal("an exchanged token is not live before the revocation")
 				}
 			}
@@ -1468,7 +1492,7 @@ func TestRevocationReachesExchangedTokens(t *testing.T) {
 
 			for _, token := range issued {
 				if world.live(t, token, late.Add(time.Second)) ||
-					world.introspected(t, token, mustAuthResourceID(t), late.Add(time.Second)) {
+					world.introspected(t, token, authIdentifiers(t), late.Add(time.Second)) {
 					t.Error("an exchanged token outlived the revocation")
 				}
 			}
@@ -1501,7 +1525,7 @@ func (d testDB) exchangeTwice(t *testing.T, subject input.AccessToken) []input.A
 	issued := make([]input.AccessToken, 0, 2)
 
 	for _, seed := range []byte{60, 61} {
-		token, err := d.exchange(t, subject, mustResourceID(t), mustAuthResourceID(t), seed, now)
+		token, err := d.exchange(t, subject, appIdentifiers(t), mustAuthResourceID(t), seed, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1544,7 +1568,7 @@ func TestRevokingOneExchangedTokenIsOnlyIt(t *testing.T) {
 	}
 
 	if !world.live(t, second, at) || !world.liveAnywhere(t, world.agentToken, at) ||
-		!world.introspected(t, world.agentToken, mustResourceID(t), at) {
+		!world.introspected(t, world.agentToken, appIdentifiers(t), at) {
 		t.Error("revoking one exchanged token ended another token of the grant")
 	}
 
@@ -1560,7 +1584,7 @@ func TestRefreshLeavesExchangedTokensOnTheRealSchema(t *testing.T) {
 
 	world := newExchangeWorld(t)
 
-	issued, err := world.exchange(t, world.agentToken, mustResourceID(t), mustAuthResourceID(t), 60, now)
+	issued, err := world.exchange(t, world.agentToken, appIdentifiers(t), mustAuthResourceID(t), 60, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1586,7 +1610,7 @@ func TestRefreshLeavesExchangedTokensOnTheRealSchema(t *testing.T) {
 		t.Error("the refresh did not replace the grant's own token in place")
 	}
 
-	if !world.live(t, issued, at) || !world.introspected(t, issued, mustAuthResourceID(t), at) {
+	if !world.live(t, issued, at) || !world.introspected(t, issued, authIdentifiers(t), at) {
 		t.Error("the refresh ended an exchanged token")
 	}
 
@@ -1617,12 +1641,12 @@ func TestSupersessionReachesExchangedTokens(t *testing.T) {
 
 	world := newExchangeWorld(t)
 
-	issued, err := world.exchange(t, world.agentToken, mustResourceID(t), mustAuthResourceID(t), 60, now)
+	issued, err := world.exchange(t, world.agentToken, appIdentifiers(t), mustAuthResourceID(t), 60, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	untouched, err := world.exchange(t, world.userToken, mustResourceID(t), mustAuthResourceID(t), 61, now)
+	untouched, err := world.exchange(t, world.userToken, appIdentifiers(t), mustAuthResourceID(t), 61, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1641,6 +1665,7 @@ func TestSupersessionReachesExchangedTokens(t *testing.T) {
 	_, err = world.store().ExchangeCode(t.Context(), store.CodeExchange{
 		Code: code, ClientID: newer.ClientID, RedirectURI: newer.RedirectURI,
 		Verifier: mustVerifier(t, strings.Repeat("a", 43)), Resource: nil, CodeLifetime: time.Minute,
+		Resources: resourceClasses(t),
 		Tokens: store.NewTokens{
 			RefreshHash: hashOf(82), RefreshExpiresAt: farFuture, AccessID: grantIDAt(980),
 			AccessHash: hashOf(83), AccessExpiresAt: now.Add(15 * time.Minute),
@@ -1667,6 +1692,89 @@ func TestSupersessionReachesExchangedTokens(t *testing.T) {
 	}
 }
 
+// consentAndExchange writes an agent's grant of the ordinary client for the resource and
+// exchanges its code, in the order of the seed (a later seed's grant id is newer).
+func (d testDB) consentAndExchange(t *testing.T, seed byte, resource input.ResourceID) input.AccessToken {
+	t.Helper()
+
+	code := mustAuthorizationCode(t, seed+1)
+	access, refresh := mustAccessToken(t, seed+2), mustRefreshToken(t, seed+3)
+
+	request := ownedBy(grantRequestOf(t))
+	request.ID, request.GrantedFrom, request.CodeHash = grantIDAt(int(seed)+300), hashOf(seed), code.Hash()
+	request.RetainUntil = farFuture
+	request.Resource = resource
+
+	err := d.store().CreateAgentGrant(t.Context(),
+		store.AgentGrant{GrantRequest: request, AgentID: exAgent, NewAgent: nil})
+	if err != nil {
+		t.Fatalf("create the grant for %s: %v", resource, err)
+	}
+
+	_, err = d.store().ExchangeCode(t.Context(), store.CodeExchange{
+		Code: code, ClientID: request.ClientID, RedirectURI: request.RedirectURI,
+		Verifier: mustVerifier(t, strings.Repeat("a", 43)), Resource: &resource, CodeLifetime: time.Minute,
+		Resources: resourceClasses(t),
+		Tokens: store.NewTokens{
+			RefreshHash: refresh.Hash(), RefreshExpiresAt: farFuture, AccessID: grantIDAt(int(seed) + 400),
+			AccessHash: access.Hash(), AccessExpiresAt: farFuture,
+		},
+		Audit: anEvent(store.EventCodeExchange),
+	}, now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("exchange the grant for %s: %v", resource, err)
+	}
+
+	return access
+}
+
+// TestSupersessionTreatsTheAppsIdentifiersAsOneResource: a user has one live grant per client
+// and resource, and the App's origin and its MCP endpoint are one resource, so a newer grant
+// for either ends an older one for either, and neither ends a grant for Auth.
+func TestSupersessionTreatsTheAppsIdentifiersAsOneResource(t *testing.T) {
+	t.Parallel()
+
+	app, mcp, authsu := mustResourceID(t), mustMCPResourceID(t), mustAuthResourceID(t)
+
+	tests := []struct {
+		name         string
+		older, newer input.ResourceID
+		olderLive    bool
+	}{
+		{"the origin after the origin", app, app, false},
+		{"the MCP endpoint after the MCP endpoint", mcp, mcp, false},
+		{"the origin after the MCP endpoint", mcp, app, false},
+		{"the MCP endpoint after the origin", app, mcp, false},
+		{"Auth after the origin", app, authsu, true},
+		{"Auth after the MCP endpoint", mcp, authsu, true},
+		{"the origin after Auth", authsu, app, true},
+		{"the MCP endpoint after Auth", authsu, mcp, true},
+		{"Auth after Auth", authsu, authsu, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			db := openDB(t, "")
+			db.seedWorld()
+
+			older := db.consentAndExchange(t, 100, tt.older)
+			newer := db.consentAndExchange(t, 110, tt.newer)
+
+			at := now.Add(time.Minute)
+
+			if got := db.liveAnywhere(t, older, at); got != tt.olderLive {
+				t.Errorf("the older grant's token live = %v, want %v", got, tt.olderLive)
+			}
+
+			if !db.liveAnywhere(t, newer, at) {
+				t.Error("the newer grant's token is not live")
+			}
+		})
+	}
+}
+
 // TestDeletingAGrantDeletesItsExchangedTokens: the grant's delete trigger takes
 // the exchanged tokens' secrets with it.
 func TestDeletingAGrantDeletesItsExchangedTokens(t *testing.T) {
@@ -1674,7 +1782,7 @@ func TestDeletingAGrantDeletesItsExchangedTokens(t *testing.T) {
 
 	world := newExchangeWorld(t)
 
-	_, err := world.exchange(t, world.agentToken, mustResourceID(t), mustAuthResourceID(t), 60, now)
+	_, err := world.exchange(t, world.agentToken, appIdentifiers(t), mustAuthResourceID(t), 60, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1703,7 +1811,7 @@ func TestUserInfoReadsOnTheRealSchema(t *testing.T) {
 	world := newExchangeWorld(t)
 	world.must("UPDATE users SET profile = ? WHERE id = ?", `{"name":"Ada","email":"ada@example.com"}`, sqOwner)
 
-	issued, err := world.exchange(t, world.agentToken, mustResourceID(t), mustAuthResourceID(t), 60, now)
+	issued, err := world.exchange(t, world.agentToken, appIdentifiers(t), mustAuthResourceID(t), 60, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1898,7 +2006,7 @@ func TestIntrospectedAgentAndItsListAreNullTogether(t *testing.T) {
 				token = world.userToken
 			}
 
-			got, found, err := world.store().IntrospectAccessToken(t.Context(), token, mustResourceID(t), now)
+			got, found, err := world.store().IntrospectAccessToken(t.Context(), token, appIdentifiers(t), now)
 			if err != nil || !found {
 				t.Fatalf("introspect = %v, %v, want a live token", found, err)
 			}
@@ -1958,7 +2066,7 @@ func TestIntrospectedAppScopesAreTheAgentsRowNow(t *testing.T) {
 				token = world.userToken
 			}
 
-			got, found, err := world.store().IntrospectAccessToken(t.Context(), token, mustResourceID(t), now)
+			got, found, err := world.store().IntrospectAccessToken(t.Context(), token, appIdentifiers(t), now)
 			if err != nil || !found {
 				t.Fatalf("introspect = %v, %v, want a live token", found, err)
 			}
@@ -2005,7 +2113,7 @@ func TestIntrospectedAppScopesAreReadLive(t *testing.T) {
 			t.Fatalf("step %d: PatchAgent: %v", i, err)
 		}
 
-		got, found, err := world.store().IntrospectAccessToken(t.Context(), world.agentToken, mustResourceID(t), now)
+		got, found, err := world.store().IntrospectAccessToken(t.Context(), world.agentToken, appIdentifiers(t), now)
 		if err != nil || !found {
 			t.Fatalf("step %d: introspect = %v, %v, want a live token", i, found, err)
 		}

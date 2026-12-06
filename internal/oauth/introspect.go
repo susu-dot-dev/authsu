@@ -78,7 +78,8 @@ func (d Deps) answer(call *auth.Call, cfg config.Config, raw string, now time.Ti
 		return result.Ok(Introspection{})
 	}
 
-	live, found, err := d.Store.IntrospectAccessToken(call.Request.Context, token, target, now)
+	live, found, err := d.Store.IntrospectAccessToken(
+		call.Request.Context, token, identifiersOf(table, target), now)
 
 	return result.Of(live, err).Map(func(live store.ActiveAccessToken) Introspection {
 		if !found {

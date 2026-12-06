@@ -191,7 +191,8 @@ func (d Deps) issueExchanged(tc tokenCall, req exchangeRequest) result.Result[Ex
 // exchangeResources are the resource the subject token must be for and the one the
 // issued token is for.
 type exchangeResources struct {
-	subject, issued input.ResourceID
+	subject []input.ResourceID
+	issued  input.ResourceID
 }
 
 func (d Deps) exchangeResources(tc tokenCall) result.Result[exchangeResources] {
@@ -209,7 +210,7 @@ func (d Deps) exchangeResources(tc tokenCall) result.Result[exchangeResources] {
 		return result.Fail[exchangeResources](failure(oauthServerError, err))
 	}
 
-	return result.Ok(exchangeResources{subject: subject, issued: issued})
+	return result.Ok(exchangeResources{subject: identifiersOf(table, subject), issued: issued})
 }
 
 func (d Deps) writeExchanged(
