@@ -61,7 +61,30 @@ func migrations(t *testing.T) string {
 		text.WriteString("\n")
 	}
 
-	return withoutDroppedColumns(withoutDroppedIndexes(withoutDropped(squash(text.String()))))
+	return withoutDroppedColumns(withoutDroppedIndexes(withoutDropped(withRenamed(squash(text.String())))))
+}
+
+var renameTable = regexp.MustCompile(`ALTER TABLE (\w+) RENAME TO (\w+);`)
+
+// withRenamed gives a renamed table's declaration and indexes the name it was renamed to, in the order the
+// migrations ran, so that the table a migration then drops is the old one and the one it created stays.
+func withRenamed(text string) string {
+	for {
+		match := renameTable.FindStringSubmatchIndex(text)
+		if match == nil {
+			return text
+		}
+
+		from, to := text[match[2]:match[3]], text[match[4]:match[5]]
+		before, after := text[:match[0]], text[match[1]:]
+
+		before = regexp.MustCompile(`CREATE TABLE `+regexp.QuoteMeta(from)+` \(`).
+			ReplaceAllString(before, "CREATE TABLE "+to+" (")
+		before = regexp.MustCompile(`(CREATE (?:UNIQUE )?INDEX \w+ ON )`+regexp.QuoteMeta(from)+` \(`).
+			ReplaceAllString(before, "${1}"+to+" (")
+
+		text = before + after
+	}
 }
 
 var dropTable = regexp.MustCompile(`DROP TABLE (\w+);`)
@@ -395,6 +418,9 @@ func approvalBounds() []bound {
 		{name: "approval request hash",
 			pattern: `typeof\(request_hash\) = 'blob' AND length\(request_hash\) = (\d+)`,
 			lowest:  input.RequestHashLen, highest: input.RequestHashLen, exact: true},
+		{name: "approval level", pattern: text("level"), lowest: 1, highest: input.MaxApprovalLevelBytes, exact: false},
+		{name: "approval target kind", pattern: text("target_kind"), lowest: 1,
+			highest: input.MaxApprovalTargetKindBytes, exact: false},
 		{name: "approval sealing key", pattern: `typeof\(sealing_key\) = 'blob' AND length\(sealing_key\) = (\d+)`,
 			lowest: seal.RecipientLen, highest: seal.RecipientLen, exact: true},
 		{name: "approval proof challenge",

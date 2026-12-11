@@ -745,8 +745,11 @@ func (r *rig) serveWithDepsCarried(
 	return rec
 }
 
-// newApprovalID is the id a new approval is stored with.
-const newApprovalID = "00000000-0000-7000-8000-0000000000ef"
+// The ids of approvals: the one the fake finds, and the one a request that finds none makes.
+const (
+	existingApproval = "00000000-0000-7000-8000-0000000000e0"
+	newApprovalID    = "00000000-0000-7000-8000-0000000000ef"
+)
 
 // fakeApprovals is the approvals the boundary's gate asks. A test programs what is found, whether the approval is
 // still there to redeem, and what fails.
@@ -785,4 +788,14 @@ func (f *fakeApprovals) CreateApproval(_ context.Context, approval store.NewAppr
 	f.created = append(f.created, approval)
 
 	return f.createErr
+}
+
+func (f *fakeApprovals) pending() {
+	f.match, f.found = store.ApprovalMatch{ID: existingApproval, Approved: false}, true
+}
+
+// approved programs the approval found as already decided, and pending as not yet decided: both are the one approval
+// of existingApproval.
+func (f *fakeApprovals) approved() {
+	f.match, f.found = store.ApprovalMatch{ID: existingApproval, Approved: true}, true
 }

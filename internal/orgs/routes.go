@@ -3,6 +3,7 @@ package orgs
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
@@ -53,9 +54,19 @@ const maxBody = 8 << 10
 
 const maxSmallBody = 1 << 10
 
-// Routes returns the organization routes (docs/orgs_design.md). None opts in to a
-// sandbox. Every route takes an OAuth access token (docs/oauth_design.md). It
-// panics when a dependency is nil.
+// scoped is the handlers of the routes, for one reach: the plain routes act with the caller's own standing in
+// their organizations, and the /api/admin routes act with a platform administrator's reach over every one. The
+// handlers are the same; only which Caller they ask the store as differs, and it is the route's declaration that
+// says which, never the credential.
+type scoped struct {
+	Deps
+
+	caller func(*auth.Call) store.Caller
+}
+
+// Routes returns the organization routes (docs/orgs_design.md): the plain routes, and the same routes again under
+// /api/admin for a platform administrator. None opts in to a sandbox. Every route takes an OAuth access token
+// (docs/oauth_design.md). It panics when a dependency is nil.
 func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{
 		"Store": deps.Store == nil, "Now": deps.Now == nil, "NewID": deps.NewID == nil,
@@ -65,23 +76,85 @@ func Routes(deps Deps) []auth.Route {
 		}
 	}
 
-	return []auth.Route{
-		declare(http.MethodPost, orgCollectionPath, maxBody,
-			auth.Needs(scope.SandboxCreate).FromOAuth(), deps.createSandbox),
-		declare(http.MethodGet, orgCollectionPath, maxSmallBody, auth.Needs(scope.OrgRead).FromOAuth(), deps.listOrgs),
-		declare(http.MethodGet, orgItemPath, maxSmallBody, auth.Needs(scope.OrgRead).FromOAuth(), deps.getOrg),
-		declare(http.MethodPatch, orgItemPath, maxBody,
-			auth.Needs(scope.OrgUpdate).FromOAuth(), deps.renameOrg),
-		declare(http.MethodDelete, orgItemPath, maxSmallBody,
-			auth.Needs(scope.SandboxRevoke).FromOAuth(), deps.deleteSandbox),
-		declare(http.MethodPost, "/api/org/{id}/directory", maxSmallBody,
-			auth.Needs(scope.DirectoryRead).FromOAuth(), deps.directory),
-		declare(http.MethodGet, orgMemberPath, maxSmallBody, auth.Needs(scope.MemberRead).FromOAuth(), deps.listMembers),
-		declare(http.MethodPatch, memberItemPath, maxSmallBody,
-			auth.Needs(scope.MemberUpdate).FromOAuth(), deps.setMemberAdmin),
-		declare(http.MethodDelete, memberItemPath, maxSmallBody,
-			auth.Needs(scope.MemberRevoke).FromOAuth(), deps.revokeMember),
+	own := scoped{Deps: deps, caller: func(call *auth.Call) store.Caller { return call.Principal.Caller() }}
+	platform := scoped{Deps: deps, caller: func(call *auth.Call) store.Caller { return call.Principal.PlatformCaller() }}
+
+	return append(
+		// The creator is a sandbox's only administrator, so deleting one is the user's own to do.
+		own.routes(auth.LevelUser(), auth.LevelOrgAdmin(), orgPaths{
+			collection: orgCollectionPath, item: orgItemPath, members: orgMemberPath, member: memberItemPath,
+			directory: "/api/org/{id}/directory",
+		}, false),
+		platform.routes(auth.LevelPlatformAdmin(), auth.LevelPlatformAdmin(), orgPaths{
+			collection: adminPath(orgCollectionPath), item: adminPath(orgItemPath),
+			members: adminPath(orgMemberPath), member: adminPath(memberItemPath),
+			directory: adminPath("/api/org/{id}/directory"),
+		}, true)...,
+	)
+}
+
+// adminPrefix is what the platform administrator's copy of each route is under: /api/admin/org, and so on. It
+// replaces the /api of the plain route's path.
+const adminPrefix = "/api/admin"
+
+// adminPath is the platform administrator's copy of a plain route's path.
+func adminPath(plain string) string { return adminPrefix + strings.TrimPrefix(plain, "/api") }
+
+// orgPaths are the paths of one copy of the routes.
+type orgPaths struct {
+	collection, item, members, member, directory string
+}
+
+// routes declares one copy of the routes. sandboxLevel is the standing to delete a sandbox and memberLevel the
+// standing to rename an organization and to change or revoke a member; admin makes every route of the copy for
+// administrators only. The create route has no platform copy, since a platform administrator creates a sandbox as
+// themself.
+func (d scoped) routes(sandboxLevel, memberLevel auth.Level, paths orgPaths, admin bool) []auth.Route {
+	needs := func(s scope.Scope) auth.Access {
+		access := auth.Needs(s).FromOAuth()
+		if admin {
+			access = access.Admin()
+		}
+
+		return access
 	}
+
+	routes := []auth.Route{
+		declare(http.MethodGet, paths.collection, maxSmallBody, needs(scope.OrgRead), d.listOrgs),
+		declare(http.MethodGet, paths.item, maxSmallBody, needs(scope.OrgRead), d.getOrg),
+		gated(http.MethodPatch, paths.item, maxBody, needs(scope.OrgUpdate),
+			auth.WithApproval(memberLevel, parseRenameOrg, d.refuseOrg, d.renameOrg)),
+		gated(http.MethodDelete, paths.item, maxSmallBody, needs(scope.SandboxRevoke),
+			auth.WithApproval(sandboxLevel, parseDeleteSandbox, d.refuseOrg, d.deleteSandbox)),
+		declare(http.MethodPost, paths.directory, maxSmallBody, needs(scope.DirectoryRead), d.directory),
+		declare(http.MethodGet, paths.members, maxSmallBody, needs(scope.MemberRead), d.listMembers),
+		gated(http.MethodPatch, paths.member, maxSmallBody, needs(scope.MemberUpdate),
+			auth.WithApproval(memberLevel, parseSetMemberAdmin, d.refuseMember, d.setMemberAdmin)),
+		gated(http.MethodDelete, paths.member, maxSmallBody, needs(scope.MemberRevoke),
+			auth.WithApproval(memberLevel, parseRevokeMember, d.refuseMember, d.revokeMember)),
+	}
+
+	if !admin {
+		routes = append(routes, declare(http.MethodPost, paths.collection, maxBody,
+			auth.Needs(scope.SandboxCreate).FromOAuth(), d.createSandbox))
+	}
+
+	return routes
+}
+
+// refuseOrg and refuseMember answer a caller without the standing to ask for an approval as the route's own write
+// would, so asking reveals nothing the route would not.
+func (scoped) refuseOrg(err error) error { return refused(err, noSuchOrg) }
+
+func (scoped) refuseMember(err error) error { return refused(err, noSuchMember) }
+
+// refused is the 404 of a target the caller may not see, and else the refusal of one they do not administer.
+func refused(err error, notFound func(error) *apierr.Error) error {
+	if errors.Is(err, store.ErrApprovalTargetHidden) {
+		return notFound(err)
+	}
+
+	return forbidden(store.ErrNotAdmin)
 }
 
 func declare(
@@ -89,6 +162,13 @@ func declare(
 ) auth.Route {
 	return auth.Route{
 		Method: method, Path: path, MaxBody: limit, Credential: auth.Authenticated, Access: access, Handle: handle,
+	}
+}
+
+// gated declares a route that runs only with its owner's approval of the exact request.
+func gated(method, path string, limit int64, access auth.Access, approved *auth.Gate) auth.Route {
+	return auth.Route{
+		Method: method, Path: path, MaxBody: limit, Credential: auth.Authenticated, Access: access, Approved: approved,
 	}
 }
 

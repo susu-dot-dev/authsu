@@ -10,12 +10,12 @@ import (
 	"testing"
 )
 
-// TestOnlyAuthMakesAnActor: whether a credential has the platform administrator's override is decided
-// by Principal.Actor from the credential's kind, so a feature cannot give a token the override by
+// TestOnlyAuthMakesACaller: how far a caller reaches is decided by Principal.Caller or
+// Principal.PlatformCaller from the route's declaration, so a feature cannot widen its reach by
 // passing a role or a flag of its own. Go cannot keep an exported constructor to one package, so this
 // reads every production file and fails when one outside internal/auth (and internal/store, which
-// defines it) calls store.ActorFor.
-func TestOnlyAuthMakesAnActor(t *testing.T) {
+// defines it) calls store.CallerFor.
+func TestOnlyAuthMakesACaller(t *testing.T) {
 	t.Parallel()
 
 	for _, dir := range []string{"../../internal", "../../cmd"} {
@@ -29,8 +29,8 @@ func TestOnlyAuthMakesAnActor(t *testing.T) {
 				return nil
 			}
 
-			for _, at := range callsOf(t, path, "ActorFor") {
-				t.Errorf("%s calls ActorFor at %v; obtain the actor from Principal.Actor()", slashed, at)
+			for _, at := range callsOf(t, path, "CallerFor") {
+				t.Errorf("%s calls CallerFor at %v; obtain the caller from Principal.Caller() or PlatformCaller()", slashed, at)
 			}
 
 			return nil

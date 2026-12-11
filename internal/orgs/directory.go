@@ -17,13 +17,13 @@ type directoryResponse struct {
 	Members []store.DirectoryMember `json:"members"`
 }
 
-func (d Deps) directory(call *auth.Call) result.Result[httpapi.Response] {
+func (d scoped) directory(call *auth.Call) result.Result[httpapi.Response] {
 	return httpapi.Decode[directoryBody](call.Request).
 		Then(func(body directoryBody) (input.DirectoryLookup, error) {
 			return input.ParseDirectoryLookup(body.Query, body.MemberID)
 		}).
 		Then(func(pick input.DirectoryLookup) ([]store.DirectoryMember, error) {
-			return d.Store.Directory(call.Request.Context, call.ID(), call.Principal.Actor(), pick)
+			return d.Store.Directory(call.Request.Context, call.ID(), d.caller(call), pick)
 		}).
 		Map(func(members []store.DirectoryMember) httpapi.Response { return ok(directoryResponse{Members: members}) })
 }

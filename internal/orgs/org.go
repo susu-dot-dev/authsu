@@ -15,7 +15,7 @@ type createBody struct {
 	Name string `json:"name"`
 }
 
-func (d Deps) createSandbox(call *auth.Call) result.Result[httpapi.Response] {
+func (d scoped) createSandbox(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
 
 	return httpapi.Decode[createBody](call.Request).
@@ -44,12 +44,12 @@ type ListResponse struct {
 	Next string `json:"next,omitempty"`
 }
 
-func (d Deps) listOrgs(call *auth.Call) result.Result[httpapi.Response] {
+func (d scoped) listOrgs(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
 
 	return parsePage(call.Request.Query).
 		Then(func(p page) (store.OrgPage, error) {
-			return d.Store.ListOrgs(call.Request.Context, call.Principal.Actor(), p.cursor, p.limit)
+			return d.Store.ListOrgs(call.Request.Context, d.caller(call), p.cursor, p.limit)
 		}).
 		Map(func(stored store.OrgPage) ListResponse {
 			out := ListResponse{Orgs: make([]Org, 0, len(stored.Orgs)), Next: stored.Next}
@@ -63,10 +63,10 @@ func (d Deps) listOrgs(call *auth.Call) result.Result[httpapi.Response] {
 		Map(ok)
 }
 
-func (d Deps) getOrg(call *auth.Call) result.Result[httpapi.Response] {
+func (d scoped) getOrg(call *auth.Call) result.Result[httpapi.Response] {
 	now := d.Now()
 
-	return result.Of(d.Store.GetOrg(call.Request.Context, call.ID(), call.Principal.Actor())).
+	return result.Of(d.Store.GetOrg(call.Request.Context, call.ID(), d.caller(call))).
 		MapErr(asOrg).
 		Map(func(stored store.Org) httpapi.Response { return ok(presentOrg(stored, now)) })
 }
@@ -75,22 +75,60 @@ type renameBody struct {
 	Name string `json:"name"`
 }
 
-func (d Deps) renameOrg(call *auth.Call) result.Result[httpapi.Response] {
+// renameSubject is what an approval of renaming an organization covers.
+type renameSubject struct {
+	Action string `json:"action"`
+	Org    string `json:"org"`
+	Name   string `json:"name"`
+}
+
+// parseRenameOrg is the route's parse: the organization is named by the id the boundary parsed, and its new name by
+// the body, which is what the approval then covers.
+func parseRenameOrg(call *auth.Call) (input.OrgName, auth.Asked, error) {
+	id := call.ID()
+
+	name, err := httpapi.Decode[renameBody](call.Request).
+		Then(func(body renameBody) (input.OrgName, error) { return input.ParseOrgName(body.Name) }).
+		Get()
+	if err != nil {
+		return input.OrgName{}, auth.Asked{}, err //nolint:wrapcheck // every error in the chain is already classified
+	}
+
+	return name, auth.Asked{
+		Subject: renameSubject{Action: "rename an organization", Org: id.String(), Name: name.String()},
+		Target:  auth.OrgTarget(id),
+	}, nil
+}
+
+func (d scoped) renameOrg(call *auth.Call, name input.OrgName) result.Result[httpapi.Response] {
 	now := d.Now()
 
-	return httpapi.Decode[renameBody](call.Request).
-		Then(func(body renameBody) (input.OrgName, error) { return input.ParseOrgName(body.Name) }).
-		Then(func(name input.OrgName) (store.Org, error) {
-			return d.Store.RenameOrg(call.Request.Context, call.ID(), name, call.Principal.Actor(), now)
-		}).
+	return result.Of(d.Store.RenameOrg(call.Request.Context, call.ID(), name, d.caller(call), now)).
 		MapErr(asOrg).
 		Map(func(stored store.Org) httpapi.Response { return ok(presentOrg(stored, now)) })
 }
 
-func (d Deps) deleteSandbox(call *auth.Call) result.Result[httpapi.Response] {
-	now := d.Now()
+// deleteSubject is what an approval of deleting a sandbox covers.
+type deleteSubject struct {
+	Action  string `json:"action"`
+	Sandbox string `json:"sandbox"`
+}
 
-	return result.Of(d.Store.DeleteSandbox(call.Request.Context, call.ID(), call.Principal.Actor())).
+// parseDeleteSandbox is the route's parse: the sandbox is named by the id the boundary parsed.
+func parseDeleteSandbox(call *auth.Call) (input.ID, auth.Asked, error) {
+	id := call.ID()
+
+	return id, auth.Asked{
+		Subject: deleteSubject{Action: "delete a sandbox and everything in it", Sandbox: id.String()},
+		Target:  auth.OrgTarget(id),
+	}, nil
+}
+
+func (d scoped) deleteSandbox(call *auth.Call, id input.ID) result.Result[httpapi.Response] {
+	now := d.Now()
+	event := call.Audit(store.EventOrgDelete).Target(id.String())
+
+	return result.Of(d.Store.DeleteSandbox(call.Request.Context, id, d.caller(call), now, event)).
 		MapErr(asOrg).
 		Map(func(stored store.Org) httpapi.Response {
 			deleted := presentOrg(stored, now)

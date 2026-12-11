@@ -29,7 +29,7 @@ ORDER BY name COLLATE NOCASE, u.id LIMIT 10`
 // Directory returns a bounded set of active colleagues; a foreign organization or
 // missing account yields an empty list.
 func (s *Store) Directory(
-	ctx context.Context, org input.ID, by Actor, pick input.DirectoryLookup,
+	ctx context.Context, org input.ID, by Caller, pick input.DirectoryLookup,
 ) ([]DirectoryMember, error) {
 	o := op{failed: CodeMemberListFailed, rejected: CodeMemberListRejected, description: orgsDescription}
 	stmt := Statement{Query: directoryQuery, Args: []any{by.id, org.String(), pick.Query(), pick.MemberID()}}

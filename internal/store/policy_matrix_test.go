@@ -312,7 +312,7 @@ func checkRevocation(t *testing.T, db testDB, world pmWorld, byMember bool, acto
 	// world is put back by writing the users again; the store runs its own transaction, so none can be held here.
 	defer world.restore(db)
 
-	by := store.ActorFor(rvAccount(actor), overrides)
+	by := callerReaching(rvAccount(actor), overrides)
 	id := mustUserID(t, rvAccount(target))
 
 	var err error
@@ -438,7 +438,7 @@ func checkOrgWorld(t *testing.T, db testDB, world pmWorld, seen map[string]bool)
 func checkOrgOperations(t *testing.T, db testDB, world pmWorld, actor int, overrides bool, org int) {
 	t.Helper()
 
-	by := store.ActorFor(rvAccount(actor), overrides)
+	by := callerReaching(rvAccount(actor), overrides)
 	id := mustUserID(t, orgTarget(t, org))
 	scenario := fmt.Sprintf("%s: actor %d (override %t) on organization %d", world, actor, overrides, org)
 	revoked := world.accounts[actor].revoked
@@ -466,7 +466,7 @@ func checkOrgOperations(t *testing.T, db testDB, world pmWorld, actor int, overr
 func checkOrgList(t *testing.T, db testDB, world pmWorld, actor int, overrides bool) {
 	t.Helper()
 
-	by := store.ActorFor(rvAccount(actor), overrides)
+	by := callerReaching(rvAccount(actor), overrides)
 	scenario := fmt.Sprintf("%s: actor %d (override %t) lists", world, actor, overrides)
 
 	page, err := db.store().ListOrgs(t.Context(), by, input.Cursor{}, orgLimitOf(t, "100"))
@@ -550,7 +550,7 @@ func checkPromotionWorld(t *testing.T, db testDB, world pmWorld, seen map[string
 func checkPromotion(t *testing.T, db testDB, world pmWorld, actor, member int, overrides bool) {
 	t.Helper()
 
-	by := store.ActorFor(rvAccount(actor), overrides)
+	by := callerReaching(rvAccount(actor), overrides)
 	id := mustUserID(t, rvAccount(member))
 	scenario := fmt.Sprintf("%s: actor %d (override %t) changes %d", world, actor, overrides, member)
 	revoked := world.accounts[actor].revoked
@@ -563,7 +563,7 @@ func checkPromotion(t *testing.T, db testDB, world pmWorld, actor, member int, o
 		world.writeAdmins(db)
 	}()
 
-	_, err := db.store().SetMemberAdmin(t.Context(), id, false, by, now)
+	_, err := db.store().SetMemberAdmin(t.Context(), id, false, by, now, anEvent(store.EventMemberUpdate))
 
 	// Demotion can also be refused for the organization's last administrator, which is the
 	// organization's rule and not the actor's: only the actor's refusals are the model's here.

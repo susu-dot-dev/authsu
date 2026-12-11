@@ -57,8 +57,8 @@ func readMemberStanding(r *row) memberStanding {
 }
 
 // The orgs.go caller conditions over the user's own organization (tu.org_id), with
-// ?1 the user, ?2 the caller, ?3 whether the caller overrides and ?4 the protected role
-// (Actor.actorArgs). They stay in the write and require an unrevoked caller.
+// ?1 the user, ?2 the caller, ?3 whether the caller's reach is any organization and ?4 the
+// protected role (Caller.callerArgs). They stay in the write and require an unrevoked caller.
 const (
 	callerAdministersTargetOrg = orgSubjectFrom + `tu.org_id` + callerAdministersOrgTo
 
@@ -93,11 +93,11 @@ type MemberPage struct {
 	Next string
 }
 
-// ListMembers returns a page of the members of a standard organization the actor
+// ListMembers returns a page of the members of a standard organization the caller
 // may see, newest first. It returns ErrNotFound when the caller may not see the
 // organization and ErrNotStandard for a sandbox.
 func (s *Store) ListMembers(
-	ctx context.Context, id input.ID, by Actor, cursor input.Cursor, limit input.PageLimit,
+	ctx context.Context, id input.ID, by Caller, cursor input.Cursor, limit input.PageLimit,
 	directoryNames bool,
 ) (MemberPage, error) {
 	o := op{failed: CodeMemberListFailed, rejected: CodeMemberListRejected, description: orgsDescription}
@@ -109,8 +109,8 @@ func (s *Store) ListMembers(
 	}
 
 	return outcome(result.Of(s.run(ctx, o,
-		Statement{Query: listMembersQuery, Args: append(by.actorArgs(id.String()), before, int64(size+1), reader)},
-		Statement{Query: getOrgQuery, Args: by.actorArgs(id.String())},
+		Statement{Query: listMembersQuery, Args: append(by.callerArgs(id.String()), before, int64(size+1), reader)},
+		Statement{Query: getOrgQuery, Args: by.callerArgs(id.String())},
 	)).
 		Then(func(results []Result) (MemberPage, error) {
 			return pageOf(o,
@@ -173,19 +173,20 @@ WHERE user_id = ?1
 RETURNING user_id`
 
 // SetMemberAdmin promotes or demotes a member as one batch and returns the member
-// as left; a no-op change succeeds. The actor must administer the member's
-// organization or override. It returns ErrNotFound,
-// ErrAccountRevoked, ErrNotAdmin, ErrMemberRevoked or ErrLastOrgAdmin.
+// as left; a no-op change succeeds. The caller must administer the member's
+// organization or reach every organization. The change is recorded with audit when it
+// changes a row. It returns ErrNotFound, ErrAccountRevoked, ErrNotAdmin, ErrMemberRevoked or
+// ErrLastOrgAdmin.
 func (s *Store) SetMemberAdmin(
-	ctx context.Context, id input.ID, admin bool, by Actor, now time.Time,
+	ctx context.Context, id input.ID, admin bool, by Caller, now time.Time, audit Audit,
 ) (Member, error) {
 	o := op{failed: CodeMemberUpdateFailed, rejected: CodeMemberUpdateRejected, description: orgsDescription}
 
-	args := by.actorArgs(id.String())
+	args := by.callerArgs(id.String())
 
-	change := Statement{Query: demoteMemberQuery, Args: args}
+	change := Write(demoteMemberQuery, args...).Audited(audit, now)
 	if admin {
-		change = Statement{Query: promoteMemberQuery, Args: append(slices.Clone(args), now.Unix())}
+		change = Write(promoteMemberQuery, append(slices.Clone(args), now.Unix())...).Audited(audit, now)
 	}
 
 	return outcome(s.runChecked(ctx, o,
@@ -252,7 +253,7 @@ func callerAdministers(before memberStanding) error {
 // changes nothing. It returns ErrNotFound, ErrNotAdmin, ErrPlatformAdminTarget,
 // ErrSelfRevoke or ErrLastAdmin. See docs/orgs_design.md.
 func (s *Store) RevokeMember(
-	ctx context.Context, id input.ID, by Actor, now time.Time, audit Audit,
+	ctx context.Context, id input.ID, by Caller, now time.Time, audit Audit,
 ) (Member, error) {
 	o := op{failed: CodeMemberRevokeFailed, rejected: CodeMemberRevokeRejected, description: orgsDescription}
 

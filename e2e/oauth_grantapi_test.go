@@ -151,8 +151,9 @@ func TestGrantManagesSandboxes(t *testing.T) {
 }
 
 // TestGrantRefusedWhereItIsNotAccepted: the token that manages sandboxes is refused, and nothing
-// is done, on every route that has not opted in to OAuth, whoever holds it. These are the routes
-// that issue or end credentials, which no outside client's token may do.
+// is done, on every route that has not opted in to OAuth, whoever holds it: the grants, which an outside client may
+// not read or end for itself, and logout. Keys and agents are reached by a token that holds their scopes, with the
+// owner's approval (TestGrantReachesKeysAndAgentsOnlyThroughTheApproval).
 //
 //nolint:paralleltest // shares one database
 func TestGrantRefusedWhereItIsNotAccepted(t *testing.T) {
@@ -167,10 +168,6 @@ func TestGrantRefusedWhereItIsNotAccepted(t *testing.T) {
 		method, path string
 		body         []byte
 	}{
-		{"issue a key", http.MethodPost, pathKey, mustJSON(t, map[string]any{"name": "k"})},
-		{"list keys", http.MethodGet, pathKey, nil},
-		{"rename an agent", http.MethodPatch, pathAgent + "/" + idN("d500", 1), mustJSON(t, map[string]any{"name": "x"})},
-		{"revoke an agent", http.MethodDelete, pathAgent + "/" + idN("d500", 1), nil},
 		{"the grants", http.MethodGet, "/api/grant", nil},
 		{"logout", http.MethodPost, pathLogout, nil},
 	}
@@ -191,9 +188,48 @@ func TestGrantRefusedWhereItIsNotAccepted(t *testing.T) {
 	if got := scalar(t, "SELECT name || '|' || ifnull(revoked_at, 'NULL') FROM agents WHERE id = ?", idN("d500", 1)); got != "mine|NULL" {
 		t.Errorf("the agent = %q, want it unchanged", got)
 	}
+}
 
-	if got := count(t, "api_keys WHERE user_id = ? AND agent_id IS NULL", holder.userID); got != "0" {
-		t.Errorf("the user has %s keys of their own, want none issued", got)
+// TestGrantReachesKeysAndAgentsOnlyThroughTheApproval: a token holding the scope may ask to issue a key, change an agent
+// or end one, and nothing happens until the holder approves the exact request; one without the scope is refused before
+// any approval is asked.
+//
+//nolint:paralleltest // shares one database
+func TestGrantReachesKeysAndAgentsOnlyThroughTheApproval(t *testing.T) {
+	holder := newOAuthHolder(t)
+	client := firstPartyClient(t)
+
+	agent := idN("d500", 1)
+	seedAgent(t, agent, holder.userID, "mine")
+
+	// A second sign-in of the same client replaces the first grant, so each token is used before the next is made.
+	narrow := grantToken(t, client, holder.session, grantScopesAsked)
+
+	asGrant(t, narrow, http.MethodGet, pathKey, nil).
+		expect(t, "list keys without the scope", http.StatusForbidden, "insufficient_scope")
+	asGrant(t, narrow, http.MethodDelete, pathAgent+"/"+agent, nil).
+		expect(t, "revoke without the scope", http.StatusForbidden, "insufficient_scope")
+	expectCount(t, "approvals", "0")
+
+	token := grantToken(t, client, holder.session, "openid profile key:read key:create agent:update agent:revoke")
+
+	asGrant(t, token, http.MethodGet, pathKey, nil).expect(t, "list keys", http.StatusOK, "")
+
+	pending := send(t, request{
+		method: http.MethodPatch, path: pathAgent + "/" + agent, body: mustJSON(t, map[string]any{"name": "x"}),
+		bearer: token, noApprove: true,
+	})
+	pending.expect(t, "rename without an approval", http.StatusForbidden, codeApprovalNeeded)
+
+	if got := scalar(t, "SELECT name FROM agents WHERE id = ?", agent); got != "mine" {
+		t.Errorf("the agent = %q before approval, want it unchanged", got)
+	}
+
+	asGrant(t, token, http.MethodPatch, pathAgent+"/"+agent, mustJSON(t, map[string]any{"name": "x"})).
+		expect(t, "rename the holder approved", http.StatusOK, "")
+
+	if got := scalar(t, "SELECT name FROM agents WHERE id = ?", agent); got != "x" {
+		t.Errorf("the agent = %q after approval, want it renamed", got)
 	}
 }
 
@@ -384,7 +420,9 @@ func TestGrantOfAPlatformAdministratorManagesOnlyTheirOwnSandboxes(t *testing.T)
 		t.Errorf("the grant changed what was not its user's:\n before %s\n after  %s", before, after)
 	}
 
-	get(t, orgItem(theirs), holder.session).expect(t, "get it by session", http.StatusOK, "")
+	get(t, orgItem(theirs), holder.session).expect(t, "get it by session, on the plain route", http.StatusNotFound,
+		"org_not_found")
+	get(t, adminOrgItem(theirs), holder.session).expect(t, "get it by session, on the platform route", http.StatusOK, "")
 
 	asGrant(t, token, http.MethodGet, orgItem(mine), nil).expect(t, "get own sandbox", http.StatusOK, "")
 	asGrant(t, token, http.MethodDelete, orgItem(mine), nil).expect(t, "delete own sandbox", http.StatusOK, "")
@@ -768,12 +806,13 @@ func TestGrantTokenCannotRevokeAPlatformAdministrator(t *testing.T) {
 	orgRevoked(t, "the token revokes an ordinary member", asGrant(t, token, http.MethodDelete, pathMember+"/"+member, nil), member)
 }
 
-// TestGrantTokenOfAnAdministratorCannotRevokeAPlatformAdministratorElsewhere: the holder is a platform
-// administrator, whose session may revoke any account, and whose access token may not: it reaches only
-// the accounts of the holder's own organization, and the last platform administrator not even there.
+// TestGrantTokenOfAnAdministratorReachesAccountsElsewhereOnlyThroughThePlatformRoute: the holder is a platform
+// administrator. On the plain member route the token reaches only the accounts of the holder's own organization; on
+// the account route, which is declared for platform administrators and needs the holder's approval, it reaches any
+// account, as the holder's session does.
 //
 //nolint:paralleltest // shares one database
-func TestGrantTokenOfAnAdministratorCannotRevokeAPlatformAdministratorElsewhere(t *testing.T) {
+func TestGrantTokenOfAnAdministratorReachesAccountsElsewhereOnlyThroughThePlatformRoute(t *testing.T) {
 	holder := newOAuthHolder(t)
 	client := firstPartyClient(t)
 	token := grantToken(t, client, holder.session, "openid profile member:revoke user:revoke org:read")
@@ -783,7 +822,8 @@ func TestGrantTokenOfAnAdministratorCannotRevokeAPlatformAdministratorElsewhere(
 	otherAdmin := idN("0c7b", 3)
 	seedUserOwn(t, otherAdmin, roleAdmin, idN("0c7b", 4))
 
-	for _, path := range []string{pathMember + "/" + foreign, usrItem(foreign), pathMember + "/" + otherAdmin, usrItem(otherAdmin)} {
+	// On the plain member route a token reaches only the accounts of its holder's own organization.
+	for _, path := range []string{pathMember + "/" + foreign, pathMember + "/" + otherAdmin} {
 		got := asGrant(t, token, http.MethodDelete, path, nil)
 		if got.status != http.StatusNotFound {
 			t.Errorf("DELETE %s by the token = %d %s, want 404", path, got.status, got.body)
@@ -792,7 +832,11 @@ func TestGrantTokenOfAnAdministratorCannotRevokeAPlatformAdministratorElsewhere(
 
 	expectCount(t, "users WHERE id IN (?, ?) AND revoked_at IS NOT NULL", "0", foreign, otherAdmin)
 
-	// The same administrator's session reaches both.
-	del(t, usrItem(foreign), holder.session).expect(t, "the session revokes an account elsewhere", http.StatusOK, "")
-	del(t, usrItem(otherAdmin), holder.session).expect(t, "the session revokes another platform administrator", http.StatusOK, "")
+	// The account route is declared for platform administrators, so the token of one reaches every account on it, as
+	// the holder's session does, and each revocation is the holder's own to approve.
+	asGrant(t, token, http.MethodDelete, usrItem(foreign), nil).
+		expect(t, "the token revokes an account elsewhere", http.StatusOK, "")
+	asGrant(t, token, http.MethodDelete, usrItem(otherAdmin), nil).
+		expect(t, "the token revokes another platform administrator", http.StatusOK, "")
+	expectCount(t, "users WHERE id IN (?, ?) AND revoked_at IS NOT NULL", "2", foreign, otherAdmin)
 }

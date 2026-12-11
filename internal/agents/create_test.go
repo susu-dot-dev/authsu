@@ -118,7 +118,8 @@ func checkWrite(t *testing.T, rg *rig, issued auth.Issued, expires time.Time) st
 	}
 
 	want := store.NewAgent{
-		ID: newAgentID, Owner: userA, Name: name, Scopes: defaultAgentJSON, KeyScope: defaultAgentJSON,
+		ID: newAgentID, Owner: userA, Name: name,
+		Scopes: scope.Unbounded(agents.DefaultScopes()), KeyScope: scope.Unbounded(agents.DefaultScopes()),
 		MaxActive: agents.MaxAgentsPerUser, KeyID: issued.ID, KeyHash: issued.Hash,
 		KeyExpiresAt: expires, CreatedAt: rg.now,
 		// The event names the new agent.
@@ -157,7 +158,7 @@ func checkToken(t *testing.T, key agents.Key, written store.NewAgent) {
 		t.Errorf("key id = %q, stored %q", key.ID, written.KeyID)
 	}
 
-	stored := string(written.KeyHash) + written.KeyID + written.KeyScope
+	stored := string(written.KeyHash) + written.KeyID + written.KeyScope.JSON()
 	if strings.Contains(stored, key.Token) {
 		t.Error("the token itself reached the store")
 	}

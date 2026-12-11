@@ -18,7 +18,8 @@ import (
 
 var sealedMembers = map[string]string{ //nolint:gochecknoglobals // a constant table
 	pathAgent:      "token", //nolint:goconst // a JSON member, not the OAuth parameter
-	pathInvitation: "code",  //nolint:goconst // a JSON member, not the OAuth parameter
+	pathKey:        "token",
+	pathInvitation: "code", //nolint:goconst // a JSON member, not the OAuth parameter
 }
 
 type clientPair struct {

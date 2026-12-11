@@ -655,7 +655,7 @@ func agentGrantCases(t *testing.T) []agentGrantCase {
 	withAgent := typical
 	withAgent.ID, withAgent.AgentID = grantIDAt(7), grantNewAgent
 	withAgent.NewAgent = &store.GrantAgent{
-		Name: mustAgentName(t, "ボット 🤖"), MaxActive: 25, Scopes: scope.List{"agent:read", "org:read"},
+		Name: mustAgentName(t, "ボット 🤖"), MaxActive: 25, Scopes: issuedOf("agent:read", "org:read"),
 		Profile: mustAgentProfile(t, "courier"), AppScopes: appScopesNamed("mcp:write", "pages:read"),
 	}
 	withAgent.Nonce = &nonce

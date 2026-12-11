@@ -20,12 +20,14 @@ func TestRouteDeclarations(t *testing.T) {
 	want := []struct {
 		method, path string
 		access       auth.Access
+		// gated is whether the route needs the owner's approval, at the user level.
+		gated bool
 	}{
-		{http.MethodGet, "/api/agent", auth.Needs(scope.AgentRead).InSandbox().FromOAuth()},
-		{http.MethodPost, "/api/agent", auth.Needs(scope.AgentCreate).InSandbox().FromOAuth()},
-		{http.MethodGet, itemPattern, auth.Needs(scope.AgentRead).InSandbox().FromOAuth()},
-		{http.MethodPatch, itemPattern, auth.Needs(scope.AgentUpdate).WithoutAgents()},
-		{http.MethodDelete, itemPattern, auth.Needs(scope.AgentRevoke).WithoutAgents()},
+		{http.MethodGet, "/api/agent", auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), false},
+		{http.MethodPost, "/api/agent", auth.Needs(scope.AgentCreate).InSandbox().FromOAuth(), true},
+		{http.MethodGet, itemPattern, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), false},
+		{http.MethodPatch, itemPattern, auth.Needs(scope.AgentUpdate).FromOAuth(), true},
+		{http.MethodDelete, itemPattern, auth.Needs(scope.AgentRevoke).FromOAuth(), true},
 	}
 
 	routes := agents.Routes(newRig(t).deps())
@@ -45,13 +47,15 @@ func TestRouteDeclarations(t *testing.T) {
 				t.Fatalf("no route %s %s in %+v", expected.method, expected.path, routes)
 			}
 
-			checkDeclared(t, routes[at], expected.access)
+			checkDeclared(t, routes[at], expected.access, expected.gated)
 		})
 	}
 }
 
 // checkDeclared checks one agent route's credential, access, cap and handler.
-func checkDeclared(t *testing.T, route auth.Route, access auth.Access) {
+//
+//nolint:cyclop // each check is one assertion about one route
+func checkDeclared(t *testing.T, route auth.Route, access auth.Access, gated bool) {
 	t.Helper()
 
 	if route.Credential != auth.Authenticated {
@@ -70,13 +74,18 @@ func checkDeclared(t *testing.T, route auth.Route, access auth.Access) {
 		t.Error("a route is session-only; the agents API is for keys too, so software can manage agents")
 	}
 
-	if route.Access.OAuthOK == route.Access.NoAgents {
-		t.Errorf("OAuthOK = %t with NoAgents = %t: an OAuth token is accepted exactly where agents are",
-			route.Access.OAuthOK, route.Access.NoAgents)
+	if !route.Access.OAuthOK || route.Access.NoAgents {
+		t.Errorf("OAuthOK = %t with NoAgents = %t: every agent route takes an OAuth token and an agent, whose writes are "+
+			"gated by the owner's approval instead of refused", route.Access.OAuthOK, route.Access.NoAgents)
 	}
 
-	if route.MaxBody != agents.MaxBody || route.Handle == nil {
-		t.Errorf("MaxBody = %d (want %d), Handle nil = %t", route.MaxBody, agents.MaxBody, route.Handle == nil)
+	if route.MaxBody != agents.MaxBody || (route.Handle == nil) == (route.Approved == nil) {
+		t.Errorf("MaxBody = %d (want %d), exactly one of Handle and Approved is declared: %t",
+			route.MaxBody, agents.MaxBody, (route.Handle == nil) != (route.Approved == nil))
+	}
+
+	if (route.Approved != nil) != gated || route.Approved != nil && route.Approved.Level() != "user" {
+		t.Errorf("gated = %t, want %t at the user level", route.Approved != nil, gated)
 	}
 }
 

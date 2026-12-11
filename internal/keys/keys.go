@@ -33,8 +33,10 @@ type Store interface {
 	// returns store.ErrConflict.
 	CreateKey(ctx context.Context, key store.NewKey) error
 	// RenameKey returns the key as the write left it (an inactive key is
-	// unchanged), or store.ErrNotFound.
-	RenameKey(ctx context.Context, owner string, id input.ID, name input.KeyName, now time.Time) (store.Key, error)
+	// unchanged), or store.ErrNotFound. The event is recorded only when the write changed the key.
+	RenameKey(
+		ctx context.Context, owner string, id input.ID, name input.KeyName, now time.Time, audit store.Audit,
+	) (store.Key, error)
 	// RevokeKey revokes a key other than except, the secret the request
 	// presented, or returns store.ErrNotFound (which includes except).
 	RevokeKey(
@@ -55,6 +57,10 @@ type Deps struct {
 	Entropy io.Reader
 
 	IssueUserAPIKey func(r io.Reader, newID func() string, now time.Time, lifetime time.Duration) (auth.Issued, error)
+
+	// Seal seals a new key's token to the caller's public key: a credential never reaches anything but a browser
+	// in the clear (docs/secrets_design.md).
+	Seal auth.Sealer
 }
 
 // Status is derived from the row and the clock, never stored.

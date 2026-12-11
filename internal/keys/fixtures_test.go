@@ -1,9 +1,11 @@
 package keys_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -23,6 +25,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/keys"
 	"github.com/susu-dot-dev/authsu/internal/scope"
+	"github.com/susu-dot-dev/authsu/internal/seal"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -87,8 +90,6 @@ const (
 	codeUnknown   = "unknown_field"
 	codeBadJSON   = "invalid_json"
 	valueNope     = "nope"
-
-	defaultUserJSON = `["default:user"]`
 
 	// Bodies several tables send.
 	bodyCI      = `{"name":"ci"}`
@@ -220,7 +221,7 @@ func (f *fakeStore) CreateKey(_ context.Context, key store.NewKey) error {
 	}
 
 	f.rows = append(f.rows, ownedKey{owner: key.Owner, agent: "", key: store.Key{
-		ID: key.ID, Name: key.Name.String(), Scope: key.Scope, ExpiresAt: key.ExpiresAt.Unix(), RevokedAt: nil,
+		ID: key.ID, Name: key.Name.String(), Scope: key.Scope.JSON(), ExpiresAt: key.ExpiresAt.Unix(), RevokedAt: nil,
 		CreatedAt: key.CreatedAt.Unix(),
 	}})
 
@@ -235,10 +236,10 @@ func active(key store.Key, now time.Time) bool {
 // RenameKey is the contract of store.RenameKey: a key that is no longer active
 // is returned as it is.
 func (f *fakeStore) RenameKey(
-	_ context.Context, owner string, id input.ID, name input.KeyName, now time.Time,
+	_ context.Context, owner string, id input.ID, name input.KeyName, now time.Time, audit store.Audit,
 ) (store.Key, error) {
 	f.calls = append(f.calls,
-		storeCall{method: methodRename, owner: owner, id: id.String(), name: name.String(), now: now})
+		storeCall{method: methodRename, owner: owner, id: id.String(), name: name.String(), now: now, audit: audit})
 
 	err := f.fail(methodRename)
 	if err != nil {
@@ -325,6 +326,7 @@ const farFuture = int64(4_102_444_800)
 type fakeCredentials struct {
 	sessions map[string]store.ActiveSession
 	keys     map[string]store.ActiveAPIKey
+	grants   map[string]store.ActiveOAuthAccess
 }
 
 // ResolveSession answers for an active session.
@@ -345,12 +347,13 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row, found, nil
 }
 
-// ResolveAPIAccessToken finds no grant: these routes are exercised through sessions and
-// keys, and an access token presented to them is unknown.
+// ResolveAPIAccessToken answers for an active grant's access token.
 func (f *fakeCredentials) ResolveAPIAccessToken(
-	context.Context, input.AccessToken, input.ResourceID, time.Time,
+	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
-	return store.ActiveOAuthAccess{}, false, nil
+	row, found := f.grants[token.String()]
+
+	return row, found, nil
 }
 
 // ResolveAccessToken finds no token, as ResolveAPIAccessToken does.
@@ -404,6 +407,12 @@ type rig struct {
 	// makes issuing fail without calling auth.IssueUserAPIKey.
 	issueCalls []issueCall
 	issueErr   error
+	// sealCalls records every secret the routes sealed, and sealErr, when set, makes sealing fail without calling
+	// seal.Seal.
+	sealCalls []sealCall
+	sealErr   error
+	// approvals is what the gated routes ask for approvals. By default every request is approved.
+	approvals *fakeApprovals
 	// logged records every error the boundary turned into a response.
 	logged  []*apierr.Error
 	handler http.Handler
@@ -415,11 +424,15 @@ func newRig(t *testing.T) *rig {
 	rg := &rig{
 		t:     t,
 		store: &fakeStore{rows: nil, failures: map[string]error{}, calls: nil},
-		creds: &fakeCredentials{sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{}},
+		creds: &fakeCredentials{
+			sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{},
+			grants: map[string]store.ActiveOAuthAccess{},
+		},
 		// A fixed instant, in whole seconds: the response carries Unix seconds.
-		now:     time.Date(2030, time.March, 4, 5, 6, 7, 0, time.UTC),
-		entropy: &sequence{reads: 1 << 32},
-		signer:  &sequence{reads: 0},
+		now:       time.Date(2030, time.March, 4, 5, 6, 7, 0, time.UTC),
+		entropy:   &sequence{reads: 1 << 32},
+		signer:    &sequence{reads: 0},
+		approvals: approvedApprovals(),
 	}
 
 	rg.handler = auth.Handler(keys.Routes(rg.deps()), auth.Deps{
@@ -428,7 +441,7 @@ func newRig(t *testing.T) *rig {
 		Now:         func() time.Time { return rg.now },
 		Getenv:      func(string) string { return "" },
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { rg.logged = append(rg.logged, failure) },
-		StepUp:      auth.StepUpDeps{Approvals: noApprovals{}, NewID: func() string { return "" }},
+		StepUp:      auth.StepUpDeps{Approvals: rg.approvals, NewID: func() string { return "" }},
 	})
 
 	return rg
@@ -451,7 +464,7 @@ func (r *rig) newID() string {
 func eventFor(kind, target, session string) store.Audit {
 	return store.Audit{
 		Type: kind, UserID: userA, CredentialKind: auth.KindSession, SecretID: session, TargetID: target,
-		Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
+		ApprovalID: approvalID, Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
 	}
 }
 
@@ -464,7 +477,26 @@ func (r *rig) deps() keys.Deps {
 		NewID:           r.newID,
 		Entropy:         readerFunc(func(p []byte) (int, error) { return r.entropy.Read(p) }),
 		IssueUserAPIKey: r.issueUserAPIKey,
+		Seal:            r.seal,
 	}
+}
+
+// sealCall is one call to the Seal the routes were given.
+type sealCall struct {
+	recipient []byte
+	plaintext string
+}
+
+// seal is the routes' Seal: seal.Seal, recorded, unless a test programmed a failure, which is returned without
+// calling it.
+func (r *rig) seal(recipient []byte, plaintext string) (string, error) {
+	r.sealCalls = append(r.sealCalls, sealCall{recipient: recipient, plaintext: plaintext})
+
+	if r.sealErr != nil {
+		return "", r.sealErr
+	}
+
+	return seal.Seal(recipient, plaintext) //nolint:wrapcheck // a test double passes the real sealer's answer through
 }
 
 // issueUserAPIKey is the routes' IssueUserAPIKey: auth.IssueUserAPIKey, recorded,
@@ -560,6 +592,41 @@ func (r *rig) signInKey(spec keySpec) (string, string) {
 	}
 
 	return "Bearer " + issued.Token, issued.ID
+}
+
+// grantSpec describes an OAuth access token of user A, held by an agent or by the user: the token's own scope text, as
+// stored, and the agent's list (JSON), read now.
+type grantSpec struct {
+	// scope is the access token's scope text, space-delimited.
+	scope string
+	// agentScopes is the stored list (JSON) of the agent that holds the grant.
+	agentScopes string
+	// noAgent is a grant the user holds: no agent holds it, so no agent list narrows the token's own.
+	noAgent bool
+}
+
+// signInGrant issues an access token as spec describes, stores its row as active and returns the Authorization
+// header value.
+func (r *rig) signInGrant(spec grantSpec) string {
+	r.t.Helper()
+
+	issued, err := auth.IssueAccessToken(r.signer, r.signID, r.now)
+	if err != nil {
+		r.t.Fatalf("IssueAccessToken: %v", err)
+	}
+
+	active := store.ActiveOAuthAccess{
+		ID: issued.ID, UserID: userA, Role: roleMember, ExpiresAt: issued.ExpiresAt, OrgID: "",
+		AgentID: agentA1, AgentScopes: spec.agentScopes, Scope: spec.scope,
+	}
+
+	if spec.noAgent {
+		active.AgentID, active.AgentScopes = "", ""
+	}
+
+	r.creds.grants[issued.Token] = active
+
+	return "Bearer " + issued.Token
 }
 
 // request is one request to send.
@@ -744,10 +811,10 @@ func keyJSON(id, name string, createdAt int64, revokedAt *int64) string {
 // statusOf is the status of a key that has not expired: revoked or active.
 func statusOf(revokedAt *int64) string {
 	if revokedAt != nil {
-		return "revoked"
+		return string(keys.StatusRevoked)
 	}
 
-	return "active"
+	return string(keys.StatusActive)
 }
 
 // keyJSONAt is keyJSON with the expiry and the status named.
@@ -762,19 +829,73 @@ func keyJSONAt(id, name string, createdAt, expiresAt int64, revokedAt *int64, st
 		id, name, status, expiresAt, createdAt)
 }
 
-// noApprovals is the approvals of a package whose routes ask for none: any use of it is a mistake in the test.
-type noApprovals struct{}
+// approvalID is the approval the routes find approved.
+const approvalID = "01890000-0000-7000-8000-0000000000ee"
 
-func (noApprovals) MatchApproval(
-	context.Context, string, input.RequestHash, time.Time,
+// fakeApprovals is the approvals the routes ask. By default it holds an approved approval of whatever is asked, so a
+// test of a route's own behaviour is not about approvals; a test of the gate programs it.
+type fakeApprovals struct {
+	// match is what MatchApproval answers, and found whether it answers one.
+	match store.ApprovalMatch
+	found bool
+	// gone is whether the approval is no longer there when it is redeemed.
+	gone bool
+	// matchErr, redeemErr and createErr fail the call.
+	matchErr, redeemErr, createErr error
+
+	// matched is every request hash asked about, redeemed every redemption and created every approval stored, in order.
+	matched  [][]byte
+	redeemed []store.Redeem
+	created  []store.NewApproval
+}
+
+func (f *fakeApprovals) MatchApproval(
+	_ context.Context, _ string, hash input.RequestHash, _ time.Time,
 ) (store.ApprovalMatch, bool, error) {
-	panic("this package's routes take no approval")
+	f.matched = append(f.matched, hash.Bytes())
+
+	return f.match, f.found, f.matchErr
 }
 
-func (noApprovals) RedeemApproval(context.Context, store.Redeem) (bool, error) {
-	panic("this package's routes take no approval")
+func (f *fakeApprovals) RedeemApproval(_ context.Context, redeem store.Redeem) (bool, error) {
+	f.redeemed = append(f.redeemed, redeem)
+
+	return !f.gone && f.redeemErr == nil, f.redeemErr
 }
 
-func (noApprovals) CreateApproval(context.Context, store.NewApproval) error {
-	panic("this package's routes take no approval")
+func (f *fakeApprovals) CreateApproval(_ context.Context, approval store.NewApproval) error {
+	f.created = append(f.created, approval)
+
+	return f.createErr
+}
+
+// none makes the fake hold no approval, so a gated request is asked for one.
+func (f *fakeApprovals) none() {
+	f.found, f.match = false, store.ApprovalMatch{}
+}
+
+// approvedApprovals is a fake that holds an approved approval for every request.
+func approvedApprovals() *fakeApprovals {
+	return &fakeApprovals{match: store.ApprovalMatch{ID: approvalID, Approved: true}, found: true}
+}
+
+// clientKey is the public key a client sends to have a secret sealed to it: the suite byte and a key.
+func clientKey() string {
+	key := bytes.Repeat([]byte{0x2a}, seal.KeyLen)
+
+	return base64.RawURLEncoding.EncodeToString(append([]byte{seal.SuiteX25519}, key...))
+}
+
+// withPublicKey adds the publicKey member to a JSON object body.
+func withPublicKey(body string) string {
+	member := `"publicKey":"` + clientKey() + `"`
+
+	switch {
+	case body == "" || body == "{}":
+		return "{" + member + "}"
+	case strings.HasPrefix(body, "{"):
+		return "{" + member + "," + body[1:]
+	default:
+		return body
+	}
 }

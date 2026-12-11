@@ -1021,8 +1021,9 @@ func TestAgentCreateWritesWhatTheSchemaAccepts(t *testing.T) {
 	t.Parallel()
 
 	signedIn := newSession(t, memberID)
-	h := newHarness(t, fullEnv(), signedIn.activeSessionStep(roleMember),
-		step{match: "INSERT INTO agents", results: createdAgentBatch(`["default:agent"]`), err: nil})
+	script := append([]step{signedIn.activeSessionStep(roleMember)}, approvedSteps()...)
+	h := newHarness(t, fullEnv(),
+		append(script, step{match: "INSERT INTO agents", results: createdAgentBatch(`["default:agent"]`), err: nil})...)
 
 	rec := h.do(request{
 		method: http.MethodPost, path: "/api/agent", body: `{"name":"assistant"}`, cookies: []*http.Cookie{signedIn.cookie},
@@ -1081,8 +1082,9 @@ func createAgentForBearer(t *testing.T) (*harness, bearerCreated, []store.Statem
 	t.Helper()
 
 	signedIn := newSession(t, memberID)
-	h := newHarness(t, fullEnv(), signedIn.activeSessionStep(roleMember),
-		step{match: "INSERT INTO agents", results: createdAgentBatch(`["default:agent"]`), err: nil})
+	script := append([]step{signedIn.activeSessionStep(roleMember)}, approvedSteps()...)
+	h := newHarness(t, fullEnv(),
+		append(script, step{match: "INSERT INTO agents", results: createdAgentBatch(`["default:agent"]`), err: nil})...)
 
 	rec := h.do(request{
 		method: http.MethodPost, path: "/api/agent", body: `{"name":"assistant"}`, cookies: []*http.Cookie{signedIn.cookie},

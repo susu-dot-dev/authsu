@@ -110,3 +110,42 @@ const KeysFirstPage = keysFirstPage
 
 // GrantsFirstPage exposes the grants list's first page cursor bound.
 const GrantsFirstPage = grantsFirstPage
+
+// ApprovalNames are the level and target names the approval statements compare with, as the store spells them.
+func ApprovalNames() map[string]string {
+	return map[string]string{
+		"user": levelUser, "org_admin": levelOrgAdmin, "platform_admin": levelPlatformAdmin,
+		"none": targetNone, "key": targetKey, "agent": targetAgent, "account": targetMember, "org": targetOrg,
+		"platform": targetPlatform,
+	}
+}
+
+// ApprovalQueryText is every approval statement together, for a test that asks what they compare with.
+func ApprovalQueryText() string {
+	return approvalReadQuery + createApprovalQuery + createStandingQuery + approveQuery + rejectQuery +
+		matchApprovalQuery + redeemApprovalQuery
+}
+
+// ApprovalStandings are the spellings of the owner's standing, each with the alias of the approvals row and the
+// placeholder of the protected role it is written for.
+func ApprovalStandings() []ApprovalStanding {
+	const table = "approvals"
+
+	return []ApprovalStanding{
+		{Row: "a", Role: "?4", Text: standingA},
+		{Row: table, Role: "?4", Text: standingRow4},
+		{Row: table, Role: "?5", Text: standingRow5},
+		{Row: table, Role: "?11", Text: standingRow11},
+	}
+}
+
+// ApprovalStanding is one spelling of the owner's standing.
+type ApprovalStanding struct{ Row, Role, Text string }
+
+// ApprovalConditions are the create's two spellings of each condition, the insert's first.
+func ApprovalConditions() map[string][2]string {
+	return map[string][2]string{
+		"target owned": {targetOwnedInsert, targetOwnedStanding},
+		"level held":   {levelHeldInsert, levelHeldStanding},
+	}
+}

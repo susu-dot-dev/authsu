@@ -20,9 +20,10 @@ const (
 	SandboxLifetime = 7 * 24 * time.Hour
 )
 
-// Store is the part of the database the routes use. A method acts for a store.Actor,
-// which only auth can make and which says whether the platform administrator's
-// override applies. A failure must come back classified, because it is sent as is.
+// Store is the part of the database the routes use. A method acts for a store.Caller,
+// which only auth can make and which says how far its reach goes: its own organizations
+// or, on a platform route, every one. A failure must come back classified, because it
+// is sent as is.
 type Store interface {
 	OrgStore
 	MemberStore
@@ -34,35 +35,39 @@ type OrgStore interface {
 	// store.ErrSandboxLimit.
 	CreateSandbox(ctx context.Context, sandbox store.NewSandbox) (store.Org, error)
 	// GetOrg returns an organization the caller may see, or store.ErrNotFound.
-	GetOrg(ctx context.Context, id input.ID, by store.Actor) (store.Org, error)
+	GetOrg(ctx context.Context, id input.ID, by store.Caller) (store.Org, error)
 	// ListOrgs returns a page of the organizations the caller may see.
-	ListOrgs(ctx context.Context, by store.Actor, cursor input.Cursor, limit input.PageLimit) (store.OrgPage, error)
+	ListOrgs(ctx context.Context, by store.Caller, cursor input.Cursor, limit input.PageLimit) (store.OrgPage, error)
 	// RenameOrg renames one, or returns store.ErrNotFound, store.ErrNotAdmin or
 	// store.ErrExpired.
-	RenameOrg(ctx context.Context, id input.ID, name input.OrgName, by store.Actor, now time.Time) (store.Org, error)
+	RenameOrg(ctx context.Context, id input.ID, name input.OrgName, by store.Caller, now time.Time) (store.Org, error)
 	// DeleteSandbox deletes a sandbox and returns it as it was, or returns
 	// store.ErrNotFound, store.ErrNotAdmin or store.ErrNotSandbox.
-	DeleteSandbox(ctx context.Context, id input.ID, by store.Actor) (store.Org, error)
+	DeleteSandbox(
+		ctx context.Context, id input.ID, by store.Caller, now time.Time, audit store.Audit,
+	) (store.Org, error)
 }
 
 // MemberStore is the part of Store that is about the members of an organization.
 type MemberStore interface {
 	Directory(
-		ctx context.Context, org input.ID, by store.Actor, pick input.DirectoryLookup,
+		ctx context.Context, org input.ID, by store.Caller, pick input.DirectoryLookup,
 	) ([]store.DirectoryMember, error)
 	// ListMembers returns a page of a standard organization's members, or
 	// store.ErrNotFound or store.ErrNotStandard.
 	ListMembers(
-		ctx context.Context, id input.ID, by store.Actor, cursor input.Cursor, limit input.PageLimit,
+		ctx context.Context, id input.ID, by store.Caller, cursor input.Cursor, limit input.PageLimit,
 		directoryNames bool,
 	) (store.MemberPage, error)
 	// SetMemberAdmin promotes or demotes a member, or returns store.ErrNotFound,
 	// store.ErrNotAdmin or store.ErrLastOrgAdmin.
-	SetMemberAdmin(ctx context.Context, id input.ID, admin bool, by store.Actor, now time.Time) (store.Member, error)
+	SetMemberAdmin(
+		ctx context.Context, id input.ID, admin bool, by store.Caller, now time.Time, audit store.Audit,
+	) (store.Member, error)
 	// RevokeMember revokes a member's account and returns the member as revoked,
 	// or returns store.ErrNotFound, store.ErrNotAdmin,
 	// store.ErrPlatformAdminTarget, store.ErrSelfRevoke or store.ErrLastAdmin.
-	RevokeMember(ctx context.Context, id input.ID, by store.Actor, now time.Time, audit store.Audit) (store.Member, error)
+	RevokeMember(ctx context.Context, id input.ID, by store.Caller, now time.Time, audit store.Audit) (store.Member, error)
 }
 
 // Deps are the collaborators of Routes. All are required.

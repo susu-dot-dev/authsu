@@ -10,6 +10,8 @@ import (
 )
 
 // TestRoutesDeclarations: registration has no session, so the first three routes must be open with no requirement.
+//
+//nolint:cyclop // each check is one assertion about one route
 func TestRoutesDeclarations(t *testing.T) {
 	t.Parallel()
 
@@ -19,12 +21,14 @@ func TestRoutesDeclarations(t *testing.T) {
 		path       string
 		maxBody    int64
 		credential auth.Credential
+		// gated is whether the route needs the owner's approval, at the user level, in place of a handler.
+		gated bool
 	}{
-		{"pre-register", http.MethodPost, "/api/pre-register", 1 << 10, auth.None},
-		{"begin", http.MethodPost, "/api/register/begin", 16 << 10, auth.None},
-		{"finish", http.MethodPost, "/api/register/finish", 32 << 10, auth.None},
-		{"enroll begin", http.MethodPost, "/api/account/passkeys/begin", 16 << 10, auth.Authenticated},
-		{"enroll finish", http.MethodPost, "/api/account/passkeys/finish", 32 << 10, auth.Authenticated},
+		{"pre-register", http.MethodPost, "/api/pre-register", 1 << 10, auth.None, false},
+		{"begin", http.MethodPost, "/api/register/begin", 16 << 10, auth.None, false},
+		{"finish", http.MethodPost, "/api/register/finish", 32 << 10, auth.None, false},
+		{"enroll begin", http.MethodPost, "/api/account/passkeys/begin", 16 << 10, auth.Authenticated, false},
+		{"enroll finish", http.MethodPost, "/api/account/passkeys/finish", 32 << 10, auth.Authenticated, true},
 	}
 
 	got := registration.Routes(newRig(t).deps())
@@ -59,8 +63,12 @@ func TestRoutesDeclarations(t *testing.T) {
 				t.Error("unexpected route access")
 			}
 
-			if route.Handle == nil {
-				t.Error("Handle is nil")
+			if (route.Handle == nil) == (route.Approved == nil) {
+				t.Error("exactly one of Handle and Approved must be declared")
+			}
+
+			if (route.Approved != nil) != tc.gated || route.Approved != nil && route.Approved.Level() != "user" {
+				t.Errorf("gated = %t, want %t at the user level", route.Approved != nil, tc.gated)
 			}
 		})
 	}

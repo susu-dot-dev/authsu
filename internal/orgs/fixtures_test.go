@@ -1,6 +1,7 @@
 package orgs_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -135,14 +136,14 @@ func (f *fakeStore) CreateSandbox(_ context.Context, sandbox store.NewSandbox) (
 	return f.create.value, f.create.err
 }
 
-func (f *fakeStore) GetOrg(_ context.Context, id input.ID, by store.Actor) (store.Org, error) {
+func (f *fakeStore) GetOrg(_ context.Context, id input.ID, by store.Caller) (store.Org, error) {
 	f.recordf("GetOrg id=%s %s", id, actorText(by))
 
 	return f.get.value, f.get.err
 }
 
 func (f *fakeStore) ListOrgs(
-	_ context.Context, by store.Actor, cursor input.Cursor, limit input.PageLimit,
+	_ context.Context, by store.Caller, cursor input.Cursor, limit input.PageLimit,
 ) (store.OrgPage, error) {
 	f.recordf("ListOrgs %s cursor=%s limit=%d", actorText(by), cursorText(cursor), limit.Int())
 
@@ -150,28 +151,31 @@ func (f *fakeStore) ListOrgs(
 }
 
 func (f *fakeStore) RenameOrg(
-	_ context.Context, id input.ID, name input.OrgName, by store.Actor, now time.Time,
+	_ context.Context, id input.ID, name input.OrgName, by store.Caller, now time.Time,
 ) (store.Org, error) {
 	f.recordf("RenameOrg id=%s name=%s %s at=%d", id, name, actorText(by), now.Unix())
 
 	return f.rename.value, f.rename.err
 }
 
-func (f *fakeStore) DeleteSandbox(_ context.Context, id input.ID, by store.Actor) (store.Org, error) {
-	f.recordf("DeleteSandbox id=%s %s", id, actorText(by))
+func (f *fakeStore) DeleteSandbox(
+	_ context.Context, id input.ID, by store.Caller, now time.Time, audit store.Audit,
+) (store.Org, error) {
+	f.recordf("DeleteSandbox id=%s %s at=%d audit=%s target=%s approval=%s", id, actorText(by), now.Unix(), audit.Type,
+		audit.TargetID, audit.ApprovalID)
 
 	return f.remove.value, f.remove.err
 }
 
 func (f *fakeStore) Directory(
-	_ context.Context, org input.ID, by store.Actor, pick input.DirectoryLookup,
+	_ context.Context, org input.ID, by store.Caller, pick input.DirectoryLookup,
 ) ([]store.DirectoryMember, error) {
-	f.recordf("Directory org=%s caller=%s query=%s member=%s", org, by.ID(), pick.Query(), pick.MemberID())
+	f.recordf("Directory org=%s %s query=%s member=%s", org, actorText(by), pick.Query(), pick.MemberID())
 	return []store.DirectoryMember{{ID: otherID, Name: "Person"}}, nil
 }
 
 func (f *fakeStore) ListMembers(
-	_ context.Context, id input.ID, by store.Actor, cursor input.Cursor, limit input.PageLimit,
+	_ context.Context, id input.ID, by store.Caller, cursor input.Cursor, limit input.PageLimit,
 	directoryNames bool,
 ) (store.MemberPage, error) {
 	f.recordf("ListMembers id=%s %s cursor=%s limit=%d names=%t",
@@ -181,25 +185,26 @@ func (f *fakeStore) ListMembers(
 }
 
 func (f *fakeStore) SetMemberAdmin(
-	_ context.Context, id input.ID, admin bool, by store.Actor, now time.Time,
+	_ context.Context, id input.ID, admin bool, by store.Caller, now time.Time, audit store.Audit,
 ) (store.Member, error) {
-	f.recordf("SetMemberAdmin id=%s admin=%t %s at=%d", id, admin, actorText(by), now.Unix())
+	f.recordf("SetMemberAdmin id=%s admin=%t %s at=%d audit=%s user=%s actor=%s target=%s approval=%s", id, admin,
+		actorText(by), now.Unix(), audit.Type, audit.UserID, audit.ActorUserID, audit.TargetID, audit.ApprovalID)
 
 	return f.setAdmin.value, f.setAdmin.err
 }
 
 func (f *fakeStore) RevokeMember(
-	_ context.Context, id input.ID, by store.Actor, now time.Time, audit store.Audit,
+	_ context.Context, id input.ID, by store.Caller, now time.Time, audit store.Audit,
 ) (store.Member, error) {
-	f.recordf("RevokeMember id=%s %s at=%d audit=%s user=%s actor=%s target=%s", id, actorText(by), now.Unix(),
-		audit.Type, audit.UserID, audit.ActorUserID, audit.TargetID)
+	f.recordf("RevokeMember id=%s %s at=%d audit=%s user=%s actor=%s target=%s approval=%s", id, actorText(by),
+		now.Unix(), audit.Type, audit.UserID, audit.ActorUserID, audit.TargetID, audit.ApprovalID)
 
 	return f.revokeMember.value, f.revokeMember.err
 }
 
 // actorText is how the fake notes who a call acts for: the account and whether it overrides.
-func actorText(by store.Actor) string {
-	return fmt.Sprintf("caller=%s override=%t", by.ID(), by.Overrides())
+func actorText(by store.Caller) string {
+	return fmt.Sprintf("caller=%s override=%t", by.ID(), by.Reach().Any())
 }
 
 // recordf notes a call.
@@ -270,6 +275,8 @@ type rig struct {
 	t     *testing.T
 	store *fakeStore
 	creds *fakeCredentials
+	// approvals is what the gated routes ask for approvals. By default every request is approved.
+	approvals *fakeApprovals
 	// signer is the entropy credentials are issued with, and signs the ids.
 	signer *sequence
 	signs  int
@@ -288,7 +295,8 @@ func newRig(t *testing.T) *rig {
 			sessions: map[string]store.ActiveSession{}, keys: map[string]store.ActiveAPIKey{},
 			grants: map[string]store.ActiveOAuthAccess{},
 		},
-		signer: &sequence{},
+		signer:    &sequence{},
+		approvals: approvedApprovals(),
 	}
 
 	rg.handler = auth.Handler(orgs.Routes(orgs.Deps{
@@ -299,7 +307,7 @@ func newRig(t *testing.T) *rig {
 		Now:         func() time.Time { return clockAt },
 		Getenv:      func(string) string { return "" },
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { rg.logged = append(rg.logged, failure) },
-		StepUp:      auth.StepUpDeps{Approvals: noApprovals{}, NewID: func() string { return "" }},
+		StepUp:      auth.StepUpDeps{Approvals: rg.approvals, NewID: func() string { return "" }},
 	})
 
 	return rg
@@ -340,6 +348,8 @@ type keySpec struct {
 	agentScopes scope.List
 	// sandbox is the sandbox that agent is confined to, or "" for none.
 	sandbox string
+	// role is the account's role, defaulting to a member.
+	role string
 }
 
 // signInKey issues an API key as spec describes for the account userID, stores
@@ -352,8 +362,13 @@ func (r *rig) signInKey(spec keySpec) string {
 		r.t.Fatalf("IssueAPIKey: %v", err)
 	}
 
+	role := spec.role
+	if role == "" {
+		role = roleMember
+	}
+
 	r.creds.keys[string(issued.Hash)] = store.ActiveAPIKey{
-		ID: issued.ID, UserID: userID, Role: roleMember, ExpiresAt: issued.ExpiresAt,
+		ID: issued.ID, UserID: userID, Role: role, ExpiresAt: issued.ExpiresAt,
 		AgentID: spec.agent, AgentScopes: spec.agentScopes.JSON(), Scope: spec.scope.JSON(),
 		OrgID: "", SandboxID: spec.sandbox,
 	}
@@ -546,19 +561,65 @@ func (r *rig) signInGrant(spec grantSpec) string {
 	return "Bearer " + issued.Token
 }
 
-// noApprovals is the approvals of a package whose routes ask for none: any use of it is a mistake in the test.
-type noApprovals struct{}
+// approvalID is the approval the routes find approved.
+const approvalID = "01890000-0000-7000-8000-0000000000ee"
 
-func (noApprovals) MatchApproval(
-	context.Context, string, input.RequestHash, time.Time,
+// fakeApprovals is the approvals the routes ask. By default it holds an approved approval of whatever is asked, so a
+// test of a route's own behaviour is not about approvals; a test of the gate programs it.
+type fakeApprovals struct {
+	// match is what MatchApproval answers, and found whether it answers one.
+	match store.ApprovalMatch
+	found bool
+	// gone is whether the approval is no longer there when it is redeemed.
+	gone bool
+	// matchErr, redeemErr and createErr fail the call.
+	matchErr, redeemErr, createErr error
+
+	// only, when set, is the one request hash that is found: every other is not.
+	only []byte
+
+	// matched is every request hash asked about, redeemed every redemption and created every approval stored, in order.
+	matched  [][]byte
+	redeemed []store.Redeem
+	created  []store.NewApproval
+}
+
+func (f *fakeApprovals) MatchApproval(
+	_ context.Context, _ string, hash input.RequestHash, _ time.Time,
 ) (store.ApprovalMatch, bool, error) {
-	panic("this package's routes take no approval")
+	f.matched = append(f.matched, hash.Bytes())
+
+	if f.only != nil && !bytes.Equal(f.only, hash.Bytes()) {
+		return store.ApprovalMatch{}, false, f.matchErr
+	}
+
+	return f.match, f.found, f.matchErr
 }
 
-func (noApprovals) RedeemApproval(context.Context, store.Redeem) (bool, error) {
-	panic("this package's routes take no approval")
+func (f *fakeApprovals) RedeemApproval(_ context.Context, redeem store.Redeem) (bool, error) {
+	f.redeemed = append(f.redeemed, redeem)
+
+	return !f.gone && f.redeemErr == nil, f.redeemErr
 }
 
-func (noApprovals) CreateApproval(context.Context, store.NewApproval) error {
-	panic("this package's routes take no approval")
+func (f *fakeApprovals) CreateApproval(_ context.Context, approval store.NewApproval) error {
+	f.created = append(f.created, approval)
+
+	return f.createErr
+}
+
+// none programs the fake to hold no approval of whatever is asked.
+func (f *fakeApprovals) none() {
+	f.found, f.match = false, store.ApprovalMatch{}
+}
+
+// decided makes the fake hold an approved approval of exactly the hash asked for first, and of no other, the way
+// the store matches: an approval is found only by the hash of the request it was asked for.
+func (f *fakeApprovals) decided(hash []byte) {
+	f.only, f.found, f.match = hash, true, store.ApprovalMatch{ID: approvalID, Approved: true}
+}
+
+// approvedApprovals is a fake that holds an approved approval for every request.
+func approvedApprovals() *fakeApprovals {
+	return &fakeApprovals{match: store.ApprovalMatch{ID: approvalID, Approved: true}, found: true}
 }

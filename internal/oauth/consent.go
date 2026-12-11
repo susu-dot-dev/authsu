@@ -306,7 +306,7 @@ func (d Deps) create(
 		return refused(d.Store.CreateAgentGrant(ctx, store.AgentGrant{
 			GrantRequest: approved, AgentID: d.NewID(),
 			NewAgent: &store.GrantAgent{
-				Name: chosen.newAgent.name, Scopes: chosen.newAgent.scopes,
+				Name: chosen.newAgent.name, Scopes: scope.Unbounded(chosen.newAgent.scopes),
 				AppScopes: chosen.newAgent.appScopes.AppScopes(),
 				Profile:   chosen.newAgent.profile, MaxActive: d.MaxAgents,
 			},

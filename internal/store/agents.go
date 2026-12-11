@@ -10,6 +10,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/result"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
 // Error codes of the agent operations.
@@ -320,12 +321,12 @@ type NewAgent struct {
 
 	Name input.AgentName
 
-	// Scopes is the scope list as JSON, used only when CreatedBy is empty;
+	// Scopes is the agent's scope list, used only when CreatedBy is empty;
 	// otherwise the row gets the creating agent's, read in the write.
-	Scopes string
+	Scopes scope.Issued
 
-	// KeyScope is the key's scope list as JSON; nothing updates it afterwards.
-	KeyScope string
+	// KeyScope is the key's scope list; nothing updates it afterwards. Both lists are already bounded by the issuer.
+	KeyScope scope.Issued
 
 	// CreatedBy is the creating agent's id, or "" when the user creates. It only
 	// chooses where the scopes and sandbox come from and what must be active.
@@ -400,14 +401,14 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 		}
 
 		insert = Statement{Query: insertAgentQuery, Args: []any{
-			agent.ID, agent.Name.String(), agent.Scopes, created, agent.Owner, int64(agent.MaxActive), profile, appScopes,
+			agent.ID, agent.Name.String(), agent.Scopes.JSON(), created, agent.Owner, int64(agent.MaxActive), profile, appScopes,
 			bound, sandbox, OrgKindSandbox,
 		}}
 	}
 
 	secret := insertSecret(agent.KeyID, KindAPIKey, agent.KeyHash, agent.KeyExpiresAt.Unix(), created)
 
-	key := Statement{Query: insertAgentKeyQuery, Args: []any{agent.KeyID, KindAPIKey, agent.ID, agent.KeyScope}}
+	key := Statement{Query: insertAgentKeyQuery, Args: []any{agent.KeyID, KindAPIKey, agent.ID, agent.KeyScope.JSON()}}
 
 	labels := agent.Labels.Labels()
 	labelInserts := make([]Statement, len(labels))
@@ -441,7 +442,8 @@ func agentInsert(
 }
 
 // ErrAppScopesExceeded means the requested app scopes are not within the bounding
-// agent's, as its row stood in the write. Nothing was created.
+// agent's, as its row stood in the write, or a narrowing patch's are not within the agent's own. Nothing was
+// written.
 var ErrAppScopesExceeded = errors.New("the app scopes are not within the creating agent's")
 
 // The columns whose NOT NULL failure names which insert condition failed.
@@ -522,11 +524,15 @@ UPDATE agents
 SET profile = json_patch(profile, ?1)
 WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL`
 
-// agentPatchAppScopesQuery replaces the list whole, and is the owner's to set whatever
-// the agent holds.
+// agentPatchAppScopesQuery replaces the list whole. ?4 is 1 for a caller that may only narrow, in which case every
+// name of the new list (?1) must already be in the agent's stored list, judged on the row being updated, so the list
+// cannot be widened whatever it was a moment ago. A CASE without ELSE is NULL, so a list beyond the bound fails NOT
+// NULL on agents.app_scopes, which patchShape reads; the whole batch rolls back with it.
 const agentPatchAppScopesQuery = `
 UPDATE agents
-SET app_scopes = ?1
+SET app_scopes = CASE WHEN ?4 = 0 OR NOT EXISTS (SELECT 1 FROM json_each(?1) n
+        WHERE NOT EXISTS (SELECT 1 FROM json_each(agents.app_scopes) h WHERE h.value = n.value))
+    THEN ?1 END
 WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL`
 
 // AgentPatch is a change to one agent; every part is optional. Labels are removed
@@ -544,49 +550,84 @@ type AgentPatch struct {
 
 	// MaxLabels is the most labels an agent may have.
 	MaxLabels int
+
+	// NarrowOnly is whether the patch may only take app scopes away: the new list must be within the agent's own,
+	// as the write finds it. Only the person at a passkey session widens a list, so it is true for every other
+	// caller.
+	NarrowOnly bool
 }
 
 // PatchAgent applies a patch as one batch (all or nothing) and returns the agent as
 // left. A revoked agent comes back unchanged for the caller to refuse. It returns
-// ErrNotFound for an unknown agent and ErrConflict when the patch would exceed MaxLabels.
-func (s *Store) PatchAgent(ctx context.Context, owner string, id input.ID, patch AgentPatch) (Agent, error) {
+// ErrNotFound for an unknown agent, ErrAppScopesExceeded when a NarrowOnly patch names an app scope the agent does
+// not hold, and ErrConflict when the patch would exceed MaxLabels.
+func (s *Store) PatchAgent(
+	ctx context.Context, owner string, id input.ID, patch AgentPatch, now time.Time, audit Audit,
+) (Agent, error) {
 	o := op{failed: CodeAgentUpdateFailed, rejected: CodeAgentUpdateRejected, description: agentsDescription}
 
-	statements := make([]Statement, 0, 3+len(patch.Labels.Remove())+len(patch.Labels.Add())+1)
+	statements := patchStatements(owner, id, patch)
+
+	// One event records the whole change, after its first statement, and only when that statement changed a row. A
+	// patch with no write changes nothing and records nothing.
+	if len(statements) > 0 {
+		statements[0] = statements[0].Audited(audit, now)
+	}
+
+	results, err := s.run(ctx, o, append(statements, Read(agentPatchReadQuery, id.String(), owner))...)
+	if err != nil {
+		return Agent{}, patchShape(err)
+	}
+
+	return one(results[len(results)-1].Rows, o, readAgent)
+}
+
+// patchShape names the one NOT NULL failure of a patch that is not the label cap: the app scope bound.
+func patchShape(err error) error {
+	if errors.Is(err, ErrConflict) && failedOn(err, agentAppScopesColumn) {
+		return fmt.Errorf("%w: %w", ErrAppScopesExceeded, err)
+	}
+
+	return err
+}
+
+// narrowArg is the 0 or 1 the patch query binds for whether the caller may only narrow.
+func narrowArg(narrowOnly bool) int64 {
+	if narrowOnly {
+		return 1
+	}
+
+	return 0
+}
+
+// patchStatements are the writes of a patch, in the order they apply; a patch that changes nothing has none, and the
+// route refuses it before the store is asked.
+func patchStatements(owner string, id input.ID, patch AgentPatch) []Statement {
+	statements := make([]Statement, 0, 3+len(patch.Labels.Remove())+len(patch.Labels.Add()))
 
 	if patch.Name != nil {
-		statements = append(statements,
-			Statement{Query: agentPatchRenameQuery, Args: []any{patch.Name.String(), id.String(), owner}})
+		statements = append(statements, Write(agentPatchRenameQuery, patch.Name.String(), id.String(), owner))
 	}
 
 	if patch.Profile != nil {
-		statements = append(statements,
-			Statement{Query: agentPatchProfileQuery, Args: []any{patch.Profile.JSON(), id.String(), owner}})
+		statements = append(statements, Write(agentPatchProfileQuery, patch.Profile.JSON(), id.String(), owner))
 	}
 
 	if patch.AppScopes != nil {
 		statements = append(statements,
-			Statement{Query: agentPatchAppScopesQuery, Args: []any{patch.AppScopes.JSON(), id.String(), owner}})
+			Write(agentPatchAppScopesQuery, patch.AppScopes.JSON(), id.String(), owner, narrowArg(patch.NarrowOnly)))
 	}
 
 	for _, label := range patch.Labels.Remove() {
-		statements = append(statements,
-			Statement{Query: agentLabelRemoveQuery, Args: []any{id.String(), label.String(), owner}})
+		statements = append(statements, Write(agentLabelRemoveQuery, id.String(), label.String(), owner))
 	}
 
 	for _, label := range patch.Labels.Add() {
 		statements = append(statements,
-			Statement{Query: agentLabelAddQuery, Args: []any{id.String(), label.String(), owner, int64(patch.MaxLabels)}})
+			Write(agentLabelAddQuery, id.String(), label.String(), owner, int64(patch.MaxLabels)))
 	}
 
-	statements = append(statements, Statement{Query: agentPatchReadQuery, Args: []any{id.String(), owner}})
-
-	results, err := s.run(ctx, o, statements...)
-	if err != nil {
-		return Agent{}, err
-	}
-
-	return one(results[len(results)-1].Rows, o, readAgent)
+	return statements
 }
 
 // agentRevokeQuery matches by id and owner and keeps an earlier revocation time (the COALESCE).

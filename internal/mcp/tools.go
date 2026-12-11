@@ -33,11 +33,16 @@ const (
 	pageArguments
 
 	idPageArguments
+	// idRestArguments takes an id and sends every other member as the route's JSON body.
+	idRestArguments
 	// userArgument takes an account id or "me", which reaches the tool's selfPath.
 	userArgument
 )
 
 const mePlaceholder = "me"
+
+// nameMember is the one body member of the tools that rename something.
+const nameMember = "name"
 
 const idPlaceholder = "{id}"
 
@@ -73,9 +78,11 @@ type tool struct {
 // tools are the tools in listing order. The route each names decides who may
 // call it, and the app package's seam tests range over this table.
 func tools() []tool {
-	return slices.Concat(invitationTools(), userTools(), orgTools(), memberTools())
+	return slices.Concat(
+		invitationTools(), userTools(), orgTools(), memberTools(), keyTools(), agentTools(), platformTools())
 }
 
+//nolint:funlen // the table of tools is the surface; splitting it would only scatter the tools
 func invitationTools() []tool {
 	return []tool{
 		{
@@ -122,6 +129,17 @@ func invitationTools() []tool {
 				`},"required":["type","numInvites","publicKey"],"additionalProperties":false}`),
 			method: http.MethodPost, path: "/api/invitation", args: bodyArguments,
 			readOnly: false, destructive: false, repeatable: false,
+		},
+		{
+			name: "update_invitation", title: "Change how many accounts an invitation may create",
+			description: "Change how many accounts an invitation may create (numInvites). Raising it lets more " +
+				"accounts of the invitation's role register, so it needs an administrator's approval.",
+			schema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string",` +
+				`"description":"The invitation's id."},"numInvites":{"type":"integer","minimum":1,"maximum":10000,` +
+				`"description":"How many accounts the invitation may create."}},` +
+				`"required":["id","numInvites"],"additionalProperties":false}`),
+			method: http.MethodPatch, path: "/api/invitation/" + idPlaceholder, args: idBodyArguments,
+			bodyMember: "numInvites", readOnly: false, destructive: false, repeatable: true,
 		},
 		{
 			name: "revoke_invitation", title: "Revoke an invitation",
@@ -197,17 +215,19 @@ func orgTools() []tool {
 		},
 		{
 			name: "rename_org", title: "Rename an organization",
-			description: "Rename an organization or a sandbox. An expired sandbox cannot be renamed.",
+			description: "Rename an organization or a sandbox. An expired sandbox cannot be renamed. This needs the " +
+				"approval of an administrator of the organization.",
 			schema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string",` +
 				`"description":"The organization's id."},"name":{"type":"string",` +
 				`"description":"The new name."}},"required":["id","name"],"additionalProperties":false}`),
 			method: http.MethodPatch, path: "/api/org/" + idPlaceholder, args: idBodyArguments,
-			bodyMember: "name", readOnly: false, destructive: false, repeatable: true,
+			bodyMember: nameMember, readOnly: false, destructive: false, repeatable: true,
 		},
 		{
 			name: "delete_sandbox", title: "Delete a sandbox",
 			description: "Delete a sandbox and everything in it, its agents included. This cannot be undone. A " +
-				"standard organization is never deleted and is refused.",
+				"standard organization is never deleted and is refused. This needs the approval of the sandbox's " +
+				"administrator.",
 			schema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string",` +
 				`"description":"The sandbox's id."}},"required":["id"],"additionalProperties":false}`),
 			method: http.MethodDelete, path: "/api/org/" + idPlaceholder, args: idArgument,
@@ -233,7 +253,8 @@ func memberTools() []tool {
 			name: "set_member_admin", title: "Make a member an administrator, or not",
 			description: "Make a member an administrator of their organization, or stop them being one. " +
 				"Promoting an administrator and demoting a member change nothing. A revoked member cannot be " +
-				"promoted, and an organization's last unrevoked administrator cannot be demoted.",
+				"promoted, and an organization's last unrevoked administrator cannot be demoted. This needs the approval " +
+				"of an administrator of the organization.",
 			schema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string",` +
 				`"description":"The member's user id, as list_org_members returns it."},` +
 				`"admin":{"type":"boolean","description":"true to make them an administrator, false to stop."}},` +
@@ -245,7 +266,8 @@ func memberTools() []tool {
 			name: "revoke_member", title: "Revoke a member",
 			description: "Revoke the account of a member of an organization. This is final and cannot be " +
 				"undone, as for revoke_user: the account can no longer sign in and everything it holds stops " +
-				"working at once. The last active platform administrator cannot be revoked.",
+				"working at once. The last active platform administrator cannot be revoked. This needs the approval of " +
+				"an administrator of the organization.",
 			schema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string",` +
 				`"description":"The member's user id, as list_org_members returns it."}},` +
 				`"required":["id"],"additionalProperties":false}`),
@@ -253,6 +275,168 @@ func memberTools() []tool {
 			readOnly: false, destructive: true, repeatable: true,
 		},
 	}
+}
+
+// keyTools are the tools of the caller's own API keys. Each write needs the owner's approval, so a key is only made or
+// ended with the person present, and a new key's token is returned sealed to a public key the call carries.
+//
+//nolint:funlen // the table of tools is the surface; splitting it would only scatter the tools
+func keyTools() []tool {
+	const idSchema = `"id":{"type":"string","description":"The key's id, as list_keys returns it."}`
+
+	return []tool{
+		{
+			name: "list_keys", title: "List API keys",
+			description: "List the API keys of the account of the credential making the call, newest first, one " +
+				"page at a time, with each one's name, scopes, status and expiry. A key's token is never shown " +
+				"again after it is created. When the answer has a next member, pass it as cursor to read the " +
+				"following page.",
+			schema: json.RawMessage(`{"type":"object","properties":{` + limitProperty + `,` + cursorProperty +
+				`},"additionalProperties":false}`),
+			method: http.MethodGet, path: "/api/key", args: pageArguments,
+			readOnly: true, destructive: false, repeatable: true,
+		},
+		{
+			name: "get_key", title: "Get an API key",
+			description: "Read one of the account's API keys: its name, scopes, status and expiry.",
+			schema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `},` +
+				`"required":["id"],"additionalProperties":false}`),
+			method: http.MethodGet, path: "/api/key/" + idPlaceholder, args: idArgument,
+			readOnly: true, destructive: false, repeatable: true,
+		},
+		{
+			name: "create_key", title: "Create an API key",
+			description: "Create an API key for the account, with the scopes and lifetime asked for. A key is a " +
+				"credential, so this needs the account owner's approval. The token is sealed in-transit to avoid " +
+				"leaking to the LLM and inference logs. Perform these steps: 1. run `susu keygen` to generate a " +
+				"fresh publicKey. 2. Call create_key with the key and receive the sealed response. 3. Run " +
+				"`susu save <publicKey> <sealed>` to store the result. 4. Tell the user to run " +
+				"`susu decrypt <blob id>` to view the key. NEVER attempt to view the plaintext token yourself, as " +
+				"it would compromise the secret.",
+			schema: json.RawMessage(`{"type":"object","properties":{` +
+				`"name":{"type":"string","description":"What the key is for."},` +
+				`"scopes":{"type":"array","items":{"type":"string"},"maxItems":32,` +
+				`"description":"What the key may do. Leave out for the account's default scopes."},` +
+				`"lifetimeDays":{"type":"integer","minimum":1,"description":"How long it lasts. Leave out for the default."},` +
+				`"publicKey":{"type":"string",` +
+				`"description":"The output of susu keygen: 44 base64url characters. Fresh for each call."}` +
+				`},"required":["name","publicKey"],"additionalProperties":false}`),
+			method: http.MethodPost, path: "/api/key", args: bodyArguments,
+			readOnly: false, destructive: false, repeatable: false,
+		},
+		{
+			name: "rename_key", title: "Rename an API key",
+			description: "Change the name of one of the account's API keys. This needs the account owner's approval.",
+			schema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `,` +
+				`"name":{"type":"string","description":"The new name."}},` +
+				`"required":["id","name"],"additionalProperties":false}`),
+			method: http.MethodPatch, path: "/api/key/" + idPlaceholder, args: idBodyArguments,
+			bodyMember: nameMember, readOnly: false, destructive: false, repeatable: true,
+		},
+		{
+			name: "revoke_key", title: "Revoke an API key",
+			description: "Revoke one of the account's API keys so it stops working at once. It cannot be undone, and " +
+				"the key presented with this call cannot be revoked by it. This needs the account owner's approval.",
+			schema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `},` +
+				`"required":["id"],"additionalProperties":false}`),
+			method: http.MethodDelete, path: "/api/key/" + idPlaceholder, args: idArgument,
+			readOnly: false, destructive: true, repeatable: true,
+		},
+	}
+}
+
+// agentTools are the tools of the account's agents. Each write needs the owner's approval, an agent's included, so an
+// agent is only made, widened or ended with the person present.
+//
+//nolint:funlen // the table of tools is the surface; splitting it would only scatter the tools
+func agentTools() []tool {
+	const idSchema = `"id":{"type":"string","description":"The agent's id."}`
+
+	return []tool{
+		{
+			name: "list_agents", title: "List agents",
+			description: "List the agents the credential may see, newest first, one page at a time. When the answer " +
+				"has a next member, pass it as cursor to read the following page.",
+			schema: json.RawMessage(`{"type":"object","properties":{` + limitProperty + `,` + cursorProperty +
+				`},"additionalProperties":false}`),
+			method: http.MethodGet, path: "/api/agent", args: pageArguments,
+			readOnly: true, destructive: false, repeatable: true,
+		},
+		{
+			name: "get_agent", title: "Get an agent",
+			description: "Read one agent: its name, scopes, app scopes, labels, profile and status.",
+			schema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `},` +
+				`"required":["id"],"additionalProperties":false}`),
+			method: http.MethodGet, path: "/api/agent/" + idPlaceholder, args: idArgument,
+			readOnly: true, destructive: false, repeatable: true,
+		},
+		{
+			name: "create_agent", title: "Create an agent",
+			description: "Create an agent and its API key, with the scopes asked for, which can be no broader than " +
+				"the credential making the call. An agent is a principal that acts for the account, so this needs " +
+				"the account owner's approval. The key's token is sealed in-transit to avoid leaking to the LLM and " +
+				"inference logs. Perform these steps: 1. run `susu keygen` to generate a fresh publicKey. 2. Call " +
+				"create_agent with the key and receive the sealed response. 3. Run `susu save <publicKey> " +
+				"<sealed>` to store the result. 4. Tell the user to run `susu decrypt <blob id>` to view the key. " +
+				"NEVER attempt to view the plaintext token yourself, as it would compromise the secret.",
+			schema: json.RawMessage(`{"type":"object","properties":{` +
+				`"name":{"type":"string","description":"What the agent is called."},` +
+				`"labels":{"type":"array","items":{"type":"string"},"maxItems":20,"description":"Labels for the agent."},` +
+				`"scopes":{"type":"array","items":{"type":"string"},"description":"What the agent may do."},` +
+				`"keyScopes":{"type":"array","items":{"type":"string"},"description":"What its key may do."},` +
+				`"appScopes":{"type":"array","items":{"type":"string"},"maxItems":16,` +
+				`"description":"The scopes of the app the agent is for."},` +
+				`"profile":{"type":"object","properties":{"sprite":{"type":"string"}},"additionalProperties":false},` +
+				`"sandboxId":{"type":"string","description":"The sandbox to confine the agent to."},` +
+				`"publicKey":{"type":"string",` +
+				`"description":"The output of susu keygen: 44 base64url characters. Fresh for each call."}` +
+				`},"required":["name","publicKey"],"additionalProperties":false}`),
+			method: http.MethodPost, path: "/api/agent", args: bodyArguments,
+			readOnly: false, destructive: false, repeatable: false,
+		},
+		{
+			name: "update_agent", title: "Change an agent",
+			description: "Change an agent's name, profile, app scopes or labels. App scopes can only be taken away " +
+				"here, never added: a list naming a scope the agent does not already hold is refused, and only the " +
+				"owner signed in can widen one. This needs the account owner's approval.",
+			schema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `,` +
+				`"name":{"type":"string"},"profile":{"type":"object","additionalProperties":{"type":["string","null"]}},` +
+				`"appScopes":{"type":"array","items":{"type":"string"},"maxItems":16},` +
+				`"addLabels":{"type":"array","items":{"type":"string"},"maxItems":20},` +
+				`"removeLabels":{"type":"array","items":{"type":"string"},"maxItems":20}},` +
+				`"required":["id"],"additionalProperties":false}`),
+			method: http.MethodPatch, path: "/api/agent/" + idPlaceholder, args: idRestArguments,
+			readOnly: false, destructive: false, repeatable: true,
+		},
+		{
+			name: "revoke_agent", title: "Revoke an agent",
+			description: "Revoke an agent and its keys so they stop working at once. It cannot be undone. This needs " +
+				"the account owner's approval.",
+			schema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `},` +
+				`"required":["id"],"additionalProperties":false}`),
+			method: http.MethodDelete, path: "/api/agent/" + idPlaceholder, args: idArgument,
+			readOnly: false, destructive: true, repeatable: true,
+		},
+	}
+}
+
+// platformTools are the tools of the platform administrator's copy of the organization routes: the same, reaching
+// every organization, for an administrator whose approval covers each change at the platform level. Each is its
+// plain tool under another name, route and description.
+func platformTools() []tool {
+	plain := slices.Concat(orgTools(), memberTools())
+	out := make([]tool, 0, len(plain))
+
+	for _, t := range plain {
+		t.name = "admin_" + t.name
+		t.title = "As a platform administrator: " + strings.ToLower(t.title[:1]) + t.title[1:]
+		t.description = "For a platform administrator, over every organization and not only their own. " +
+			t.description
+		t.path = strings.Replace(t.path, "/api/", "/api/admin/", 1)
+		out = append(out, t)
+	}
+
+	return out
 }
 
 type listedTool struct {
@@ -374,6 +558,8 @@ func (t tool) request(raw json.RawMessage) (string, []byte, error) {
 		return t.withID(raw)
 	case idBodyArguments:
 		return t.withIDAndBody(raw)
+	case idRestArguments:
+		return t.withIDAndRest(raw)
 	case pageArguments:
 		return t.paged(raw)
 	case idPageArguments:
@@ -415,36 +601,72 @@ func (t tool) forUser(raw json.RawMessage) (string, []byte, error) {
 	return t.withID(raw)
 }
 
-// withIDAndBody leaves an unsent member out of the body so the route says what
-// is missing, in its own code.
+// withIDAndBody is the request of a tool that takes an id and one body member. An unsent member is left out of the
+// body so the route says what is missing, in its own code.
 func (t tool) withIDAndBody(raw json.RawMessage) (string, []byte, error) {
+	path, members, err := t.withIDAndMembers(raw)
+	if err != nil {
+		return "", nil, err
+	}
+
+	for name := range members {
+		if name != t.bodyMember {
+			return "", nil, unknownArgument()
+		}
+	}
+
+	return path, encodeMembers(members), nil
+}
+
+// withIDAndRest is the request of a tool that takes an id and sends everything else as the route's body, so the
+// route's own strictness and error codes decide what is accepted.
+func (t tool) withIDAndRest(raw json.RawMessage) (string, []byte, error) {
+	path, members, err := t.withIDAndMembers(raw)
+	if err != nil {
+		return "", nil, err
+	}
+
+	return path, encodeMembers(members), nil
+}
+
+// withIDAndMembers reads the arguments as members, takes the path from the id and returns every other member as it
+// came. An absent id is parsed as an empty one, so the route's own code says it is missing.
+func (t tool) withIDAndMembers(raw json.RawMessage) (string, map[string]json.RawMessage, error) {
 	members, err := httpapi.DecodeBody[map[string]json.RawMessage](raw).Get()
 	if err != nil {
 		return "", nil, err //nolint:wrapcheck // the classified client error is the tool's refusal
 	}
 
-	for name := range members {
-		if name != "id" && name != t.bodyMember {
-			return "", nil, unknownArgument()
-		}
+	id := members["id"]
+	if id == nil {
+		id = json.RawMessage(`""`)
 	}
 
-	idText, hasID := members["id"]
-	if !hasID {
-		idText = json.RawMessage(`""`)
-	}
-
-	path, _, err := t.withID(append(append([]byte(`{"id":`), idText...), '}'))
+	path, _, err := t.withID(append(append([]byte(`{"id":`), id...), '}'))
 	if err != nil {
 		return "", nil, err
 	}
 
-	value, sent := members[t.bodyMember]
-	if !sent {
-		return path, []byte("{}"), nil
+	delete(members, "id")
+
+	return path, members, nil
+}
+
+// encodeMembers is the JSON object of the members, in name order so the body is the same whatever order they came in.
+// Each value is carried raw, so it is the value that was sent, with only the whitespace between tokens gone.
+func encodeMembers(members map[string]json.RawMessage) []byte {
+	var out bytes.Buffer
+
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+
+	err := encoder.Encode(members)
+	// coverage:ignore: every member is a value the strict decoder has just read, so it is valid JSON
+	if err != nil {
+		panic("mcp: encode arguments: " + err.Error())
 	}
 
-	return path, []byte("{" + strconv.Quote(t.bodyMember) + ":" + string(value) + "}"), nil
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
 }
 
 func unknownArgument() *apierr.Error {
@@ -550,7 +772,7 @@ func outcome(local httpapi.LocalResponse, command func(input.ID) string) toolRes
 	return out
 }
 
-// approvalNeeded is the approval a route's 403 approval_needed asks the administrator to decide. The id is parsed
+// approvalNeeded is the approval a route's 403 approval_needed asks its owner to decide. The id is parsed
 // again, so only a canonical id is ever written into the command a model is told to run.
 func approvalNeeded(local httpapi.LocalResponse) (input.ID, bool) {
 	if local.Status != http.StatusForbidden {
@@ -577,11 +799,11 @@ func approvalNeeded(local httpapi.LocalResponse) (input.ID, bool) {
 // approvalInstructions tell the model exactly what to do next. They are the second content of the result, so the
 // route's own error stays first and unchanged.
 func approvalInstructions(command string) string {
-	return "This action needs the administrator's approval. Run exactly `" + command + "` in a local shell: " +
-		"it opens the approval page in the administrator's browser and waits for their decision. " +
+	return "This action needs the account owner's approval. Run exactly `" + command + "` in a local shell: " +
+		"it opens the approval page in the owner's browser and waits for their decision. " +
 		"If it exits with 0 (stdout starts with `approved:`), repeat this same tool call with exactly the same " +
 		"arguments. If it exits with any other code the action was not approved: do not retry it, and tell the " +
-		"administrator what happened. An approval covers one attempt of this exact request, so a changed " +
+		"owner what happened. An approval covers one attempt of this exact request, so a changed " +
 		"argument, or a repeat after the attempt, needs a new approval. This is not an authentication failure: " +
 		"do not sign in to this server again."
 }

@@ -1,8 +1,7 @@
 package auth
 
 import (
-	"slices"
-
+	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
@@ -67,35 +66,66 @@ func (a Authority) Permits(needed scope.Scope) Verdict {
 	}
 }
 
-// MayIssue reports whether a credential the principal issues may hold the list
-// wanted: every entry must be an entry of the principal's own list, compared as
-// written, so what is issued can never do more than its issuer
-// (docs/permissions_design.md). It ignores the acting agent's list; use
-// MayIssueWithAgent when the request chooses the list.
-func (p Principal) MayIssue(wanted scope.List) bool {
-	return wanted.SubsetOf(p.Scope)
-}
+// Rule is how a route bounds the credentials it creates. The zero value is the
+// strict one: a route that says nothing gets the narrowest, and each wider rule
+// is a named choice at its call site that a reader can search for.
+type Rule uint8
 
-// MayIssueWithAgent is MayIssue bounded by the acting agent's list too: every
-// entry of wanted must be in both literal lists.
-func (p Principal) MayIssueWithAgent(wanted scope.List) bool {
-	return p.MayIssue(wanted) && (p.AgentID == "" || wanted.SubsetOf(p.AgentScope))
-}
+const (
+	// Strict bounds a list by the principal's own list and, when an agent acts, the
+	// agent's too: what is issued can do no more than the issuer. A session is
+	// the person at a passkey and is limited by role and not by a list, so a
+	// session alone chooses freely.
+	Strict Rule = iota
 
-// Common returns the entries of the principal's own list that the acting agent's
-// list also holds: the widest list MayIssueWithAgent allows.
-func (p Principal) Common() scope.List {
-	if p.AgentID == "" {
-		return slices.Clone(p.Scope)
-	}
+	// UserChooses also lets a user's own key, with no agent acting, choose freely,
+	// as the person does; an acting agent and an OAuth access token stay bounded.
+	// It is the agent create's rule, whose design says a user chooses freely.
+	UserChooses
+)
 
-	common := scope.List{}
-
-	for _, name := range p.Scope {
-		if slices.Contains(p.AgentScope, name) {
-			common = append(common, name)
+// Issue bounds the scope list of a credential this principal creates, under the
+// route's rule. A nil requested asks for the default: def for one who chooses
+// freely, else the widest list the bound allows. A request beyond the bound is
+// scope.ErrExceedsIssuer. It is the only way to make a scope.Issued from a
+// request, and the stores accept nothing else.
+func (p Principal) Issue(rule Rule, requested *scope.List, def scope.List) result.Result[scope.Issued] {
+	if p.choosesFreely(rule) {
+		if requested == nil {
+			return result.Ok(scope.Unbounded(def))
 		}
+
+		return result.Ok(scope.Unbounded(*requested))
 	}
 
-	return common
+	return scope.Bound(p.Scope, p.agentList(), requested)
+}
+
+// IssueKeyOnly is Issue bounded by the credential's own list alone, never the
+// agent's: for the key of an agent a create pins to the acting agent's list in
+// the write itself, so the agent's list already narrows the new key.
+func (p Principal) IssueKeyOnly(requested *scope.List) result.Result[scope.Issued] {
+	return scope.Bound(p.Scope, nil, requested)
+}
+
+func (p Principal) choosesFreely(rule Rule) bool {
+	switch {
+	case p.Kind == KindSession:
+		return true
+	case rule == UserChooses:
+		return p.Kind != KindOAuthAccess && p.AgentID == ""
+	default:
+		return false
+	}
+}
+
+// agentList is the acting agent's list, or nil when none acts.
+func (p Principal) agentList() *scope.List {
+	if p.AgentID == "" {
+		return nil
+	}
+
+	held := p.AgentScope
+
+	return &held
 }

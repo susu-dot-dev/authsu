@@ -12,12 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
 // pendingJSON is the exact body of approval1 as the fixture stores it.
 func pendingJSON(rg *rig, id string) string {
-	return fmt.Sprintf(`{"id":%q,"route":"DELETE /api/user/{id}","status":"pending","details":%s,`+
+	return fmt.Sprintf(`{"id":%q,"route":"DELETE /api/user/{id}","status":"pending",`+levelAndTarget+`"details":%s,`+
 		`"requester":{"credentialKind":"api_key","credentialId":%q,"ip":"203.0.113.7","userAgent":"cli/1","country":"NL"},`+
 		`"createdAt":%d,"expiresAt":%d}`+"\n",
 		id, storedDetails, requesterKey, rg.now.Unix(), rg.now.Add(store.ApprovalPendingTTL).Unix())
@@ -67,7 +68,7 @@ func TestGetShowsAnApprovedApprovalAndItsApprover(t *testing.T) {
 
 	rec := rg.as(rg.signIn(adminA, roleAdmin), http.MethodGet, itemPrefix+approval1, "")
 
-	want := fmt.Sprintf(`{"id":%q,"route":"DELETE /api/user/{id}","status":"approved","details":%s,`+
+	want := fmt.Sprintf(`{"id":%q,"route":"DELETE /api/user/{id}","status":"approved",`+levelAndTarget+`"details":%s,`+
 		`"requester":{"credentialKind":"api_key","credentialId":%q,"agentId":"00000000-0000-7000-8000-0000000000ab",`+
 		`"ip":"203.0.113.7","userAgent":"cli/1","country":"NL"},`+
 		`"approver":{"ip":"198.51.100.9","userAgent":"browser/2","country":"DE"},`+
@@ -244,7 +245,25 @@ func TestStoredValuesAreParsedAgain(t *testing.T) {
 		{"details that are not JSON", func(a *store.Approval) { a.Details = `{` }},
 		{"empty details", func(a *store.Approval) { a.Details = `` }},
 		{"details of invalid UTF-8", func(a *store.Approval) { a.Details = "{\"a\":\"\xff\"}" }},
-		{"details over the bound", func(a *store.Approval) { a.Details = `{"a":"` + strings.Repeat("a", 5000) + `"}` }},
+		{"details over the bound", func(a *store.Approval) {
+			a.Details = `{"a":"` + strings.Repeat("a", input.MaxApprovalDetailsBytes) + `"}`
+		}},
+		{"a level nobody knows", func(a *store.Approval) { a.Level = "root" }},
+		{"no level", func(a *store.Approval) { a.Level = "" }},
+		{"a target kind nobody knows", func(a *store.Approval) { a.TargetKind = "grant" }},
+		{"a target that should name something and does not", func(a *store.Approval) {
+			a.TargetKind, a.TargetID = "account", ""
+		}},
+		{"a target that names something it should not", func(a *store.Approval) {
+			a.TargetKind, a.TargetID = "platform", approval2
+		}},
+		{"a target id that is no id", func(a *store.Approval) { a.TargetKind, a.TargetID = "org", "nope" }},
+		{"an organization administrator over a key", func(a *store.Approval) {
+			a.Level, a.TargetKind, a.TargetID = input.ApprovalLevelOrgAdmin, input.ApprovalTargetKey, approval2
+		}},
+		{"an organization administrator over nothing", func(a *store.Approval) {
+			a.Level, a.TargetKind, a.TargetID = input.ApprovalLevelOrgAdmin, input.ApprovalTargetNone, ""
+		}},
 	}
 
 	for _, tt := range tests {
@@ -257,6 +276,83 @@ func TestStoredValuesAreParsedAgain(t *testing.T) {
 			rec := rg.as(rg.signIn(adminA, roleAdmin), http.MethodGet, itemPrefix+approval1, "")
 
 			wantFailure(t, rg, rec, http.StatusInternalServerError, bodyInternal, "stored_approval_invalid")
+		})
+	}
+}
+
+// validPairs is every level with every target kind it may be asked over: the owner's own things at the user level,
+// an account or an organization at the organization-administrator level, and the platform's at the platform level.
+func validPairs() []struct{ level, kind string } {
+	var pairs []struct{ level, kind string }
+
+	levels := []string{input.ApprovalLevelUser, input.ApprovalLevelOrgAdmin, input.ApprovalLevelPlatformAdmin}
+	kinds := []string{
+		input.ApprovalTargetNone, input.ApprovalTargetKey, input.ApprovalTargetAgent, input.ApprovalTargetMember,
+		input.ApprovalTargetOrg, input.ApprovalTargetPlatform,
+	}
+
+	for _, level := range levels {
+		for _, kind := range kinds {
+			target, err := input.ParseApprovalTarget(kind, approval2)
+			if err != nil {
+				target, err = input.ParseApprovalTarget(kind, "")
+			}
+
+			if err == nil && input.CheckApprovalScope(mustLevel(level), target) == nil {
+				pairs = append(pairs, struct{ level, kind string }{level, kind})
+			}
+		}
+	}
+
+	return pairs
+}
+
+func mustLevel(name string) input.ApprovalLevel {
+	level, err := input.ParseApprovalLevel(name)
+	if err != nil {
+		panic(err)
+	}
+
+	return level
+}
+
+// TestAMemberReadsTheirOwnApprovalAtEveryLevel: an approval is the owner's whatever the owner's role, and it shows
+// the level it was asked at and the one thing it targets, over every pair of level and target kind there is, so the
+// person deciding sees what they are asked to allow.
+func TestAMemberReadsTheirOwnApprovalAtEveryLevel(t *testing.T) {
+	t.Parallel()
+
+	pairs := validPairs()
+	if len(pairs) != 14 {
+		t.Fatalf("%d valid pairs of level and target kind, want 14: the level and target kinds changed", len(pairs))
+	}
+
+	for _, pair := range pairs {
+		t.Run(pair.level+"/"+pair.kind, func(t *testing.T) {
+			t.Parallel()
+
+			id := approval2
+			if pair.kind == input.ApprovalTargetNone || pair.kind == input.ApprovalTargetPlatform {
+				id = ""
+			}
+
+			want := `"level":"` + pair.level + `","target":{"kind":"` + pair.kind + `"`
+			if id != "" {
+				want += `,"id":"` + id + `"`
+			}
+
+			want += `}`
+
+			rg := newRig(t)
+			rg.seed(memberM, approvalB, 9)
+			rg.store.rows[approvalB].row.Level = pair.level
+			rg.store.rows[approvalB].row.TargetKind, rg.store.rows[approvalB].row.TargetID = pair.kind, id
+
+			rec := rg.as(rg.signIn(memberM, roleMember), http.MethodGet, itemPrefix+approvalB, "")
+
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("response = %d %s, want 200 holding %s", rec.Code, rec.Body, want)
+			}
 		})
 	}
 }

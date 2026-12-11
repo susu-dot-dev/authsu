@@ -52,7 +52,7 @@ func (d testDB) crCreate(
 	t.Helper()
 
 	agent := d.byAgent(t, asked...)
-	agent.CreatedBy, agent.Scopes, agent.AppScopesBoundBy = "", `["agent:read"]`, bound
+	agent.CreatedBy, agent.Scopes, agent.AppScopesBoundBy = "", issuedOf("agent:read"), bound
 
 	if sandbox != "" {
 		agent.Sandbox = mustAgentSandboxID(t, sandbox)
@@ -331,7 +331,7 @@ func TestCreateAgentRefusalRace(t *testing.T) {
 			db := crWorld(t, `["pages:read","pages:write"]`)
 
 			plan := db.byAgent(t, "pages:read")
-			plan.CreatedBy, plan.Scopes = "", `["agent:read"]`
+			plan.CreatedBy, plan.Scopes = "", issuedOf("agent:read")
 
 			if test.sandbox != "" {
 				plan.Sandbox = mustAgentSandboxID(t, test.sandbox)

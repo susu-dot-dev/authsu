@@ -157,8 +157,8 @@ func wantChosenAgentWithApps(
 		t.Helper()
 
 		if g.AgentID != newAgentID || g.NewAgent == nil || g.NewAgent.Name.String() != name ||
-			g.NewAgent.MaxActive != wantMaxActive || g.NewAgent.Scopes == nil ||
-			!slices.Equal([]string(g.NewAgent.Scopes), scopes) || g.NewAgent.Profile.JSON() != profile ||
+			g.NewAgent.MaxActive != wantMaxActive || g.NewAgent.Scopes.Claim() == nil ||
+			!slices.Equal(g.NewAgent.Scopes.Claim(), scopes) || g.NewAgent.Profile.JSON() != profile ||
 			!slices.Equal(slices.Sorted(slices.Values(g.NewAgent.AppScopes.Claim())), slices.Sorted(slices.Values(appScopes))) {
 			t.Errorf("agent = %q %+v, want %q with scopes %v (never nil), profile %s and app scopes %v, at most %d",
 				g.AgentID, g.NewAgent, name, scopes, profile, appScopes, wantMaxActive)

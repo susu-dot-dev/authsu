@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/input"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
 // Error codes of the key operations.
@@ -142,8 +143,8 @@ type NewKey struct {
 
 	Name input.KeyName
 
-	// Scope is the scope list as JSON; nothing updates it afterwards.
-	Scope string
+	// Scope is the scope list, already bounded by its issuer; nothing updates it afterwards.
+	Scope scope.Issued
 
 	Hash      []byte
 	ExpiresAt time.Time
@@ -165,7 +166,7 @@ func (s *Store) CreateKey(ctx context.Context, key NewKey) error {
 
 	secret := insertSecret(key.ID, KindAPIKey, key.Hash, key.ExpiresAt.Unix(), key.CreatedAt.Unix())
 
-	row := Write(insertUserKeyQuery, key.ID, KindAPIKey, key.Name.String(), key.Scope, int64(key.MaxActive),
+	row := Write(insertUserKeyQuery, key.ID, KindAPIKey, key.Name.String(), key.Scope.JSON(), int64(key.MaxActive),
 		key.CreatedAt.Unix(), key.Owner).AlwaysAudited(key.Audit, key.CreatedAt)
 
 	_, err := s.run(ctx, o, secret, row)
@@ -182,17 +183,16 @@ WHERE id = ?2 AND user_id = ?3 AND agent_id IS NULL
   AND id IN (SELECT s.id FROM secrets s
              WHERE s.id = ?2 AND (s.revoked_at IS NULL OR s.revoked_at > ?4) AND s.expires_at > ?4)`
 
-// RenameKey renames one of the user's own keys and returns it as left. A key that
-// is no longer active comes back unchanged for the caller to refuse; an unknown
-// key is ErrNotFound.
+// RenameKey renames one of the user's own keys and returns it as left, recording audit only when it changed a row. A
+// key that is no longer active comes back unchanged for the caller to refuse; an unknown key is ErrNotFound.
 func (s *Store) RenameKey(
-	ctx context.Context, owner string, id input.ID, name input.KeyName, now time.Time,
+	ctx context.Context, owner string, id input.ID, name input.KeyName, now time.Time, audit Audit,
 ) (Key, error) {
 	o := op{failed: CodeKeyUpdateFailed, rejected: CodeKeyUpdateRejected, description: keysDescription}
 
 	results, err := s.run(ctx, o,
-		Statement{Query: keyRenameQuery, Args: []any{name.String(), id.String(), owner, now.Unix()}},
-		Statement{Query: keyGetQuery, Args: []any{id.String(), owner}},
+		Write(keyRenameQuery, name.String(), id.String(), owner, now.Unix()).Audited(audit, now),
+		Read(keyGetQuery, id.String(), owner),
 	)
 	if err != nil {
 		return Key{}, rejectKeyConflict(o, err)

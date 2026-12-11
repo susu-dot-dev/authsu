@@ -2,6 +2,7 @@
 package auth_test
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -368,73 +369,141 @@ func TestAccessUsesPermits(t *testing.T) {
 	}
 }
 
-// TestMayIssue: a credential an agent issues may not exceed the issuing
-// credential's list, compared as written, so a bundle is passed on whole or not at all.
-func TestMayIssue(t *testing.T) {
-	t.Parallel()
+// issuer is a principal of kind that holds the lists given: the credential's own, and the acting agent's when agent is
+// set.
+func issuer(kind string, key scope.List, agent *scope.List) auth.Principal {
+	who := auth.Principal{Role: roleMember, Kind: kind, Scope: key}
 
-	tests := []struct {
-		name   string
-		issuer scope.List
-		agent  scope.List
-		wanted scope.List
-		want   bool
-	}{
-		{"the empty list from anything", list("agent:read"), list(), list(), true},
-		{"the empty list from nothing", list(), list(), list(), true},
-		{"anything from nothing", list(), list(scope.DefaultSession), list("agent:read"), false},
-		{"the same list", list("agent:read", "key:read"), list(), list("agent:read", "key:read"), true},
-		{"a subset", list("agent:read", "key:read"), list(), list("key:read"), true},
-		{"the same in another order", list("agent:read", "key:read"), list(), list("key:read", "agent:read"), true},
-		{"an entry the issuer lacks", list("agent:read"), list(), list("agent:read", "key:read"), false},
-		{"a bundle from its members", list("agent:read"), list(), list(scope.DefaultAgent), false},
-		{"one member from inside a bundle", list(scope.DefaultAgent), list(), list("agent:read"), false},
-		{"a bundle from itself", list(scope.DefaultUser), list(), list(scope.DefaultUser), true},
-		{"a bigger bundle from a smaller", list(scope.DefaultAgent), list(), list(scope.DefaultUser), false},
-		{
-			"the session bundle from the user bundle",
-			list(scope.DefaultUser), list(), list(scope.DefaultSession), false,
-		},
-		{"an unknown name the issuer also lists", list("nope:read"), list(), list("nope:read"), true},
-		{"an unknown name the issuer lacks", list("agent:read"), list(), list("nope:read"), false},
-		{
-			"the issuing agent's list is not what is compared",
-			list("agent:read"), list(scope.DefaultSession), list("key:read"), false,
-		},
-		{
-			"a list the agent lacks but the credential holds",
-			list("key:read"), list("agent:read"), list("key:read"), true,
-		},
+	if agent != nil {
+		who.AgentID, who.AgentScope = agentOne, *agent
 	}
 
-	for _, test := range tests {
+	return who
+}
+
+func listPtr(names ...string) *scope.List {
+	held := list(names...)
+
+	return &held
+}
+
+// issuanceCase is one request for a list by an issuer, and what must come of it.
+type issuanceCase struct {
+	name      string
+	who       auth.Principal
+	rule      auth.Rule
+	requested *scope.List
+	// want is the list issued, and refused the expected refusal instead.
+	want    []string
+	refused bool
+}
+
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
+func issuanceCases() []issuanceCase {
+	const strict, user = auth.Strict, auth.UserChooses
+
+	userKey := issuer(auth.KindAPIKey, list("key:create", "key:read"), nil)
+	agentKey := issuer(auth.KindAPIKey, list("key:create", "key:read"), listPtr("key:create", "org:read"))
+	token := issuer(auth.KindOAuthAccess, list("key:create", "key:read"), listPtr("key:create", "org:read"))
+	userToken := issuer(auth.KindOAuthAccess, list("key:create"), nil)
+	session := issuer(auth.KindSession, auth.SessionScope(), nil)
+
+	return []issuanceCase{
+		// A session is the person: it chooses freely under every rule, and defaults to what the route says.
+		{"session: nothing asked is the default", session, strict, nil, []string{"default:user"}, false},
+		{
+			"session: anything asked", session, strict, listPtr("default:admin", "user:read"),
+			[]string{"default:admin", "user:read"}, false,
+		},
+		{"session: empty", session, user, listPtr(), []string{}, false},
+
+		// A user's own key is bounded as written under Strict, and chooses freely under UserChooses.
+		{
+			"user key, strict: nothing asked is its own list", userKey, strict, nil,
+			[]string{"key:create", "key:read"}, false,
+		},
+		{
+			"user key, strict: equal", userKey, strict, listPtr("key:create", "key:read"),
+			[]string{"key:create", "key:read"}, false,
+		},
+		{
+			"user key, strict: another order", userKey, strict, listPtr("key:read", "key:create"),
+			[]string{"key:read", "key:create"}, false,
+		},
+		{"user key, strict: a subset", userKey, strict, listPtr("key:read"), []string{"key:read"}, false},
+		{"user key, strict: empty", userKey, strict, listPtr(), []string{}, false},
+		{"user key, strict: one beyond", userKey, strict, listPtr("key:read", "agent:read"), nil, true},
+		{"user key, strict: a bundle", userKey, strict, listPtr("default:user"), nil, true},
+		{"user key, strict: the session bundle", userKey, strict, listPtr("default:session"), nil, true},
+		{"user key, strict: an unknown name it also holds", issuer(auth.KindAPIKey, list("nope:read"), nil), strict,
+			listPtr("nope:read"), []string{"nope:read"}, false},
+		{"user key, user: nothing asked is the default", userKey, user, nil, []string{"default:user"}, false},
+		{"user key, user: beyond itself", userKey, user, listPtr("default:session"), []string{"default:session"}, false},
+
+		// An agent's key is bounded by the key's list and the agent's, whichever the rule.
+		{"agent key: nothing asked is the common entries", agentKey, strict, nil, []string{"key:create"}, false},
+		{"agent key: nothing asked, rule user", agentKey, user, nil, []string{"key:create"}, false},
+		{"agent key: the common entry", agentKey, strict, listPtr("key:create"), []string{"key:create"}, false},
+		{"agent key: empty", agentKey, strict, listPtr(), []string{}, false},
+		{"agent key: held only by the key", agentKey, strict, listPtr("key:read"), nil, true},
+		{"agent key: held only by the agent", agentKey, strict, listPtr("org:read"), nil, true},
+		{"agent key: held only by the agent, rule user", agentKey, user, listPtr("org:read"), nil, true},
+		{"agent key: common and beyond", agentKey, strict, listPtr("key:create", "key:read"), nil, true},
+		{"agent key: a bundle", agentKey, strict, listPtr("default:agent"), nil, true},
+		{"agent with nothing: nothing asked is empty", issuer(auth.KindAPIKey, list("key:create"), listPtr()), strict, nil,
+			[]string{}, false},
+		{"agent with nothing: anything asked", issuer(auth.KindAPIKey, list("key:create"), listPtr()), strict,
+			listPtr("key:create"), nil, true},
+
+		// An OAuth token is bounded by the token's list and its agent's, and never chooses freely.
+		{"token: nothing asked is the common entries", token, strict, nil, []string{"key:create"}, false},
+		{"token: nothing asked, rule user", token, user, nil, []string{"key:create"}, false},
+		{"token: the common entry", token, strict, listPtr("key:create"), []string{"key:create"}, false},
+		{"token: held only by the token", token, strict, listPtr("key:read"), nil, true},
+		{"token: held only by the agent", token, strict, listPtr("org:read"), nil, true},
+		{"token: beyond itself, rule user", token, user, listPtr("default:user"), nil, true},
+		{"a user's token: its own list", userToken, strict, nil, []string{"key:create"}, false},
+		{"a user's token: beyond itself, rule user", userToken, user, listPtr("key:read"), nil, true},
+	}
+}
+
+// TestIssueBoundsEveryKind: every credential kind against every relation of the requested list to what it holds.
+// Whatever is issued is within the issuer's own list and the acting agent's, except for the person at a session,
+// who is the one named exception, and a user's own key under the rule that says a user chooses freely.
+func TestIssueBoundsEveryKind(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range issuanceCases() {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			who := auth.Principal{
-				Role: roleMember, Kind: auth.KindAPIKey, AgentID: agentOne, Scope: test.issuer, AgentScope: test.agent,
+			got, err := test.who.Issue(test.rule, test.requested, list("default:user")).Get()
+
+			if test.refused {
+				if !errors.Is(err, scope.ErrExceedsIssuer) {
+					t.Fatalf("Issue = %v, %v, want the refusal", got.List(), err)
+				}
+
+				if len(got.List()) != 0 {
+					t.Errorf("a refusal returned the list %v", got.List())
+				}
+
+				return
 			}
 
-			if got := who.MayIssue(test.wanted); got != test.want {
-				t.Errorf("MayIssue(%v) with %v = %v, want %v", test.wanted, test.issuer, got, test.want)
+			if err != nil || !slices.Equal(got.List(), scope.List(test.want)) || got.JSON() != scope.List(test.want).JSON() {
+				t.Errorf("Issue = %v, %v, want %v", got.List(), err, test.want)
 			}
 		})
 	}
 }
 
-// TestMayIssueNeverExceedsTheIssuer: a list that may be issued never expands to more than the issuer's own.
-func TestMayIssueNeverExceedsTheIssuer(t *testing.T) {
-	t.Parallel()
-
-	names := []string{
-		scope.DefaultSession, scope.DefaultUser, scope.DefaultAgent, "agent:read", "agent:create", "key:read",
-		"member:revoke", "user:read", "nope:read",
-	}
-
+// powerset is every list of names, in every combination.
+func powerset(names []string) []scope.List {
 	lists := make([]scope.List, 0, 1<<len(names))
 
 	for mask := range 1 << len(names) {
-		var held scope.List
+		held := scope.List{}
 
 		for i, name := range names {
 			if mask&(1<<i) != 0 {
@@ -445,120 +514,71 @@ func TestMayIssueNeverExceedsTheIssuer(t *testing.T) {
 		lists = append(lists, held)
 	}
 
-	// Every issuer against a spread of wanted lists covers each name in each position.
-	for _, issuer := range lists {
-		who := auth.Principal{Scope: issuer}
-		held := issuer.Expand()
-
-		for step := 0; step < len(lists); step += 37 {
-			wanted := lists[step]
-			if !who.MayIssue(wanted) {
-				continue
-			}
-
-			for _, s := range wanted.Expand().Sorted() {
-				if !held.Has(s) {
-					t.Fatalf("%v may issue %v, which expands to %s that the issuer's list does not hold", issuer, wanted, s)
-				}
-			}
-		}
-	}
+	return lists
 }
 
-// TestMayIssueWithAgent: entries must be in both the credential's list and the
-// acting agent's, as written.
-func TestMayIssueWithAgent(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		agent  string
-		token  scope.List
-		held   scope.List
-		wanted scope.List
-		want   bool
-		common scope.List
-	}{
-		{"within both", "a1", list("agent:read", "org:read"), list("agent:read", "org:read", "key:read"),
-			list("agent:read"), true, list("agent:read", "org:read")},
-		{"the agent is narrower than the token", "a1", list("agent:read", "org:read"), list("agent:read"),
-			list("org:read"), false, list("agent:read")},
-		{"the token is narrower than the agent", "a1", list("agent:read"), list("agent:read", "org:read"),
-			list("org:read"), false, list("agent:read")},
-		{"disjoint lists allow only nothing", "a1", list("agent:read"), list("org:read"),
-			list("agent:read"), false, list()},
-		{"disjoint lists allow the empty list", "a1", list("agent:read"), list("org:read"), list(), true, list()},
-		{"the agent's list is empty", "a1", list("agent:read"), list(), list("agent:read"), false, list()},
-		{"the agent's list is empty and so is the request", "a1", list("agent:read"), list(), list(), true, list()},
-		{"the same lists, the request's order", "a1", list("agent:read", "org:read"), list("org:read", "agent:read"),
-			list("org:read", "agent:read"), true, list("agent:read", "org:read")},
-		{"a bundle is not an entry of a list of its members", "a1", list(scope.DefaultAgent), list("agent:read"),
-			list(scope.DefaultAgent), false, list()},
-		{"a bundle both hold, whole", "a1", list(scope.DefaultAgent), list(scope.DefaultAgent),
-			list(scope.DefaultAgent), true, list(scope.DefaultAgent)},
-		{"no agent acting is the credential's list alone", "", list("agent:read", "org:read"), list(),
-			list("org:read"), true, list("agent:read", "org:read")},
+// withinEffective reports a scope that wanted, issued under the strict rule, holds beyond who's effective scopes.
+func withinEffective(who auth.Principal, wanted scope.List) (scope.Scope, bool) {
+	issued, err := who.Issue(auth.Strict, &wanted, nil).Get()
+	if err != nil {
+		return "", true
 	}
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
+	effective := who.Authority().Effective()
 
-			who := auth.Principal{Kind: auth.KindOAuthAccess, AgentID: test.agent, Scope: test.token, AgentScope: test.held}
-
-			if got := who.MayIssueWithAgent(test.wanted); got != test.want {
-				t.Errorf("MayIssueWithAgent(%v) = %v, want %v", test.wanted, got, test.want)
-			}
-
-			if got := who.Common(); !slices.Equal(got, test.common) {
-				t.Errorf("Common() = %v, want %v", got, test.common)
-			}
-
-			// The default is always allowed, and nothing it holds is beyond the principal.
-			if !who.MayIssueWithAgent(who.Common()) {
-				t.Errorf("the default %v is refused", who.Common())
-			}
-		})
+	for _, s := range issued.List().Expand().Sorted() {
+		if !effective.Has(s) {
+			return s, false
+		}
 	}
+
+	return "", true
 }
 
-// TestMayIssueWithAgentNeverExceedsTheEffectiveScopes: an issuable list expands
-// to nothing that Effective does not allow the issuer.
-func TestMayIssueWithAgentNeverExceedsTheEffectiveScopes(t *testing.T) {
+// TestIssuedNeverExceedsTheEffectiveScopes: for every request, what is issued to a delegate under the strict rule
+// expands to nothing its own credential, narrowed by its agent, may not use. Only the person at a session is
+// exempt, and only a user's own key under the rule that lets a user choose.
+func TestIssuedNeverExceedsTheEffectiveScopes(t *testing.T) {
 	t.Parallel()
 
-	names := []string{scope.DefaultAgent, "agent:read", "agent:create", "org:read", "sandbox:create"}
+	lists := powerset([]string{
+		scope.DefaultAgent, scope.DefaultUser, "agent:read", "agent:create", "org:read", "sandbox:create",
+	})
 
-	lists := make([]scope.List, 0, 1<<len(names))
-
-	for mask := range 1 << len(names) {
-		var held scope.List
-
-		for i, name := range names {
-			if mask&(1<<i) != 0 {
-				held = append(held, name)
-			}
-		}
-
-		lists = append(lists, held)
-	}
-
-	for _, token := range lists {
-		for _, held := range lists {
-			who := auth.Principal{AgentID: "a1", Scope: token, AgentScope: held}
-			effective := who.Authority().Effective()
-
-			for _, wanted := range lists {
-				if !who.MayIssueWithAgent(wanted) {
-					continue
-				}
-
-				for _, s := range wanted.Expand().Sorted() {
-					if !effective.Has(s) {
-						t.Fatalf("token %v, agent %v may issue %v, which holds %s beyond the effective scopes", token, held, wanted, s)
+	for _, kind := range []string{auth.KindAPIKey, auth.KindOAuthAccess} {
+		for _, key := range lists {
+			for step := 0; step < len(lists); step += 5 {
+				for _, acting := range []*scope.List{nil, &lists[step]} {
+					for _, wanted := range lists {
+						if s, ok := withinEffective(issuer(kind, key, acting), wanted); !ok {
+							t.Fatalf("%s %v agent %v issued %v, which holds %s beyond the effective scopes", kind, key, acting, wanted, s)
+						}
 					}
 				}
 			}
 		}
+	}
+}
+
+// TestIssueKeyOnlyIgnoresTheAgent: the bound of a create that pins the new agent to the acting one is the
+// credential's own list, whatever the agent holds.
+func TestIssueKeyOnlyIgnoresTheAgent(t *testing.T) {
+	t.Parallel()
+
+	who := issuer(auth.KindAPIKey, list("key:read", "org:read"), listPtr("key:read"))
+
+	allowed, err := who.IssueKeyOnly(listPtr("org:read")).Get()
+	if err != nil || !slices.Equal(allowed.List(), list("org:read")) {
+		t.Errorf("IssueKeyOnly(org:read) = %v, %v, want it allowed: the agent's list is not this bound", allowed.List(), err)
+	}
+
+	_, err = who.IssueKeyOnly(listPtr("agent:read")).Get()
+	if !errors.Is(err, scope.ErrExceedsIssuer) {
+		t.Errorf("IssueKeyOnly(agent:read) = %v, want the refusal", err)
+	}
+
+	widest, err := who.IssueKeyOnly(nil).Get()
+	if err != nil || !slices.Equal(widest.List(), list("key:read", "org:read")) {
+		t.Errorf("IssueKeyOnly(nil) = %v, %v, want the credential's own list", widest.List(), err)
 	}
 }

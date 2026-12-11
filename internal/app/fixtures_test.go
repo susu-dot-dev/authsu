@@ -736,3 +736,21 @@ func migrationLimit(t *testing.T, pattern string) int {
 
 	return limit
 }
+
+// writtenThenRead is the batch of a write that changes `written` rows with no answer of their own and then reads the
+// row it left, as the key, agent and invitation writes do: each write is one change and the last statement is the
+// read of the row.
+func writtenThenRead(written int, row []any) []store.Result {
+	out := make([]store.Result, 0, written+1)
+
+	for range written {
+		out = append(out, store.Result{Changes: 1, Rows: nil})
+	}
+
+	return append(out, store.Result{Changes: 0, Rows: [][]any{row}})
+}
+
+// createBatch is the batch of a create that writes three rows and answers with none of them.
+func createBatch() []store.Result {
+	return []store.Result{{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}}
+}

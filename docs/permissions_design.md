@@ -40,13 +40,13 @@ A credential's scopes are stored with it when it is issued and never change. Eve
 
 The agent's list is its primary permission set, and every credential it holds only narrows it. This holds whatever the kind of credential: an API key and an OAuth token an agent holds are alike. A credential may name scopes its holder does not have; that is harmless because the role gate refuses them, and it is latent, so a later promotion would activate them. That is the price of issuing credentials with plain defaults, and it is why defaults are bundles and not snapshots.
 
-**A session is a user credential for this purpose.** It goes through the same calculation. A stronger step-up, if one is ever added, would be its own mechanism and not a smaller session.
+**A session is a user credential for this purpose.** It goes through the same calculation. Where a person's confirmation is needed, an approval supplies it ([approval_design.md](approval_design.md)).
 
 ## One credential per request, told apart by kind
 
 A request presents exactly one credential, from one place. A request carrying two is refused whole, because accepting either would let whoever controls the other choose. Each kind is told apart by its own tag, so a session cannot be passed off as a key, a refresh token is no credential at all, and an OAuth token is never resolved as a key or the reverse.
 
-An OAuth access token is an API key in everything the calculation says. It differs in being held by an outside service, so a route accepts it only by declaring so, and it never carries the platform administrator's override ([oauth_design.md](oauth_design.md)).
+An OAuth access token is an API key in everything the calculation says. It differs in being held by an outside service, so a route accepts it only by declaring so ([oauth_design.md](oauth_design.md)), and it has no reach of its own.
 
 ## Checks outside scopes
 
@@ -56,15 +56,17 @@ Each route declares all of this as data, so reviewing permissions is reading a t
 
 ## Issuing keys and creating agents
 
-**Issuing a key requires a person present and refuses agents.** A leaked key cannot be used to issue more keys, and an agent cannot issue keys for itself or its siblings. An agent's lifetime of keys is capped shorter than a user's, because an agent's credential is the one most likely to sit in software.
+**Making a credential or an agent needs the owner's approval, whoever asks.** A leaked key cannot make more keys, and an agent cannot make keys or agents for itself or its siblings, without the person confirming the exact request ([approval_design.md](approval_design.md)). Refusing agents outright was the alternative; an approval also covers a stolen session, and lets a person choose to let their agent ask. A new secret is only ever sent sealed to a key the request names, except to a browser. An agent's keys live shorter than a user's, because an agent's credential is the one most likely to sit in software.
 
-**Creating an agent is bounded by who asks.** A user chooses freely, because the role and the lists bound every request anyway, and creating agents programmatically from a user's key is deliberate. An agent may create only an agent no more capable than itself, and the rule is a literal one: a new agent's lists must be contained, as written, in the creator's. Literal containment is what keeps it simple, because if one list is contained in another its expansion is contained in the other's however the bundles change later. An OAuth token creates agents only inside a sandbox, chosen against the token and its agent together.
+**What a credential issues is bounded by construction, and an approval is not the bound.** The store accepts only a scope list bounded by its issuer: the issuer's own list, narrowed by the acting agent's. The one person who is not bounded is the person at a passkey session, whose limit is the role. Widening is therefore a named choice at the point it is made, and it is judged again in the write, so an agent narrowed or revoked after its request was verified cannot create a wider one.
 
-Whatever bounds a new agent is a condition of the write that creates it and read from the creating agent's row there, so an agent narrowed or revoked after its request was verified cannot create a wider one. No agent is recorded as the creator of another: agents are flat under their user.
+**An agent creates only an agent no more capable than itself.** The rule is literal: a new agent's lists must be contained, as written, in the creator's, which stays true however the bundles change later. A user chooses freely, because the role and the lists bound every request anyway.
+
+**An agent may change or end its siblings, and itself, only with the owner's approval, and may only narrow.** Agents are flat under their user and record no creator, so there is no parent to bound a change by. Only the person at a passkey session may add to an agent's app scopes; every other credential may only take them away.
 
 ## Revocation
 
-Revoking the credential making the request needs no scope, so a credential with nothing can still sign itself out. Revoking the user's other credentials is a scope agents may never use, because agents are flat under their user and one could otherwise revoke its siblings. Revoking everything a user holds is the simple recovery from a leak, because every credential, an agent's included, belongs to the user. Authorization sits in the write itself, so nothing revoked between being resolved and acting can act.
+Revoking the credential making the request needs no scope, so a credential with nothing can still sign itself out. Revoking any other credential needs the scope and the owner's approval. Revoking everything a user holds is the simple recovery from a leak, because every credential, an agent's included, belongs to the user. Authorization sits in the write itself, so nothing revoked between being resolved and acting can act.
 
 ## 401 and 403 mean different things to a client
 

@@ -3,13 +3,13 @@ package users_test
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -24,7 +24,7 @@ func TestRevokeNeedsAnApproval(t *testing.T) {
 	const pending = "01890000-0000-7000-8000-0000000000f0"
 
 	needed := func(id string) string {
-		return `{"error":{"code":"approval_needed","message":"an administrator's approval is needed",` +
+		return `{"error":{"code":"approval_needed","message":"an approval is needed",` +
 			`"data":{"approvalId":"` + id + `"}}}` + "\n"
 	}
 
@@ -52,7 +52,7 @@ func TestRevokeNeedsAnApproval(t *testing.T) {
 		},
 		{
 			name:      "no approval creates one and asks for it",
-			approvals: func(a *fakeApprovals) { a.match, a.found = store.ApprovalMatch{}, false },
+			approvals: func(a *fakeApprovals) { a.none() },
 			status:    http.StatusForbidden, created: 1,
 		},
 		{
@@ -118,7 +118,8 @@ func TestRevokeApprovalCoversExactlyTheAccount(t *testing.T) {
 
 	const other = "01890000-0000-7000-8000-0000000000ab"
 
-	ask := func(admin, target string) []byte {
+	// ask is the hash of the request an administrator makes to revoke an account.
+	ask := func(admin, target string) string {
 		rg := newRig(t)
 		cookie := rg.signIn(admin, roleAdmin)
 		rg.store.revoked = userRow(target)
@@ -132,27 +133,27 @@ func TestRevokeApprovalCoversExactlyTheAccount(t *testing.T) {
 			t.Fatalf("approvals asked about %d requests, want 1", len(rg.approvals.matched))
 		}
 
-		return rg.approvals.matched[0]
+		return string(rg.approvals.matched[0])
 	}
 
-	same := string(ask(adminID, targetID))
+	base := ask(adminID, targetID)
 
 	cases := []struct {
 		name         string
 		admin, other string
-		want         bool
+		same         bool
 	}{
-		{"the same administrator and account", adminID, targetID, true},
-		{"another account", adminID, other, false},
-		{"another administrator", otherID, targetID, false},
+		{"the same request again", adminID, targetID, true},
+		{"the account", adminID, other, false},
+		{"the administrator", otherID, targetID, false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := string(ask(tc.admin, tc.other)) == same; got != tc.want {
-				t.Errorf("hash equals the first request's = %t, want %t", got, tc.want)
+			if got := ask(tc.admin, tc.other) == base; got != tc.same {
+				t.Errorf("hash equals the base request's = %t, want %t", got, tc.same)
 			}
 		})
 	}
@@ -164,7 +165,7 @@ func TestRevokeStoresWhatTheConsentPageShows(t *testing.T) {
 
 	rg := newRig(t)
 	cookie := rg.signIn(adminID, roleAdmin)
-	rg.approvals.match, rg.approvals.found = store.ApprovalMatch{}, false
+	rg.approvals.none()
 
 	rg.as(cookie, http.MethodDelete, itemPrefix+targetID)
 
@@ -571,8 +572,9 @@ func TestRevokeRefusesCredentialsBeforeAnyApproval(t *testing.T) {
 }
 
 // TestRevokeGateByCredential: whichever credential is let through, it is asked for an approval, which is recorded as
-// made by that credential; the approved request is used once and its revocation's event names the approval and the
-// credential that presented it. The same request by another administrator's credential finds no approval.
+// made by that credential; the approved request is used once, by the credential that asked, and its revocation's event
+// names the approval and that credential. The same request by another administrator, or by another credential of the
+// same administrator, finds no approval, even once the first credential's has been approved.
 func TestRevokeGateByCredential(t *testing.T) {
 	t.Parallel()
 
@@ -584,14 +586,17 @@ func TestRevokeGateByCredential(t *testing.T) {
 			books := rg.realApprovals()
 			rg.store.revoked = userRow(targetID)
 
-			send := func(owner string) *httptest.ResponseRecorder {
+			// A request signed as the credential, which is held fixed: sending it again is the same credential.
+			signed := func(owner string) request {
 				req := cred.request(rg, owner)
 				req.method, req.target = http.MethodDelete, itemPrefix+targetID
 
-				return rg.do(req)
+				return req
 			}
 
-			asked := send(adminID)
+			asker := signed(adminID)
+
+			asked := rg.do(asker)
 			if asked.Code != http.StatusForbidden {
 				t.Fatalf("response = %d %s, want 403 approval_needed", asked.Code, asked.Body.String())
 			}
@@ -599,12 +604,17 @@ func TestRevokeGateByCredential(t *testing.T) {
 			approved := approvalIDOf(t, asked.Body.Bytes())
 			books.approve(approved)
 
-			if other := send(otherID); approvalIDOf(t, other.Body.Bytes()) == approved || len(rg.store.calls) != 0 {
-				t.Fatalf("another administrator's %s = %d %s, want a new approval and no revocation",
-					cred.name, other.Code, other.Body.String())
+			for name, other := range map[string]request{
+				"another administrator's credential":           signed(otherID),
+				"another credential of the same administrator": signed(adminID),
+			} {
+				got := rg.do(other)
+				if approvalIDOf(t, got.Body.Bytes()) == approved || len(rg.store.calls) != 0 {
+					t.Fatalf("%s = %d %s, want a new approval and no revocation", name, got.Code, got.Body.String())
+				}
 			}
 
-			if ran := send(adminID); ran.Code != http.StatusOK || len(rg.store.calls) != 1 {
+			if ran := rg.do(asker); ran.Code != http.StatusOK || len(rg.store.calls) != 1 {
 				t.Fatalf("the approved request = %d %s with %d store calls, want it to run once",
 					ran.Code, ran.Body.String(), len(rg.store.calls))
 			}
@@ -621,5 +631,29 @@ func wantRevokeEvent(t *testing.T, rg *rig, kind string) {
 	if len(rg.store.audits) != 1 || rg.store.audits[0].CredentialKind != kind ||
 		rg.store.audits[0].ApprovalID == "" || rg.store.audits[0].Type != store.EventUserRevoke {
 		t.Errorf("audits = %+v, want one user.revoke by a %s naming the approval used", rg.store.audits, kind)
+	}
+}
+
+// TestTheLargestLegitimateRequestStoresDetailsTheApprovalAccepts: the revocation names the account by its id alone,
+// so the details it stores are small, and the approval's own parser accepts them.
+func TestTheLargestLegitimateRequestStoresDetailsTheApprovalAccepts(t *testing.T) {
+	t.Parallel()
+
+	rg := newRig(t)
+	rg.approvals.none()
+
+	rec := rg.as(rg.signIn(adminID, roleAdmin), http.MethodDelete, itemPrefix+targetID)
+
+	if rec.Code != http.StatusForbidden || len(rg.approvals.created) != 1 {
+		t.Fatalf("response = %d %.200s with %d approvals created, want 403 and one", rec.Code, rec.Body,
+			len(rg.approvals.created))
+	}
+
+	details := rg.approvals.created[0].Details.String()
+
+	_, err := input.ParseApprovalDetails(details)
+	if err != nil {
+		t.Errorf("stored details of %d bytes (bound %d) are refused: %v", len(details),
+			input.MaxApprovalDetailsBytes, err)
 	}
 }

@@ -2,9 +2,9 @@
 
 package e2e_test
 
-// This file is the administrator's half of an approval, for the routes that need one: send plays the person at the
-// approval page. A request that is told approval_needed has its administrator approve it with the real passkey
-// ceremony, and is sent again, so every test of a gated route exercises the real flow. request.noApprove shows the
+// This file is the owner's half of an approval, for the routes that need one: send plays the person at the approval
+// page. A request that is told approval_needed has its owner approve it with the real passkey ceremony, and is sent
+// again, so every test of a gated route exercises the real flow. request.noApprove shows the
 // refusal itself. See docs/approval_design.md.
 
 import (
@@ -127,17 +127,28 @@ func prepareApprovers(t *testing.T, users ...string) {
 	}
 }
 
-// gatedRequest reports whether the request is for a route whose changes need an administrator's approval: an MCP
-// tool call may be, so it is judged by its answer.
+// gatedRequest reports whether the request is for a route whose changes need its owner's approval: an MCP tool call
+// may be, so it is judged by its answer.
 func gatedRequest(r request) bool { return gatedRoute(r) || r.path == pathMCP }
 
-// gatedRoute reports whether the request is one of the routes whose changes need an administrator's approval.
+// gatedPrefixes are the collections of the routes whose item routes are all gated, under the plain and the platform
+// copy: each needs an approval for a change, and none for a read, which is told by the method.
+var gatedPrefixes = []string{ //nolint:gochecknoglobals // the table of gated collections, read by every request
+	pathInvitation, pathUser, pathKey, pathAgent, pathMember, pathOrg, "/api/admin/member", "/api/admin/org",
+}
+
+// gatedRoute reports whether the request is one of the routes whose changes need an approval.
 func gatedRoute(r request) bool {
 	switch {
-	case r.method == http.MethodPost && r.path == pathInvitation:
+	case r.method == http.MethodPost && (r.path == pathInvitation || r.path == pathKey || r.path == pathAgent ||
+		r.path == pathAddPasskeyFinish):
 		return true
 	case r.method == http.MethodPatch || r.method == http.MethodDelete:
-		return strings.HasPrefix(r.path, pathInvitation+"/") || strings.HasPrefix(r.path, pathUser+"/")
+		for _, prefix := range gatedPrefixes {
+			if strings.HasPrefix(r.path, prefix+"/") {
+				return true
+			}
+		}
 	}
 
 	return false

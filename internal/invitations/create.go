@@ -93,12 +93,12 @@ type createSubject struct {
 }
 
 // parseCreateRequest is the create route's parse: the body into a command, and the subject the approval covers.
-func (h *handlers) parseCreateRequest(call *auth.Call) (createCommand, auth.Subject, error) {
+func (h *handlers) parseCreateRequest(call *auth.Call) (createCommand, auth.Asked, error) {
 	cmd, err := httpapi.Decode[createBody](call.Request).
 		Then(func(body createBody) (createCommand, error) { return h.parseCreate(call.Principal, body).Get() }).
 		Get()
 	if err != nil {
-		return createCommand{}, nil, err //nolint:wrapcheck // every error in the chain is already classified
+		return createCommand{}, auth.Asked{}, err //nolint:wrapcheck // every error in the chain is already classified
 	}
 
 	expires := "default"
@@ -116,7 +116,7 @@ func (h *handlers) parseCreateRequest(call *auth.Call) (createCommand, auth.Subj
 		subject.Organization, subject.OrganizationRole = cmd.org.OrgID().String(), cmd.org.Role().String()
 	}
 
-	return cmd, subject, nil
+	return cmd, auth.Asked{Subject: subject, Target: auth.PlatformTarget()}, nil
 }
 
 // create answers POST /api/invitation. Only the token's hash is stored.

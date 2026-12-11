@@ -2,6 +2,7 @@ package scope
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 
@@ -126,4 +127,63 @@ func (l List) SubsetOf(of List) bool {
 	}
 
 	return true
+}
+
+// Issued is a scope list that has been checked against what its issuer holds,
+// so storing it can never give a credential more than the credential that
+// created it. Only Bound and Unbounded make one; its zero value is the
+// empty list, which grants nothing.
+type Issued struct{ list List }
+
+// Bound returns requested as an Issued when every entry is an entry of the
+// issuer's own list and, when an agent acts, of the agent's list too, compared
+// as written. A nil requested is the widest list the bounds allow, never wider
+// than them. It is the one way to bound a list, whatever the issuer's kind.
+func Bound(issuer List, agent *List, requested *List) result.Result[Issued] {
+	widest := issuer
+
+	if agent != nil {
+		widest = common(issuer, *agent)
+	}
+
+	if requested == nil {
+		return result.Ok(Issued{list: slices.Clone(widest)})
+	}
+
+	if !requested.SubsetOf(widest) {
+		return result.Fail[Issued](ErrExceedsIssuer)
+	}
+
+	return result.Ok(Issued{list: slices.Clone(*requested)})
+}
+
+// Unbounded is a list issued without a bound: the exception, for an issuer that
+// is the person themself, whose authority is limited by role and not by a list
+// (docs/permissions_design.md). Every call site is a decision to widen.
+func Unbounded(requested List) Issued { return Issued{list: slices.Clone(requested)} }
+
+// ErrExceedsIssuer is why Bound refused a list: it names an entry its issuer
+// does not hold.
+var ErrExceedsIssuer = errors.New("the scope list holds an entry its issuer does not")
+
+// List is the checked list, for the response and the write.
+func (i Issued) List() List { return slices.Clone(i.list) }
+
+// JSON is the stored form of the list.
+func (i Issued) JSON() string { return i.list.JSON() }
+
+// Claim is a copy of the list for a JSON response, never nil.
+func (i Issued) Claim() []string { return i.list.Claim() }
+
+// common is the entries of a that b also holds, in a's order.
+func common(a, b List) List {
+	both := List{}
+
+	for _, name := range a {
+		if slices.Contains(b, name) {
+			both = append(both, name)
+		}
+	}
+
+	return both
 }

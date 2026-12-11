@@ -242,13 +242,11 @@ func agentReadOps(t *testing.T) []agentOp {
 		{
 			name: "patch", rejected: store.CodeAgentUpdateRejected, one: true,
 
-			outcome: func(rows ...[]any) outcome {
-				return outcome{results: []store.Result{{Changes: 1, Rows: nil}, {Changes: 0, Rows: rows}}, err: nil}
-			},
+			outcome: func(rows ...[]any) outcome { return patchRead(1, rows...) },
 			call: func(s *store.Store) ([]store.Agent, error) {
 				return single(s.PatchAgent(ctx, agentOwner, id, store.AgentPatch{
 					Name: &name, Labels: mustAgentLabelPatch(t, nil, nil), MaxLabels: input.MaxLabelsPerAgent,
-				}))
+				}, now, anEvent(store.EventAgentUpdate)))
 			},
 		},
 		{
@@ -809,52 +807,52 @@ func createAgentCases(t *testing.T) []createAgentCase {
 	return []createAgentCase{
 		{name: "a typical agent", agent: store.NewAgent{
 			Audit: agentCreateEvent,
-			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
-			KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
+			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: issuedOf("default:agent"),
+			KeyScope: issuedOf("agent:read"), MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 			KeyExpiresAt: expires, CreatedAt: now,
 		}},
 		{name: "a multibyte name and another limit", agent: store.NewAgent{
 			Audit: agentCreateEvent,
-			ID:    agentCursorID, Owner: "user-2", Name: mustAgentName(t, "ボット 🤖"), Scopes: `[]`,
-			KeyScope: `[]`, MaxActive: 1, KeyID: "key-2", KeyHash: hashOf(2), KeyExpiresAt: expires.Add(time.Hour),
+			ID:    agentCursorID, Owner: "user-2", Name: mustAgentName(t, "ボット 🤖"), Scopes: issuedOf(),
+			KeyScope: issuedOf(), MaxActive: 1, KeyID: "key-2", KeyHash: hashOf(2), KeyExpiresAt: expires.Add(time.Hour),
 			CreatedAt: now.Add(time.Minute),
 		}},
 		{name: "one label", labels: []string{"prod"}, agent: store.NewAgent{
 			Audit: agentCreateEvent,
-			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
-			KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
+			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: issuedOf("default:agent"),
+			KeyScope: issuedOf("agent:read"), MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 			KeyExpiresAt: expires, CreatedAt: now, Labels: mustAgentLabelSet(t, "prod"),
 		}},
 		{name: "labels are written in the order sent, not sorted", labels: []string{"zeta", "alpha", "mid"},
 			agent: store.NewAgent{
 				Audit: agentCreateEvent,
-				ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
-				KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
+				ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: issuedOf("default:agent"),
+				KeyScope: issuedOf("agent:read"), MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 				KeyExpiresAt: expires, CreatedAt: now, Labels: mustAgentLabelSet(t, "zeta", "alpha", "mid"),
 			}},
 		{name: "with a profile", agent: store.NewAgent{
 			Audit: agentCreateEvent,
-			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
-			KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
+			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: issuedOf("default:agent"),
+			KeyScope: issuedOf("agent:read"), MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 			KeyExpiresAt: expires, CreatedAt: now, Profile: mustAgentProfile(t, "pixel-cat_2"),
 		}},
 		{name: "in a sandbox", agent: store.NewAgent{
 			Audit: agentCreateEvent,
-			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
-			KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
+			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: issuedOf("default:agent"),
+			KeyScope: issuedOf("agent:read"), MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 			KeyExpiresAt: expires, CreatedAt: now, Sandbox: mustAgentSandboxID(t, agentSandbox),
 		}},
 		{name: "in a sandbox, with labels", labels: []string{"b", "a"}, agent: store.NewAgent{
 			Audit: agentCreateEvent,
-			ID:    agentCursorID, Owner: "user-2", Name: mustAgentName(t, "ボット 🤖"), Scopes: `[]`,
-			KeyScope: `[]`, MaxActive: 1, KeyID: "key-2", KeyHash: hashOf(2), KeyExpiresAt: expires.Add(time.Hour),
+			ID:    agentCursorID, Owner: "user-2", Name: mustAgentName(t, "ボット 🤖"), Scopes: issuedOf(),
+			KeyScope: issuedOf(), MaxActive: 1, KeyID: "key-2", KeyHash: hashOf(2), KeyExpiresAt: expires.Add(time.Hour),
 			CreatedAt: now.Add(time.Minute), Labels: mustAgentLabelSet(t, "b", "a"),
 			Sandbox: mustAgentSandboxID(t, agentOtherSandbox),
 		}},
 		{name: "the most labels, each the longest", labels: longestLabelSet(), agent: store.NewAgent{
 			Audit: agentCreateEvent,
-			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: `["default:agent"]`,
-			KeyScope: `["agent:read"]`, MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
+			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: issuedOf("default:agent"),
+			KeyScope: issuedOf("agent:read"), MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
 			KeyExpiresAt: expires, CreatedAt: now, Labels: mustAgentLabelSet(t, longestLabelSet()...),
 		}},
 	}
@@ -927,7 +925,7 @@ func createAgentWant(test createAgentCase) []wantStatement {
 		{
 			fragments: agentInsertFragments(),
 			args: []any{
-				agent.ID, agent.Name.String(), agent.Scopes, agent.CreatedAt.Unix(),
+				agent.ID, agent.Name.String(), agent.Scopes.JSON(), agent.CreatedAt.Unix(),
 				agent.Owner, int64(agent.MaxActive), agent.Profile.JSON(), agent.AppScopes.JSON(), nil,
 				sandbox, store.OrgKindSandbox,
 			},
@@ -946,7 +944,7 @@ func createAgentWant(test createAgentCase) []wantStatement {
 				"(SELECT id FROM agents WHERE id = ?3)",
 				"(SELECT name FROM agents WHERE id = ?3)",
 			},
-			args: []any{agent.KeyID, store.KindAPIKey, agent.ID, agent.KeyScope},
+			args: []any{agent.KeyID, store.KindAPIKey, agent.ID, agent.KeyScope.JSON()},
 		},
 	}
 
@@ -971,13 +969,13 @@ func TestCreateAgentStatements(t *testing.T) {
 				sandbox = agent.Sandbox.String()
 			}
 
-			fake := newFake(createdAgent(row(agent.Scopes, sandbox, agent.AppScopes.JSON()), test.labels...))
+			fake := newFake(createdAgent(row(agent.Scopes.JSON(), sandbox, agent.AppScopes.JSON()), test.labels...))
 
 			stored, err := fake.store().CreateAgent(context.Background(), agent)
 			checkErr(t, err, nil)
 
-			if stored.Scopes != agent.Scopes || stored.SandboxID != agent.Sandbox.String() {
-				t.Errorf("stored = %+v, want scopes %q in sandbox %q", stored, agent.Scopes, agent.Sandbox.String())
+			if stored.Scopes != agent.Scopes.JSON() || stored.SandboxID != agent.Sandbox.String() {
+				t.Errorf("stored = %+v, want scopes %q in sandbox %q", stored, agent.Scopes.JSON(), agent.Sandbox.String())
 			}
 
 			want := createAgentWant(test)
@@ -1026,7 +1024,7 @@ func TestSandboxExpiryIsExclusiveAtTheRequestSecond(t *testing.T) {
 			t.Parallel()
 
 			agent := store.NewAgent{
-				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: "[]", KeyScope: "[]",
+				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: issuedOf(), KeyScope: issuedOf(),
 				MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1), KeyExpiresAt: test.at, CreatedAt: test.at,
 				CreatedBy: test.by,
 			}
@@ -1085,7 +1083,7 @@ func TestCreateAgentFailures(t *testing.T) {
 	runFailures(t, 4, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
-				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: "[]", KeyScope: "[]",
+				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: issuedOf(), KeyScope: issuedOf(),
 				MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(3), KeyExpiresAt: now, CreatedAt: now,
 			}))
 		})
@@ -1099,7 +1097,7 @@ func TestCreateAgentWithLabelsFailures(t *testing.T) {
 	runFailures(t, 6, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
-				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: "[]", KeyScope: "[]",
+				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: issuedOf(), KeyScope: issuedOf(),
 				MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(3), KeyExpiresAt: now, CreatedAt: now,
 				Labels: mustAgentLabelSet(t, "a", "b"),
 			}))
@@ -1132,7 +1130,7 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 	expires := time.Unix(1_707_776_123, 0)
 	agent := store.NewAgent{
 		ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "child"),
-		Scopes: `["user:read"]`, KeyScope: `["default:agent"]`, CreatedBy: agentCursorID,
+		Scopes: issuedOf("user:read"), KeyScope: issuedOf("default:agent"), CreatedBy: agentCursorID,
 		Sandbox: mustAgentSandboxID(t, agentOtherSandbox),
 
 		Profile:   mustAgentProfile(t, "pixel-cat"),
@@ -1171,7 +1169,7 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 		},
 		wantStatement{
 			fragments: []string{"(SELECT user_id FROM agents WHERE id = ?3)"},
-			args:      []any{agent.KeyID, store.KindAPIKey, agent.ID, agent.KeyScope},
+			args:      []any{agent.KeyID, store.KindAPIKey, agent.ID, agent.KeyScope.JSON()},
 		},
 	)
 
@@ -1184,7 +1182,7 @@ func wantNothingTheRequestChose(t *testing.T, batch []store.Statement, agent sto
 	t.Helper()
 
 	for _, arg := range batch[0].Args {
-		if arg == agent.Scopes {
+		if arg == agent.Scopes.JSON() {
 			t.Error("the request's scopes were bound in an agent's create; they must come from the creating agent's row")
 		}
 
@@ -1205,7 +1203,7 @@ func TestCreateAgentByAgentFailures(t *testing.T) {
 	runFailures(t, 4, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
-				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: "[]", KeyScope: "[]",
+				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: issuedOf(), KeyScope: issuedOf(),
 				CreatedBy: agentCursorID, AppScopesBoundBy: agentCursorID,
 				MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(3), KeyExpiresAt: now, CreatedAt: now,
 			}))
@@ -1262,7 +1260,7 @@ func TestCreateAgentResultShape(t *testing.T) {
 			fake := newFake(test.out)
 
 			stored, err := fake.store().CreateAgent(context.Background(), store.NewAgent{
-				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: "[]", KeyScope: "[]",
+				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: issuedOf(), KeyScope: issuedOf(),
 				MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(3), KeyExpiresAt: now, CreatedAt: now,
 			})
 
@@ -1281,7 +1279,7 @@ func TestCreateAgentInASandboxFailures(t *testing.T) {
 	runFailures(t, 4, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
-				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: "[]", KeyScope: "[]",
+				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: issuedOf(), KeyScope: issuedOf(),
 				MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(3), KeyExpiresAt: now, CreatedAt: now,
 				Sandbox: mustAgentSandboxID(t, agentSandbox),
 			}))
@@ -1344,7 +1342,7 @@ func TestCreateAgentClassifiesItsConflicts(t *testing.T) {
 
 				agent := build(t)
 				agent.ID, agent.Owner, agent.Name = agentTarget, agentOwner, mustAgentName(t, "bot")
-				agent.Scopes, agent.KeyScope, agent.MaxActive = "[]", "[]", 25
+				agent.Scopes, agent.KeyScope, agent.MaxActive = issuedOf(), issuedOf(), 25
 				agent.KeyID, agent.KeyHash, agent.KeyExpiresAt, agent.CreatedAt = "key-1", hashOf(3), now, now
 
 				_, err := newFake(failing(test.cause)).store().CreateAgent(context.Background(), agent)
@@ -1396,7 +1394,7 @@ func TestCreateAgentHasNoGuards(t *testing.T) {
 
 			agent := test.agent
 			agent.ID, agent.Owner, agent.Name, agent.Scopes, agent.KeyScope = agentTarget, agentOwner,
-				mustAgentName(t, "bot"), "[]", "[]"
+				mustAgentName(t, "bot"), issuedOf(), issuedOf()
 			agent.MaxActive, agent.KeyID, agent.KeyHash, agent.KeyExpiresAt, agent.CreatedAt = 25, "key-1", hashOf(3), now, now
 
 			var sandbox any
@@ -1444,8 +1442,10 @@ func labelsJSON(labels ...string) string {
 }
 
 func patchRead(writes int, rows ...[]any) outcome {
-	results := make([]store.Result, writes+1)
-	results[writes] = store.Result{Changes: 0, Rows: rows}
+	// The event that records the patch follows the first write, and the read comes last.
+	events := min(writes, 1)
+	results := make([]store.Result, writes+events+1)
+	results[writes+events] = store.Result{Changes: 0, Rows: rows}
 
 	return outcome{results: results, err: nil}
 }
@@ -1489,7 +1489,7 @@ func TestPatchAgentOutcomes(t *testing.T) {
 
 			got, err := fake.store().PatchAgent(context.Background(), agentOwner, mustAgentID(t), store.AgentPatch{
 				Name: &name, Labels: mustAgentLabelPatch(t, nil, nil), MaxLabels: 20,
-			})
+			}, now, anEvent(store.EventAgentUpdate))
 
 			if !errors.Is(err, test.err) {
 				t.Fatalf("error = %v, want %v", err, test.err)
@@ -1527,16 +1527,18 @@ func patchProfile(profile input.AgentProfilePatch) wantStatement {
 	}
 }
 
-func patchAppScopes(list audience.AppScopes) wantStatement {
+// patchAppScopes is the write of a list; narrow is 1 when the list must be within the agent's own, else 0.
+func patchAppScopes(list audience.AppScopes, narrow int64) wantStatement {
 	return wantStatement{
 		fragments: []string{
 			"UPDATE agents",
 
-			"SET app_scopes = ?1",
+			"SET app_scopes = CASE WHEN ?4 = 0 OR NOT EXISTS (SELECT 1 FROM json_each(?1) n",
+			"WHERE NOT EXISTS (SELECT 1 FROM json_each(agents.app_scopes) h WHERE h.value = n.value)) THEN ?1 END",
 
 			"WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
 		},
-		args: []any{list.JSON(), agentTarget, agentOwner},
+		args: []any{list.JSON(), agentTarget, agentOwner, narrow},
 	}
 }
 
@@ -1587,6 +1589,7 @@ func TestPatchAgentStatements(t *testing.T) {
 	name := mustAgentName(t, "ボット 🤖")
 	none := mustAgentLabelPatch(t, nil, nil)
 	read := patchReadStatement()
+	ev := wantEventIfChanged(anEvent(store.EventAgentUpdate), now)
 	sprite := mustAgentProfilePatch(t, map[string]*string{"sprite": new("pixel-cat")})
 	some, cleared := appScopesNamed("mcp:write", "pages:read"), audience.NoAppScopes()
 
@@ -1598,17 +1601,22 @@ func TestPatchAgentStatements(t *testing.T) {
 		{
 			name:  "app scopes alone",
 			patch: store.AgentPatch{AppScopes: &some, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{patchAppScopes(some), read},
+			want:  []wantStatement{patchAppScopes(some, 0), ev, read},
+		},
+		{
+			name:  "app scopes by a caller that may only narrow bind the bound",
+			patch: store.AgentPatch{AppScopes: &some, Labels: none, MaxLabels: 20, NarrowOnly: true},
+			want:  []wantStatement{patchAppScopes(some, 1), ev, read},
 		},
 		{
 			name:  "an empty list clears them, and is a write",
 			patch: store.AgentPatch{AppScopes: &cleared, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{patchAppScopes(cleared), read},
+			want:  []wantStatement{patchAppScopes(cleared, 0), ev, read},
 		},
 		{
 			name:  "absent app scopes are not written",
 			patch: store.AgentPatch{Name: &name, AppScopes: nil, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{patchRename(name), read},
+			want:  []wantStatement{patchRename(name), ev, read},
 		},
 		{
 			name:  "nothing but the read",
@@ -1618,27 +1626,27 @@ func TestPatchAgentStatements(t *testing.T) {
 		{
 			name:  "a rename",
 			patch: store.AgentPatch{Name: &name, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{patchRename(name), read},
+			want:  []wantStatement{patchRename(name), ev, read},
 		},
 		{
 			name:  "one addition",
 			patch: store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, []string{"a"}, nil), MaxLabels: 20},
-			want:  []wantStatement{patchAddition("a", 20), read},
+			want:  []wantStatement{patchAddition("a", 20), ev, read},
 		},
 		{
 			name:  "one removal",
 			patch: store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, nil, []string{"a"}), MaxLabels: 20},
-			want:  []wantStatement{patchRemoval("a"), read},
+			want:  []wantStatement{patchRemoval("a"), ev, read},
 		},
 		{
 			name: "everything: rename, profile, app scopes, removals in order, additions in order, read",
 			patch: store.AgentPatch{
 				Name: &name, Profile: &sprite, AppScopes: &some,
 				Labels:    mustAgentLabelPatch(t, []string{"z", "b"}, []string{"y", "c"}),
-				MaxLabels: 7,
+				MaxLabels: 7, NarrowOnly: true,
 			},
 			want: []wantStatement{
-				patchRename(name), patchProfile(sprite), patchAppScopes(some), patchRemoval("y"), patchRemoval("c"),
+				patchRename(name), ev, patchProfile(sprite), patchAppScopes(some, 1), patchRemoval("y"), patchRemoval("c"),
 				patchAddition("z", 7), patchAddition("b", 7), read,
 			},
 		},
@@ -1648,9 +1656,11 @@ func TestPatchAgentStatements(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(patchRead(len(test.want)-1, agentRow()))
+			// Every statement but the event and the read is a write; a patch with none has no event either.
+			fake := newFake(patchRead(max(len(test.want)-2, 0), agentRow()))
 
-			_, err := fake.store().PatchAgent(context.Background(), agentOwner, mustAgentID(t), test.patch)
+			_, err := fake.store().PatchAgent(
+				context.Background(), agentOwner, mustAgentID(t), test.patch, now, anEvent(store.EventAgentUpdate))
 			checkErr(t, err, nil)
 
 			checkBatch(t, fake, test.want...)
@@ -1674,10 +1684,11 @@ func TestPatchAgentProfileStatement(t *testing.T) {
 
 			_, err := fake.store().PatchAgent(context.Background(), agentOwner, mustAgentID(t), store.AgentPatch{
 				Name: nil, Profile: &profile, Labels: mustAgentLabelPatch(t, nil, nil), MaxLabels: 20,
-			})
+			}, now, anEvent(store.EventAgentUpdate))
 			checkErr(t, err, nil)
 
-			checkBatch(t, fake, patchProfile(profile), patchReadStatement())
+			checkBatch(t, fake, patchProfile(profile), wantEventIfChanged(anEvent(store.EventAgentUpdate), now),
+				patchReadStatement())
 		})
 	}
 }
@@ -1692,7 +1703,7 @@ func TestPatchAgentTheLabelCapIsTheCallers(t *testing.T) {
 
 	_, err := fake.store().PatchAgent(context.Background(), agentOwner, mustAgentID(t), store.AgentPatch{
 		Name: nil, Labels: mustAgentLabelPatch(t, []string{"a"}, nil), MaxLabels: 20,
-	})
+	}, now, anEvent(store.EventAgentUpdate))
 
 	if !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("error = %v, want ErrConflict", err)
@@ -1708,13 +1719,14 @@ func TestPatchAgentFailures(t *testing.T) {
 
 	patch := store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, []string{"a"}, nil), MaxLabels: 20}
 
-	for _, f := range infraFailures(2, store.CodeAgentUpdateFailed, store.CodeAgentUpdateRejected, agentsUnavailable) {
+	for _, f := range infraFailures(3, store.CodeAgentUpdateFailed, store.CodeAgentUpdateRejected, agentsUnavailable) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 
 			fake := newFake(f.outcome)
 
-			_, err := fake.store().PatchAgent(context.Background(), agentOwner, mustAgentID(t), patch)
+			_, err := fake.store().PatchAgent(
+				context.Background(), agentOwner, mustAgentID(t), patch, now, anEvent(store.EventAgentUpdate))
 
 			checkFailure(t, err, f)
 
@@ -1754,7 +1766,8 @@ func TestPatchAgentDefects(t *testing.T) {
 
 			fake := newFake(patchRead(0, test.rows...))
 
-			got, err := fake.store().PatchAgent(context.Background(), agentOwner, mustAgentID(t), patch)
+			got, err := fake.store().PatchAgent(
+				context.Background(), agentOwner, mustAgentID(t), patch, now, anEvent(store.EventAgentUpdate))
 
 			checkErr(t, err, defectOf(store.CodeAgentUpdateRejected))
 

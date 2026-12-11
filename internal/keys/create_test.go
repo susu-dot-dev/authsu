@@ -1,3 +1,4 @@
+//nolint:goconst // table-driven tests repeat case names and inputs on purpose; a constant per row would hide the table
 package keys_test
 
 import (
@@ -10,7 +11,6 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -118,7 +118,8 @@ func checkWritten(t *testing.T, rg *rig, written store.NewKey) {
 	}
 
 	want := store.NewKey{
-		ID: newKeyID, Owner: userA, Name: name, Scope: defaultUserJSON, Hash: rg.issueCalls[0].issued.Hash,
+		ID: newKeyID, Owner: userA, Name: name, Scope: scope.Unbounded(keys.DefaultScopes()),
+		Hash:      rg.issueCalls[0].issued.Hash,
 		ExpiresAt: rg.now.Add(90 * 24 * time.Hour), MaxActive: keys.MaxKeysPerUser, CreatedAt: rg.now,
 		// The event names the new key.
 		Audit: eventFor(store.EventKeyCreate, newKeyID, session),
@@ -159,7 +160,7 @@ func checkToken(t *testing.T, token string, written store.NewKey) {
 		t.Errorf("stored hash = %x, want the SHA-256 of the token, %x", written.Hash, hash)
 	}
 
-	stored := string(written.Hash) + written.ID + written.Scope + written.Name.String()
+	stored := string(written.Hash) + written.ID + written.Scope.JSON() + written.Name.String()
 	if strings.Contains(stored, token) {
 		t.Error("the token itself reached the store")
 	}
@@ -206,7 +207,7 @@ func TestCreatedKeyIsTheUsersOwnKey(t *testing.T) {
 	// Store the row the way the database would, found by the hash that was written.
 	rg.creds.keys[string(written.Hash)] = store.ActiveAPIKey{
 		ID: written.ID, UserID: written.Owner, Role: roleMember, ExpiresAt: written.ExpiresAt,
-		AgentID: "", AgentScopes: "", Scope: written.Scope,
+		AgentID: "", AgentScopes: "", Scope: written.Scope.JSON(),
 	}
 
 	header := "Bearer " + response.Token
@@ -290,7 +291,7 @@ func TestCreateScopes(t *testing.T) {
 				t.Errorf("the body has no scopes array: %s", rec.Body)
 			}
 
-			if got := rg.store.calls[0].key.Scope; got != scope.List(tt.want).JSON() {
+			if got := rg.store.calls[0].key.Scope.JSON(); got != scope.List(tt.want).JSON() {
 				t.Errorf("written scope = %s, want %s", got, scope.List(tt.want).JSON())
 			}
 		})
@@ -413,91 +414,145 @@ func TestScopesOfTheWrongJSONType(t *testing.T) {
 	}
 }
 
-// TestCreateLifetime: an absent or null lifetime is the default of 90 days; a
-// lifetime of whole days from 1 to 365 is that many days, from the clock, and is
-// the expiry that is written and returned. Anything else is refused before a key
-// is issued.
+// lifetimeRow is a lifetimeDays member of a create body: either refused under code, or accepted as that many days.
+type lifetimeRow struct {
+	name string
+	// member is the lifetimeDays member of the body, "" for an absent one.
+	member string
+	// code is the refusal's code; "" for an accepted value, which is days long.
+	code string
+	days int64
+}
+
+func lifetimeRows() []lifetimeRow {
+	return []lifetimeRow{
+		{"absent: the default", "", "", input.DefaultKeyLifetimeDays},
+		{"null: the default", `,"lifetimeDays":null`, "", input.DefaultKeyLifetimeDays},
+		{"one day", `,"lifetimeDays":1`, "", 1},
+		{"two days", `,"lifetimeDays":2`, "", 2},
+		{"the default, named", `,"lifetimeDays":90`, "", 90},
+		{"a mid value", `,"lifetimeDays":183`, "", 183},
+		{"a year less a day", `,"lifetimeDays":364`, "", 364},
+		{"the maximum, a year", `,"lifetimeDays":365`, "", input.MaxUserKeyLifetimeDays},
+		{"a year and a day", `,"lifetimeDays":366`, codeLifetime, 0},
+		{"zero", `,"lifetimeDays":0`, codeLifetime, 0},
+		{"negative", `,"lifetimeDays":-1`, codeLifetime, 0},
+		{"far over", `,"lifetimeDays":99999999999`, codeLifetime, 0},
+		{"2^32", `,"lifetimeDays":4294967296`, codeLifetime, 0},
+		{"2^32 + 1: one when truncated to 32 bits", `,"lifetimeDays":4294967297`, codeLifetime, 0},
+		{"int64 max", `,"lifetimeDays":9223372036854775807`, codeLifetime, 0},
+		{"int64 min", `,"lifetimeDays":-9223372036854775808`, codeLifetime, 0},
+		{"beyond int64", `,"lifetimeDays":9223372036854775808`, codeFieldType, 0},
+		{"a float", `,"lifetimeDays":1.5`, codeFieldType, 0},
+		{"an exponent", `,"lifetimeDays":1e2`, codeFieldType, 0},
+		{"a whole float", `,"lifetimeDays":365.0`, codeFieldType, 0},
+		{"a literal beyond a float", `,"lifetimeDays":1e400`, codeFieldType, 0},
+		{"a string", `,"lifetimeDays":"90"`, codeFieldType, 0},
+		{"a boolean", `,"lifetimeDays":true`, codeFieldType, 0},
+		{"an object", `,"lifetimeDays":{}`, codeFieldType, 0},
+		{"an array", `,"lifetimeDays":[90]`, codeFieldType, 0},
+		{"the lifetime in seconds is not a member", `,"lifetime":90`, codeUnknown, 0},
+		{"an expiry is not a member", `,"expiresAt":1900000000`, codeUnknown, 0},
+	}
+}
+
+// TestCreateLifetime: an absent or null lifetime is the default of 90 days; a lifetime of whole days from 1 to 365
+// is that many days, from the clock, and is the expiry that is written and returned. Anything else is refused,
+// never corrected or clamped, before a key is issued or an approval is asked for.
 func TestCreateLifetime(t *testing.T) {
 	t.Parallel()
 
-	const day = 24 * time.Hour
-
-	tests := []struct {
-		name string
-		body string
-		want time.Duration
-	}{
-		{"absent: the default", `{"name":"a"}`, 90 * day},
-		{"null: the default", `{"name":"a","lifetimeDays":null}`, 90 * day},
-		{"one day", `{"name":"a","lifetimeDays":1}`, day},
-		{"the default, named", `{"name":"a","lifetimeDays":90}`, 90 * day},
-		{"a year less a day", `{"name":"a","lifetimeDays":364}`, 364 * day},
-		{"a year", `{"name":"a","lifetimeDays":365}`, 365 * day},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, row := range lifetimeRows() {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 
+			body := `{"name":"a"` + row.member + `}`
+
+			if row.code != "" {
+				rg := newRig(t)
+				rg.approvals.none()
+
+				wantBadRequest(t, rg, rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection, body), row.code)
+				rg.untouched()
+
+				if len(rg.approvals.created) != 0 || len(rg.approvals.matched) != 0 || len(rg.issueCalls) != 0 {
+					t.Errorf("a refused lifetime touched approvals (%d created, %d matched) or issued %d keys",
+						len(rg.approvals.created), len(rg.approvals.matched), len(rg.issueCalls))
+				}
+
+				return
+			}
+
+			want := time.Duration(row.days) * 24 * time.Hour
+
 			rg := newRig(t)
-			rec := rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection, tt.body)
+			rec := rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection, body)
 
 			if rec.Code != http.StatusCreated {
 				t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
 			}
 
 			response := created(t, rec.Body.Bytes())
-			want := rg.now.Add(tt.want)
+			expires := rg.now.Add(want).Unix()
 
-			if response.ExpiresAt != want.Unix() || rg.store.calls[0].key.ExpiresAt.Unix() != want.Unix() {
+			if response.ExpiresAt != expires || rg.store.calls[0].key.ExpiresAt.Unix() != expires {
 				t.Errorf("expiresAt = %d, written %d, want %d",
-					response.ExpiresAt, rg.store.calls[0].key.ExpiresAt.Unix(), want.Unix())
+					response.ExpiresAt, rg.store.calls[0].key.ExpiresAt.Unix(), expires)
 			}
 
-			if rg.issueCalls[0].lifetime != tt.want {
-				t.Errorf("issued for %v, want %v", rg.issueCalls[0].lifetime, tt.want)
+			if rg.issueCalls[0].lifetime != want {
+				t.Errorf("issued for %v, want %v", rg.issueCalls[0].lifetime, want)
 			}
 		})
 	}
 }
 
-// TestCreateRefusesALifetimeItCannotRead: a lifetime that is not a whole number
-// of days within bounds is refused, never corrected or clamped, before a key is
-// issued.
-func TestCreateRefusesALifetimeItCannotRead(t *testing.T) {
+// TestAnApprovalOfALifetimeCoversExactlyThoseDays: the approval an owner is shown names the lifetime in exactly the
+// days the key will live, and no two lifetimes the route accepts share a request hash, so an approval of one is never
+// spent on another.
+func TestAnApprovalOfALifetimeCoversExactlyThoseDays(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name string
-		body string
-		code string
-	}{
-		{"zero", `{"name":"a","lifetimeDays":0}`, codeLifetime},
-		{"negative", `{"name":"a","lifetimeDays":-1}`, codeLifetime},
-		{"a year and a day", `{"name":"a","lifetimeDays":366}`, codeLifetime},
-		{"far over", `{"name":"a","lifetimeDays":99999999999}`, codeLifetime},
-		{"2^32", `{"name":"a","lifetimeDays":4294967296}`, codeLifetime},
-		{"2^32 + 1: one when truncated to 32 bits", `{"name":"a","lifetimeDays":4294967297}`, codeLifetime},
-		{"a float", `{"name":"a","lifetimeDays":1.5}`, codeFieldType},
-		{"an exponent", `{"name":"a","lifetimeDays":1e2}`, codeFieldType},
-		{"a string", `{"name":"a","lifetimeDays":"90"}`, codeFieldType},
-		{"a boolean", `{"name":"a","lifetimeDays":true}`, codeFieldType},
-		{"an object", `{"name":"a","lifetimeDays":{}}`, codeFieldType},
-		{"beyond int64", `{"name":"a","lifetimeDays":9223372036854775808}`, codeFieldType},
-		{"the lifetime in seconds is not a member", `{"name":"a","lifetime":90}`, codeUnknown},
-		{"an expiry is not a member", `{"name":"a","expiresAt":1900000000}`, codeUnknown},
+	hashes := map[string]int64{}
+
+	for days := int64(1); days <= input.MaxUserKeyLifetimeDays; days++ {
+		rg := newRig(t)
+		rg.approvals.none()
+
+		rec := rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection,
+			fmt.Sprintf(`{"name":"a","lifetimeDays":%d}`, days))
+
+		wantApprovalNeeded(t, rec)
+
+		if len(rg.approvals.created) != 1 || len(rg.approvals.matched) != 1 {
+			t.Fatalf("%d days: %d approvals created, %d matched, want one each",
+				days, len(rg.approvals.created), len(rg.approvals.matched))
+		}
+
+		want := fmt.Sprintf(`{"action":"issue an API key","name":"a","scopes":["default:user"],"lifetimeDays":%d}`, days)
+		if got := rg.approvals.created[0].Details.String(); got != want {
+			t.Fatalf("%d days: details = %s, want %s", days, got, want)
+		}
+
+		if !bytes.Equal(rg.approvals.matched[0], rg.approvals.created[0].RequestHash.Bytes()) {
+			t.Fatalf("%d days: the matched hash is not the stored approval's", days)
+		}
+
+		hash := string(rg.approvals.created[0].RequestHash.Bytes())
+		if other, seen := hashes[hash]; seen {
+			t.Fatalf("%d days and %d days have the same request hash", days, other)
+		}
+
+		hashes[hash] = days
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	// The default, named or not, is the same request as its explicit days.
+	byDefault := newRig(t)
+	byDefault.approvals.none()
+	byDefault.as(byDefault.signIn(userA, roleMember), http.MethodPost, collection, `{"name":"a"}`)
 
-			rg := newRig(t)
-			rec := rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection, tt.body)
-
-			wantBadRequest(t, rg, rec, tt.code)
-			rg.untouched()
-		})
+	if got := hashes[string(byDefault.approvals.created[0].RequestHash.Bytes())]; got != input.DefaultKeyLifetimeDays {
+		t.Errorf("the default lifetime has the hash of %d days, want %d", got, input.DefaultKeyLifetimeDays)
 	}
 }
 
@@ -854,9 +909,5 @@ func TestCreateOfEveryKeyCountsTheLimit(t *testing.T) {
 
 	if got := rg.store.calls[0].key.MaxActive; got != 50 {
 		t.Errorf("the write was told the limit is %d, want 50", got)
-	}
-
-	if got := strconv.Itoa(keys.MaxKeysPerUser); got != "50" {
-		t.Errorf("MaxKeysPerUser = %s", got)
 	}
 }

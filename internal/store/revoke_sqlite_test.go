@@ -46,7 +46,7 @@ func TestRevokeUserTakesEverythingTheAccountHoldsOrNothing(t *testing.T) {
 			db.must("INSERT INTO agents (id, user_id, name, scopes, created_at) VALUES (?, ?, 'bot', '[]', ?)",
 				grantAgent, rvAccount(2), now.Unix())
 
-			actor := store.ActorFor(rvAccount(1), overrides)
+			actor := callerReaching(rvAccount(1), overrides)
 
 			target := mustUserID(t, rvAccount(2))
 
@@ -86,7 +86,7 @@ func userRevokeUnder(caller int, byMember bool, approval string) func(*testing.T
 	return func(t *testing.T, db testDB, at time.Time) error {
 		t.Helper()
 
-		id, by := mustUserID(t, rvAccount(2)), store.ActorFor(rvAccount(caller), false)
+		id, by := mustUserID(t, rvAccount(2)), store.CallerFor(rvAccount(caller), store.OwnOrgs())
 		event := anEvent(store.EventUserRevoke)
 
 		if approval != "" {
@@ -113,6 +113,52 @@ func capSet(t *testing.T, db testDB, at time.Time) error {
 	t.Helper()
 
 	return setCap(t, db, at, "")
+}
+
+// memberUpdateUnder makes the second account an administrator of its organization, as the first, who administers it.
+func memberUpdateUnder(approval string) func(*testing.T, testDB, time.Time) error {
+	return func(t *testing.T, db testDB, at time.Time) error {
+		t.Helper()
+
+		event := anEvent(store.EventMemberUpdate)
+		if approval != "" {
+			event = event.Approved(approval)
+		}
+
+		_, err := db.store().SetMemberAdmin(
+			t.Context(), mustUserID(t, rvAccount(2)), true, store.CallerFor(rvAccount(1), store.OwnOrgs()), at, event)
+		if err != nil {
+			return fmt.Errorf("set member admin: %w", err)
+		}
+
+		return nil
+	}
+}
+
+// sandboxDeleteUnder deletes a sandbox the first account administers.
+func sandboxDeleteUnder(approval string) func(*testing.T, testDB, time.Time) error {
+	return func(t *testing.T, db testDB, at time.Time) error {
+		t.Helper()
+
+		const sandbox = "01900000-0000-7000-8000-0000000b0299"
+
+		db.must("INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at) VALUES (?, 'sandbox', 's', ?, ?, ?)",
+			sandbox, rvAccount(1), farFuture.Unix(), now.Unix())
+		db.must("INSERT INTO org_admins (org_id, user_id, created_at) VALUES (?, ?, ?)", sandbox, rvAccount(1), now.Unix())
+
+		event := anEvent(store.EventOrgDelete)
+		if approval != "" {
+			event = event.Approved(approval)
+		}
+
+		_, err := db.store().DeleteSandbox(
+			t.Context(), mustUserID(t, sandbox), store.CallerFor(rvAccount(1), store.OwnOrgs()), at, event)
+		if err != nil {
+			return fmt.Errorf("delete sandbox: %w", err)
+		}
+
+		return nil
+	}
 }
 
 // capSetUnder is capSet whose event names the approval, when there is one.
@@ -215,6 +261,8 @@ func TestAGatedChangeRecordsTheApprovalThatAuthorisedIt(t *testing.T) {
 			return userRevokeUnder(1, false, a)
 		}},
 		{"changing an invitation's cap", store.EventInvitationEdit, capSetUnder},
+		{"changing who administers an organization", store.EventMemberUpdate, memberUpdateUnder},
+		{"deleting a sandbox", store.EventOrgDelete, sandboxDeleteUnder},
 		{"revoking an invitation", store.EventInvitationEnd, revokeInvitationUnder},
 	}
 

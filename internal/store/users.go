@@ -110,10 +110,10 @@ func (s *Store) UserProfile(ctx context.Context, id string) (string, bool, error
 }
 
 // The conditions of revoking an account, over tu (the account's row) with ?1 its id, ?2 the
-// caller's id, ?3 whether the caller overrides and ?4 the protected role (Actor.actorArgs), and
-// ?5 the time of the write. Who is protected is the role in ?4 whoever calls; what an override
-// adds is only ?3. They stay in the write: D1 has no interactive transaction, so a prior read
-// could be stale.
+// caller's id, ?3 whether the caller's reach is any organization and ?4 the protected role
+// (Caller.callerArgs), and ?5 the time of the write. Who is protected is the role in ?4 whoever
+// calls; what the reach adds is only ?3. They stay in the write: D1 has no interactive
+// transaction, so a prior read could be stale.
 const (
 	callerIsPlatformAdmin = `EXISTS (SELECT 1 FROM users pa
     WHERE pa.id = ?2 AND pa.revoked_at IS NULL AND ?3 = 1 AND pa.role = ?4)`
@@ -201,9 +201,9 @@ type revocation struct {
 // revoke revokes the account, its secrets and its agents as one batch. A conflict
 // is a defect here (runChecked), since no write can collide with data.
 func (s *Store) revoke(
-	ctx context.Context, o op, id input.ID, by Actor, now time.Time, audit Audit,
+	ctx context.Context, o op, id input.ID, by Caller, now time.Time, audit Audit,
 ) (revocation, error) {
-	args := append(by.actorArgs(id.String()), now.Unix())
+	args := append(by.callerArgs(id.String()), now.Unix())
 
 	return outcome(s.runChecked(ctx, o,
 		Read(revokeStandingQuery, args[:4]...),
@@ -251,12 +251,12 @@ func refusedRevoke(o op, standing revokeStanding, self bool) error {
 	}
 }
 
-// RevokeUser revokes the account on behalf of the actor, with its secrets and agents, as one
-// batch and returns it as left. Platform administrators are protected whoever acts, and an
-// actor with the override may revoke any account but the last of them. It is idempotent, and a
+// RevokeUser revokes the account on behalf of the caller, with its secrets and agents, as one
+// batch and returns it as left. Platform administrators are protected whoever acts, and a
+// caller whose reach is any organization may revoke any account but the last of them. It is idempotent, and a
 // refused call changes nothing; it returns ErrNotFound, ErrAccountRevoked, ErrNotAdmin,
 // ErrPlatformAdminTarget, ErrSelfRevoke or ErrLastAdmin.
-func (s *Store) RevokeUser(ctx context.Context, id input.ID, by Actor, now time.Time, audit Audit) (User, error) {
+func (s *Store) RevokeUser(ctx context.Context, id input.ID, by Caller, now time.Time, audit Audit) (User, error) {
 	o := op{failed: CodeUserRevokeFailed, rejected: CodeUserRevokeRejected, description: usersDescription}
 
 	return outcome(result.Of(s.revoke(ctx, o, id, by, now, audit)).

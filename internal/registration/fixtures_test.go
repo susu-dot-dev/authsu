@@ -268,6 +268,8 @@ type rig struct {
 	now         time.Time
 	entropy     io.Reader
 	ids         int
+	// approvals is what the gated route asks for approvals. By default every request is approved.
+	approvals *fakeApprovals
 	// logged is every error the boundary turned into a response.
 	logged []*apierr.Error
 }
@@ -286,10 +288,11 @@ func newRig(t *testing.T) *rig {
 		env: map[string]string{
 			config.SecretHMAC: testSecret, config.VarAPIOrigin: testAPI, config.VarUIOrigin: testUI,
 		},
-		now:     testNow(),
-		entropy: counterEntropy(),
-		ids:     0,
-		logged:  nil,
+		now:       testNow(),
+		entropy:   counterEntropy(),
+		ids:       0,
+		logged:    nil,
+		approvals: approvedApprovals(),
 	}
 }
 
@@ -334,7 +337,7 @@ func (r *rig) handler() http.Handler {
 		Now:         func() time.Time { return r.now },
 		Getenv:      r.getenv,
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { r.logged = append(r.logged, failure) },
-		StepUp:      auth.StepUpDeps{Approvals: noApprovals{}, NewID: func() string { return "" }},
+		StepUp:      auth.StepUpDeps{Approvals: r.approvals, NewID: func() string { return "" }},
 	})
 }
 
@@ -1010,19 +1013,52 @@ func (c *enrollmentSession) ResolveAccessToken(
 	}, true, nil
 }
 
-// noApprovals is the approvals of a package whose routes ask for none: any use of it is a mistake in the test.
-type noApprovals struct{}
+// approvalID is the approval the routes find approved.
+const approvalID = "01890000-0000-7000-8000-0000000000ee"
 
-func (noApprovals) MatchApproval(
-	context.Context, string, input.RequestHash, time.Time,
+// fakeApprovals is the approvals the routes ask. By default it holds an approved approval of whatever is asked, so a
+// test of a route's own behaviour is not about approvals; a test of the gate programs it.
+type fakeApprovals struct {
+	// match is what MatchApproval answers, and found whether it answers one.
+	match store.ApprovalMatch
+	found bool
+	// gone is whether the approval is no longer there when it is redeemed.
+	gone bool
+	// matchErr, redeemErr and createErr fail the call.
+	matchErr, redeemErr, createErr error
+
+	// matched is every request hash asked about, redeemed every redemption and created every approval stored, in order.
+	matched  [][]byte
+	redeemed []store.Redeem
+	created  []store.NewApproval
+}
+
+func (f *fakeApprovals) MatchApproval(
+	_ context.Context, _ string, hash input.RequestHash, _ time.Time,
 ) (store.ApprovalMatch, bool, error) {
-	panic("this package's routes take no approval")
+	f.matched = append(f.matched, hash.Bytes())
+
+	return f.match, f.found, f.matchErr
 }
 
-func (noApprovals) RedeemApproval(context.Context, store.Redeem) (bool, error) {
-	panic("this package's routes take no approval")
+func (f *fakeApprovals) RedeemApproval(_ context.Context, redeem store.Redeem) (bool, error) {
+	f.redeemed = append(f.redeemed, redeem)
+
+	return !f.gone && f.redeemErr == nil, f.redeemErr
 }
 
-func (noApprovals) CreateApproval(context.Context, store.NewApproval) error {
-	panic("this package's routes take no approval")
+func (f *fakeApprovals) CreateApproval(_ context.Context, approval store.NewApproval) error {
+	f.created = append(f.created, approval)
+
+	return f.createErr
+}
+
+// none programs the fake to hold no approval of whatever is asked.
+func (f *fakeApprovals) none() {
+	f.found, f.match = false, store.ApprovalMatch{}
+}
+
+// approvedApprovals is a fake that holds an approved approval for every request.
+func approvedApprovals() *fakeApprovals {
+	return &fakeApprovals{match: store.ApprovalMatch{ID: approvalID, Approved: true}, found: true}
 }

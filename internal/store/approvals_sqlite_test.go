@@ -91,6 +91,28 @@ func mustApprovalRoute(tb testing.TB, raw string) input.ApprovalRoute {
 	return route
 }
 
+func mustLevel(tb testing.TB, raw string) input.ApprovalLevel {
+	tb.Helper()
+
+	level, err := input.ParseApprovalLevel(raw)
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	return level
+}
+
+func mustTarget(tb testing.TB, kind, id string) input.ApprovalTarget {
+	tb.Helper()
+
+	target, err := input.ParseApprovalTarget(kind, id)
+	if err != nil {
+		tb.Fatal(err)
+	}
+
+	return target
+}
+
 func mustSealingKey(tb testing.TB) input.PublicKey {
 	tb.Helper()
 
@@ -114,7 +136,8 @@ func anApproval(tb testing.TB, n int, with ...func(*store.NewApproval)) store.Ne
 	approval := store.NewApproval{
 		ID: apID(n), UserID: apAdmin, Route: mustApprovalRoute(tb, approvalRoute),
 		RequestHash: mustRequestHash(tb, reqHash(n)), Details: mustApprovalDetails(tb, approvalDetails),
-		SealingKey: input.PublicKey{}, CreatedAt: now,
+		Level:  mustLevel(tb, input.ApprovalLevelPlatformAdmin),
+		Target: mustTarget(tb, input.ApprovalTargetPlatform, ""), SealingKey: input.PublicKey{}, CreatedAt: now,
 		Audit: anEvent(store.EventApprovalCreate, forUser(apAdmin), asRequester),
 	}
 
@@ -226,7 +249,7 @@ func approvalColumns() []string {
 		"user_id", "route", "details", "request_hash", "sealing_key", "proof_challenge", "proof_credential_id",
 		"requester_kind", "requester_secret_id", "requester_agent_id", "requester_ip", "requester_user_agent",
 		"requester_country", "approver_ip", "approver_user_agent", "approver_country", "created_at", "expires_at",
-		"approved_at",
+		"approved_at", "level", "target_kind", "target_id",
 	}
 }
 
@@ -265,6 +288,7 @@ func pendingColumns(n int) map[string]any {
 		"created_at": now.Unix(), "expires_at": now.Add(store.ApprovalPendingTTL).Unix(),
 		"approved_at": nil, "proof_challenge": nil, "proof_credential_id": nil, "approver_ip": nil,
 		"approver_user_agent": nil, "approver_country": nil, "sealing_key": nil,
+		"level": input.ApprovalLevelPlatformAdmin, "target_kind": input.ApprovalTargetPlatform, "target_id": nil,
 	}
 }
 
@@ -331,23 +355,28 @@ type createRefusal struct {
 	name  string
 	setup func(testDB)
 	with  func(*store.NewApproval)
+	// want is the refusal the create gives, and each refusal gives a different one.
+	want error
 }
 
 func createRefusals(t *testing.T) []createRefusal {
 	t.Helper()
 
 	return []createRefusal{
-		{name: "a member", with: func(a *store.NewApproval) { a.UserID = apMember }},
-		{name: "an unknown account", with: func(a *store.NewApproval) { a.UserID = apCred }},
+		{name: "a member asking at the platform level", with: func(a *store.NewApproval) { a.UserID = apMember },
+			want: store.ErrApprovalStanding},
+		{name: "an unknown account", with: func(a *store.NewApproval) { a.UserID = apCred },
+			want: store.ErrAccountRevoked},
 		{name: "a revoked administrator", setup: func(d testDB) {
 			d.must("UPDATE users SET revoked_at = ? WHERE id = ?", now.Unix(), apAdmin)
-		}},
+		}, want: store.ErrAccountRevoked},
 		{name: "an administrator demoted since", setup: func(d testDB) {
 			d.must("UPDATE users SET role = 'member' WHERE id = ?", apAdmin)
-		}},
+		}, want: store.ErrApprovalStanding},
 		{
 			name: "an id that is taken", setup: func(d testDB) { d.mustCreate(1) },
 			with: func(a *store.NewApproval) { a.RequestHash = mustRequestHash(t, reqHash(77)) },
+			want: store.ErrConflict,
 		},
 	}
 }
@@ -372,8 +401,8 @@ func TestCreateApprovalRefusals(t *testing.T) {
 			}
 
 			err := db.store().CreateApproval(t.Context(), anApproval(t, 1, changes...))
-			if !errors.Is(err, store.ErrConflict) {
-				t.Fatalf("error = %v, want ErrConflict", err)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("error = %v, want %v", err, tt.want)
 			}
 
 			if db.approvalCount() != before || len(db.events(store.EventApprovalCreate)) != before {
@@ -396,8 +425,8 @@ func TestCreateApprovalIsRefusedAtTheLimit(t *testing.T) {
 	}
 
 	err := db.store().CreateApproval(t.Context(), anApproval(t, 100))
-	if !errors.Is(err, store.ErrConflict) {
-		t.Fatalf("approval %d: %v, want ErrConflict", store.MaxOpenApprovals+1, err)
+	if !errors.Is(err, store.ErrApprovalLimit) {
+		t.Fatalf("approval %d: %v, want ErrApprovalLimit", store.MaxOpenApprovals+1, err)
 	}
 
 	db.mustCreate(101, func(a *store.NewApproval) {
@@ -425,8 +454,8 @@ func TestWritesSweepAFewExpiredRows(t *testing.T) {
 
 	for n := 1; n <= stale; n++ {
 		db.must(`INSERT INTO approvals (id, user_id, route, request_hash, details, requester_kind, requester_secret_id,
-		                                created_at, expires_at)
-		         VALUES (?, ?, 'GET /x', ?, '{}', 'session', ?, ?, ?)`,
+		                                created_at, expires_at, level, target_kind)
+		         VALUES (?, ?, 'GET /x', ?, '{}', 'session', ?, ?, ?, 'platform_admin', 'platform')`,
 			apID(1000+n), apAdmin2, reqHash(1000+n), apRequester, now.Add(-time.Hour).Unix(),
 			now.Add(-time.Duration(stale-n+1)*time.Second).Unix())
 	}
@@ -507,6 +536,7 @@ func TestGetApprovalIsOneAnswer(t *testing.T) {
 				CreatedAt: now.Unix(), ExpiresAt: now.Add(store.ApprovalPendingTTL).Unix(), ApprovedAt: nil,
 				RequesterKind: store.KindAPIKey, RequesterSecretID: apRequester, RequesterAgentID: apAgent,
 				RequesterIP: "203.0.113.7", RequesterUserAgent: "agent/1", RequesterCountry: "NL",
+				Level: input.ApprovalLevelPlatformAdmin, TargetKind: input.ApprovalTargetPlatform,
 			}
 
 			if err != nil || !reflect.DeepEqual(got, want) {
@@ -835,7 +865,8 @@ func rowWith(overrides map[string]any) func(testDB) error {
 		columns := map[string]any{
 			"id": apID(1), "user_id": apAdmin, "route": "GET /x", "request_hash": reqHash(1), "details": "{}",
 			"requester_kind": "session", "requester_secret_id": apRequester, "created_at": now.Unix(),
-			"expires_at": now.Add(time.Hour).Unix(),
+			"expires_at": now.Add(time.Hour).Unix(), "level": input.ApprovalLevelPlatformAdmin,
+			"target_kind": input.ApprovalTargetPlatform,
 		}
 
 		maps.Copy(columns, overrides)
@@ -900,9 +931,15 @@ func schemaValueCases() []schemaCase {
 		{"a request hash of the wrong length", rowWith(map[string]any{"request_hash": reqHash(1)[:31]}), true},
 		{"details that are an array", rowWith(map[string]any{"details": "[]"}), true},
 		{"details that are not JSON", rowWith(map[string]any{"details": "{"}), true},
-		{"details over the bound", rowWith(map[string]any{
-			"details": `{"k":"` + strings.Repeat("a", input.MaxApprovalDetailsBytes) + `"}`,
+		{"details of exactly the bound", rowWith(map[string]any{"details": detailsOfSize(input.MaxApprovalDetailsBytes)}),
+			false},
+		{"details one byte over the bound", rowWith(map[string]any{
+			"details": detailsOfSize(input.MaxApprovalDetailsBytes + 1),
 		}), true},
+		{"details of exactly the bound in four-byte runes", rowWith(map[string]any{
+			"details": `{"k":"` + strings.Repeat("\U0001F600", (input.MaxApprovalDetailsBytes-len(`{"k":""}`))/4) + `"}`,
+		}), false},
+		{"details the old bound could not hold", rowWith(map[string]any{"details": detailsOfSize(4097)}), false},
 		{"an empty route", rowWith(map[string]any{"route": ""}), true},
 		{"a route with NUL", rowWith(map[string]any{"route": "GET /x\x00"}), true},
 		{"a requester id that is not an id", rowWith(map[string]any{"requester_secret_id": "x"}), true},
@@ -914,12 +951,68 @@ func schemaValueCases() []schemaCase {
 	}
 }
 
+// detailsOfSize is a JSON object of exactly n bytes.
+func detailsOfSize(n int) string {
+	return `{"k":"` + strings.Repeat("a", n-len(`{"k":""}`)) + `"}`
+}
+
+// scopeCases are the level, the target kind and the target id of a row: each bound and each shape the schema holds
+// them to, which the parsers in internal/input promise to respect.
+func scopeCases() []schemaCase {
+	const id = "01900000-0000-7000-8000-000000000001"
+
+	scope := func(level, kind string, target any) func(testDB) error {
+		return rowWith(map[string]any{"level": level, "target_kind": kind, "target_id": target})
+	}
+
+	long := strings.Repeat("a", input.MaxApprovalLevelBytes)
+
+	return []schemaCase{
+		{"the user level over nothing", scope("user", "none", nil), false},
+		{"the user level over a key", scope("user", "key", id), false},
+		{"the platform level over an organization", scope("platform_admin", "org", id), false},
+		{"an organization administrator over an account", scope("org_admin", "account", id), false},
+		{"an organization administrator over an organization", scope("org_admin", "org", id), false},
+		{"an organization administrator over nothing", scope("org_admin", "none", nil), true},
+		{"an organization administrator over the platform", scope("org_admin", "platform", nil), true},
+		{"an organization administrator over a key", scope("org_admin", "key", id), true},
+		{"an organization administrator over an agent", scope("org_admin", "agent", id), true},
+		{"a level of exactly the bound", scope(long, "none", nil), false},
+		{"a level one byte over the bound", scope(long+"a", "none", nil), true},
+		{"an empty level", scope("", "none", nil), true},
+		{"a level with NUL", scope("user\x00", "none", nil), true},
+		{"a level of the wrong type", scope("user", "none", nil), false},
+		{"a level that is a blob", scope(string([]byte{0xff}), "none", nil), false},
+		{"a kind of exactly the bound", scope("user", long, id), false},
+		{"a kind one byte over the bound", scope("user", long+"a", id), true},
+		{"an empty kind", scope("user", "", nil), true},
+		{"a kind with NUL", scope("user", "none\x00", nil), true},
+		{"a multibyte level that is over the bound in bytes", scope(strings.Repeat("\u00e9", 17), "none", nil), true},
+		{"a multibyte kind that is over the bound in bytes", scope("user", strings.Repeat("\u00e9", 17), id), true},
+		{"nothing named by a kind that names nothing", scope("user", "platform", nil), false},
+		{"an id on a kind that names nothing", scope("user", "none", id), true},
+		{"an id on the platform", scope("platform_admin", "platform", id), true},
+		{"no id on a kind that names one", scope("user", "key", nil), true},
+		{"no id on an organization", scope("platform_admin", "org", nil), true},
+		{"an id of 35 characters", scope("user", "key", id[:35]), true},
+		{"an id of 37 characters", scope("user", "key", id+"0"), true},
+		{"an id in upper case", scope("user", "key", "0190000A-0000-7000-8000-00000000000B"), true},
+		{"an id of dashes only", scope("user", "key", strings.Repeat("-", 36)), true},
+		{"an id of dashes in the wrong places", scope("user", "key", strings.Repeat("-0", 18)), true},
+		{"an id of hex only", scope("user", "key", strings.Repeat("a", 36)), true},
+		{"an id with a dash moved", scope("user", "key", "0190000-00000-7000-8000-000000000001"), true},
+		{"an id with a NUL", scope("user", "key", id[:35]+"\x00"), true},
+		{"an id of the wrong type", scope("user", "key", []byte(id)), true},
+		{"an empty id", scope("user", "key", ""), true},
+	}
+}
+
 // TestApprovalSchemaRefusesImpossibleRows: a row cannot be half approved, or carry values the
 // parsers would never send, whatever Go does.
 func TestApprovalSchemaRefusesImpossibleRows(t *testing.T) {
 	t.Parallel()
 
-	for _, tt := range slices.Concat(schemaStateCases(), schemaValueCases()) {
+	for _, tt := range slices.Concat(schemaStateCases(), schemaValueCases(), scopeCases()) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 

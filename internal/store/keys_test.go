@@ -13,6 +13,7 @@ import (
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/input"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -34,6 +35,9 @@ func keyRow() []any {
 }
 
 func keyRevokedRow() []any { return with(keyRow(), 4, int64(1_700_000_100)) }
+
+// issuedOf is a stored list as the bounded form the writes accept; the store trusts it, its callers bound it.
+func issuedOf(names ...string) scope.Issued { return scope.Unbounded(scope.List(names)) }
 
 func mustKeyName(tb testing.TB, raw string) input.KeyName {
 	tb.Helper()
@@ -68,11 +72,7 @@ type keyRead struct {
 	call func(*store.Store) ([]store.Key, error)
 }
 
-func afterWrite(n int64, rows ...[]any) outcome {
-	return outcome{results: []store.Result{{Changes: n, Rows: nil}, {Changes: 0, Rows: rows}}, err: nil}
-}
-
-// afterWriteAndEvent is afterWrite for a batch that records an event between the write and the read: the
+// afterWriteAndEvent is a batch that records an event between the write and the read: the
 // event's own change count follows the write's, since it is written only when the write changed a row.
 // keyRevokeEvent is the event the revoke tests give and expect back.
 //
@@ -109,9 +109,9 @@ func keyReadOps(t *testing.T) []keyRead {
 		},
 		{
 			name: "rename", rejected: store.CodeKeyUpdateRejected, one: true,
-			outcome: func(rows ...[]any) outcome { return afterWrite(1, rows...) },
+			outcome: func(rows ...[]any) outcome { return afterWriteAndEvent(1, rows...) },
 			call: func(s *store.Store) ([]store.Key, error) {
-				return single(s.RenameKey(ctx, keyOwner, id, name, now))
+				return single(s.RenameKey(ctx, keyOwner, id, name, now, anEvent(store.EventKeyUpdate)))
 			},
 		},
 		{
@@ -446,11 +446,11 @@ func createKeyCases(t *testing.T) []createKeyCase {
 
 	return []createKeyCase{
 		{name: "a typical key", key: store.NewKey{
-			ID: keyTarget, Owner: keyOwner, Name: mustKeyName(t, "ci"), Scope: `["agent:read"]`, Hash: hashOf(1),
+			ID: keyTarget, Owner: keyOwner, Name: mustKeyName(t, "ci"), Scope: issuedOf("agent:read"), Hash: hashOf(1),
 			ExpiresAt: expires, MaxActive: 50, CreatedAt: now, Audit: anEvent(store.EventKeyCreate),
 		}},
 		{name: "a multibyte name, no scopes and another limit", key: store.NewKey{
-			ID: keyIDAt(7), Owner: "user-2", Name: mustKeyName(t, "デプロイ 🔑"), Scope: `[]`, Hash: hashOf(2),
+			ID: keyIDAt(7), Owner: "user-2", Name: mustKeyName(t, "デプロイ 🔑"), Scope: issuedOf(), Hash: hashOf(2),
 			ExpiresAt: expires.Add(time.Hour), MaxActive: 1, CreatedAt: now.Add(time.Minute),
 			Audit: anEvent(store.EventKeyCreate),
 		}},
@@ -491,7 +491,7 @@ func TestCreateKeyStatements(t *testing.T) {
 						"NULL, ?3, ?4)",
 					},
 					args: []any{
-						key.ID, store.KindAPIKey, key.Name.String(), key.Scope, int64(key.MaxActive),
+						key.ID, store.KindAPIKey, key.Name.String(), key.Scope.JSON(), int64(key.MaxActive),
 						key.CreatedAt.Unix(), key.Owner,
 					},
 				},
@@ -535,6 +535,7 @@ func renameStatements() []wantStatement {
 			},
 			args: []any{"renamed", keyTarget, keyOwner, now.Unix()},
 		},
+		wantEventIfChanged(anEvent(store.EventKeyUpdate), now),
 		{
 			fragments: []string{"FROM api_keys k", "WHERE k.id = ?1 AND k.user_id = ?2 AND k.agent_id IS NULL"},
 			args:      []any{keyTarget, keyOwner},
@@ -562,9 +563,9 @@ func TestRenameKey(t *testing.T) {
 		want    store.Key
 		err     error
 	}{
-		{name: "renamed", outcome: afterWrite(1, with(keyRow(), 1, "renamed")), want: renamed},
-		{name: "revoked: the write changed nothing", outcome: afterWrite(0, keyRevokedRow()), want: revoked},
-		{name: "no such key", outcome: afterWrite(0), err: store.ErrNotFound},
+		{name: "renamed", outcome: afterWriteAndEvent(1, with(keyRow(), 1, "renamed")), want: renamed},
+		{name: "revoked: the write changed nothing", outcome: afterWriteAndEvent(0, keyRevokedRow()), want: revoked},
+		{name: "no such key", outcome: afterWriteAndEvent(0), err: store.ErrNotFound},
 	}
 
 	for _, test := range tests {
@@ -574,7 +575,7 @@ func TestRenameKey(t *testing.T) {
 			fake := newFake(test.outcome)
 
 			got, err := fake.store().RenameKey(
-				context.Background(), keyOwner, mustKeyID(t), mustKeyName(t, "renamed"), now)
+				context.Background(), keyOwner, mustKeyID(t), mustKeyName(t, "renamed"), now, anEvent(store.EventKeyUpdate))
 
 			if !errors.Is(err, test.err) {
 				t.Fatalf("error = %v, want %v", err, test.err)
@@ -592,14 +593,14 @@ func TestRenameKey(t *testing.T) {
 func TestRenameKeyFailures(t *testing.T) {
 	t.Parallel()
 
-	for _, f := range keyWriteFailures(2, store.CodeKeyUpdateFailed, store.CodeKeyUpdateRejected) {
+	for _, f := range keyWriteFailures(3, store.CodeKeyUpdateFailed, store.CodeKeyUpdateRejected) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 
 			fake := newFake(f.outcome)
 
 			_, err := fake.store().RenameKey(
-				context.Background(), keyOwner, mustKeyID(t), mustKeyName(t, "renamed"), now)
+				context.Background(), keyOwner, mustKeyID(t), mustKeyName(t, "renamed"), now, anEvent(store.EventKeyUpdate))
 
 			checkFailure(t, err, f)
 

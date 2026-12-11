@@ -79,6 +79,7 @@ func NewHandler(platform Platform) http.Handler {
 		}),
 		keys.Routes(keys.Deps{
 			Store: db, Now: time.Now, NewID: newID, Entropy: rand.Reader, IssueUserAPIKey: auth.IssueUserAPIKey,
+			Seal: seal.Seal,
 		}),
 		invitations.Routes(invitations.Deps{Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, Seal: seal.Seal}),
 		users.Routes(users.Deps{Store: db, Now: time.Now, Log: platform.Log}),
