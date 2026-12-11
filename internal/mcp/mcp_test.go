@@ -236,7 +236,7 @@ func TestResourceMetadata(t *testing.T) {
 	t.Parallel()
 
 	wantScopes := []any{
-		"invitation:read", "invitation:update", "invitation:revoke", "user:read", "user:revoke",
+		"invitation:read", "invitation:create", "invitation:update", "invitation:revoke", "user:read", "user:revoke",
 		"org:read", "org:update", "sandbox:revoke", "member:read", "member:update", "member:revoke",
 	}
 

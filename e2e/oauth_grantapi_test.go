@@ -238,7 +238,7 @@ func TestGrantCreateAgentBounds(t *testing.T) {
 }
 
 // TestGrantHeldByAnAgentIsBoundedByTheAgent: an agent-held token is judged by its own list
-// narrowed by the agent's (read live), and is refused where agents are, as an agent's key is.
+// narrowed by the agent's (read live), and is let in wherever both lists hold the scope.
 //
 //nolint:paralleltest // shares one database
 func TestGrantHeldByAnAgentIsBoundedByTheAgent(t *testing.T) {
@@ -255,14 +255,11 @@ func TestGrantHeldByAnAgentIsBoundedByTheAgent(t *testing.T) {
 		return asGrant(t, held, http.MethodPost, pathAgent, mustJSON(t, members))
 	}
 
-	asGrant(t, held, http.MethodPost, pathOrg, orgCreateBody(t, "Scratch")).
-		expect(t, "an agent's token creating a sandbox", http.StatusForbidden, "forbidden")
-	asGrant(t, held, http.MethodDelete, orgItem(idN(sandbox, 1)), nil).
-		expect(t, "an agent's token deleting a sandbox", http.StatusForbidden, "forbidden")
+	made := asGrant(t, held, http.MethodPost, pathOrg, orgCreateBody(t, "Scratch"))
+	made.expect(t, "an agent's token creating a sandbox", http.StatusCreated, "")
 
-	if got := count(t, "orgs WHERE id = ?", idN(sandbox, 1)); got != "1" {
-		t.Errorf("the sandbox = %s rows, want it still there", got)
-	}
+	asGrant(t, held, http.MethodDelete, orgItem(orgDecode[orgView](t, made).ID), nil).
+		expect(t, "an agent's token deleting its sandbox", http.StatusOK, "")
 
 	// org:update is held by the agent but was never asked for by the token.
 	create(map[string]any{"name": "wide", "sandboxId": idN(sandbox, 1), "scopes": []string{"org:update"}}).
@@ -306,11 +303,11 @@ func TestGrantNeedsTheScopes(t *testing.T) {
 		expect(t, "list agents without agent:read", http.StatusForbidden, "insufficient_scope")
 }
 
-// TestAgentKeyIsRefusedWhereTheUsersTokenIsLetIn: an agent's key with the same scopes is refused
-// where the user's token is let in, because no agent holds the user's token.
+// TestAgentKeyIsLetInWhereTheUsersTokenIs: an agent's key with the same scopes is judged as the user's
+// token is, by its scopes alone, so it creates and deletes a sandbox.
 //
 //nolint:paralleltest // shares one database
-func TestAgentKeyIsRefusedWhereTheUsersTokenIsLetIn(t *testing.T) {
+func TestAgentKeyIsLetInWhereTheUsersTokenIs(t *testing.T) {
 	holder := newOAuthHolder(t)
 
 	const family = "d5a0"
@@ -320,15 +317,16 @@ func TestAgentKeyIsRefusedWhereTheUsersTokenIsLetIn(t *testing.T) {
 
 	key := sbSeedKey(t, idN(family, 2), holder.userID, idN(family, 1), `["default:session"]`)
 
-	sbSeedSandbox(t, idN(family, 3), holder.userID, 3600)
+	made := send(t, request{method: http.MethodPost, path: pathOrg, body: orgCreateBody(t, "Scratch"), bearer: key})
+	made.expect(t, "an agent key creating a sandbox", http.StatusCreated, "")
 
-	send(t, request{method: http.MethodPost, path: pathOrg, body: orgCreateBody(t, "Scratch"), bearer: key}).
-		expect(t, "an agent key creating a sandbox", http.StatusForbidden, "forbidden")
-	send(t, request{method: http.MethodDelete, path: orgItem(idN(family, 3)), bearer: key}).
-		expect(t, "an agent key deleting a sandbox", http.StatusForbidden, "forbidden")
+	id := orgDecode[orgView](t, made).ID
 
-	if got := count(t, "orgs WHERE id = ?", idN(family, 3)); got != "1" {
-		t.Errorf("the sandbox = %s rows, want it still there", got)
+	send(t, request{method: http.MethodDelete, path: orgItem(id), bearer: key}).
+		expect(t, "an agent key deleting a sandbox", http.StatusOK, "")
+
+	if got := count(t, "orgs WHERE id = ?", id); got != "0" {
+		t.Errorf("the sandbox = %s rows, want it deleted", got)
 	}
 }
 

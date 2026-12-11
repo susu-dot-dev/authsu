@@ -21,10 +21,17 @@ type routeCase struct {
 	success                    int
 }
 
-func allRoutes() []routeCase {
+// allRoutes is every route, as a client calls it. The create names a key to seal its secret to, as any create that
+// succeeds does.
+func allRoutes(t *testing.T) []routeCase {
+	t.Helper()
+
 	return []routeCase{
 		{name: opList, method: http.MethodGet, target: collectionPath, body: "", success: http.StatusOK},
-		{name: opCreate, method: http.MethodPost, target: collectionPath, body: validCreate, success: http.StatusCreated},
+		{
+			name: opCreate, method: http.MethodPost, target: collectionPath, success: http.StatusCreated,
+			body: sealBody(newClientPair(t).public),
+		},
 		{name: opGet, method: http.MethodGet, target: itemPath, body: "", success: http.StatusOK},
 		{name: opUpdate, method: http.MethodPatch, target: itemPath, body: validUpdate, success: http.StatusOK},
 		{name: opRevoke, method: http.MethodDelete, target: itemPath, body: "", success: http.StatusOK},
@@ -39,9 +46,8 @@ func programmed(harn *harness) {
 }
 
 // TestRoutesAreDeclaredAsAdminOnlySessions: a route that lost its requirement would be callable by
-// any member. Each but the create route opts in to an OAuth token, which the role gate and the
-// scope still bound; creating an invitation issues a credential, which no token may do. Every route
-// that changes an invitation needs an administrator's approval of the exact request; reading does not.
+// any member. Every route opts in to an OAuth token, which the role gate and the scope still bound.
+// Every route that changes an invitation needs an administrator's approval of the exact request; reading does not.
 func TestRoutesAreDeclaredAsAdminOnlySessions(t *testing.T) {
 	t.Parallel()
 
@@ -55,7 +61,7 @@ func TestRoutesAreDeclaredAsAdminOnlySessions(t *testing.T) {
 		stepUp       bool
 	}{
 		{http.MethodGet, "/api/invitation", scope.InvitationRead, true, false},
-		{http.MethodPost, "/api/invitation", scope.InvitationCreate, false, true},
+		{http.MethodPost, "/api/invitation", scope.InvitationCreate, true, true},
 		{http.MethodGet, itemPattern, scope.InvitationRead, true, false},
 		{http.MethodPatch, itemPattern, scope.InvitationUpdate, true, true},
 		{http.MethodDelete, itemPattern, scope.InvitationRevoke, true, true},
@@ -65,8 +71,8 @@ func TestRoutesAreDeclaredAsAdminOnlySessions(t *testing.T) {
 		t.Fatalf("%d routes declared, want %d", len(routes), len(want))
 	}
 
-	if len(allRoutes()) != len(want) {
-		t.Fatalf("the behaviour tables cover %d routes, the package declares %d", len(allRoutes()), len(want))
+	if len(allRoutes(t)) != len(want) {
+		t.Fatalf("the behaviour tables cover %d routes, the package declares %d", len(allRoutes(t)), len(want))
 	}
 
 	for i, route := range routes {
@@ -140,7 +146,7 @@ func TestEveryRouteRequiresAnAdmin(t *testing.T) {
 		{"admin", (*harness).admin, 0, ""},
 	}
 
-	for _, route := range allRoutes() {
+	for _, route := range allRoutes(t) {
 		for _, actor := range actors {
 			t.Run(route.name+"/"+actor.name, func(t *testing.T) {
 				t.Parallel()
@@ -281,7 +287,7 @@ func badIDs() map[string]string {
 func TestRequestsAreRefusedByTheBoundaryBeforeTheStore(t *testing.T) {
 	t.Parallel()
 
-	for _, route := range allRoutes()[2:] {
+	for _, route := range allRoutes(t)[2:] {
 		for name, id := range badIDs() {
 			t.Run(route.name+"/"+name, func(t *testing.T) {
 				t.Parallel()
@@ -302,7 +308,7 @@ func TestRequestsAreRefusedByTheBoundaryBeforeTheStore(t *testing.T) {
 		}
 	}
 
-	for _, route := range allRoutes() {
+	for _, route := range allRoutes(t) {
 		t.Run(route.name+"/not json content type", func(t *testing.T) {
 			t.Parallel()
 

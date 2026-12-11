@@ -33,17 +33,9 @@ type tokenCase struct {
 	refusedCode string
 }
 
-// tokenCases are what any of the users routes must answer a token. noAgents routes refuse a
-// token an agent holds even when both lists name the scope.
-func tokenCases(noAgents bool) []tokenCase {
+// tokenCases are what any of the users routes must answer a token.
+func tokenCases() []tokenCase {
 	const own = routeScope
-
-	agentReached := !noAgents
-	agentCode := ""
-
-	if noAgents {
-		agentCode = auth.CodeForbidden
-	}
 
 	return []tokenCase{
 		{name: "an administrator's token holding the scope", scopes: "profile " + own, role: roleAdmin, reached: true},
@@ -82,22 +74,18 @@ func tokenCases(noAgents bool) []tokenCase {
 		},
 		{
 			name: "an agent's token, both lists holding the scope", scopes: "profile " + own, role: roleAdmin,
-			agent: true, agentScopes: []string{own}, reached: agentReached, refusedCode: agentCode,
+			agent: true, agentScopes: []string{own}, reached: true,
 		},
 		{
 			name: "an agent's list lacking the scope", scopes: "profile " + own, role: roleAdmin,
-			agent: true, agentScopes: []string{"agent:read"}, refusedCode: refusedByAgentList(noAgents),
+			agent: true, agentScopes: []string{"agent:read"}, refusedCode: auth.CodeInsufficientScope,
 		},
 		{
 			name: "an agent with an empty list", scopes: "profile " + own, role: roleAdmin,
-			agent: true, agentScopes: []string{}, refusedCode: refusedByAgentList(noAgents),
+			agent: true, agentScopes: []string{}, refusedCode: auth.CodeInsufficientScope,
 		},
 	}
 }
-
-// refusedByAgentList is the code of a token whose agent's list does not name the scope. A route that
-// refuses agents answers after the scope check, so the scope is what is refused first either way.
-func refusedByAgentList(bool) string { return auth.CodeInsufficientScope }
 
 // TestEveryRouteJudgesAnOAuthToken: each route answers a token by its scope, the account's role and
 // the agent that holds the grant, never by the kind of credential, and a refused token never reaches
@@ -110,7 +98,7 @@ func TestEveryRouteJudgesAnOAuthToken(t *testing.T) {
 	}
 
 	for _, rt := range routes() {
-		for _, tc := range tokenCases(rt.op == opRevoke) {
+		for _, tc := range tokenCases() {
 			t.Run(rt.name+": "+tc.name, func(t *testing.T) {
 				t.Parallel()
 

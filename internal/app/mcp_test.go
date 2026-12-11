@@ -89,11 +89,6 @@ type toolCase struct {
 	// memberOK is true for a tool whose route needs no admin role, so a member
 	// who names its scope reaches it.
 	memberOK bool
-	// noAgents is true for a tool whose route refuses agents, so a token an agent holds is
-	// refused there however much it names.
-	noAgents bool
-	// noToken is true for a tool whose route takes no OAuth access token, because it issues a credential.
-	noToken bool
 }
 
 // dbSteps are the database's answers to the route after the two credential reads: the batch, preceded for a route
@@ -147,7 +142,7 @@ func toolCases() []toolCase {
 			wantStructured: memberStatus,
 		},
 		{
-			tool: "create_invitation", scope: "invitation:create", noToken: true, stepUp: true,
+			tool: "create_invitation", scope: "invitation:create", stepUp: true,
 			arguments: `{"type":"member","numInvites":1,"publicKey":"KEY"}`,
 			db: step{
 				match: "INSERT INTO secrets",
@@ -170,7 +165,7 @@ func toolCases() []toolCase {
 			wantStructured: "invitationId",
 		},
 		{
-			tool: "revoke_user", arguments: `{"id":"` + someID + `"}`, scope: scopeUserRevoke, noAgents: true, stepUp: true,
+			tool: "revoke_user", arguments: `{"id":"` + someID + `"}`, scope: scopeUserRevoke, stepUp: true,
 			db: step{
 				match: selectTarget,
 				results: []store.Result{
@@ -193,7 +188,7 @@ func toolCases() []toolCase {
 		},
 		{
 			tool: "rename_org", arguments: `{"id":"` + someID + `","name":"Acme"}`, scope: "org:update",
-			memberOK: true, noAgents: true,
+			memberOK: true,
 			db: step{
 				match: "UPDATE orgs",
 				results: []store.Result{
@@ -205,7 +200,7 @@ func toolCases() []toolCase {
 		},
 		{
 			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, scope: "sandbox:revoke",
-			memberOK: true, noAgents: true,
+			memberOK: true,
 			db: step{
 				match: "DELETE FROM orgs",
 				results: []store.Result{
@@ -229,7 +224,7 @@ func toolCases() []toolCase {
 		},
 		{
 			tool: "set_member_admin", arguments: `{"id":"` + someID + `","admin":true}`, scope: "member:update",
-			memberOK: true, noAgents: true,
+			memberOK: true,
 			db: step{
 				match: selectTarget,
 				results: []store.Result{
@@ -241,7 +236,7 @@ func toolCases() []toolCase {
 			wantStructured: memberAdmin,
 		},
 		{
-			tool: "revoke_member", arguments: `{"id":"` + someID + `"}`, scope: "member:revoke", memberOK: true, noAgents: true,
+			tool: "revoke_member", arguments: `{"id":"` + someID + `"}`, scope: "member:revoke", memberOK: true,
 			db: step{
 				match: selectTarget,
 				results: []store.Result{
@@ -361,7 +356,7 @@ func (tt toolCase) adminWithoutScope(t *testing.T) {
 
 // TestEveryToolForAnOAuthToken is the seam test for a token an outside client holds. It is
 // bounded exactly as a key is: the role gates admin tools, the token's scope and the agent's list
-// narrow it, and a route that refuses agents refuses an agent's token.
+// narrow it.
 func TestEveryToolForAnOAuthToken(t *testing.T) {
 	t.Parallel()
 
@@ -371,22 +366,11 @@ func TestEveryToolForAnOAuthToken(t *testing.T) {
 
 			tt.arguments = strings.ReplaceAll(tt.arguments, "KEY", newPublicKey(t))
 
-			if tt.noToken {
-				t.Run("a token that holds everything the route needs", func(t *testing.T) {
-					t.Parallel()
-
-					tt.tokenNotAccepted(t)
-				})
-
-				return
-			}
-
 			for name, check := range map[string]func(*testing.T){
 				"an admin's token holding the scope, no agent":     tt.tokenAdminWithScope,
 				"a member's token holding the scope":               tt.tokenMemberWithScope,
 				"a token without the scope":                        tt.tokenWithoutScope,
 				"an agent's list without the scope":                tt.tokenAgentLacksScope,
-				"an agent's token where agents are refused":        tt.tokenAgentRefused,
 				"an agent's token holding the scope on both lists": tt.tokenAgentWithScope,
 			} {
 				t.Run(name, func(t *testing.T) {
@@ -427,18 +411,6 @@ func wantToolError(t *testing.T, h *harness, got *mcpResult, code string) {
 	if calls := h.exec.callCount(); calls != 2 {
 		t.Errorf("Exec calls = %d, want the two credential reads", calls)
 	}
-}
-
-// tokenNotAccepted: a route that issues a credential refuses every access token, an administrator's
-// that names its scope included.
-func (tt toolCase) tokenNotAccepted(t *testing.T) {
-	t.Helper()
-
-	token := newAccessToken(t)
-	read := token.tokenStep(adminID, roleAdmin, "", "", tt.scope)
-	h := newHarness(t, fullEnv(), read, read)
-
-	wantToolError(t, h, tt.callWith(h, token), `"code":"oauth_not_accepted"`)
 }
 
 // tokenAdminWithScope: a token the user holds, whose scope names the route's, reaches an admin
@@ -508,28 +480,9 @@ func (tt toolCase) tokenAgentLacksScope(t *testing.T) {
 	wantToolError(t, h, tt.callWith(h, token), `"code":"insufficient_scope"`)
 }
 
-// tokenAgentRefused: a route that refuses agents refuses the agent's token as it refuses the agent's key.
-func (tt toolCase) tokenAgentRefused(t *testing.T) {
-	t.Helper()
-
-	if !tt.noAgents {
-		t.Skip("the route takes agents")
-	}
-
-	token := newAccessToken(t)
-	read := token.tokenStep(adminID, roleAdmin, agentRowID, `["`+tt.scope+`"]`, tt.scope)
-	h := newHarness(t, fullEnv(), read, read)
-
-	wantToolError(t, h, tt.callWith(h, token), `"code":"forbidden"`)
-}
-
-// tokenAgentWithScope: an agent's token reaches a route that takes agents when both lists name the scope.
+// tokenAgentWithScope: an agent's token reaches a route when both lists name the scope.
 func (tt toolCase) tokenAgentWithScope(t *testing.T) {
 	t.Helper()
-
-	if tt.noAgents {
-		t.Skip("the route refuses agents")
-	}
 
 	token := newAccessToken(t)
 	read := token.tokenStep(adminID, roleAdmin, agentRowID, `["`+tt.scope+`"]`, tt.scope)

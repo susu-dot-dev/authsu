@@ -176,7 +176,7 @@ func TestListFailsWhenTheStoreDoes(t *testing.T) {
 func TestNoReadRouteReturnsTheCodeOrItsHash(t *testing.T) {
 	t.Parallel()
 
-	for _, route := range allRoutes() {
+	for _, route := range allRoutes(t) {
 		if route.method == http.MethodPost {
 			continue
 		}

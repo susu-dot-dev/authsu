@@ -482,6 +482,7 @@ const (
 	nameSession    = "a session"
 	nameKeyOfScope = "an API key holding the scope"
 	nameOAuthKey   = "an OAuth token holding the scope"
+	nameAgentToken = "an agent's grant holding the scope on both lists"
 )
 
 // gateCredential is a way to present the revocation: the request, and the credential kind its events record.
@@ -507,6 +508,10 @@ func reachingCredentials() []gateCredential {
 		{nameOAuthKey, func(rg *rig, owner string) request {
 			return request{authorization: rg.signInToken(owner, roleAdmin, revoke)}
 		}, auth.KindOAuthAccess},
+		// An agent is not refused: it is asked for an administrator's approval like anyone else.
+		{nameAgentToken, func(rg *rig, owner string) request {
+			return request{authorization: rg.signInAgentToken(owner, roleAdmin, revoke, agentRowID, scope.List{revoke})}
+		}, auth.KindOAuthAccess},
 	}
 }
 
@@ -528,9 +533,6 @@ func refusedCredentials() []refusedCredential {
 		{"an OAuth token without the scope", func(rg *rig) request {
 			return request{authorization: rg.signInToken(adminID, roleAdmin, "profile")}
 		}, http.StatusForbidden, auth.CodeInsufficientScope},
-		{"an agent's token holding the scope on both lists", func(rg *rig) request {
-			return request{authorization: rg.signInAgentToken(adminID, roleAdmin, revoke, agentRowID, scope.List{revoke})}
-		}, http.StatusForbidden, auth.CodeForbidden},
 		{"an agent's token whose list lacks the scope", func(rg *rig) request {
 			return request{authorization: rg.signInAgentToken(adminID, roleAdmin, revoke, agentRowID, scope.List{})}
 		}, http.StatusForbidden, auth.CodeInsufficientScope},

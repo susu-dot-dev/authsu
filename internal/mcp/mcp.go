@@ -114,11 +114,10 @@ func (h *handlers) resourceMetadata(call *auth.Call) result.Result[httpapi.Respo
 
 // toolScopes are the scopes the tools need that an access token may hold: what the
 // metadata advertises, so a harness that asks for all of it stays within the
-// bounds of an authorization request. invitation:create is absent because no
-// access token may issue a credential.
+// bounds of an authorization request.
 func toolScopes() []scope.Scope {
 	return []scope.Scope{
-		scope.InvitationRead, scope.InvitationUpdate, scope.InvitationRevoke,
+		scope.InvitationRead, scope.InvitationCreate, scope.InvitationUpdate, scope.InvitationRevoke,
 		scope.UserRead, scope.UserRevoke,
 		scope.OrgRead, scope.OrgUpdate, scope.SandboxRevoke,
 		scope.MemberRead, scope.MemberUpdate, scope.MemberRevoke,

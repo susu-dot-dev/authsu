@@ -625,14 +625,9 @@ func orgScopeList(names ...string) string {
 	return "[" + strings.Join(quoted, ",") + "]"
 }
 
-// TestOrgAgentsNeverRevokePeople: an agent is refused 403 on DELETE /api/user/{id} and
-// PATCH and DELETE /api/member/{id} whatever scopes it holds, and nothing changes.
-//
-//nolint:paralleltest // shares one database
-func TestOrgAgentsNeverRevokePeople(t *testing.T) {
-	world := orgAuthNewWorld(t)
-	target := world.member
-
+// orgAgentScopeSets are the scope lists an agent is tried with: each scope and bundle alone, every one together, and
+// every scope without the bundles.
+func orgAgentScopeSets() []string {
 	everything := orgScopeNames()
 	sets := make([]string, 0, len(everything)+2)
 
@@ -640,47 +635,115 @@ func TestOrgAgentsNeverRevokePeople(t *testing.T) {
 		sets = append(sets, orgScopeList(name))
 	}
 
-	sets = append(sets, orgScopeList(everything...), orgScopeList(everything[:23]...))
+	return append(sets, orgScopeList(everything...), orgScopeList(everything[:23]...))
+}
 
-	for _, owner := range []string{"platform", "admin"} {
-		agent, key := idN(orgFamAgent, 40), idN(orgFamKey, 40)
+// orgScopeHeld reports whether the list names the scope itself or a bundle that holds it. The bundles are written
+// out here, apart from the code under test, so the table and the service must agree.
+func orgScopeHeld(list, scope, role string) bool {
+	bundles := map[string][]string{
+		"default:session": orgScopeNames()[:23],
+		"default:admin":   orgScopeNames()[:23],
+		"default:user": {
+			"agent:read", "agent:create", "agent:update", "agent:revoke", "key:read", "key:create", "key:update",
+			"key:revoke", "grant:read", "grant:revoke", "org:read", "sandbox:create", "org:update", "sandbox:revoke",
+			"member:read", "member:update",
+		},
+		"default:agent": {"agent:read"},
+	}
 
-		seedAgent(t, agent, world.id(owner), "holder")
+	adminScope := strings.HasPrefix(scope, "invitation:") || strings.HasPrefix(scope, "user:")
+	if adminScope && role != roleAdmin {
+		return false
+	}
 
-		token := seedAPIKey(t, key, world.id(owner), agent)
-		before := orgDigest(t)
+	if strings.Contains(list, `"`+scope+`"`) {
+		return true
+	}
 
-		for _, scopes := range sets {
-			seed(t, "UPDATE agents SET scopes = ? WHERE id = ?", scopes, agent)
-			seed(t, "UPDATE api_keys SET scope = ? WHERE id = ?", scopes, key)
-
-			for _, c := range []struct{ method, path, body string }{
-				{http.MethodDelete, usrItem(target), ""},
-				{http.MethodDelete, pathMember + "/" + target, ""},
-				{http.MethodPatch, pathMember + "/" + target, `{"admin":true}`},
-				{http.MethodPatch, pathMember + "/" + world.second, `{"admin":false}`},
-			} {
-				var body []byte
-				if c.body != "" {
-					body = []byte(c.body)
-				}
-
-				got := send(t, request{method: c.method, path: c.path, body: body, bearer: token})
-				got.expect(t, owner+"'s agent with "+scopes+": "+c.method+" "+c.path, http.StatusForbidden, "")
-			}
-		}
-
-		seed(t, "DELETE FROM api_keys WHERE id = ?", key)
-		seed(t, "DELETE FROM agents WHERE id = ?", agent)
-
-		// Secrets differ: the key was added and removed.
-		if after := orgDigest(t); strings.Join(strings.Split(after, "|")[:3], "|") != strings.Join(strings.Split(before, "|")[:3], "|") {
-			t.Errorf("a refusal changed the state:\n%s\n%s", before, after)
+	for name, members := range bundles {
+		if strings.Contains(list, `"`+name+`"`) && slices.Contains(members, scope) {
+			return true
 		}
 	}
 
-	expectCount(t, "users WHERE revoked_at IS NOT NULL", "0")
-	expectCount(t, "org_admins WHERE org_id = ?", "2", world.org)
+	return false
+}
+
+// TestOrgAgentsActAsTheirUser: an agent is judged by its scopes and its user's standing, exactly as its user's own key
+// is, and by nothing else. For every scope list and every route that ends or changes an account's place, the agent is
+// refused for a scope it lacks and otherwise reaches the route, whose own rule for who may act then applies. A refusal
+// changes nothing, and a revocation is gated, so the approval is the one the harness gives.
+//
+//nolint:paralleltest // shares one database
+func TestOrgAgentsActAsTheirUser(t *testing.T) {
+	routes := []struct {
+		name, method, scope string
+		path                func(world orgAuth) string
+		body                string
+		// asAdmin is the owner whose own session is let through by the route's rule, with the status it answers.
+		allowed map[string]int
+	}{
+		{
+			name: "revoke an account", method: http.MethodDelete, scope: "user:revoke",
+			path:    func(w orgAuth) string { return usrItem(w.member) },
+			allowed: map[string]int{"platform": http.StatusOK},
+		},
+		{
+			name: "revoke a member", method: http.MethodDelete, scope: "member:revoke",
+			path:    func(w orgAuth) string { return pathMember + "/" + w.member },
+			allowed: map[string]int{"platform": http.StatusOK, "admin": http.StatusOK},
+		},
+		{
+			name: "promote a member", method: http.MethodPatch, scope: "member:update",
+			path: func(w orgAuth) string { return pathMember + "/" + w.second }, body: `{"admin":false}`,
+			allowed: map[string]int{"platform": http.StatusOK, "admin": http.StatusOK},
+		},
+	}
+
+	for _, owner := range []string{"platform", "admin"} {
+		for _, route := range routes {
+			for _, scopes := range orgAgentScopeSets() {
+				world := orgAuthNewWorld(t)
+				agent, key := idN(orgFamAgent, 40), idN(orgFamKey, 40)
+
+				seedAgent(t, agent, world.id(owner), "holder")
+
+				token := seedAPIKey(t, key, world.id(owner), agent)
+
+				seed(t, "UPDATE agents SET scopes = ? WHERE id = ?", scopes, agent)
+				seed(t, "UPDATE api_keys SET scope = ? WHERE id = ?", scopes, key)
+
+				role := roleMember
+				if owner == "platform" {
+					role = roleAdmin
+				}
+
+				name := owner + "'s agent with " + scopes + ": " + route.name
+				before := orgDigest(t)
+
+				var body []byte
+				if route.body != "" {
+					body = []byte(route.body)
+				}
+
+				got := send(t, request{method: route.method, path: route.path(world), body: body, bearer: token})
+
+				switch status, reaches := route.allowed[owner]; {
+				case !orgScopeHeld(scopes, route.scope, role):
+					got.expect(t, name, http.StatusForbidden, "")
+
+					if orgDigest(t) != before {
+						t.Errorf("%s: a refusal changed the state", name)
+					}
+				case reaches:
+					got.expect(t, name, status, "")
+				default:
+					got.expect(t, name, http.StatusForbidden, "")
+				}
+			}
+		}
+	}
 }
 
 // TestOrgKeysRevokePeopleOnlyWhenTheyNameIt: a key's default scopes do not revoke

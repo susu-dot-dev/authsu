@@ -30,7 +30,7 @@ Administering an organization is held as who administers what, not as a role on 
 
 Administrators promote and demote the members of their organization without any invitation, because those people are already in it. They can also revoke its accounts ([users_design.md](users_design.md)), but never a platform administrator's, and never their own. Their own actions never leave an organization without an active administrator, for the reason the last platform administrator cannot be revoked. Platform administrators override this for every organization, so one whose administrators were all revoked is never stranded.
 
-An organization is not a lifecycle thing; its accounts are. A standard organization is never deleted or revoked, and an account that is revoked stays in it as a record. Agents are refused every action that changes who belongs, administers or is revoked.
+An organization is not a lifecycle thing; its accounts are. A standard organization is never deleted or revoked, and an account that is revoked stays in it as a record. Who may change who belongs, administers or is revoked is decided by the write and the approval gate, not by whether the caller is an agent.
 
 ### 4. A user can create sandboxes
 

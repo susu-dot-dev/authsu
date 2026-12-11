@@ -78,7 +78,8 @@ func mcpTool(t *testing.T, key, tool, arguments string) toolOutcome {
 	var result toolOutcome
 
 	err := json.Unmarshal(out.Result, &result)
-	if err != nil || len(result.Content) != 1 {
+	if err != nil || len(result.Content) == 0 || len(result.Content) > 2 ||
+		len(result.Content) == 2 && !strings.Contains(result.Content[1].Text, "susu approve ") {
 		t.Fatalf("tool %s result %s (%v)", tool, out.Result, err)
 	}
 
@@ -156,10 +157,11 @@ func TestMCPAcceptsAnOAuthToken(t *testing.T) {
 		t.Fatalf("list_invitations with a token = %+v", listed)
 	}
 
-	// A route that issues a credential takes no token, whatever the token names.
+	// Creating an invitation takes a token like any admin tool: it is gated by the administrator's approval, which
+	// the harness gives, and its secret comes back sealed.
 	issued := mcpTool(t, token, "create_invitation", `{"type":"member","numInvites":1,"publicKey":"`+newClientPair(t).public+`"}`)
-	if !issued.IsError || mcpErrorCode(t, issued) != "oauth_not_accepted" {
-		t.Errorf("create_invitation with a token = %+v, want oauth_not_accepted", issued)
+	if issued.IsError || issued.StructuredContent["sealed"] == nil {
+		t.Errorf("create_invitation with a token = %+v, want the sealed invitation", issued)
 	}
 
 	me := mcpTool(t, token, "get_user", `{"id":"me"}`)
@@ -167,10 +169,10 @@ func TestMCPAcceptsAnOAuthToken(t *testing.T) {
 		t.Errorf("get_user me with a token = %+v, want the user the grant is for", me)
 	}
 
-	// A route that refuses agents refuses the agent's token as it refuses the agent's key.
+	// An agent is not refused a gated route: once the administrator approves, the route's own answer comes back.
 	revoked := mcpTool(t, token, "revoke_user", `{"id":"`+idMissing+`"}`)
-	if !revoked.IsError || mcpErrorCode(t, revoked) != "forbidden" {
-		t.Errorf("revoke_user with an agent's token = %+v, want forbidden", revoked)
+	if !revoked.IsError || mcpErrorCode(t, revoked) != "user_not_found" {
+		t.Errorf("revoke_user with an agent's token = %+v, want user_not_found", revoked)
 	}
 
 	// A scope the token was never given.
