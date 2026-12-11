@@ -180,7 +180,9 @@ func TestAuditNeverStoresASecret(t *testing.T) {
 	}
 
 	for _, secret := range []string{world.tokenA, world.tokenB, key} {
-		raw := secret[strings.LastIndex(secret, "_")+1:]
+		// The body is what follows the "susu_<kind>_" prefix, and may itself contain underscores, so cutting at the
+		// last underscore can leave a few characters that match ordinary text.
+		_, raw, _ := strings.Cut(strings.TrimPrefix(secret, "susu_"), "_")
 
 		found := scalar(t, "SELECT count(*) FROM audit_events WHERE instr(type||user_id||ifnull(actor_user_id,'')||"+
 			"ifnull(credential_kind,'')||ifnull(secret_id,'')||ifnull(target_id,'')||ifnull(ip,'')||ifnull(user_agent,'')||"+

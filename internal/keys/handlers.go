@@ -152,26 +152,23 @@ type createBody struct {
 	// LifetimeDays is absent for input.DefaultKeyLifetimeDays.
 	LifetimeDays *int64 `json:"lifetimeDays"`
 
-	// PublicKey is what the key's token is sealed to (input.PublicKey). Only a session may omit it.
+	// PublicKey is what the key's token is sealed to (input.PublicKey). It is required.
 	PublicKey *string `json:"publicKey"`
 }
 
-// CreateResponse is the body of a created key. Token is the only time the key's
-// token is returned, and is absent when Sealed is present.
+// CreateResponse is the body of a created key. Sealed is the only time the key's token is returned: sealed to the
+// request's public key.
 type CreateResponse struct {
 	Key
 
-	Token string `json:"token,omitempty"`
-
-	// Sealed is the token sealed to the request's public key.
-	Sealed string `json:"sealed,omitempty"`
+	Sealed string `json:"sealed"`
 }
 
 type request struct {
 	name     input.KeyName
 	scopes   scope.Issued
 	lifetime input.KeyLifetime
-	// recipient is the zero value when the token is returned as it is.
+	// recipient is the key the token is sealed to.
 	recipient input.PublicKey
 }
 
@@ -189,7 +186,7 @@ func parseCreate(who auth.Principal, body createBody) result.Result[request] {
 				Get()
 		}).
 		Then(func(req request) (request, error) {
-			return auth.Recipient(who, body.PublicKey).
+			return auth.Recipient(body.PublicKey).
 				Map(func(to input.PublicKey) request { req.recipient = to; return req }).
 				Get()
 		})
@@ -229,7 +226,6 @@ func parseLifetime(raw *int64) result.Result[input.KeyLifetime] {
 
 type creation struct {
 	key    store.NewKey
-	token  string
 	sealed string
 	scopes scope.Issued
 }
@@ -241,8 +237,8 @@ type createSubject struct {
 	Name         string   `json:"name"`
 	Scopes       []string `json:"scopes"`
 	LifetimeDays int64    `json:"lifetimeDays"`
-	// SealedTo is the key the token is sealed to, so an approval cannot send it to another.
-	SealedTo string `json:"sealedTo,omitempty"`
+	// PublicKey is the key the token is sealed to, so an approval cannot send it to another.
+	PublicKey string `json:"publicKey"`
 }
 
 // parseCreateRequest is the create route's parse: the body into a request, and the subject the approval covers.
@@ -256,7 +252,7 @@ func (d Deps) parseCreateRequest(call *auth.Call) (request, auth.Asked, error) {
 
 	subject := createSubject{
 		Action: "issue an API key", Name: req.name.String(), Scopes: req.scopes.Claim(),
-		LifetimeDays: int64(req.lifetime.Duration() / day), SealedTo: req.recipient.String(),
+		LifetimeDays: int64(req.lifetime.Duration() / day), PublicKey: req.recipient.String(),
 	}
 
 	return req, auth.Asked{Subject: subject, Target: auth.NoTarget()}, nil
@@ -290,18 +286,12 @@ func (d Deps) plan(call *auth.Call, req request) result.Result[creation] {
 		return result.Fail[creation](err)
 	}
 
-	token := issued.Token
-	if sealed != "" {
-		token = ""
-	}
-
 	return result.Ok(creation{
 		key: store.NewKey{
 			ID: issued.ID, Owner: call.Principal.UserID, Name: req.name, Scope: req.scopes,
 			Hash: issued.Hash, ExpiresAt: issued.ExpiresAt, MaxActive: MaxKeysPerUser, CreatedAt: now,
 			Audit: call.Audit(store.EventKeyCreate).Target(issued.ID),
 		},
-		token:  token,
 		sealed: sealed,
 		scopes: req.scopes,
 	})
@@ -328,7 +318,7 @@ func respondCreated(plan creation) CreateResponse {
 	return CreateResponse{
 		ID: key.ID, Name: key.Name.String(), Scopes: plan.scopes.Claim(), Status: StatusActive,
 		ExpiresAt: key.ExpiresAt.Unix(), RevokedAt: nil, CreatedAt: key.CreatedAt.Unix(),
-		Token: plan.token, Sealed: plan.sealed,
+		Sealed: plan.sealed,
 	}
 }
 

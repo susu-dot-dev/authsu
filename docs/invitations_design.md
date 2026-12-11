@@ -50,6 +50,12 @@ Only administrators manage invitations, and the role is read live ([users_design
 - **Status is derived, not stored**: revoked, expired, exhausted or active, decided from the facts and the clock, so there is no status to fall out of step with what it summarises.
 - **The cap can never go below the accounts already created.** That is a condition of the write, because a registration can finish between a read and a write. A seat is an admission: revoking an account does not free its seat, and capacity is given back by raising the cap.
 
+## Recovery: an invitation that names an account
+
+Someone who has lost every passkey cannot sign in, so cannot add another. An administrator can issue an invitation that attaches to an existing account instead of creating one. It is an invitation because it needs everything an invitation already has: a code that is a secret, shown once, with an expiry, revocation and an audit trail, handed over out of band.
+
+What changes is redemption. No account is created, so "the account is the redemption" cannot count it; the use is recorded on the invitation itself, in the same write that replaces the passkeys, and it is always single use. An account has at most one open recovery, a new one replacing the last, so an administrator never has to wonder which code is live. Platform administrators cannot be recovered this way: whoever may create invitations would otherwise be able to take over the accounts that can create them.
+
 ## Where invitations are stored
 
 Invitations, accounts and passkeys live in D1 rather than a Durable Object. The data is relational and globally shared: administrators list invitations, cap checks count accounts per invitation, and logins look up passkeys. The one place that needs strong consistency is the moment of acceptance, a "check and create" that must not race, and a single conditional write gives that. A global Durable Object would give it too, but would put every auth operation through one serialized instance for a guarantee needed at one point.

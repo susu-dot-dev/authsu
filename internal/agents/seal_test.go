@@ -71,7 +71,9 @@ func creators() map[string]func(rg *rig, body string) *httptest.ResponseRecorder
 
 	return map[string]func(rg *rig, body string) *httptest.ResponseRecorder{
 		"a session": func(rg *rig, body string) *httptest.ResponseRecorder {
-			return rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection, body)
+			return rg.serve(request{
+				method: http.MethodPost, target: collection, body: body, cookies: []*http.Cookie{rg.signIn(userA, roleMember)},
+			})
 		},
 		"a user's key": func(rg *rig, body string) *httptest.ResponseRecorder {
 			header := rg.signInKey(keySpec{owner: userA, role: roleMember, scope: scope.List{bundleUser}})
@@ -115,7 +117,7 @@ func TestCreateSealsTheFirstKeyToThePublicKey(t *testing.T) {
 				t.Fatalf("body %q: %v", rec.Body, err)
 			}
 
-			if response.Key.Token != "" || response.Key.Sealed == "" {
+			if response.Key.Sealed == "" {
 				t.Fatalf("key = %+v, want a sealed token and no plain one", response.Key)
 			}
 
@@ -144,14 +146,13 @@ func TestCreateSealsTheFirstKeyToThePublicKey(t *testing.T) {
 	}
 }
 
-// wantPublicKeyRequired is the exact refusal of a credential that sent no key.
+// wantPublicKeyRequired is the exact refusal of a create that sent no key.
 const wantPublicKeyRequired = `{"error":{"code":"public_key_required","message":` +
-	`"publicKey is required: a secret is only sent to this credential sealed to a key"}}` + "\n"
+	`"publicKey is required: a secret is only sent sealed to a key"}}` + "\n"
 
-// TestCreateNeedsAPublicKeyExceptForASession: only a session may be sent the
-// token as it is. Every other credential that sends no key, or null, is refused
-// before a key is issued or anything is written.
-func TestCreateNeedsAPublicKeyExceptForASession(t *testing.T) {
+// TestCreateNeedsAPublicKey: every credential, a session included, that sends no key, or null, is refused before a
+// key is issued or anything is written.
+func TestCreateNeedsAPublicKey(t *testing.T) {
 	t.Parallel()
 
 	for name, send := range creators() {
@@ -161,18 +162,6 @@ func TestCreateNeedsAPublicKeyExceptForASession(t *testing.T) {
 
 				rg := newRig(t)
 				rec := send(rg, body)
-
-				if name == "a session" {
-					var response agents.CreateResponse
-
-					err := json.Unmarshal(rec.Body.Bytes(), &response)
-					if rec.Code != http.StatusCreated || err != nil || response.Key.Sealed != "" ||
-						response.Key.Token != rg.issueCalls[0].issued.Token || len(rg.sealCalls) != 0 {
-						t.Errorf("status %d, %s: want the plain token and no sealing", rec.Code, rec.Body)
-					}
-
-					return
-				}
 
 				if rec.Code != http.StatusBadRequest || rec.Body.String() != wantPublicKeyRequired {
 					t.Errorf("status %d, body %q, want 400 %q", rec.Code, rec.Body, wantPublicKeyRequired)

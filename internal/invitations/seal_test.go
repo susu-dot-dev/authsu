@@ -1,4 +1,3 @@
-//nolint:cyclop // one test per credential holds a subtest per outcome
 package invitations_test
 
 import (
@@ -76,6 +75,21 @@ func callers() map[string]func(h *harness, body string) *httptest.ResponseRecord
 	}
 }
 
+// rawCallers are callers that send the body as it is, adding no public key.
+func rawCallers() map[string]func(h *harness, body string) *httptest.ResponseRecorder {
+	return map[string]func(h *harness, body string) *httptest.ResponseRecorder{
+		"a session": func(h *harness, body string) *httptest.ResponseRecorder {
+			return h.asAdminRaw(http.MethodPost, collectionPath, body)
+		},
+		"a key": func(h *harness, body string) *httptest.ResponseRecorder {
+			return h.do(request{
+				method: http.MethodPost, target: collectionPath, body: body, raw: true,
+				authorization: h.adminKey(scope.List{string(scope.InvitationCreate)}),
+			})
+		},
+	}
+}
+
 // TestCreateSealsTheTokenToThePublicKey: the token appears only sealed; no plaintext trace.
 func TestCreateSealsTheTokenToThePublicKey(t *testing.T) {
 	t.Parallel()
@@ -98,8 +112,8 @@ func TestCreateSealsTheTokenToThePublicKey(t *testing.T) {
 			}
 
 			got := decode[wireCreated](t, rec)
-			if got.Code != "" || got.Sealed == "" {
-				t.Fatalf("code %q and sealed %q, want a sealed token only", got.Code, got.Sealed)
+			if got.Sealed == "" {
+				t.Fatalf("sealed %q, want a sealed token", got.Sealed)
 			}
 
 			if opened := pair.open(t, got.Sealed); opened != token {
@@ -118,31 +132,21 @@ func TestCreateSealsTheTokenToThePublicKey(t *testing.T) {
 	}
 }
 
-// TestCreateNeedsAPublicKeyExceptForASession: a key without a public key is refused before a token
-// is generated.
-func TestCreateNeedsAPublicKeyExceptForASession(t *testing.T) {
+// TestCreateNeedsAPublicKey: a request without a public key, from any credential, is refused before a token is
+// generated.
+func TestCreateNeedsAPublicKey(t *testing.T) {
 	t.Parallel()
 
 	want := `{"error":{"code":"public_key_required","message":` +
-		`"publicKey is required: a secret is only sent to this credential sealed to a key"}}` + "\n"
+		`"publicKey is required: a secret is only sent sealed to a key"}}` + "\n"
 
-	for name, send := range callers() {
+	for name, send := range rawCallers() {
 		for _, body := range []string{plainBody, `{"type":"member","numInvites":1,"publicKey":null}`} {
 			t.Run(name+" "+body, func(t *testing.T) {
 				t.Parallel()
 
 				h := newHarness(t)
 				rec := send(h, body)
-
-				if name == "a session" {
-					got := decode[wireCreated](t, rec)
-					if rec.Code != http.StatusCreated || got.Code != codeOf(sequence(0, secret.BodyBytes)) || got.Sealed != "" ||
-						len(h.sealCalls) != 0 {
-						t.Errorf("status %d, %s: want the plain code and no sealing", rec.Code, rec.Body)
-					}
-
-					return
-				}
 
 				if rec.Code != http.StatusBadRequest || rec.Body.String() != want {
 					t.Errorf("status %d, body %q, want 400 %q", rec.Code, rec.Body, want)

@@ -32,6 +32,7 @@ SELECT type FROM (
     AND s.kind = ?
     AND ` + activeSecretPredicate + `
     AND (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) < i.num_invites
+    AND i.target_user_id IS NULL
     AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))
   UNION ALL
   SELECT ? AS type
@@ -82,6 +83,7 @@ SELECT type, org_name, org_role FROM (
     AND s.kind = ?
     AND ` + activeSecretPredicate + `
     AND (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) < i.num_invites
+    AND i.target_user_id IS NULL
     AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))
   UNION ALL
   SELECT ? AS type, NULL AS org_name, NULL AS org_role
@@ -153,6 +155,7 @@ WHERE s.hash = ?
   AND i.type = ?
   AND ` + activeSecretPredicate + `
   AND (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) < i.num_invites
+  AND i.target_user_id IS NULL
   AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))`
 
 // insertPersonalOrgQuery creates the organization only for the user just written

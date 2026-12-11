@@ -44,7 +44,7 @@ type createBody struct {
 	// needs the other.
 	OrgID   *string `json:"orgId"`
 	OrgRole *string `json:"orgRole"`
-	// PublicKey is the key the token is sealed to. Only a session may omit it.
+	// PublicKey is the key the token is sealed to. It is required.
 	PublicKey *string `json:"publicKey"`
 }
 
@@ -52,11 +52,8 @@ type createBody struct {
 type Created struct {
 	Invitation
 
-	// Code is the invitation token; absent when Sealed is present.
-	Code string `json:"code,omitempty"`
-
-	// Sealed is the token sealed to the request's public key.
-	Sealed string `json:"sealed,omitempty"`
+	// Sealed is the invitation token sealed to the request's public key.
+	Sealed string `json:"sealed"`
 }
 
 type createCommand struct {
@@ -67,7 +64,7 @@ type createCommand struct {
 	createdBy      string
 	// org may be none.
 	org input.InvitationOrg
-	// recipient is the zero value when the token is returned unsealed.
+	// recipient is the key the token is sealed to.
 	recipient input.PublicKey
 	// now is the one clock reading the expiry was checked against.
 	now time.Time
@@ -85,11 +82,10 @@ type createSubject struct {
 	NumInvites       int64  `json:"numInvites"`
 	Label            string `json:"label"`
 	Expires          string `json:"expires"`
-	SealedToYourKey  bool   `json:"sealedToYourKey"`
 	Organization     string `json:"organization,omitempty"`
 	OrganizationRole string `json:"organizationRole,omitempty"`
-	// SealedTo is the key the token is sealed to, so an approval cannot send the token to another key.
-	SealedTo string `json:"sealedTo,omitempty"`
+	// PublicKey is the key the token is sealed to, so an approval cannot send the token to another key.
+	PublicKey string `json:"publicKey"`
 }
 
 // parseCreateRequest is the create route's parse: the body into a command, and the subject the approval covers.
@@ -108,8 +104,8 @@ func (h *handlers) parseCreateRequest(call *auth.Call) (createCommand, auth.Aske
 
 	subject := createSubject{
 		Action: "create an invitation", Type: cmd.invitationType, NumInvites: cmd.numInvites.Int64(),
-		Label: cmd.label.String(), Expires: expires, SealedToYourKey: cmd.recipient.Present(),
-		Organization: "", OrganizationRole: "", SealedTo: cmd.recipient.String(),
+		Label: cmd.label.String(), Expires: expires,
+		Organization: "", OrganizationRole: "", PublicKey: cmd.recipient.String(),
 	}
 
 	if cmd.org.Named() {
@@ -162,7 +158,7 @@ func (h *handlers) parseCreate(principal auth.Principal, body createBody) result
 				Get()
 		}).
 		Then(func(cmd createCommand) (createCommand, error) {
-			return auth.Recipient(principal, body.PublicKey).
+			return auth.Recipient(body.PublicKey).
 				Map(func(to input.PublicKey) createCommand { cmd.recipient = to; return cmd }).
 				Get()
 		})
@@ -189,12 +185,7 @@ func (h *handlers) write(
 	return result.Of(h.store.CreateInvitation(call.Request.Context, h.newInvitation(call, cmd, token))).
 		MapErr(createRefused).
 		Map(func(row store.Invitation) Created {
-			created := Created{Invitation: present(row, cmd.now), Code: token.String(), Sealed: ""}
-			if sealed != "" {
-				created.Code, created.Sealed = "", sealed
-			}
-
-			return created
+			return Created{Invitation: present(row, cmd.now), Sealed: sealed}
 		})
 }
 

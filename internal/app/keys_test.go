@@ -24,6 +24,9 @@ const (
 	userKeyArgNow     = 5
 	userKeyArgOwner   = 6
 	keyPathCollection = "/api/key"
+
+	agentPathCollection      = "/api/agent"
+	invitationPathCollection = "/api/invitation"
 )
 
 // createdKey is what the app returned for a key create.
@@ -34,7 +37,10 @@ type createdKey struct {
 	Status    string   `json:"status"`
 	ExpiresAt int64    `json:"expiresAt"`
 	CreatedAt int64    `json:"createdAt"`
-	Token     string   `json:"token"`
+	Sealed    string   `json:"sealed"`
+
+	// Token is Sealed as the client opens it; it is not a member of the response.
+	Token string `json:"-"`
 }
 
 // createKeyAs creates a key as the signed-in member and returns the response and the batch's two statements.
@@ -45,8 +51,10 @@ func createKeyAs(t *testing.T, body string) (createdKey, []store.Statement) {
 	script := append([]step{signedIn.activeSessionStep(roleMember)}, approvedSteps()...)
 	h := newHarness(t, fullEnv(), append(script, step{match: "INSERT INTO secrets", results: batchOf(3), err: nil})...)
 
+	pair := newClientKeyPair(t)
 	rec := h.do(request{
 		method: http.MethodPost, path: keyPathCollection, body: body, cookies: []*http.Cookie{signedIn.cookie},
+		publicKey: pair.public,
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create key = %d %s", rec.Code, rec.Body)
@@ -58,6 +66,12 @@ func createKeyAs(t *testing.T, body string) (createdKey, []store.Statement) {
 	if err != nil {
 		t.Fatalf("body %q: %v", rec.Body, err)
 	}
+
+	if strings.Contains(rec.Body.String(), `"token"`) || created.Sealed == "" {
+		t.Fatalf("body %s, want a sealed token and no plaintext", rec.Body)
+	}
+
+	created.Token = pair.open(t, created.Sealed)
 
 	return created, h.lastCall()
 }

@@ -221,7 +221,7 @@ type createBody struct {
 
 	SandboxID *string `json:"sandboxId"`
 
-	// PublicKey is what the first key's token is sealed to (input.PublicKey).
+	// PublicKey is what the first key's token is sealed to (input.PublicKey). It is required.
 	PublicKey *string `json:"publicKey"`
 }
 
@@ -236,11 +236,8 @@ type CreateResponse struct {
 type Key struct {
 	ID string `json:"id"`
 
-	// Token is the bearer token, shown once; absent when Sealed is present.
-	Token string `json:"token,omitempty"`
-
-	// Sealed is the token sealed to the request's public key.
-	Sealed string `json:"sealed,omitempty"`
+	// Sealed is the bearer token, shown once, sealed to the request's public key.
+	Sealed string `json:"sealed"`
 
 	Scopes []string `json:"scopes"`
 
@@ -262,7 +259,7 @@ type request struct {
 
 	appScopes input.AppScopeList
 	sandbox   input.SandboxID
-	// recipient is the zero value when the token is to be sent as it is.
+	// recipient is the key the token is sealed to.
 	recipient input.PublicKey
 }
 
@@ -325,7 +322,6 @@ func parseOptionalScopes(raw *[]string) result.Result[*scope.List] {
 // in the write.
 type creation struct {
 	agent  store.NewAgent
-	token  string
 	sealed string
 	// keyScopes is what the response reports for the key.
 	keyScopes scope.Issued
@@ -339,7 +335,7 @@ type creation struct {
 
 // createSubject is what an approval of creating an agent covers: everything that sets what the new agent and its key
 // may do and where they live, as they are after the request is resolved against who asked, so an approval cannot be
-// spent on an agent that can do more. The token is sealed to the key named, or returned in the clear.
+// spent on an agent that can do more. The token is sealed to the key named.
 type createSubject struct {
 	Action    string   `json:"action"`
 	Name      string   `json:"name"`
@@ -349,15 +345,15 @@ type createSubject struct {
 	AppScopes []string `json:"appScopes"`
 	Sandbox   string   `json:"sandbox,omitempty"`
 	Picture   string   `json:"picture"`
-	// SealedTo is the key the agent's token is sealed to, so an approval cannot send it to another.
-	SealedTo string `json:"sealedTo,omitempty"`
+	// PublicKey is the key the agent's token is sealed to, so an approval cannot send it to another.
+	PublicKey string `json:"publicKey"`
 }
 
 // parseCreateRequest is the create route's parse: the body into a request resolved against who asked, which is what
 // the approval covers.
 func (d Deps) parseCreateRequest(call *auth.Call) (request, auth.Asked, error) {
 	req, err := httpapi.Decode[createBody](call.Request).
-		Then(func(body createBody) (request, error) { return d.parseRequest(call, body).Get() }).
+		Then(func(body createBody) (request, error) { return parseRequest(body).Get() }).
 		Then(func(req request) (request, error) { return resolveScopes(call.Principal, req).Get() }).
 		Then(func(req request) (request, error) { return resolveSandbox(call.Principal, req).Get() }).
 		Get()
@@ -368,7 +364,7 @@ func (d Deps) parseCreateRequest(call *auth.Call) (request, auth.Asked, error) {
 	subject := createSubject{
 		Action: "create an agent and its API key", Name: req.name.String(), Labels: sortedLabels(req.labels),
 		Scopes: req.scopes.Claim(), KeyScopes: req.keyScopes.Claim(), AppScopes: req.appScopes.AppScopes().Claim(),
-		Sandbox: req.sandbox.String(), Picture: req.picture.String(), SealedTo: req.recipient.String(),
+		Sandbox: req.sandbox.String(), Picture: req.picture.String(), PublicKey: req.recipient.String(),
 	}
 
 	return req, auth.Asked{Subject: subject, Target: auth.NoTarget()}, nil
@@ -382,10 +378,10 @@ func (d Deps) create(call *auth.Call, req request) result.Result[httpapi.Respons
 		Map(func(out CreateResponse) httpapi.Response { return httpapi.JSON(http.StatusCreated, out) })
 }
 
-func (d Deps) parseRequest(call *auth.Call, body createBody) result.Result[request] {
+func parseRequest(body createBody) result.Result[request] {
 	return parseCreate(body).
 		Then(func(req request) (request, error) {
-			return auth.Recipient(call.Principal, body.PublicKey).
+			return auth.Recipient(body.PublicKey).
 				Map(func(to input.PublicKey) request { req.recipient = to; return req }).
 				Get()
 		})
@@ -533,11 +529,6 @@ func (d Deps) plan(call *auth.Call, req request) result.Result[creation] {
 		return result.Fail[creation](err)
 	}
 
-	token := issued.Token
-	if sealed != "" {
-		token = ""
-	}
-
 	return result.Ok(creation{
 		agent: store.NewAgent{
 			ID: id, Owner: owner, Name: req.name, Scopes: req.scopes, KeyScope: req.keyScopes,
@@ -547,7 +538,6 @@ func (d Deps) plan(call *auth.Call, req request) result.Result[creation] {
 			KeyID:     issued.ID, KeyHash: issued.Hash, KeyExpiresAt: issued.ExpiresAt, CreatedAt: now,
 			Audit: call.Audit(store.EventAgentCreate).Target(id),
 		},
-		token:     token,
 		sealed:    sealed,
 		keyScopes: req.keyScopes,
 	})
@@ -579,7 +569,7 @@ func respondCreated(plan creation) CreateResponse {
 			SandboxID: sandbox, Picture: agent.Picture.String(),
 		},
 		Key: Key{
-			ID: agent.KeyID, Token: plan.token, Sealed: plan.sealed, Scopes: plan.keyScopes.Claim(),
+			ID: agent.KeyID, Sealed: plan.sealed, Scopes: plan.keyScopes.Claim(),
 			ExpiresAt: agent.KeyExpiresAt.Unix(),
 		},
 	}

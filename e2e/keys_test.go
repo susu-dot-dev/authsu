@@ -50,6 +50,7 @@ type kView struct {
 type kCreated struct {
 	kView
 
+	// Token is the member the test reads: send opens the sealed member of the wire response into it.
 	Token string `json:"token"`
 }
 
@@ -165,7 +166,7 @@ func TestKeyRoutesNeedACredential(t *testing.T) {
 
 // TestKeyIssuingNeedsTheOwnersApproval: no key, even one holding every scope, issues a key on its own: the request
 // is told which approval its user must decide, and nothing is created until the user does. Without a public key a
-// bearer is refused before any approval is asked, since a secret is only ever sent to it sealed.
+// request is refused before any approval is asked, since a secret is only ever sent sealed.
 //
 //nolint:paralleltest // shares one database
 func TestKeyIssuingNeedsTheOwnersApproval(t *testing.T) {
@@ -473,14 +474,21 @@ func TestKeyCreateBodies(t *testing.T) {
 
 	const maxBody = 8 << 10
 
+	// The cap is on the bytes sent, so the body is sized with the public key send would add, and goes as it is.
+	pair := newClientPair(t)
+
 	padded := func(size int) string {
-		const head, tail = `{"name":"`, `"}`
+		head, tail := `{"publicKey":"`+pair.public+`","name":"`, `"}`
 
 		return head + strings.Repeat("a", size-len(head)-len(tail)) + tail
 	}
 
-	kCreate(t, world.tokenB, padded(maxBody)).expect(t, "a body at the cap", http.StatusBadRequest, codeBadKeyName())
-	kCreate(t, world.tokenB, padded(maxBody+1)).expect(t, "a body over the cap", http.StatusRequestEntityTooLarge, codeBodyTooLarge)
+	unsealed := func(body string) reply {
+		return send(t, request{method: http.MethodPost, path: pathKey, body: []byte(body), token: world.tokenB, noSeal: true})
+	}
+
+	unsealed(padded(maxBody)).expect(t, "a body at the cap", http.StatusBadRequest, codeBadKeyName())
+	unsealed(padded(maxBody+1)).expect(t, "a body over the cap", http.StatusRequestEntityTooLarge, codeBodyTooLarge)
 
 	expectCount(t, "api_keys", before)
 }

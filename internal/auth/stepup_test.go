@@ -304,7 +304,8 @@ func TestGateStoresTheApprovalOfTheCaller(t *testing.T) {
 
 	made := rg.approvals.created[0]
 
-	if made.ID != newApprovalID || made.UserID != userID || !made.CreatedAt.Equal(rg.now) || made.SealingKey.Present() {
+	if made.ID != newApprovalID || made.UserID != userID || !made.CreatedAt.Equal(rg.now) ||
+		made.SealingKey.Recipient() != nil {
 		t.Errorf("approval = %+v, want the caller's, new, at the instant, with no sealing key", made)
 	}
 }

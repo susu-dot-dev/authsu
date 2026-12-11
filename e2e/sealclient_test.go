@@ -3,8 +3,9 @@
 package e2e_test
 
 // This file is the client half of sealed secrets: send plays the CLI, adding a
-// fresh publicKey to a create that returns a secret and putting the opened plain
-// token back where the test reads it. request.noSeal shows the wire instead.
+// fresh publicKey to a create that returns a secret, whatever the credential, and
+// putting the opened plain token back where the test reads it. request.noSeal
+// shows the wire instead.
 
 import (
 	"bytes"
@@ -13,6 +14,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -20,6 +22,17 @@ var sealedMembers = map[string]string{ //nolint:gochecknoglobals // a constant t
 	pathAgent:      "token", //nolint:goconst // a JSON member, not the OAuth parameter
 	pathKey:        "token",
 	pathInvitation: "code", //nolint:goconst // a JSON member, not the OAuth parameter
+}
+
+// sealedMember is the member a route that issues a secret returns it in, once opened.
+func sealedMemberOf(r request) (string, bool) {
+	if r.method == http.MethodPost && strings.HasPrefix(r.path, pathUser+"/") && strings.HasSuffix(r.path, "/recovery") {
+		return "code", true
+	}
+
+	member, ok := sealedMembers[r.path]
+
+	return member, ok
 }
 
 type clientPair struct {
@@ -57,9 +70,9 @@ func (c clientPair) open(t *testing.T, sealed string) string {
 }
 
 func (r request) sealsFor() (string, bool) {
-	member, ok := sealedMembers[r.path]
+	member, ok := sealedMemberOf(r)
 
-	return member, ok && !r.noSeal && r.bearer != "" && r.method == http.MethodPost &&
+	return member, ok && !r.noSeal && r.method == http.MethodPost &&
 		bytes.HasPrefix(r.body, []byte("{")) && !bytes.Contains(r.body, []byte(`"publicKey"`))
 }
 

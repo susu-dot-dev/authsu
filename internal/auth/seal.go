@@ -12,32 +12,21 @@ type Sealer func(recipient []byte, plaintext string) (string, error)
 // CodePublicKeyRequired is a secret requested without the public key it must be sealed to.
 const CodePublicKeyRequired = "public_key_required"
 
-// Recipient decides who a secret in a response is sealed to, from the request's
-// publicKey member (nil when absent or null) and the credential. Only a session
-// may omit the key; every other credential is refused. The result is the zero
-// PublicKey when the secret is to be sent in plaintext.
-func Recipient(who Principal, raw *string) result.Result[input.PublicKey] {
-	if raw != nil {
-		return result.Of(input.ParsePublicKey(*raw))
+// Recipient parses the request's publicKey member (nil when absent or null), which every caller of a route that
+// issues a secret must send.
+func Recipient(raw *string) result.Result[input.PublicKey] {
+	if raw == nil {
+		return result.Fail[input.PublicKey](
+			apierr.New(apierr.BadRequest, CodePublicKeyRequired,
+				"publicKey is required: a secret is only sent sealed to a key"))
 	}
 
-	if who.Kind == KindSession {
-		return result.Ok(input.PublicKey{})
-	}
-
-	return result.Fail[input.PublicKey](
-		apierr.New(apierr.BadRequest, CodePublicKeyRequired,
-			"publicKey is required: a secret is only sent to this credential sealed to a key"))
+	return result.Of(input.ParsePublicKey(*raw))
 }
 
-// SealTo is the secret as the response carries it: sealed to the recipient, or
-// "" when there is none. A recipient that cannot be sealed to is a 400, and
-// nothing has been created.
+// SealTo is the secret sealed to the recipient. A recipient that cannot be sealed to is a 400, and nothing has been
+// created.
 func SealTo(seal Sealer, to input.PublicKey, secret string) result.Result[string] {
-	if !to.Present() {
-		return result.Ok("")
-	}
-
 	sealed, err := seal(to.Recipient(), secret)
 	if err != nil {
 		return result.Fail[string](

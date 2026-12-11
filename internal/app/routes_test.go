@@ -184,6 +184,14 @@ func coreInventory() []inventoryRoute {
 			wantStatus: http.StatusBadRequest, wantBody: invalidField,
 		},
 		{
+			method: http.MethodPost, path: "/api/recover/begin", body: emptyObject,
+			wantStatus: http.StatusBadRequest, wantBody: invalidField,
+		},
+		{
+			method: http.MethodPost, path: "/api/recover/finish", body: emptyObject,
+			wantStatus: http.StatusBadRequest, wantBody: invalidField,
+		},
+		{
 			method: http.MethodPost, path: "/api/login/begin", body: emptyObject,
 			wantStatus: http.StatusOK, wantBody: `"allowCredentials":[]`,
 		},
@@ -240,6 +248,7 @@ func coreInventory() []inventoryRoute {
 			method: http.MethodHead, path: "/picture/0123456789abcdef0123456789abcdef/256",
 			public: true, wantStatus: http.StatusNotFound, wantBody: "",
 		},
+		sessionRoute(http.MethodPost, "/api/user/"+someID+"/recovery"),
 		sessionRoute(http.MethodPost, "/api/org"),
 		sessionRoute(http.MethodGet, "/api/org"),
 		sessionRoute(http.MethodGet, "/api/org/"+someID),
@@ -580,6 +589,9 @@ func TestBodyLimits(t *testing.T) {
 		"picture 256 head": {
 			http.MethodHead, "/picture/0123456789abcdef0123456789abcdef/256", 1024, http.StatusNotFound, nil,
 		},
+		"recover begin":   {http.MethodPost, "/api/recover/begin", 16 << 10, http.StatusBadRequest, nil},
+		"recover finish":  {http.MethodPost, "/api/recover/finish", 32 << 10, http.StatusBadRequest, nil},
+		"user recovery":   {http.MethodPost, "/api/user/" + someID + "/recovery", 4 << 10, unauth, nil},
 		"sandbox create":  {http.MethodPost, "/api/org", 8 << 10, unauth, nil},
 		"org list":        {http.MethodGet, "/api/org", 1024, unauth, nil},
 		"org get":         {http.MethodGet, "/api/org/" + someID, 1024, unauth, nil},

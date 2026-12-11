@@ -67,13 +67,13 @@ func TestCreateWritesTheAgentAndItsKey(t *testing.T) {
 	}
 
 	wantKey := agents.Key{
-		ID: newKeyID, Token: issued.Token, Scopes: []string{scope.DefaultAgent}, ExpiresAt: expires.Unix(),
+		ID: newKeyID, Sealed: response.Key.Sealed, Scopes: []string{scope.DefaultAgent}, ExpiresAt: expires.Unix(),
 	}
 	if !reflect.DeepEqual(response.Key, wantKey) {
 		t.Errorf("key = %+v, want %+v", response.Key, wantKey)
 	}
 
-	checkToken(t, response.Key, written)
+	checkToken(t, issued.Token, response.Key, written)
 
 	// The agent is the user's, and only theirs.
 	mine := rg.as(rg.signIn(userA, roleMember), http.MethodGet, itemPrefix+newAgentID, "")
@@ -142,14 +142,14 @@ func checkWrite(t *testing.T, rg *rig, issued auth.Issued, expires time.Time) st
 // and that nothing but the hash was: the token is an API key of the right shape,
 // its id is the stored key's, and the stored hash is the SHA-256 of the whole
 // token, prefix included.
-func checkToken(t *testing.T, key agents.Key, written store.NewAgent) {
+func checkToken(t *testing.T, token string, key agents.Key, written store.NewAgent) {
 	t.Helper()
 
-	if !keyTokenPattern.MatchString(key.Token) {
-		t.Errorf("token %q is not susu_key_ and %d characters", key.Token, secret.BodyLen)
+	if !keyTokenPattern.MatchString(token) {
+		t.Errorf("token %q is not susu_key_ and %d characters", token, secret.BodyLen)
 	}
 
-	hash := secret.Hash(key.Token)
+	hash := secret.Hash(token)
 	if !bytes.Equal(written.KeyHash, hash[:]) || len(written.KeyHash) != sha256.Size {
 		t.Errorf("stored hash = %x, want the SHA-256 of the token, %x", written.KeyHash, hash)
 	}
@@ -159,7 +159,7 @@ func checkToken(t *testing.T, key agents.Key, written store.NewAgent) {
 	}
 
 	stored := string(written.KeyHash) + written.KeyID + written.KeyScope.JSON()
-	if strings.Contains(stored, key.Token) {
+	if strings.Contains(stored, token) {
 		t.Error("the token itself reached the store")
 	}
 }
@@ -173,7 +173,7 @@ func createdAgent(id, name string, createdAt int64) agents.Agent {
 }
 
 // TestCreateResponseJSON pins the exact JSON of a create, key included: the key
-// has an id, a token, scopes and an expiry, and nothing else.
+// has an id, a sealed token, scopes and an expiry, and nothing else.
 func TestCreateResponseJSON(t *testing.T) {
 	t.Parallel()
 
@@ -184,9 +184,9 @@ func TestCreateResponseJSON(t *testing.T) {
 		t.Fatalf("status = %d, body %q, want 201", rec.Code, rec.Body.String())
 	}
 
-	token := rg.issueCalls[0].issued.Token
+	sealed := created(t, rec.Body.Bytes()).Key.Sealed
 	want := `{"agent":` + agentJSON(newAgentID, "assistant", rg.now.Unix(), nil) + `,"key":{"id":"` + newKeyID +
-		`","token":"` + token + `","scopes":["default:agent"],"expiresAt":` +
+		`","sealed":"` + sealed + `","scopes":["default:agent"],"expiresAt":` +
 		strconv.FormatInt(rg.now.Add(auth.AgentKeyLifetime).Unix(), 10) + `}}` + "\n"
 
 	if rec.Body.String() != want {
@@ -208,23 +208,24 @@ func TestCreatedKeyIsTheAgentsKey(t *testing.T) {
 		t.Fatalf("status = %d, body %q, want 201", rec.Code, rec.Body.String())
 	}
 
-	response := created(t, rec.Body.Bytes())
 	written := rg.store.calls[0].agent
 
 	rg.creds.keys[string(written.KeyHash)] = storeKeyRow(written, rg)
 
-	good := rg.withKey("Bearer "+response.Key.Token, http.MethodGet, collection, "")
+	token := rg.issueCalls[0].issued.Token
+
+	good := rg.withKey("Bearer "+token, http.MethodGet, collection, "")
 	if good.Code != http.StatusOK {
 		t.Errorf("the returned token was refused: %d %s", good.Code, good.Body)
 	}
 
-	altered := response.Key.Token[:len(response.Key.Token)-4] + "AAAA"
+	altered := token[:len(token)-4] + "AAAA"
 	if got := rg.withKey("Bearer "+altered, http.MethodGet, collection, ""); got.Code != http.StatusUnauthorized {
 		t.Errorf("an altered token was accepted: %d %s", got.Code, got.Body)
 	}
 
 	asSession := rg.serve(request{
-		method: http.MethodGet, target: collection, cookies: []*http.Cookie{sessionCookie(response.Key.Token)},
+		method: http.MethodGet, target: collection, cookies: []*http.Cookie{sessionCookie(token)},
 	})
 	if asSession.Code != http.StatusUnauthorized {
 		t.Errorf("the key was accepted as a session: %d %s", asSession.Code, asSession.Body)
@@ -435,7 +436,7 @@ func TestBodyCap(t *testing.T) {
 					size++
 				}
 
-				rec := rg.as(rg.signIn(userA, roleMember), rt.method, rt.target, capBody(size))
+				rec := rg.asRaw(rg.signIn(userA, roleMember), rt.method, rt.target, capBody(size))
 
 				if over {
 					wantFailure(t, rg, rec, http.StatusRequestEntityTooLarge,

@@ -140,6 +140,10 @@ var gatedPrefixes = []string{ //nolint:gochecknoglobals // the table of gated co
 
 // gatedRoute reports whether the request is one of the routes whose changes need an approval.
 func gatedRoute(r request) bool {
+	if r.method == http.MethodPost && strings.HasPrefix(r.path, pathUser+"/") && strings.HasSuffix(r.path, "/recovery") {
+		return true
+	}
+
 	if r.method == http.MethodPost {
 		return r.path == pathInvitation || r.path == pathKey || r.path == pathAgent || r.path == pathAddPasskeyFinish
 	}

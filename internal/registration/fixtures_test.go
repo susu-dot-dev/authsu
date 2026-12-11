@@ -165,6 +165,36 @@ type fakeStore struct {
 	redeemed []redeemCall
 	offered  []redeemCall
 	created  []store.NewAccount
+
+	// recoveryAccount is what FindRecoveryAccount returns when recoveryFound; recoveryErr fails it.
+	recoveryAccount store.RecoveryAccount
+	recoveryFound   bool
+	recoveryErr     error
+	// recoverErr is the outcome of RecoverAccount.
+	recoverErr error
+
+	recoveryFinds []recoveryFind
+	recovered     []store.NewRecoveredPasskey
+}
+
+type recoveryFind struct {
+	token string
+	email string
+	now   time.Time
+}
+
+func (f *fakeStore) FindRecoveryAccount(
+	_ context.Context, token input.InvitationToken, email input.Email, now time.Time,
+) (store.RecoveryAccount, bool, error) {
+	f.recoveryFinds = append(f.recoveryFinds, recoveryFind{token: token.String(), email: email.String(), now: now})
+
+	return f.recoveryAccount, f.recoveryFound, f.recoveryErr
+}
+
+func (f *fakeStore) RecoverAccount(_ context.Context, key store.NewRecoveredPasskey) error {
+	f.recovered = append(f.recovered, key)
+
+	return f.recoverErr
 }
 
 func (f *fakeStore) RedeemableInvitationType(

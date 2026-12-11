@@ -689,10 +689,10 @@ func TestACreatedKeyReadsBackAsTheScopesItWasGiven(t *testing.T) {
 	response := created(t, rec.Body.Bytes())
 	written := rg.store.calls[0].agent
 
-	// Store the row the way the database would (found by the hash that was written), and present the returned token.
+	// Store the row the way the database would (found by the hash that was written), and present the issued token.
 	rg.creds.keys[string(written.KeyHash)] = storeKeyRow(written, rg)
 
-	header := "Bearer " + response.Key.Token
+	header := "Bearer " + rg.issueCalls[0].issued.Token
 
 	if got := rg.withKey(header, http.MethodGet, collection, ""); got.Code != http.StatusOK {
 		t.Errorf("the key's own scope was refused: %d %s", got.Code, got.Body)

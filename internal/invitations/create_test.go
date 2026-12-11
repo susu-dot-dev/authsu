@@ -131,9 +131,9 @@ func invalidShapes() []invalidCase {
 		{"a field of a stored invitation", `{"type":"member","numInvites":1,"id":"` + invID + `"}`, codeUnknownField},
 		{"repeated field", `{"type":"member","numInvites":1,"numInvites":2}`, codeDuplicateField},
 		{"field name in another case", `{"Type":"workshop","numInvites":1}`, codeUnknownField},
-		{"empty body", "", "empty_body"},
-		{notJSON, garbage, "invalid_json"},
-		{"trailing data", validCreate + validCreate, "trailing_data"},
+		{"empty body", "", codeEmptyBody},
+		{notJSON, garbage, codeInvalidJSON},
+		{"trailing data", validCreate + validCreate, codeTrailingData},
 		{"an array", "[]", codeInvalidFieldType},
 		{"a null body", "null", invitations.CodeInvalidType},
 		{"label with invalid UTF-8", "{\"type\":\"member\",\"numInvites\":1,\"label\":\"a\xffb\"}", "invalid_text"},
@@ -286,9 +286,9 @@ func TestCreateStoresTheHashAndReturnsTheRow(t *testing.T) {
 			}
 
 			got := decode[wireCreated](t, rec)
-			if got.Code != codeOf(sequence(0, secret.BodyBytes)) ||
+			if len(harn.sealCalls) != 1 || harn.sealCalls[0].plaintext != codeOf(sequence(0, secret.BodyBytes)) ||
 				!sameInvitation(got.wireInvitation, tt.response(creator)) {
-				t.Errorf("response = %+v, want %+v", got, tt.response(creator))
+				t.Errorf("response = %+v after %+v, want %+v", got, harn.sealCalls, tt.response(creator))
 			}
 
 			if harn.clock.calls != 1 {
@@ -309,7 +309,7 @@ func TestCreateResponseIsTheWireShape(t *testing.T) {
 
 	want := `{"id":"` + newInvID + `","type":"member","label":"November workshop","numInvites":3,"uses":0,` +
 		`"status":"active","expiresAt":` + secs(now+3600) + `,"createdBy":"` + adminID + `","createdAt":` + secs(now) + `,` +
-		`"code":"` + codeOf(sequence(0, secret.BodyBytes)) + `"}` + "\n"
+		`"sealed":"` + sealedOf(t, rec) + `"}` + "\n"
 
 	if rec.Code != http.StatusCreated || rec.Body.String() != want {
 		t.Errorf("response = %d\n%s\nwant\n%s", rec.Code, rec.Body.String(), want)
@@ -326,7 +326,7 @@ func TestCreateResponseWithoutAnExpiryHasTheDefault(t *testing.T) {
 
 	want := `{"id":"` + newInvID + `","type":"member","label":"","numInvites":1,"uses":0,` +
 		`"status":"active","expiresAt":` + secs(now+10*365*24*3600) + `,"createdBy":"` + adminID +
-		`","createdAt":` + secs(now) + `,"code":"` + codeOf(sequence(0, secret.BodyBytes)) + `"}` + "\n"
+		`","createdAt":` + secs(now) + `,"sealed":"` + sealedOf(t, rec) + `"}` + "\n"
 
 	if rec.Code != http.StatusCreated || rec.Body.String() != want {
 		t.Errorf("response = %d\n%s\nwant\n%s", rec.Code, rec.Body.String(), want)
@@ -359,8 +359,9 @@ func TestCreateResponseIsTheStoredRow(t *testing.T) {
 		t.Errorf("response = %d %+v, want %+v", rec.Code, got.wireInvitation, want)
 	}
 
-	if got.Code != codeOf(sequence(0, secret.BodyBytes)) {
-		t.Errorf("code = %q", got.Code)
+	if got.Sealed == "" || len(harn.sealCalls) != 1 ||
+		harn.sealCalls[0].plaintext != codeOf(sequence(0, secret.BodyBytes)) {
+		t.Errorf("sealed %q after %+v, want the first code sealed", got.Sealed, harn.sealCalls)
 	}
 }
 
@@ -371,7 +372,8 @@ func sameInvitation(a, b wireInvitation) bool {
 
 func samePointers(a, b wireInvitation) bool {
 	return equalPtr(a.ExpiresAt, b.ExpiresAt) && equalPtr(a.RevokedAt, b.RevokedAt) &&
-		equalPtr(a.CreatedBy, b.CreatedBy) && equalPtr(a.OrgID, b.OrgID) && equalPtr(a.OrgRole, b.OrgRole)
+		equalPtr(a.CreatedBy, b.CreatedBy) && equalPtr(a.OrgID, b.OrgID) && equalPtr(a.OrgRole, b.OrgRole) &&
+		equalPtr(a.UserID, b.UserID)
 }
 
 func equalPtr[T comparable](a, b *T) bool {
@@ -382,7 +384,8 @@ func equalPtr[T comparable](a, b *T) bool {
 	return *a == *b
 }
 
-// TestCreateShowsTheCodeOnce: the code appears once in the response and nowhere in what was stored.
+// TestCreateShowsTheCodeOnce: the code is sealed once into the response and appears in no plaintext, nor in what was
+// stored.
 func TestCreateShowsTheCodeOnce(t *testing.T) {
 	t.Parallel()
 
@@ -402,6 +405,10 @@ func TestCreateShowsTheCodeOnce(t *testing.T) {
 
 	for i, rec := range responses {
 		wantCodeOnce(t, rec, harn.store.calls[i].created, codes[i])
+
+		if harn.sealCalls[i].plaintext != codes[i] {
+			t.Errorf("sealed %q, want %q", harn.sealCalls[i].plaintext, codes[i])
+		}
 	}
 
 	if harn.entropy.taken != 2*secret.BodyBytes {
@@ -412,12 +419,12 @@ func TestCreateShowsTheCodeOnce(t *testing.T) {
 func wantCodeOnce(t *testing.T, rec *httptest.ResponseRecorder, stored store.NewInvitation, code string) {
 	t.Helper()
 
-	if got := strings.Count(rec.Body.String(), code); got != 1 {
-		t.Errorf("response has the code %d times, want once: %s", got, rec.Body.String())
+	if strings.Contains(rec.Body.String(), code) || strings.Contains(rec.Body.String(), `"code"`) {
+		t.Errorf("response has the code in plaintext: %s", rec.Body.String())
 	}
 
-	if got := decode[wireCreated](t, rec).Code; got != code {
-		t.Errorf("response code = %q, want %q", got, code)
+	if decode[wireCreated](t, rec).Sealed == "" {
+		t.Errorf("response has no sealed code: %s", rec.Body.String())
 	}
 
 	if !bytes.Equal(stored.TokenHash, hashOf(code)) || len(stored.TokenHash) != 32 {
@@ -435,19 +442,20 @@ func TestCreateTokenShape(t *testing.T) {
 
 	harn := newHarness(t)
 
-	rec := harn.asAdmin(http.MethodPost, collectionPath, validCreate)
-	got := decode[wireCreated](t, rec)
+	harn.asAdmin(http.MethodPost, collectionPath, validCreate)
 
-	if !regexp.MustCompile(`^susu_inv_[A-Za-z0-9_-]{43}$`).MatchString(got.Code) {
-		t.Errorf("code = %q, want susu_inv_ and 43 base64url characters", got.Code)
+	code := harn.sealCalls[0].plaintext
+
+	if !regexp.MustCompile(`^susu_inv_[A-Za-z0-9_-]{43}$`).MatchString(code) {
+		t.Errorf("code = %q, want susu_inv_ and 43 base64url characters", code)
 	}
 
-	parsed, err := input.ParseInvitationToken(got.Code)
+	parsed, err := input.ParseInvitationToken(code)
 	if err != nil {
 		t.Fatalf("the code does not parse as an invitation token: %v", err)
 	}
 
-	sum := secret.Hash(got.Code)
+	sum := secret.Hash(code)
 	stored := harn.store.calls[0].created.TokenHash
 
 	if !bytes.Equal(stored, sum[:]) || !bytes.Equal(stored, parsed.Hash()) {

@@ -58,8 +58,8 @@ type Deps struct {
 
 	IssueUserAPIKey func(r io.Reader, newID func() string, now time.Time, lifetime time.Duration) (auth.Issued, error)
 
-	// Seal seals a new key's token to the caller's public key: a credential never reaches anything but a browser
-	// in the clear (docs/secrets_design.md).
+	// Seal seals a new key's token to the caller's public key: a token is never returned in the clear
+	// (docs/secrets_design.md).
 	Seal auth.Sealer
 }
 

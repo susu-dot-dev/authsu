@@ -39,34 +39,31 @@ func gatedKeyRoutes() []gatedKeyRoute {
 	}
 }
 
-// presenter is a credential that asks, and what it must add to a create body: only a session may be sent a token
-// unsealed, so every other credential names a public key.
+// presenter is a credential that asks.
 type presenter struct {
 	name string
 	// present signs the rig in as the credential and returns the request to send.
 	present func(*rig) request
-	// createBody is the create route's body for this credential.
-	createBody string
 }
 
 func presenters() []presenter {
 	return []presenter{
-		{name: aSession, createBody: bodyCI, present: func(rg *rig) request {
+		{name: aSession, present: func(rg *rig) request {
 			return request{cookies: []*http.Cookie{rg.signIn(userA, roleMember)}}
 		}},
-		{name: "a user key", createBody: withPublicKey(bodyCI), present: func(rg *rig) request {
+		{name: "a user key", present: func(rg *rig) request {
 			header, _ := rg.signInKey(keySpec{owner: userA, role: roleMember, scope: everyScope()})
 
 			return request{authorization: header}
 		}},
-		{name: "an agent's key", createBody: withPublicKey(bodyCI), present: func(rg *rig) request {
+		{name: "an agent's key", present: func(rg *rig) request {
 			header, _ := rg.signInKey(keySpec{
 				owner: userA, role: roleMember, scope: everyScope(), agent: agentA1, agentScopes: everyScope().JSON(),
 			})
 
 			return request{authorization: header}
 		}},
-		{name: "an OAuth token", createBody: withPublicKey(bodyCI), present: func(rg *rig) request {
+		{name: "an OAuth token", present: func(rg *rig) request {
 			return request{authorization: rg.signInGrant(grantSpec{
 				scope: "key:create key:update key:revoke", agentScopes: everyScope().JSON(),
 			})}
@@ -74,13 +71,9 @@ func presenters() []presenter {
 	}
 }
 
-// bodyFor is the body route sends when who asks.
-func (route gatedKeyRoute) bodyFor(who presenter) string {
-	if route.name == routeCreate {
-		return who.createBody
-	}
-
-	return route.body
+// requestBody is the body the route sends: a create names the public key every create needs.
+func (route gatedKeyRoute) requestBody() string {
+	return sealed(route.method, route.target, route.body)
 }
 
 // TestEveryWriteNeedsTheOwnersApproval: without an approval a key route stores one at the user level, naming the one
@@ -98,7 +91,7 @@ func TestEveryWriteNeedsTheOwnersApproval(t *testing.T) {
 				rg.approvals.none()
 
 				req := who.present(rg)
-				req.method, req.target, req.body = route.method, route.target, route.bodyFor(who)
+				req.method, req.target, req.body = route.method, route.target, route.requestBody()
 
 				rec := rg.serve(req)
 
@@ -299,18 +292,8 @@ func hashGroups() []hashGroup {
 					`{"name":"ci","scopes":["key:read","key:revoke"],"lifetimeDays":30}`, false},
 				{"scopes, the default", http.MethodPost, collection, `{"name":"ci","lifetimeDays":30}`, false},
 				{"lifetime", http.MethodPost, collection, `{"name":"ci","scopes":["key:read"],"lifetimeDays":31}`, false},
-				{"sealedTo, added", http.MethodPost, collection,
-					withPublicKey(`{"name":"ci","scopes":["key:read"],"lifetimeDays":30}`), false},
-			},
-		},
-		{
-			name: "issue sealed",
-			base: hashRow{"base", http.MethodPost, collection, withPublicKey(bodyCI), true},
-			rows: []hashRow{
-				{"the same request again", http.MethodPost, collection, withPublicKey(bodyCI), true},
-				{"sealedTo, removed", http.MethodPost, collection, bodyCI, false},
-				{"sealedTo, another key", http.MethodPost, collection,
-					`{"publicKey":"` + otherKey() + `","name":"ci"}`, false},
+				{"public key, another", http.MethodPost, collection,
+					`{"publicKey":"` + otherKey() + `","name":"ci","scopes":["key:read"],"lifetimeDays":30}`, false},
 			},
 		},
 		{
@@ -334,8 +317,8 @@ func hashGroups() []hashGroup {
 	}
 }
 
-// TestAnApprovalCoversExactlyTheRequestAsked: what the key may do, how long it lives, what it is called, where the
-// token is sent and which key a write is about are all part of the request, so an approval of one request is never
+// TestAnApprovalCoversExactlyTheRequestAsked: what the key may do, how long it lives, what it is called, the key the
+// token is sealed to and which key a write is about are all part of the request, so an approval of one request is never
 // one of a request that differs in any of them, and the same request always has the same hash.
 func TestAnApprovalCoversExactlyTheRequestAsked(t *testing.T) {
 	t.Parallel()
@@ -471,67 +454,78 @@ func TestAnOAuthTokenReachesTheKeyRoutes(t *testing.T) {
 	}
 }
 
-// TestAKeyIsSentSealedToTheCallersKeyAndNeverInTheClear: a session may omit the public key and be sent the token, but
-// any other credential must name a key, and then the token is sealed to it and the response carries no plaintext.
-//
-//nolint:cyclop // each subtest is one assertion about one request
+// TestAKeyIsSentSealedToTheCallersKeyAndNeverInTheClear: every credential names a key, and the token is sealed to it
+// and the response carries no plaintext. A create without a usable key is refused before an approval is asked.
 func TestAKeyIsSentSealedToTheCallersKeyAndNeverInTheClear(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a session with a key is sent it sealed", func(t *testing.T) {
-		t.Parallel()
+	const (
+		noKey      = "public_key_required"
+		unsealable = "invalid_public_key"
+	)
 
-		rg := newRig(t)
-		rec := rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection, withPublicKey(bodyCI))
+	cases := []struct {
+		name string
+		body string
+		// sealErr is why the sealer fails, when it does.
+		sealErr error
+		// code is the refusal's code, "" for a created key. A %KEY% in body is the client's public key.
+		code string
+	}{
+		{"a key is sealed to", `{"publicKey":"%KEY%","name":"ci"}`, nil, ""},
+		{"no key is refused", bodyCI, nil, noKey},
+		{"a null key is refused", `{"name":"ci","publicKey":null}`, nil, noKey},
+		{"a key that is not one is refused", `{"name":"ci","publicKey":"x"}`, nil, unsealable},
+		{"a key that cannot be sealed to creates nothing", `{"publicKey":"%KEY%","name":"ci"}`, errSealFailed, unsealable},
+	}
 
-		if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"sealed":"`) ||
-			strings.Contains(rec.Body.String(), `"token"`) {
-			t.Fatalf("response = %d %s, want 201 with a sealed token and no plaintext", rec.Code, rec.Body)
+	for _, who := range presenters() {
+		for _, tc := range cases {
+			t.Run(who.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				rg := newRig(t)
+				rg.sealErr = tc.sealErr
+
+				pair := newClientPair(t)
+
+				req := who.present(rg)
+				req.method, req.target = http.MethodPost, collection
+				req.body = strings.ReplaceAll(tc.body, "%KEY%", pair.public)
+				rec := rg.serve(req)
+
+				if tc.code == "" {
+					wantSealedKey(t, rg, rec, pair)
+
+					return
+				}
+
+				if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.code) || rg.writes() != 0 {
+					t.Errorf("response = %d %s, created %d keys, want 400 %s and none", rec.Code, rec.Body, rg.writes(), tc.code)
+				}
+			})
 		}
+	}
+}
 
-		if len(rg.sealCalls) != 1 || rg.writes() != 1 {
-			t.Errorf("sealed %d times, created %d keys, want one of each", len(rg.sealCalls), rg.writes())
-		}
-	})
+// wantSealedKey asserts that a create answered with the issued token sealed to pair's key and nowhere else.
+func wantSealedKey(t *testing.T, rg *rig, rec *httptest.ResponseRecorder, pair clientPair) {
+	t.Helper()
 
-	t.Run("a session without one is sent the token", func(t *testing.T) {
-		t.Parallel()
+	token := rg.issueCalls[0].issued.Token
+	body := rec.Body.String()
 
-		rg := newRig(t)
-		rec := rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection, bodyCI)
+	if rec.Code != http.StatusCreated || strings.Contains(body, token) || strings.Contains(body, `"token"`) {
+		t.Fatalf("response = %d %s, want 201 with no plaintext token", rec.Code, body)
+	}
 
-		if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"token":"`) ||
-			strings.Contains(rec.Body.String(), `"sealed"`) {
-			t.Fatalf("response = %d %s, want 201 with the token and nothing sealed", rec.Code, rec.Body)
-		}
-	})
+	if opened := pair.open(t, created(t, rec.Body.Bytes()).Sealed); opened != token {
+		t.Errorf("opened %q, want the issued token %q", opened, token)
+	}
 
-	t.Run("a key that cannot be sealed to creates nothing", func(t *testing.T) {
-		t.Parallel()
-
-		rg := newRig(t)
-		rg.sealErr = errSealFailed
-
-		rec := rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection, withPublicKey(bodyCI))
-
-		if rec.Code != http.StatusBadRequest || rg.writes() != 0 {
-			t.Errorf("response = %d %s, created %d keys, want 400 and none", rec.Code, rec.Body, rg.writes())
-		}
-	})
-
-	t.Run("an agent without a key is refused", func(t *testing.T) {
-		t.Parallel()
-
-		rg := newRig(t)
-		header, _ := rg.signInKey(keySpec{owner: userA, role: roleMember, scope: everyScope()})
-
-		rec := rg.withKey(header, http.MethodPost, collection, bodyCI)
-
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "public_key_required") ||
-			len(rg.approvals.matched) != 0 {
-			t.Errorf("response = %d %s, want 400 public_key_required before any approval is asked", rec.Code, rec.Body)
-		}
-	})
+	if len(rg.sealCalls) != 1 || rg.writes() != 1 {
+		t.Errorf("sealed %d times, created %d keys, want one of each", len(rg.sealCalls), rg.writes())
+	}
 }
 
 // issuerKind is a credential that may call POST /api/key, holding the lists given.

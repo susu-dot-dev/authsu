@@ -87,7 +87,7 @@ func TestCreateWritesTheKey(t *testing.T) {
 	written := rg.store.calls[0].key
 	checkWritten(t, rg, written)
 	checkResponse(t, rg, response)
-	checkToken(t, response.Token, written)
+	checkToken(t, rg.issueCalls[0].issued.Token, written)
 }
 
 // checkIssued asserts that exactly one key was issued, at the clock, for the
@@ -137,7 +137,7 @@ func checkResponse(t *testing.T, rg *rig, response keys.CreateResponse) {
 	want := keys.CreateResponse{
 		ID: newKeyID, Name: "ci", Scopes: []string{scope.DefaultUser}, Status: keys.StatusActive,
 		ExpiresAt: rg.now.Add(90 * 24 * time.Hour).Unix(), RevokedAt: nil, CreatedAt: rg.now.Unix(),
-		Token: rg.issueCalls[0].issued.Token,
+		Sealed: response.Sealed,
 	}
 
 	if !reflect.DeepEqual(response, want) {
@@ -167,7 +167,7 @@ func checkToken(t *testing.T, token string, written store.NewKey) {
 }
 
 // TestCreateResponseJSON pins the exact JSON of a create: the key's fields and
-// the token, and nothing else.
+// the sealed token, and nothing else.
 func TestCreateResponseJSON(t *testing.T) {
 	t.Parallel()
 
@@ -178,10 +178,10 @@ func TestCreateResponseJSON(t *testing.T) {
 		t.Fatalf("status = %d, body %q, want 201", rec.Code, rec.Body.String())
 	}
 
-	token := rg.issueCalls[0].issued.Token
+	sealed := created(t, rec.Body.Bytes()).Sealed
 	want := fmt.Sprintf(`{"id":%q,"name":"ci","scopes":["default:user"],"status":"active","expiresAt":%d,`+
-		`"createdAt":%d,"token":%q}`+"\n",
-		newKeyID, rg.now.Add(input.DefaultKeyLifetime().Duration()).Unix(), rg.now.Unix(), token)
+		`"createdAt":%d,"sealed":%q}`+"\n",
+		newKeyID, rg.now.Add(input.DefaultKeyLifetime().Duration()).Unix(), rg.now.Unix(), sealed)
 
 	if rec.Body.String() != want {
 		t.Errorf("body = %s, want %s", rec.Body.String(), want)
@@ -201,7 +201,6 @@ func TestCreatedKeyIsTheUsersOwnKey(t *testing.T) {
 		t.Fatalf("status = %d, body %q, want 201", rec.Code, rec.Body.String())
 	}
 
-	response := created(t, rec.Body.Bytes())
 	written := rg.store.calls[0].key
 
 	// Store the row the way the database would, found by the hash that was written.
@@ -210,7 +209,8 @@ func TestCreatedKeyIsTheUsersOwnKey(t *testing.T) {
 		AgentID: "", AgentScopes: "", Scope: written.Scope.JSON(),
 	}
 
-	header := "Bearer " + response.Token
+	token := rg.issueCalls[0].issued.Token
+	header := "Bearer " + token
 
 	if got := rg.withKey(header, http.MethodGet, collection, ""); got.Code != http.StatusOK {
 		t.Errorf("the returned token was refused: %d %s", got.Code, got.Body)
@@ -222,13 +222,13 @@ func TestCreatedKeyIsTheUsersOwnKey(t *testing.T) {
 		t.Errorf("a scope the key was not given was allowed: %d %s", got.Code, got.Body)
 	}
 
-	altered := response.Token[:len(response.Token)-4] + "AAAA"
+	altered := token[:len(token)-4] + "AAAA"
 	if got := rg.withKey("Bearer "+altered, http.MethodGet, collection, ""); got.Code != http.StatusUnauthorized {
 		t.Errorf("an altered token was accepted: %d %s", got.Code, got.Body)
 	}
 
 	asSession := rg.serve(request{
-		method: http.MethodGet, target: collection, cookies: []*http.Cookie{sessionCookie(response.Token)},
+		method: http.MethodGet, target: collection, cookies: []*http.Cookie{sessionCookie(token)},
 	})
 	if asSession.Code != http.StatusUnauthorized {
 		t.Errorf("the key was accepted as a session: %d %s", asSession.Code, asSession.Body)
@@ -384,7 +384,8 @@ func TestCreateRefusesOversizedScopeArrays(t *testing.T) {
 			t.Parallel()
 
 			rg := newRig(t)
-			rec := rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection, `{"name":"a","scopes":`+tt.list+`}`)
+			rec := rg.asRaw(rg.signIn(userA, roleMember), http.MethodPost, collection,
+				`{"name":"a","scopes":`+tt.list+`}`)
 
 			wantFailure(t, rg, rec, http.StatusBadRequest,
 				errorBody("too_many_items", "request body has an array with too many items"), "too_many_items")
@@ -529,7 +530,8 @@ func TestAnApprovalOfALifetimeCoversExactlyThoseDays(t *testing.T) {
 				days, len(rg.approvals.created), len(rg.approvals.matched))
 		}
 
-		want := fmt.Sprintf(`{"action":"issue an API key","name":"a","scopes":["default:user"],"lifetimeDays":%d}`, days)
+		want := fmt.Sprintf(`{"action":"issue an API key","name":"a","scopes":["default:user"],"lifetimeDays":%d,`+
+			`"publicKey":%q}`, days, clientKey())
 		if got := rg.approvals.created[0].Details.String(); got != want {
 			t.Fatalf("%d days: details = %s, want %s", days, got, want)
 		}
@@ -743,7 +745,7 @@ func TestBodyCap(t *testing.T) {
 					size++
 				}
 
-				rec := rg.as(rg.signIn(userA, roleMember), rt.method, rt.target, capBody(size))
+				rec := rg.asRaw(rg.signIn(userA, roleMember), rt.method, rt.target, capBody(size))
 
 				if over {
 					wantFailure(t, rg, rec, http.StatusRequestEntityTooLarge,

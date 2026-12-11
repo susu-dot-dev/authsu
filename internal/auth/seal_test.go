@@ -1,4 +1,3 @@
-//nolint:cyclop // one test of the sealer holds a subtest per outcome
 package auth_test
 
 import (
@@ -28,26 +27,20 @@ func TestRecipient(t *testing.T) {
 
 	cases := []struct {
 		name string
-		kind string
 		raw  *string
 		// code is the refusal's code, or "" when a recipient is returned.
-		code    string
-		present bool
+		code string
 	}{
-		{"a session without a key is sent plaintext", auth.KindSession, nil, "", false},
-		{"a session with a key is sealed", auth.KindSession, &key, "", true},
-		{"an API key with a key is sealed", auth.KindAPIKey, &key, "", true},
-		{"an API key without a key is refused", auth.KindAPIKey, nil, auth.CodePublicKeyRequired, false},
-		{"a session with a bad key is refused", auth.KindSession, &bad, input.CodeInvalidPublicKey, false},
-		{"an API key with a bad key is refused", auth.KindAPIKey, &bad, input.CodeInvalidPublicKey, false},
-		{"a credential of no kind is treated as a key", "", nil, auth.CodePublicKeyRequired, false},
+		{"a key is the recipient", &key, ""},
+		{"no key is refused", nil, auth.CodePublicKeyRequired},
+		{"a bad key is refused", &bad, input.CodeInvalidPublicKey},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := auth.Recipient(auth.Principal{Kind: tc.kind}, tc.raw).Get()
+			got, err := auth.Recipient(tc.raw).Get()
 
 			if tc.code != "" {
 				failure, ok := errors.AsType[*apierr.Error](err)
@@ -58,12 +51,8 @@ func TestRecipient(t *testing.T) {
 				return
 			}
 
-			if err != nil {
-				t.Fatalf("refused: %v", err)
-			}
-
-			if got.Present() != tc.present {
-				t.Errorf("Present = %v, want %v", got.Present(), tc.present)
+			if err != nil || got.String() != key {
+				t.Errorf("got %q, %v, want the key %q", got.String(), err, key)
 			}
 		})
 	}
@@ -76,18 +65,6 @@ func TestSealTo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePublicKey: %v", err)
 	}
-
-	t.Run("no recipient sends the secret as it is", func(t *testing.T) {
-		t.Parallel()
-
-		calls := 0
-		fake := func([]byte, string) (string, error) { calls++; return "", errSeal }
-
-		got, err := auth.SealTo(fake, input.PublicKey{}, "secret").Get()
-		if err != nil || got != "" || calls != 0 {
-			t.Errorf("got %q, %v after %d calls, want \"\" and no call", got, err, calls)
-		}
-	})
 
 	t.Run("a recipient is sealed to", func(t *testing.T) {
 		t.Parallel()
