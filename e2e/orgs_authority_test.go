@@ -1334,6 +1334,8 @@ func TestOrgAuthorityRaces(t *testing.T) {
 					world := orgAuthNewWorld(t)
 					run := race.build(t, world)
 
+					prepareApprovers(t, world.admin, world.platform, world.platform2)
+
 					replies := orgRelease(len(run.racers), func(i int) reply { return run.racers[i]() })
 					t.Logf("%v", orgTally(replies))
 					orgNo5xx(t, race.name, replies)

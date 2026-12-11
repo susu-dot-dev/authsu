@@ -1352,6 +1352,8 @@ func TestOrgRaces(t *testing.T) {
 					world := orgNewWorld(t)
 					run := race.build(t, world)
 
+					prepareApprovers(t, world.admin, world.platform)
+
 					replies := orgRelease(len(run.racers), func(i int) reply { return run.racers[i]() })
 					orgNo5xx(t, race.name, replies)
 					run.judge(t, replies)
