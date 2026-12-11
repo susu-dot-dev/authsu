@@ -19,7 +19,7 @@ import (
 const codeStoredCredential = stepup.CodeStoredCredentialInvalid
 
 func approvedJSON(created time.Time, id string, at time.Time) string {
-	return fmt.Sprintf(`{"id":%q,"route":"DELETE /api/user/{id}","status":"approved","details":%s,`+
+	return fmt.Sprintf(`{"id":%q,"route":"DELETE /api/user/{id}","status":"approved",`+levelAndTarget+`"details":%s,`+
 		`"requester":{"credentialKind":"api_key","credentialId":%q,"ip":"203.0.113.7","userAgent":"cli/1","country":"NL"},`+
 		`"approver":{"ip":"192.0.2.1:1234","userAgent":"browser/9"},`+
 		`"createdAt":%d,"expiresAt":%d,"approvedAt":%d}`+"\n",

@@ -29,16 +29,30 @@ const (
 	apAdminScope = "default:admin"
 )
 
-// apSeed inserts a pending approval of owner that expires in ten minutes, bound to the request hash of seed.
+// apSeed inserts a pending approval of owner that expires in ten minutes, bound to the request hash of seed, at the
+// platform level over the platform: the approval of an administrator's own action.
 func apSeed(t *testing.T, id, owner string, seedByte byte) {
+	t.Helper()
+
+	apSeedAt(t, id, owner, seedByte, "platform_admin", "platform", "")
+}
+
+// apSeedAt is apSeed at another level and over another target: targetID is "" for a kind that names nothing.
+func apSeedAt(t *testing.T, id, owner string, seedByte byte, level, kind, targetID string) {
 	t.Helper()
 
 	now := time.Now().Unix()
 
+	var target any
+	if targetID != "" {
+		target = targetID
+	}
+
 	seed(t, `INSERT INTO approvals (id, user_id, route, request_hash, details, requester_kind, requester_secret_id,
-	                                requester_ip, created_at, expires_at)
-	         VALUES (?, ?, 'DELETE /api/user/{id}', ?, ?, 'api_key', ?, '203.0.113.7', ?, ?)`,
-		id, owner, randomBytesOf(seedByte), apDetails, idN("0a00", 9), now, now+int64(10*time.Minute.Seconds()))
+	                                requester_ip, created_at, expires_at, level, target_kind, target_id)
+	         VALUES (?, ?, 'DELETE /api/user/{id}', ?, ?, 'api_key', ?, '203.0.113.7', ?, ?, ?, ?, ?)`,
+		id, owner, randomBytesOf(seedByte), apDetails, idN("0a00", 9), now, now+int64(10*time.Minute.Seconds()),
+		level, kind, target)
 }
 
 func randomBytesOf(b byte) []byte { return []byte(strings.Repeat(string([]byte{b}), 32)) }
@@ -93,7 +107,8 @@ func TestApprovalCeremony(t *testing.T) {
 	}
 
 	get(t, pathApproval+one, "").expect(t, "signed out", http.StatusUnauthorized, codeUnauthenticated)
-	get(t, pathApproval+one, world.tokenB).expect(t, "a member", http.StatusForbidden, codeForbidden)
+	get(t, pathApproval+one, world.tokenB).expect(t, "a member, for an approval that is not theirs", http.StatusNotFound,
+		apCodeNotFound)
 	get(t, pathApproval+idN("0a00", 77), world.tokenA).expect(t, "an unknown id", http.StatusNotFound, apCodeNotFound)
 	get(t, pathApproval+three, world.tokenA).expect(t, "another account's", http.StatusNotFound, apCodeNotFound)
 	get(t, pathApproval+"nope", world.tokenA).expect(t, "a malformed id", http.StatusBadRequest, "invalid_id")
@@ -160,8 +175,9 @@ func TestApprovalExpiry(t *testing.T) {
 	expired := idN("0a00", 5)
 
 	seed(t, `INSERT INTO approvals (id, user_id, route, request_hash, details, requester_kind, requester_secret_id,
-	                                created_at, expires_at)
-	         VALUES (?, ?, 'GET /x', ?, '{}', 'session', ?, strftime('%s','now') - 600, strftime('%s','now') - 1)`,
+	                                created_at, expires_at, level, target_kind)
+	         VALUES (?, ?, 'GET /x', ?, '{}', 'session', ?, strftime('%s','now') - 600, strftime('%s','now') - 1,
+	                 'user', 'none')`,
 		expired, world.a.userID, randomBytesOf(5), idN("0a00", 9))
 
 	get(t, pathApproval+expired, world.tokenA).expect(t, "an expired read", http.StatusNotFound, apCodeNotFound)
@@ -297,8 +313,8 @@ func TestApprovalDoesNotSurviveAChangeAfterBegin(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"the administrator is demoted", "UPDATE users SET role = 'e2e_member' WHERE id = ?1", nil,
-			http.StatusForbidden, codeForbidden},
+		{"the administrator is demoted, so the approval is no longer theirs to decide",
+			"UPDATE users SET role = 'e2e_member' WHERE id = ?1", nil, http.StatusNotFound, apCodeNotFound},
 		{"the administrator's account is revoked", "UPDATE users SET revoked_at = " + now + " WHERE id = ?1", nil,
 			http.StatusUnauthorized, codeUnauthenticated},
 		{"the request the approval covers is replaced", "UPDATE approvals SET request_hash = ?4 WHERE id = ?3",
@@ -374,4 +390,52 @@ func TestApprovalAndRejectionRaceHaveOneWinner(t *testing.T) {
 			expectCount(t, "approvals WHERE id = ?", "0", id)
 		}
 	}
+}
+
+// TestAMemberDecidesTheirOwnApproval: an approval belongs to its owner whoever the owner is, at the level it was asked
+// at. A member reads and approves their own at the user level with their own passkey, and cannot touch an
+// administrator's, and an administrator is not asked to approve a member's.
+//
+//nolint:paralleltest // shares one database
+func TestAMemberDecidesTheirOwnApproval(t *testing.T) {
+	world := agNewPair(t, roleMember)
+	mine, theirs := idN("0a00", 31), idN("0a00", 32)
+
+	apSeedAt(t, mine, world.b.userID, 31, "user", "none", "")
+	apSeed(t, theirs, world.a.userID, 32)
+
+	got := get(t, pathApproval+mine, world.tokenB)
+	got.expect(t, "the member reads their own", http.StatusOK, "")
+
+	if !strings.Contains(got.body, `"level":"user"`) || !strings.Contains(got.body, `"target":{"kind":"none"}`) {
+		t.Errorf("body = %s, want the level and the target the approval was asked at", got.body)
+	}
+
+	get(t, pathApproval+theirs, world.tokenB).expect(t, "an administrator's", http.StatusNotFound, apCodeNotFound)
+	get(t, pathApproval+mine, world.tokenA).expect(t, "a member's, by an administrator", http.StatusNotFound,
+		apCodeNotFound)
+
+	options := apBegin(t, mine, world.tokenB)
+	patch(t, pathApproval+mine, apApproveBody(t, world.b, options), world.tokenB).
+		expect(t, "the member approves their own", http.StatusOK, "")
+	expectCount(t, "approvals WHERE id = ? AND approved_at IS NOT NULL", "1", mine)
+}
+
+// TestAnApprovalIsHeldToItsLevel: an owner who lost the standing an approval was asked at, however they lost it,
+// can neither read it nor decide it, and it is the stored level that is checked, not anything the approver sends.
+//
+//nolint:paralleltest // shares one database
+func TestAnApprovalIsHeldToItsLevel(t *testing.T) {
+	world := agNewPair(t, roleMember)
+	approval := idN("0a00", 41)
+
+	apSeed(t, approval, world.a.userID, 41)
+	get(t, pathApproval+approval, world.tokenA).expect(t, "the administrator reads it", http.StatusOK, "")
+
+	setRole(t, world.a.userID, roleMember)
+
+	get(t, pathApproval+approval, world.tokenA).
+		expect(t, "after losing the role", http.StatusNotFound, apCodeNotFound)
+	post(t, pathApproval+approval+"/begin", []byte(`{}`), world.tokenA).
+		expect(t, "begin after losing the role", http.StatusNotFound, apCodeNotFound)
 }

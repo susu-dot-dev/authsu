@@ -72,6 +72,9 @@ const (
 
 	storedDetails = `{"action":"revoke a user","user":"someone"}`
 
+	// levelAndTarget is what every seeded approval shows of the standing it needs and what it acts on.
+	levelAndTarget = `"level":"platform_admin","target":{"kind":"platform"},`
+
 	// adminScope is the scope list of a credential that holds every administrator scope.
 	adminScope = `["default:admin"]`
 )
@@ -460,6 +463,7 @@ func (r *rig) seed(owner, id string, seed byte) {
 		Details: storedDetails, CreatedAt: r.now.Unix(), ExpiresAt: r.now.Add(store.ApprovalPendingTTL).Unix(),
 		RequesterKind: store.KindAPIKey, RequesterSecretID: requesterKey, RequesterAgentID: "",
 		RequesterIP: "203.0.113.7", RequesterUserAgent: "cli/1", RequesterCountry: "NL",
+		Level: input.ApprovalLevelPlatformAdmin, TargetKind: input.ApprovalTargetPlatform, TargetID: "",
 	}}
 }
 

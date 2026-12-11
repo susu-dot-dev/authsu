@@ -210,8 +210,8 @@ func TestMCPAcceptsAnOAuthToken(t *testing.T) {
 	}
 }
 
-// TestMCPOAuthTokenIsNoPlatformAdministrator: the administrator's override over every organization
-// is never carried by an access token, so an administrator's token sees only what a member of the
+// TestMCPOAuthTokenIsNoPlatformAdministrator: reaching every organization is not carried by any credential, but by the
+// platform copy of a route, so on the plain route an administrator's key and token alike see only what a member of the
 // account's own organization would.
 //
 //nolint:paralleltest // shares one database
@@ -225,8 +225,13 @@ func TestMCPOAuthTokenIsNoPlatformAdministrator(t *testing.T) {
 		foreign, holder.userID)
 
 	byKey := mcpTool(t, key, "get_org", `{"id":"`+foreign+`"}`)
-	if byKey.IsError {
-		t.Fatalf("get_org of an organization the administrator is no member of, by key = %+v, want the override", byKey)
+	if !byKey.IsError || mcpErrorCode(t, byKey) != "org_not_found" {
+		t.Fatalf("get_org of an organization the administrator is no member of, by key = %+v, want org_not_found", byKey)
+	}
+
+	byPlatformTool := mcpTool(t, key, "admin_get_org", `{"id":"`+foreign+`"}`)
+	if byPlatformTool.IsError {
+		t.Fatalf("admin_get_org by an administrator's key = %+v, want the organization", byPlatformTool)
 	}
 
 	byToken := mcpTool(t, token, "get_org", `{"id":"`+foreign+`"}`)
@@ -264,10 +269,14 @@ func TestMCPHandshakeAndTheToolList(t *testing.T) {
 	}
 
 	want := []string{
-		"list_invitations", "get_invitation", "create_invitation", "revoke_invitation",
+		"list_invitations", "get_invitation", "create_invitation", "update_invitation", "revoke_invitation",
 		"list_users", "get_user", "revoke_user",
 		"list_orgs", "get_org", "rename_org", "delete_sandbox",
 		"list_org_members", "set_member_admin", "revoke_member",
+		"list_keys", "get_key", "create_key", "rename_key", "revoke_key",
+		"list_agents", "get_agent", "create_agent", "update_agent", "revoke_agent",
+		"admin_list_orgs", "admin_get_org", "admin_rename_org", "admin_delete_sandbox",
+		"admin_list_org_members", "admin_set_member_admin", "admin_revoke_member",
 	}
 
 	err := json.Unmarshal(list.Result, &tools)

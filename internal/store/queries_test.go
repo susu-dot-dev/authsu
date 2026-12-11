@@ -784,7 +784,7 @@ func coreOperations(t *testing.T) map[string]func(*store.Store) {
 		},
 		"GetUser": func(s *store.Store) { _, _ = s.GetUser(ctx, mustUserID(t, userID1)) },
 		"RevokeUser": func(s *store.Store) {
-			by := store.ActorFor(userID2, true)
+			by := store.CallerFor(userID2, store.AnyOrg())
 
 			_, _ = s.RevokeUser(ctx, mustUserID(t, userID1), by, farthest, anEvent(store.EventUserRevoke))
 		},
@@ -800,13 +800,16 @@ func coreOperations(t *testing.T) map[string]func(*store.Store) {
 		},
 		"CreateAgent": func(s *store.Store) {
 			_, _ = s.CreateAgent(ctx, store.NewAgent{
-				ID: "id", Owner: "owner", Name: mustAgentName(t, "agent"), Scopes: "[]", KeyScope: "[]", MaxActive: 1 << 30,
-				KeyID: "key-id", KeyHash: hashOf(1), KeyExpiresAt: farthest, CreatedAt: farthest,
+				ID: "id", Owner: "owner", Name: mustAgentName(t, "agent"), Scopes: issuedOf(), KeyScope: issuedOf(),
+				MaxActive: 1 << 30,
+				KeyID:     "key-id", KeyHash: hashOf(1), KeyExpiresAt: farthest, CreatedAt: farthest,
 				Labels: mustAgentLabelSet(t, longestLabelSet()...), Sandbox: mustAgentSandboxID(t, agentSandbox),
 				Audit: anEvent(store.EventAgentCreate),
 			})
 		},
-		"PatchAgent": func(s *store.Store) { _, _ = s.PatchAgent(ctx, "owner", agentID, largestPatch(t)) },
+		"PatchAgent": func(s *store.Store) {
+			_, _ = s.PatchAgent(ctx, "owner", agentID, largestPatch(t), farthest, anEvent(store.EventAgentUpdate))
+		},
 		"RevokeAgent": func(s *store.Store) {
 			_, _ = s.RevokeAgent(ctx, "owner", agentID, farthest, anEvent(store.EventAgentRevoke))
 		},
@@ -817,14 +820,14 @@ func coreOperations(t *testing.T) map[string]func(*store.Store) {
 		"CreateKey": func(s *store.Store) {
 			_ = s.CreateKey(ctx, store.NewKey{
 				ID: "key-id", Owner: "owner", Name: mustKeyName(t, strings.Repeat("\U00010000", input.MaxKeyNameRunes)),
-				Scope: "[]", Hash: hashOf(1), ExpiresAt: farthest, MaxActive: 1 << 30, CreatedAt: farthest,
+				Scope: issuedOf(), Hash: hashOf(1), ExpiresAt: farthest, MaxActive: 1 << 30, CreatedAt: farthest,
 				Audit: anEvent(store.EventKeyCreate),
 			})
 		},
 		"RenameKey": func(s *store.Store) {
 			worst := mustKeyName(t, strings.Repeat("\U00010000", input.MaxKeyNameRunes))
 
-			_, _ = s.RenameKey(ctx, "owner", agentID, worst, farthest)
+			_, _ = s.RenameKey(ctx, "owner", agentID, worst, farthest, anEvent(store.EventKeyUpdate))
 		},
 		"RevokeKey": func(s *store.Store) {
 			_, _ = s.RevokeKey(ctx, "owner", agentID, "presented", farthest, anEvent(store.EventKeyRevoke))
@@ -890,30 +893,35 @@ func coreOperations(t *testing.T) map[string]func(*store.Store) {
 				ExpiresAt: farthest, Limit: 1 << 30, CreatedAt: farthest,
 			})
 		},
-		"GetOrg": func(s *store.Store) { _, _ = s.GetOrg(ctx, agentID, store.ActorFor("owner", true)) },
+		"GetOrg": func(s *store.Store) { _, _ = s.GetOrg(ctx, agentID, store.CallerFor("owner", store.AnyOrg())) },
 		"ListOrgs": func(s *store.Store) {
-			_, _ = s.ListOrgs(ctx, store.ActorFor("owner", true), orgCursorOf(t, agentIDAt(1)), orgLimitOf(t, "100"))
+			_, _ = s.ListOrgs(ctx, store.CallerFor("owner", store.AnyOrg()), orgCursorOf(t, agentIDAt(1)), orgLimitOf(t, "100"))
 		},
 		"RenameOrg": func(s *store.Store) {
-			_, _ = s.RenameOrg(ctx, agentID, orgWorstName(t), store.ActorFor("owner", true), farthest)
+			_, _ = s.RenameOrg(ctx, agentID, orgWorstName(t), store.CallerFor("owner", store.AnyOrg()), farthest)
 		},
-		"DeleteSandbox": func(s *store.Store) { _, _ = s.DeleteSandbox(ctx, agentID, store.ActorFor("owner", true)) },
+		"DeleteSandbox": func(s *store.Store) {
+			_, _ = s.DeleteSandbox(
+				ctx, agentID, store.CallerFor("owner", store.AnyOrg()), farthest, anEvent(store.EventOrgDelete))
+		},
 		"Directory": func(s *store.Store) {
 			pick, err := input.ParseDirectoryLookup(strings.Repeat("x", input.MaxAccountNameBytes), "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _ = s.Directory(ctx, agentID, store.ActorFor("owner", true), pick)
+			_, _ = s.Directory(ctx, agentID, store.CallerFor("owner", store.AnyOrg()), pick)
 		},
 		"ListMembers": func(s *store.Store) {
 			_, _ = s.ListMembers(
-				ctx, agentID, store.ActorFor("owner", true), orgCursorOf(t, agentIDAt(1)), orgLimitOf(t, "100"), false)
+				ctx, agentID, store.CallerFor("owner", store.AnyOrg()), orgCursorOf(t, agentIDAt(1)), orgLimitOf(t, "100"), false)
 		},
 		"SetMemberAdmin": func(s *store.Store) {
-			_, _ = s.SetMemberAdmin(ctx, agentID, true, store.ActorFor("owner", true), farthest)
+			_, _ = s.SetMemberAdmin(
+				ctx, agentID, true, store.CallerFor("owner", store.AnyOrg()), farthest, anEvent(store.EventMemberUpdate))
 		},
 		"RevokeMember": func(s *store.Store) {
-			_, _ = s.RevokeMember(ctx, agentID, store.ActorFor("owner", true), farthest, anEvent(store.EventUserRevoke))
+			_, _ = s.RevokeMember(
+				ctx, agentID, store.CallerFor("owner", store.AnyOrg()), farthest, anEvent(store.EventUserRevoke))
 		},
 	}
 }

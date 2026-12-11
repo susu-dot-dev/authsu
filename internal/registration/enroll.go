@@ -3,6 +3,7 @@ package registration
 import (
 	"cmp"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"time"
@@ -106,18 +107,58 @@ func (h *handlers) enrollOptions(
 	return out, nil
 }
 
-func (h *handlers) enrollFinish(call *auth.Call) result.Result[httpapi.Response] {
-	now := h.now()
-	return httpapi.Decode[enrollFinishBody](call.Request).
-		Then(func(body enrollFinishBody) (enrollResult, error) {
-			return result.Of(h.enrollmentAccount(call, now)).Then(func(account store.EnrollmentAccount) (enrollResult, error) {
-				return result.Of(call.Config()).Then(func(cfg config.Config) (verified, error) {
-					return verifyCeremony(cfg, body.Credential, now, enrollmentData(call, account)...)
-				}).Then(func(ok verified) (enrollResult, error) {
-					return h.addPasskey(call, account, ok, now)
-				}).Get()
-			}).Get()
+// enrollSubject is what an approval of adding a passkey covers: the new passkey, by a digest of the id its
+// authenticator gave it, so an approval to add one passkey cannot be spent on another whatever the id's length.
+type enrollSubject struct {
+	Action     string `json:"action"`
+	Credential string `json:"credentialSha256"`
+}
+
+// refuseEnroll is the answer to an owner the store says may not ask: the one a passkey add gives when the account no
+// longer stands, which asks the person to sign in again.
+func refuseEnroll(err error) error {
+	return apierr.Wrap(err, apierr.Forbidden, "recent_sign_in_required", "sign in again with an existing passkey")
+}
+
+// enrollRequest is the finish route's parsed request: the ceremony's response, and what the approval covers.
+type enrollRequest struct {
+	body  enrollFinishBody
+	asked auth.Asked
+}
+
+// parseEnrollFinish is the finish route's parse: the ceremony's response, and the new passkey's id as the subject.
+// A session that no longer counts as a recent sign-in is refused here, before an approval is asked for, so a stale
+// session cannot open one; the write that adds the passkey decides again.
+func (h *handlers) parseEnrollFinish(call *auth.Call) (enrollFinishBody, auth.Asked, error) {
+	parsed, err := httpapi.Decode[enrollFinishBody](call.Request).
+		Check(func(enrollFinishBody) error {
+			_, err := h.enrollmentAccount(call, h.now())
+
+			return err
 		}).
+		Map(func(body enrollFinishBody) enrollRequest {
+			digest := sha256.Sum256([]byte(body.Credential.RawID))
+
+			return enrollRequest{body: body, asked: auth.Asked{
+				Subject: enrollSubject{Action: "add a passkey to your account", Credential: hex.EncodeToString(digest[:])},
+				Target:  auth.NoTarget(),
+			}}
+		}).
+		Get()
+
+	return parsed.body, parsed.asked, err //nolint:wrapcheck // every error in the chain is already classified
+}
+
+func (h *handlers) enrollFinish(call *auth.Call, body enrollFinishBody) result.Result[httpapi.Response] {
+	now := h.now()
+
+	return result.Of(h.enrollmentAccount(call, now)).Then(func(account store.EnrollmentAccount) (enrollResult, error) {
+		return result.Of(call.Config()).Then(func(cfg config.Config) (verified, error) {
+			return verifyCeremony(cfg, body.Credential, now, enrollmentData(call, account)...)
+		}).Then(func(ok verified) (enrollResult, error) {
+			return h.addPasskey(call, account, ok, now)
+		}).Get()
+	}).
 		Map(func(out enrollResult) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })
 }
 

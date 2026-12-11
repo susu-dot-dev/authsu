@@ -116,7 +116,8 @@ func Routes(deps Deps) []auth.Route {
 		},
 		{
 			Method: http.MethodPost, Path: PathEnrollFinish, MaxBody: MaxFinishBody,
-			Credential: auth.Authenticated, Access: auth.Open().Sessions().WithoutAgents(), Handle: handle.enrollFinish,
+			Credential: auth.Authenticated, Access: auth.Open().Sessions().WithoutAgents(),
+			Approved: auth.WithApproval(auth.LevelUser(), handle.parseEnrollFinish, refuseEnroll, handle.enrollFinish),
 		},
 	}
 }

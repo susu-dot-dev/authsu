@@ -19,7 +19,6 @@ import (
 
 	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -787,7 +786,7 @@ func TestCreateGrantsOnTheRealSchema(t *testing.T) {
 	agent.GrantRequest = ownedBy(agent.GrantRequest)
 	agent.GrantedFrom, agent.CodeHash = hashOf(60), hashOf(61)
 	agent.NewAgent = &store.GrantAgent{
-		Name: mustAgentName(t, "bot"), MaxActive: 25, Scopes: scope.List{"agent:read"},
+		Name: mustAgentName(t, "bot"), MaxActive: 25, Scopes: issuedOf("agent:read"),
 		Profile: mustAgentProfile(t, "courier"),
 	}
 
@@ -2151,7 +2150,9 @@ func TestIntrospectedAppScopesAreReadLive(t *testing.T) {
 	for i, step := range steps {
 		list := appScopesNamed(step.patch...)
 
-		_, err := world.store().PatchAgent(t.Context(), sqOwner, owner, store.AgentPatch{AppScopes: &list, MaxLabels: 20})
+		_, err := world.store().PatchAgent(
+			t.Context(), sqOwner, owner, store.AgentPatch{AppScopes: &list, MaxLabels: 20}, now,
+			anEvent(store.EventAgentUpdate))
 		if err != nil {
 			t.Fatalf("step %d: PatchAgent: %v", i, err)
 		}

@@ -38,6 +38,10 @@ func TestParseKeyLifetime(t *testing.T) {
 		{"a year and a day", input.MaxUserKeyLifetimeDays + 1, false},
 		{"zero", 0, false},
 		{"minus one", -1, false},
+		{"minus the maximum", -input.MaxUserKeyLifetimeDays, false},
+		{"int64 min plus one", math.MinInt64 + 1, false},
+		{"int64 max minus one", math.MaxInt64 - 1, false},
+		{"the days a duration holds, plus one", math.MaxInt64/int64(day) + 1, false},
 		{"2^32 (zero when truncated to 32 bits)", 1 << 32, false},
 		{"2^32 + 1 (one when truncated to 32 bits)", 1<<32 + 1, false},
 		{"a value whose nanoseconds overflow a duration", math.MaxInt64 / int64(day), false},
@@ -82,6 +86,27 @@ func TestParseKeyLifetime(t *testing.T) {
 				t.Errorf("Duration() = %v, want %v", got.Duration(), want)
 			}
 		})
+	}
+}
+
+// TestKeyLifetimeDaysSurviveFloatDivision: every accepted lifetime is a whole number of days, and dividing its hours
+// as a float by 24 gives the number back exactly, so a caller that reports it as int64(Hours()/24) loses nothing.
+func TestKeyLifetimeDaysSurviveFloatDivision(t *testing.T) {
+	t.Parallel()
+
+	for days := int64(1); days <= input.MaxUserKeyLifetimeDays; days++ {
+		lifetime, err := input.ParseKeyLifetime(days)
+		if err != nil {
+			t.Fatalf("ParseKeyLifetime(%d): %v", days, err)
+		}
+
+		if got := int64(lifetime.Duration().Hours() / 24); got != days {
+			t.Fatalf("int64(Hours()/24) of %d days = %d", days, got)
+		}
+
+		if lifetime.Duration()%(24*time.Hour) != 0 {
+			t.Fatalf("%d days is not a whole number of days: %v", days, lifetime.Duration())
+		}
 	}
 }
 

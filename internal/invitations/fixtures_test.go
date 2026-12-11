@@ -707,6 +707,11 @@ func (f *fakeApprovals) CreateApproval(_ context.Context, approval store.NewAppr
 	return f.createErr
 }
 
+// none programs the fake to hold no approval of whatever is asked.
+func (f *fakeApprovals) none() {
+	f.found, f.match = false, store.ApprovalMatch{}
+}
+
 // approvalID is the approval the routes find approved, and newApprovalID the one a request that finds none makes.
 const (
 	approvalID    = "01890000-0000-7000-8000-0000000000ee"

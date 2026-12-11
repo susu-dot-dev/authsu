@@ -43,7 +43,7 @@ func (d testDB) byAgent(t *testing.T, appScopes ...string) store.NewAgent {
 	t.Helper()
 
 	return store.NewAgent{
-		ID: appChild, Owner: sqOwner, Name: mustAgentName(t, "child"), Scopes: "[]", KeyScope: `["agent:read"]`,
+		ID: appChild, Owner: sqOwner, Name: mustAgentName(t, "child"), Scopes: issuedOf(), KeyScope: issuedOf("agent:read"),
 		CreatedBy: appCreator, AppScopes: appScopesNamed(appScopes...), AppScopesBoundBy: appCreator,
 		MaxActive: 25, KeyID: appChildKey, KeyHash: hashOf(92), KeyExpiresAt: farFuture, CreatedAt: now,
 		Audit: anEvent(store.EventAgentCreate),
@@ -300,7 +300,7 @@ func TestAgentCreateAppScopesMatchSubsetOf(t *testing.T) {
 
 					agent := db.byAgent(t, asked...)
 					if kind != "an agent's create" {
-						agent.CreatedBy, agent.Scopes = "", `["agent:read"]`
+						agent.CreatedBy, agent.Scopes = "", issuedOf("agent:read")
 					}
 
 					_, err := db.store().CreateAgent(t.Context(), agent)
@@ -368,7 +368,7 @@ func TestUserCreateAppScopesAreTheRequests(t *testing.T) {
 
 			agent := db.byAgent(t, test.asked...)
 
-			agent.CreatedBy, agent.Scopes, agent.AppScopesBoundBy = "", `["agent:read"]`, test.bound
+			agent.CreatedBy, agent.Scopes, agent.AppScopesBoundBy = "", issuedOf("agent:read"), test.bound
 
 			stored, err := db.store().CreateAgent(t.Context(), agent)
 
@@ -405,6 +405,7 @@ func cmpOr(a, b string) string {
 	return a
 }
 
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestPatchAgentAppScopesOnTheRealSchema(t *testing.T) {
 	t.Parallel()
 
@@ -445,7 +446,8 @@ func TestPatchAgentAppScopesOnTheRealSchema(t *testing.T) {
 				patch.AppScopes = &list
 			}
 
-			got, err := db.store().PatchAgent(t.Context(), test.owner, mustIDOf(t, appCreator), patch)
+			got, err := db.store().PatchAgent(
+				t.Context(), test.owner, mustIDOf(t, appCreator), patch, now, anEvent(store.EventAgentUpdate))
 
 			switch {
 			case test.owner != sqOwner:
@@ -561,5 +563,72 @@ func TestAppScopesBoundIsOneRule(t *testing.T) {
 		if strings.Contains(where, "json_each") || strings.Contains(where, "c.app_scopes") {
 			t.Errorf("%s still judges the app scopes in its WHERE:\n%s", name, where)
 		}
+	}
+}
+
+// TestNarrowOnlyPatchNeverWidensAppScopes: a patch from a caller that may only narrow is judged against the list the
+// agent holds in the write itself, so it can drop scopes, keep them or clear them, and never add one, whatever the
+// caller sent. A refused list rolls the whole patch back, a rename sent with it included. A caller that is not limited
+// may set any list.
+func TestNarrowOnlyPatchNeverWidensAppScopes(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		before     string
+		patch      []string
+		narrowOnly bool
+		want       string
+		exceeded   bool
+	}{
+		{"drop one", `["pages:read","mcp:read"]`, []string{"pages:read"}, true, `["pages:read"]`, false},
+		{"keep the same", `["pages:read","mcp:read"]`, []string{"pages:read", "mcp:read"}, true,
+			`["pages:read","mcp:read"]`, false},
+		{"name the same in another order", `["pages:read","mcp:read"]`, []string{"mcp:read", "pages:read"}, true,
+			`["pages:read","mcp:read"]`, false},
+		{"clear", `["pages:read","mcp:read"]`, []string{}, true, `[]`, false},
+		{"clear an empty list", `[]`, []string{}, true, `[]`, false},
+		{"add one", `["pages:read"]`, []string{"pages:read", "pages:write"}, true, `["pages:read"]`, true},
+		{"swap one for another", `["pages:read"]`, []string{"pages:write"}, true, `["pages:read"]`, true},
+		{"add to an empty list", `[]`, []string{"pages:read"}, true, `[]`, true},
+		{"add every scope", `["pages:read"]`, audience.AllAppScopes().Claim(), true, `["pages:read"]`, true},
+		{"an unlimited caller adds one", `["pages:read"]`, []string{"pages:read", "pages:write"}, false,
+			`["pages:read","pages:write"]`, false},
+		{"an unlimited caller adds to an empty list", `[]`, []string{"mcp:write"}, false, `["mcp:write"]`, false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			db := openDB(t, "")
+			db.seedWorld()
+			db.setCreatorAppScopes(test.before)
+
+			list := appScopesNamed(test.patch...)
+			name := mustAgentName(t, "renamed")
+
+			_, err := db.store().PatchAgent(t.Context(), sqOwner, mustIDOf(t, appCreator), store.AgentPatch{
+				Name: &name, AppScopes: &list, MaxLabels: 20, NarrowOnly: test.narrowOnly,
+			}, now, anEvent(store.EventAgentUpdate))
+
+			if got := errors.Is(err, store.ErrAppScopesExceeded); got != test.exceeded || (err != nil) != test.exceeded {
+				t.Fatalf("PatchAgent = %v, want ErrAppScopesExceeded = %t", err, test.exceeded)
+			}
+
+			var stored, storedName string
+
+			err = db.db.QueryRowContext(t.Context(), "SELECT app_scopes, name FROM agents WHERE id = ?", appCreator).
+				Scan(&stored, &storedName)
+			if err != nil || stored != test.want {
+				t.Errorf("stored app scopes %q (%v), want %q", stored, err, test.want)
+			}
+
+			// The rename travels in the same batch: it stands only when the list does.
+			if renamed := storedName == "renamed"; renamed == test.exceeded {
+				t.Errorf("rename applied = %t with exceeded = %t, want the batch to stand or fall together", renamed,
+					test.exceeded)
+			}
+		})
 	}
 }

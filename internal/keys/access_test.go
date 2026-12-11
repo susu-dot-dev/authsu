@@ -22,12 +22,15 @@ type credential struct {
 // credential is never refused for lacking one.
 func everyScope() scope.List { return scope.List{scope.DefaultSession} }
 
+// aSession names the credential that is a passkey session.
+const aSession = "a session"
+
 // credentials are the kinds of caller the key routes meet: a session, a user's
 // own key (with and without the scopes), and an agent's key (whose own scopes
 // and whose agent's scopes must both allow).
 func credentials() []credential {
 	return []credential{
-		{name: "a session", session: true},
+		{name: aSession, session: true},
 		{name: "a user key holding every scope", spec: keySpec{owner: userA, role: roleMember, scope: everyScope()}},
 		{name: "a user key holding the user bundle", spec: keySpec{
 			owner: userA, role: roleMember, scope: scope.List{scope.DefaultUser},
@@ -50,7 +53,13 @@ func (c credential) present(rg *rig, route keyRoute) *httptest.ResponseRecorder 
 
 	header, _ := rg.signInKey(c.spec)
 
-	return rg.withKey(header, route.method, route.target, route.body)
+	body := route.body
+	if route.name == routeCreate {
+		// Only a session may be sent a secret unsealed.
+		body = withPublicKey(body)
+	}
+
+	return rg.withKey(header, route.method, route.target, body)
 }
 
 // outcome is what a credential gets from a route: a status and, for a refusal,
@@ -61,25 +70,24 @@ type outcome struct {
 }
 
 // expectations is the outcome for each credential, in credentials()'s order, per
-// route. The scope is checked first, then session-only, then agents.
+// route. The scope is checked first; no kind of credential is refused after it, because a write needs the owner's
+// approval instead, and the rig's approvals find every request approved.
 func expectations() map[string][]outcome {
 	const (
 		ok        = http.StatusOK
 		okCreated = http.StatusCreated
 		noScope   = auth.CodeInsufficientScope
-		noAccess  = auth.CodeForbidden
 	)
 
 	scopeless := outcome{http.StatusForbidden, noScope}
-	refused := outcome{http.StatusForbidden, noAccess}
 	allowed := outcome{ok, ""}
 
 	return map[string][]outcome{
 		routeList:   {allowed, allowed, allowed, scopeless, allowed, scopeless},
 		routeGet:    {allowed, allowed, allowed, scopeless, allowed, scopeless},
-		routeCreate: {{okCreated, ""}, refused, refused, scopeless, refused, scopeless},
-		routePatch:  {allowed, allowed, allowed, scopeless, refused, scopeless},
-		routeRevoke: {allowed, allowed, allowed, scopeless, refused, scopeless},
+		routeCreate: {{okCreated, ""}, {okCreated, ""}, {okCreated, ""}, scopeless, {okCreated, ""}, scopeless},
+		routePatch:  {allowed, allowed, allowed, scopeless, allowed, scopeless},
+		routeRevoke: {allowed, allowed, allowed, scopeless, allowed, scopeless},
 	}
 }
 

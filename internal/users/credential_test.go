@@ -8,10 +8,10 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
-// TestRevokeAsksTheStoreWhatTheCredentialMayOverride: the platform administrator's override comes
-// from the credential, never from the route. A session and an API key carry it; an OAuth access
-// token carries none. The store is asked once, as the credential's own user.
-func TestRevokeAsksTheStoreWhatTheCredentialMayOverride(t *testing.T) {
+// TestRevokeAsksTheStoreAsAPlatformCaller: the platform-wide reach comes from the route's
+// declaration, never from the credential, so a session, an API key and an OAuth access token all
+// reach every account here. The store is asked once, as the credential's own user.
+func TestRevokeAsksTheStoreAsAPlatformCaller(t *testing.T) {
 	t.Parallel()
 
 	revoke := scope.UserRevoke
@@ -20,18 +20,16 @@ func TestRevokeAsksTheStoreWhatTheCredentialMayOverride(t *testing.T) {
 		name string
 		// credential is a request with a credential of an account with the role, given the rig.
 		credential func(rg *rig, role string) request
-		// override is whether the store is told the actor may override.
-		override bool
 	}{
 		{"a session", func(rg *rig, role string) request {
 			return request{cookies: []*http.Cookie{rg.signIn(adminID, role)}}
-		}, true},
+		}},
 		{"an API key", func(rg *rig, role string) request {
 			return request{authorization: rg.signInKey(adminID, role, scope.List{string(revoke)})}
-		}, true},
+		}},
 		{"an OAuth access token", func(rg *rig, role string) request {
 			return request{authorization: rg.signInToken(adminID, role, string(revoke))}
-		}, false},
+		}},
 	}
 
 	// Only an administrator reaches the route at all, which is the boundary's to judge: the role
@@ -55,7 +53,7 @@ func TestRevokeAsksTheStoreWhatTheCredentialMayOverride(t *testing.T) {
 			}
 
 			want := storeCall{
-				op: opRevoke, id: targetID, caller: adminID, override: test.override,
+				op: opRevoke, id: targetID, caller: adminID, override: true,
 				now: rg.now, cursor: "", limit: 0,
 			}
 

@@ -63,7 +63,7 @@ type GrantAgent struct {
 
 	// Scopes is written as chosen and never widened to a default; the agent's
 	// authority is bounded live by the user's role.
-	Scopes scope.List
+	Scopes scope.Issued
 
 	Profile input.AgentProfile
 

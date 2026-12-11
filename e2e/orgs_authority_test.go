@@ -59,6 +59,17 @@ func (w orgAuth) id(key string) string {
 	return key
 }
 
+// route is the path an actor uses for a plain /api route: a platform administrator reaches other people's
+// organizations only through the /api/admin copy, and everyone else through the plain route.
+func (w orgAuth) route(actor, plain string) string {
+	if (actor == "platform" || actor == "platform2") &&
+		(strings.HasPrefix(plain, pathOrg) || strings.HasPrefix(plain, pathMember)) {
+		return adminPrefixOf(plain)
+	}
+
+	return plain
+}
+
 func (w orgAuth) token(key string) string {
 	return map[string]string{
 		"admin": w.adminToken, "member": w.memberToken, "second": w.secondToken, "outsider": w.outsiderToken,
@@ -262,7 +273,7 @@ func TestOrgRevokeMemberAuthority(t *testing.T) {
 			othersBefore := count(t, ownedSecrets+" WHERE o.user_id <> ? AND s.revoked_at IS NULL", target)
 			orgBefore := orgMembership(t, target)
 
-			got := del(t, pathMember+"/"+target, world.token(tc.actor))
+			got := del(t, world.route(tc.actor, pathMember+"/"+target), world.token(tc.actor))
 			got.expect(t, tc.name, tc.status, tc.code)
 
 			if tc.status != http.StatusOK {
@@ -423,7 +434,7 @@ func TestOrgMemberAuthority(t *testing.T) {
 				"(SELECT org_id, user_id FROM org_admins WHERE user_id <> ? ORDER BY org_id, user_id)", target)
 			membersBefore := orgMembership(t, target)
 
-			got := patch(t, pathMember+"/"+target, orgBody(tc.admin), world.token(tc.actor))
+			got := patch(t, world.route(tc.actor, pathMember+"/"+target), orgBody(tc.admin), world.token(tc.actor))
 			got.expect(t, tc.name, tc.status, tc.code)
 
 			if after := orgMembership(t, target); after != membersBefore {
@@ -509,7 +520,7 @@ func TestOrgIDConfusion(t *testing.T) {
 		for _, actor := range []string{"platform", "platform2", "admin", "second", "member", "outsider", "foreign"} {
 			for _, user := range users {
 				for _, c := range orgRoutes(world.id(user)) {
-					got := send(t, request{method: c.method, path: c.path, body: c.body, token: world.token(actor)})
+					got := send(t, request{method: c.method, path: world.route(actor, c.path), body: c.body, token: world.token(actor)})
 					got.expect(t, actor+" "+c.method+" "+c.path+" ("+user+")", http.StatusNotFound, orgCodeNotFound)
 				}
 			}
@@ -527,7 +538,7 @@ func TestOrgIDConfusion(t *testing.T) {
 		for _, actor := range []string{"platform", "platform2", "admin", "second", "outsider", "foreign"} {
 			for _, org := range orgs {
 				for _, c := range memberRoutes(world.id(org)) {
-					got := send(t, request{method: c.method, path: c.path, body: c.body, token: world.token(actor)})
+					got := send(t, request{method: c.method, path: world.route(actor, c.path), body: c.body, token: world.token(actor)})
 					got.expect(t, actor+" "+c.method+" "+c.path+" ("+org+")", http.StatusNotFound, orgCodeMemberMissing)
 				}
 			}
@@ -561,7 +572,7 @@ func TestOrgIDConfusion(t *testing.T) {
 			{"member", http.StatusNotFound, orgCodeNotFound},
 			{"foreign", http.StatusNotFound, orgCodeNotFound},
 		} {
-			got := get(t, orgItem(world.sandbox)+"/member", world.token(tc.actor))
+			got := get(t, world.route(tc.actor, orgItem(world.sandbox)+"/member"), world.token(tc.actor))
 			got.expect(t, tc.actor+" lists the members of a sandbox", tc.status, tc.code)
 		}
 
@@ -727,7 +738,9 @@ func TestOrgAgentsActAsTheirUser(t *testing.T) {
 					body = []byte(route.body)
 				}
 
-				got := send(t, request{method: route.method, path: route.path(world), body: body, bearer: token})
+				got := send(t, request{
+					method: route.method, path: world.route(owner, route.path(world)), body: body, bearer: token,
+				})
 
 				switch status, reaches := route.allowed[owner]; {
 				case !orgScopeHeld(scopes, route.scope, role):
@@ -827,11 +840,11 @@ func TestOrgKeysRevokePeopleOnlyWhenTheyNameIt(t *testing.T) {
 
 			switch tc.route {
 			case revokeMember:
-				as.method, as.path = http.MethodDelete, pathMember+"/"+target
+				as.method, as.path = http.MethodDelete, world.route(tc.owner, pathMember+"/"+target)
 			case revokeUser:
 				as.method, as.path = http.MethodDelete, usrItem(target)
 			default:
-				as.method, as.path, as.body = http.MethodPatch, pathMember+"/"+target, orgBody(true)
+				as.method, as.path, as.body = http.MethodPatch, world.route(tc.owner, pathMember+"/"+target), orgBody(true)
 			}
 
 			digest := orgDigest(t)
@@ -935,7 +948,7 @@ func TestInvitationSeatOfARevokedAccount(t *testing.T) {
 				case "user":
 					got = usrRevoke(t, platformToken, accounts[i])
 				case "member":
-					got = del(t, pathMember+"/"+accounts[i], platformToken)
+					got = del(t, adminPathMember+"/"+accounts[i], platformToken)
 				default:
 					got = del(t, pathMember+"/"+accounts[i], orgAdminToken)
 				}
@@ -1106,8 +1119,25 @@ func orgRevokeByUser(t *testing.T, token, id string) reply {
 func orgRevokeByMember(t *testing.T, token, id string) reply {
 	t.Helper()
 
-	return del(t, pathMember+"/"+id, token)
+	return del(t, orgMemberRoute(t, token, pathMember+"/"+id), token)
 }
+
+// orgMemberRoute is the path a session uses for a plain /api route: a platform administrator's session reaches other
+// people's organizations only through the /api/admin copy, and everyone else's through the plain route.
+func orgMemberRoute(t *testing.T, token, plain string) string {
+	t.Helper()
+
+	role := scalar(t, "SELECT u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = "+
+		"(SELECT id FROM secrets WHERE hash = ?)", tokenHash(token))
+	if role == roleAdmin {
+		return adminPrefixOf(plain)
+	}
+
+	return plain
+}
+
+// adminPrefixOf is the platform administrator's copy of a plain route's path.
+func adminPrefixOf(plain string) string { return "/api/admin" + strings.TrimPrefix(plain, "/api") }
 
 // orgAuthRaces are the interleavings of requests that change who may act.
 func orgAuthRaces() []orgAuthRace {
@@ -1195,7 +1225,7 @@ func orgRacePromoteRevoke(name, promoter, revoker string, revoke func(t *testing
 			return orgRound{
 				racers: []func() reply{
 					func() reply {
-						return patch(t, pathMember+"/"+world.member, orgBody(true), world.token(promoter))
+						return patch(t, world.route(promoter, pathMember+"/"+world.member), orgBody(true), world.token(promoter))
 					},
 					func() reply { return revoke(t, world.token(revoker), world.member) },
 				},

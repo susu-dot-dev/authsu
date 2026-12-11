@@ -17,7 +17,7 @@ import (
 // and never anything in the request, the platform administrator role is bound as
 // an argument, and a mutation is one batch of the statements the store declares.
 //
-//nolint:funlen // the case table is the test; splitting it would only scatter the cases
+//nolint:funlen,cyclop // the case table is the test; splitting it would only scatter the cases
 func TestOrgsActForTheCaller(t *testing.T) {
 	t.Parallel()
 
@@ -37,24 +37,26 @@ func TestOrgsActForTheCaller(t *testing.T) {
 		// statements is how many statements the batch has, and args the arguments of the first.
 		statements int
 		args       []any
+		// stepUp is whether the route first finds an approval and uses it up, in two batches of their own.
+		stepUp bool
 	}{
 		{name: "a member lists organizations", role: roleMember, method: http.MethodGet, path: "/api/org?limit=5",
 			results: []store.Result{{}}, status: http.StatusOK, statements: 1,
-			args: []any{memberID, "g", int64(6), int64(1), admin}},
+			args: []any{memberID, "g", int64(6), int64(0), admin}},
 		{name: "a platform administrator lists with the same arguments", role: roleAdmin, method: http.MethodGet,
 			path: "/api/org?limit=5&caller=" + adminID, results: []store.Result{{}}, status: http.StatusOK,
-			statements: 1, args: []any{memberID, "g", int64(6), int64(1), admin}},
+			statements: 1, args: []any{memberID, "g", int64(6), int64(0), admin}},
 		{name: "reading one organization", role: roleMember, method: http.MethodGet, path: "/api/org/" + someID,
 			results: []store.Result{{}}, status: http.StatusNotFound, statements: 1,
-			args: []any{someID, memberID, int64(1), admin}},
+			args: []any{someID, memberID, int64(0), admin}},
 		{name: "revoking a member is one batch of six statements", role: roleMember, method: http.MethodDelete,
 			path:    "/api/member/" + someID,
-			results: []store.Result{{}, {}, {}, {}, {}, {}}, status: http.StatusNotFound, statements: 6,
-			args: []any{someID, memberID, int64(1), admin}},
-		{name: "deleting a sandbox is one batch of three", role: roleMember, method: http.MethodDelete,
+			results: []store.Result{{}, {}, {}, {}, {}, {}}, status: http.StatusNotFound, statements: 6, stepUp: true,
+			args: []any{someID, memberID, int64(0), admin}},
+		{name: "deleting a sandbox is one batch of four", role: roleMember, method: http.MethodDelete,
 			path:    "/api/org/" + someID,
-			results: []store.Result{{}, {}, {}}, status: http.StatusNotFound, statements: 3,
-			args: []any{someID, memberID, int64(1), admin}},
+			results: []store.Result{{}, {}, {}, {}}, status: http.StatusNotFound, statements: 4, stepUp: true,
+			args: []any{someID, memberID, int64(0), admin}},
 	}
 
 	for _, tt := range tests {
@@ -64,6 +66,10 @@ func TestOrgsActForTheCaller(t *testing.T) {
 			signedIn := newSession(t, memberID)
 
 			script := []step{signedIn.activeSessionStep(tt.role)}
+			if tt.stepUp {
+				script = append(script, approvedSteps()...)
+			}
+
 			if tt.statements > 0 {
 				script = append(script, step{match: "", results: tt.results, err: nil})
 			}
@@ -79,7 +85,7 @@ func TestOrgsActForTheCaller(t *testing.T) {
 				return
 			}
 
-			batch := h.exec.calls[1]
+			batch := h.lastCall()
 			if len(batch) != tt.statements {
 				t.Fatalf("batch has %d statements, want %d", len(batch), tt.statements)
 			}
@@ -118,7 +124,7 @@ type revokedCallerRoute struct {
 	// statements is the size of the route's batch, and notFound the code of its 404.
 	statements int
 	notFound   string
-	// stepUp is whether the route first finds the administrator's approval and uses it up, in two batches of their own.
+	// stepUp is whether the route first finds its owner's approval and uses it up, in two batches of their own.
 	stepUp bool
 }
 
@@ -126,15 +132,22 @@ type revokedCallerRoute struct {
 func writeRoutes() []revokedCallerRoute {
 	return []revokedCallerRoute{
 		{name: "rename an org", role: roleMember, method: http.MethodPatch, path: "/api/org/" + someID,
-			body: `{"name":"New"}`, statements: 3, notFound: "org_not_found"},
+			body: `{"name":"New"}`, statements: 3, notFound: "org_not_found", stepUp: true},
 		{name: "delete a sandbox", role: roleMember, method: http.MethodDelete, path: "/api/org/" + someID,
-			statements: 3, notFound: "org_not_found"},
+			statements: 4, notFound: "org_not_found", stepUp: true},
 		{name: "promote a member", role: roleMember, method: http.MethodPatch, path: "/api/member/" + someID,
-			body: `{"admin":true}`, statements: 3, notFound: "member_not_found"},
+			body: `{"admin":true}`, statements: 4, notFound: "member_not_found", stepUp: true},
 		{name: "demote a member", role: roleMember, method: http.MethodPatch, path: "/api/member/" + someID,
-			body: `{"admin":false}`, statements: 3, notFound: "member_not_found"},
+			body: `{"admin":false}`, statements: 4, notFound: "member_not_found", stepUp: true},
 		{name: "revoke a member", role: roleMember, method: http.MethodDelete, path: "/api/member/" + someID,
-			statements: 6, notFound: "member_not_found"},
+			statements: 6, notFound: "member_not_found", stepUp: true},
+		{name: "platform: delete a sandbox", role: roleAdmin, method: http.MethodDelete,
+			path: "/api/admin/org/" + someID, statements: 4, notFound: "org_not_found", stepUp: true},
+		{name: "platform: promote a member", role: roleAdmin, method: http.MethodPatch,
+			path: "/api/admin/member/" + someID, body: `{"admin":true}`, statements: 4, notFound: "member_not_found",
+			stepUp: true},
+		{name: "platform: revoke a member", role: roleAdmin, method: http.MethodDelete,
+			path: "/api/admin/member/" + someID, statements: 6, notFound: "member_not_found", stepUp: true},
 		{name: "revoke a user", role: roleAdmin, method: http.MethodDelete, path: "/api/user/" + someID,
 			statements: 6, notFound: "user_not_found", stepUp: true},
 	}
@@ -323,10 +336,10 @@ func TestDefaultUserKeysAndAgentsAtTheRevokingRoutes(t *testing.T) {
 	t.Parallel()
 
 	routes := []accessRoute{
-		{"rename an org", http.MethodPatch, "/api/org/" + someID, `{"name":"New"}`, scope.OrgUpdate, 3, false},
-		{"delete a sandbox", http.MethodDelete, "/api/org/" + someID, "", scope.SandboxRevoke, 3, false},
-		{"set member admin", http.MethodPatch, "/api/member/" + someID, `{"admin":true}`, scope.MemberUpdate, 3, false},
-		{"revoke a member", http.MethodDelete, "/api/member/" + someID, "", scope.MemberRevoke, 6, false},
+		{"rename an org", http.MethodPatch, "/api/org/" + someID, `{"name":"New"}`, scope.OrgUpdate, 3, true},
+		{"delete a sandbox", http.MethodDelete, "/api/org/" + someID, "", scope.SandboxRevoke, 4, true},
+		{"set member admin", http.MethodPatch, "/api/member/" + someID, `{"admin":true}`, scope.MemberUpdate, 4, true},
+		{"revoke a member", http.MethodDelete, "/api/member/" + someID, "", scope.MemberRevoke, 6, true},
 		{"revoke a user", http.MethodDelete, "/api/user/" + someID, "", scope.UserRevoke, 6, true},
 	}
 
@@ -476,43 +489,67 @@ func steppedScript(read step, results []store.Result, stepUp bool) ([]step, int)
 	return script, len(script)
 }
 
-// TestAnOAuthTokenNeverCarriesThePlatformOverride: the administrator's override over every
-// organization and account is a flag the store binds from the Actor, and the boundary gives an
-// access token's Actor none, however much the token names and whatever the user is. This is what
-// keeps an outside client's token, even an administrator's, from reaching further than a member of
-// the account's own organization would. The role the writes protect is the store's own and is bound
-// whoever calls: it is the same for a token, and never what lets one through.
-func TestAnOAuthTokenNeverCarriesThePlatformOverride(t *testing.T) {
+// TestOnlyAPlatformRouteReachesEveryOrganization: reaching every organization and account is a flag the
+// store binds from the Caller, and only a route declared platform-wide gives it one. A route that is not
+// binds none, whatever the credential names and whatever the user is, so an outside client's token reaches no
+// further than a member of the account's own organization would; the platform route is where the role and the
+// approval are the bound. The role the writes protect is the store's own and is bound whoever calls.
+//
+//nolint:funlen,cyclop // the case table is the test; splitting it would only scatter the cases
+func TestOnlyAPlatformRouteReachesEveryOrganization(t *testing.T) {
 	t.Parallel()
 
-	routes := []struct {
+	type routeRow struct {
 		name         string
 		scope        string
 		method, path string
 		body         string
 		// results is the answer to the route's one batch.
 		results []store.Result
-		// override is where in the first statement's arguments the override flag is bound; the
+		// override is where in the first statement's arguments the reach flag is bound; the
 		// protected role follows it.
 		override int
+		// platform is whether the route is declared platform-wide, so the flag is 1.
+		platform bool
 		// stepUp is whether the route first finds an approval and uses it up.
 		stepUp bool
-	}{
-		{"list organizations", "org:read", http.MethodGet, "/api/org", "", []store.Result{{}}, 3, false},
-		{"get an organization", "org:read", http.MethodGet, "/api/org/" + someID, "", []store.Result{{}}, 2, false},
-		{"rename an organization", "org:update", http.MethodPatch, "/api/org/" + someID, `{"name":"New"}`,
-			[]store.Result{{}, {}, {}}, 2, false},
-		{"delete a sandbox", "sandbox:revoke", http.MethodDelete, "/api/org/" + someID, "",
-			[]store.Result{{}, {}, {}}, 2, false},
-		{"list members", "member:read", http.MethodGet, "/api/org/" + someID + "/member", "",
-			[]store.Result{{}, {}}, 2, false},
-		{"set a member's admin", "member:update", http.MethodPatch, "/api/member/" + someID, `{"admin":true}`,
-			[]store.Result{{}, {}, {}}, 2, false},
-		{"revoke a member", "member:revoke", http.MethodDelete, "/api/member/" + someID, "",
-			[]store.Result{{}, {}, {}, {}, {}}, 2, false},
-		{"revoke a user", "user:revoke", http.MethodDelete, "/api/user/" + someID, "",
-			[]store.Result{{}, {}, {}, {}, {}}, 2, true},
 	}
+
+	// plain are the organization and member routes, each of which has a platform copy under /api/admin; the copy is
+	// derived from the row, so the two cannot drift apart.
+	plain := []routeRow{
+		{name: "list organizations", scope: "org:read", method: http.MethodGet, path: "/api/org",
+			results: []store.Result{{}}, override: 3},
+		{name: "get an organization", scope: "org:read", method: http.MethodGet, path: "/api/org/" + someID,
+			results: []store.Result{{}}, override: 2},
+		{name: "rename an organization", scope: "org:update", method: http.MethodPatch, path: "/api/org/" + someID,
+			body: `{"name":"New"}`, results: []store.Result{{}, {}, {}}, override: 2, stepUp: true},
+		{name: "delete a sandbox", scope: "sandbox:revoke", method: http.MethodDelete, path: "/api/org/" + someID,
+			results: []store.Result{{}, {}, {}, {}}, override: 2, stepUp: true},
+		{name: "list members", scope: "member:read", method: http.MethodGet, path: "/api/org/" + someID + "/member",
+			results: []store.Result{{}, {}}, override: 2},
+		{name: "set a member's admin", scope: "member:update", method: http.MethodPatch, path: "/api/member/" + someID,
+			body: `{"admin":true}`, results: []store.Result{{}, {}, {}, {}}, override: 2, stepUp: true},
+		{name: "revoke a member", scope: "member:revoke", method: http.MethodDelete, path: "/api/member/" + someID,
+			results: []store.Result{{}, {}, {}, {}, {}}, override: 2, stepUp: true},
+	}
+
+	routes := slices.Clone(plain)
+
+	for _, row := range plain {
+		copied := row
+		copied.name = "platform: " + row.name
+		copied.path = "/api/admin" + strings.TrimPrefix(row.path, "/api")
+		copied.platform = true
+
+		routes = append(routes, copied)
+	}
+
+	// An account's revocation is platform-wide on its own route, which has no plain copy.
+	routes = append(routes, routeRow{
+		name: "revoke a user", scope: "user:revoke", method: http.MethodDelete, path: "/api/user/" + someID,
+		results: []store.Result{{}, {}, {}, {}, {}}, override: 2, platform: true, stepUp: true,
+	})
 
 	for _, tt := range routes {
 		for _, role := range []string{roleAdmin, roleMember} {
@@ -522,7 +559,7 @@ func TestAnOAuthTokenNeverCarriesThePlatformOverride(t *testing.T) {
 				token := newAccessToken(t)
 				// An administrator's token reaches the admin route, where a member's is refused for the
 				// role; the organization routes are the write's to decide for either.
-				if role == roleMember && tt.scope == "user:revoke" {
+				if role == roleMember && (tt.scope == "user:revoke" || tt.platform) {
 					t.Skip("a member's token is refused for the role before the write")
 				}
 
@@ -538,9 +575,14 @@ func TestAnOAuthTokenNeverCarriesThePlatformOverride(t *testing.T) {
 				}
 
 				args := h.exec.calls[wantCalls-1][0].Args
-				if tt.override+1 >= len(args) || args[tt.override] != int64(0) || args[tt.override+1] != store.ProtectedRole {
-					t.Errorf("first statement args = %v, want the override flag 0 at %d and the protected role after it",
-						args, tt.override)
+				want := int64(0)
+				if tt.platform {
+					want = 1
+				}
+
+				if tt.override+1 >= len(args) || args[tt.override] != want || args[tt.override+1] != store.ProtectedRole {
+					t.Errorf("first statement args = %v, want the reach flag %d at %d and the protected role after it",
+						args, want, tt.override)
 				}
 			})
 		}

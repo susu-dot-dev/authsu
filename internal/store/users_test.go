@@ -479,7 +479,8 @@ func TestRevokeUserOutcomes(t *testing.T) {
 
 	revoking := func(id, caller string) func(*store.Store) (store.User, error) {
 		return func(s *store.Store) (store.User, error) {
-			return s.RevokeUser(context.Background(), mustUserID(t, id), store.ActorFor(caller, true), now, userRevokeEvent)
+			return s.RevokeUser(
+				context.Background(), mustUserID(t, id), store.CallerFor(caller, store.AnyOrg()), now, userRevokeEvent)
 		}
 	}
 
@@ -586,7 +587,7 @@ func TestRevokeUserStatements(t *testing.T) {
 			fake := newFake(revokeBatch(standingOf(test.id, nil, 0, 1, 1), userRowOf(test.id, "member", test.at, 1)))
 
 			_, err := fake.store().RevokeUser(
-				context.Background(), mustUserID(t, test.id), store.ActorFor(test.caller, test.overrides),
+				context.Background(), mustUserID(t, test.id), callerReaching(test.caller, test.overrides),
 				time.Unix(test.at, 0), userRevokeEvent)
 			checkErr(t, err, nil)
 
@@ -656,7 +657,7 @@ func TestRevokeUserGuardIsNotABareLiteral(t *testing.T) {
 
 	fake := newFake(revokeBatch(standingOf(userID2, nil, 0, 1, 1), revokedUserRow()))
 
-	by := store.ActorFor(userID1, true)
+	by := store.CallerFor(userID1, store.AnyOrg())
 
 	_, err := fake.store().RevokeUser(context.Background(), mustUserID(t, userID2), by, now, userRevokeEvent)
 	checkErr(t, err, nil)
@@ -687,7 +688,7 @@ func TestRevokeUserFailures(t *testing.T) {
 	runDefectFailures(t, 6, store.CodeUserRevokeFailed, store.CodeUserRevokeRejected, usersDescription,
 		func(s *store.Store) error {
 			return lastErr(s.RevokeUser(
-				context.Background(), mustUserID(t, userID1), store.ActorFor(userID1, true), now, userRevokeEvent))
+				context.Background(), mustUserID(t, userID1), store.CallerFor(userID1, store.AnyOrg()), now, userRevokeEvent))
 		})
 }
 

@@ -18,7 +18,8 @@ func TestEventTypesFitTheirColumn(t *testing.T) {
 		store.EventGrantCreate, store.EventCodeExchange, store.EventGrantRevoke, store.EventTokenRevoke,
 		store.EventKeyCreate, store.EventKeyRevoke, store.EventAgentCreate, store.EventAgentRevoke,
 		store.EventInvitationAdd, store.EventInvitationEdit, store.EventInvitationEnd, store.EventUserRevoke,
-		store.EventApprovalCreate, store.EventApprovalApprove, store.EventApprovalReject,
+		store.EventApprovalCreate, store.EventApprovalApprove, store.EventApprovalReject, store.EventApprovalUse,
+		store.EventMemberUpdate, store.EventOrgDelete, store.EventKeyUpdate, store.EventAgentUpdate,
 	}
 
 	seen := map[string]bool{}

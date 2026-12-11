@@ -103,13 +103,12 @@ func readOrgStanding(r *row) orgStanding {
 // The conditions of who may see and who may administer an organization, stated once
 // and built into every statement that asks, as two halves around the expression
 // naming the organization. They stay in the write (D1 has no interactive
-// transaction) and require an unrevoked caller (?2); ?3 is 1 for a caller with the
-// platform administrator's override, and the override is that account being a platform
-// administrator now.
+// transaction) and require an unrevoked caller (?2); ?3 is 1 for a caller whose reach is
+// any organization, which counts only while that account is a platform administrator.
 const (
-	// platformOverride holds only for a caller that has the override and still is a platform
-	// administrator. ?4 is ProtectedRole, bound by the store and never by a caller.
-	platformOverride = `(?3 = 1 AND actor.role = ?4)`
+	// platformReach holds only for a caller whose reach is any organization and who still is a
+	// platform administrator. ?4 is ProtectedRole, bound by the store and never by a caller.
+	platformReach = `(?3 = 1 AND actor.role = ?4)`
 
 	// orgSubjectFrom opens both conditions; the subject expression follows it.
 	orgSubjectFrom = `EXISTS (SELECT 1 FROM (SELECT `
@@ -117,12 +116,12 @@ const (
 	// callerSeesOrgTo holds for a member, an administrator (a sandbox's
 	// administrator does not belong to it) or a platform administrator.
 	callerSeesOrgTo = ` AS org_id) subject, users actor WHERE actor.id = ?2 AND actor.revoked_at IS NULL
-    AND (` + platformOverride + ` OR actor.org_id = subject.org_id
+    AND (` + platformReach + ` OR actor.org_id = subject.org_id
          OR EXISTS (SELECT 1 FROM org_admins oa WHERE oa.org_id = subject.org_id AND oa.user_id = actor.id)))`
 
 	// callerAdministersOrgTo requires an org_admins row or a platform administrator.
 	callerAdministersOrgTo = ` AS org_id) subject, users actor WHERE actor.id = ?2 AND actor.revoked_at IS NULL
-    AND (` + platformOverride + `
+    AND (` + platformReach + `
          OR EXISTS (SELECT 1 FROM org_admins oa WHERE oa.org_id = subject.org_id AND oa.user_id = actor.id)))`
 
 	callerSeesOrg        = orgSubjectFrom + `?1` + callerSeesOrgTo
@@ -237,12 +236,12 @@ SELECT o.id AS id, o.kind AS kind, o.name AS name, o.created_by AS created_by, o
 FROM orgs o
 WHERE o.id = ?1 AND ` + callerSeesOrg
 
-// GetOrg returns an organization the actor may see, or ErrNotFound (the same for an
+// GetOrg returns an organization the caller may see, or ErrNotFound (the same for an
 // unknown id).
-func (s *Store) GetOrg(ctx context.Context, id input.ID, by Actor) (Org, error) {
+func (s *Store) GetOrg(ctx context.Context, id input.ID, by Caller) (Org, error) {
 	o := op{failed: CodeOrgLookupFailed, rejected: CodeOrgLookupRejected, description: orgsDescription}
 
-	return queryOne(ctx, s, o, Statement{Query: getOrgQuery, Args: by.actorArgs(id.String())}, readOrg)
+	return queryOne(ctx, s, o, Statement{Query: getOrgQuery, Args: by.callerArgs(id.String())}, readOrg)
 }
 
 // listOrgsQuery unions three id sources (all, for a platform administrator; those
@@ -276,9 +275,9 @@ type OrgPage struct {
 	Next string
 }
 
-// ListOrgs returns a page of the organizations the actor may see, newest first.
+// ListOrgs returns a page of the organizations the caller may see, newest first.
 func (s *Store) ListOrgs(
-	ctx context.Context, by Actor, cursor input.Cursor, limit input.PageLimit,
+	ctx context.Context, by Caller, cursor input.Cursor, limit input.PageLimit,
 ) (OrgPage, error) {
 	o := op{failed: CodeOrgListFailed, rejected: CodeOrgListRejected, description: orgsDescription}
 
@@ -291,9 +290,9 @@ func (s *Store) ListOrgs(
 		func(orgs []Org, next string) OrgPage { return OrgPage{Orgs: orgs, Next: next} })
 }
 
-// listOrgsArgs binds listOrgsQuery: the account, the page's start and size, the override and the protected role.
-func listOrgsArgs(by Actor, before string, size int) []any {
-	return []any{by.id, before, int64(size), by.overrideArg(), ProtectedRole}
+// listOrgsArgs binds listOrgsQuery: the account, the page's start and size, the reach and the protected role.
+func listOrgsArgs(by Caller, before string, size int) []any {
+	return []any{by.id, before, int64(size), by.reachArg(), ProtectedRole}
 }
 
 // pageWindow is where a keyset page starts and how many rows it holds; a zero PageLimit reads as 1.
@@ -322,16 +321,16 @@ SELECT o.id AS id, o.kind AS kind, o.name AS name, o.created_by AS created_by, o
 FROM orgs o
 WHERE o.id = ?1 AND ` + callerSeesOrg
 
-// RenameOrg renames an organization or sandbox the actor administers and returns it
+// RenameOrg renames an organization or sandbox the caller administers and returns it
 // as left. It returns ErrNotFound, ErrAccountRevoked, ErrNotAdmin or ErrExpired.
 func (s *Store) RenameOrg(
-	ctx context.Context, id input.ID, name input.OrgName, by Actor, now time.Time,
+	ctx context.Context, id input.ID, name input.OrgName, by Caller, now time.Time,
 ) (Org, error) {
 	o := op{failed: CodeOrgUpdateFailed, rejected: CodeOrgUpdateRejected, description: orgsDescription}
 
 	return outcome(s.runChecked(ctx, o,
-		Statement{Query: renameOrgQuery, Args: append(by.actorArgs(id.String()), name.String(), now.Unix())},
-		Statement{Query: orgStandingQuery, Args: by.actorArgs(id.String())},
+		Statement{Query: renameOrgQuery, Args: append(by.callerArgs(id.String()), name.String(), now.Unix())},
+		Statement{Query: orgStandingQuery, Args: by.callerArgs(id.String())},
 		Statement{Query: callerStandingQuery, Args: []any{by.id}},
 	).
 		Then(func(results []Result) (Org, error) {
@@ -364,16 +363,16 @@ DELETE FROM orgs
 WHERE id = ?1 AND kind = ?5 AND ` + callerAdministersOrg + `
 RETURNING id, kind, name, created_by, expires_at, created_at`
 
-// DeleteSandbox deletes a sandbox the actor administers, with everything that
+// DeleteSandbox deletes a sandbox the caller administers, with everything that
 // belonged to it, and returns the row as it was. It returns ErrNotFound,
 // ErrAccountRevoked, ErrNotAdmin or ErrNotSandbox.
-func (s *Store) DeleteSandbox(ctx context.Context, id input.ID, by Actor) (Org, error) {
+func (s *Store) DeleteSandbox(ctx context.Context, id input.ID, by Caller, now time.Time, audit Audit) (Org, error) {
 	o := op{failed: CodeOrgDeleteFailed, rejected: CodeOrgDeleteRejected, description: orgsDescription}
 
-	args := by.actorArgs(id.String())
+	args := by.callerArgs(id.String())
 
 	return outcome(s.runChecked(ctx, o,
-		Statement{Query: deleteSandboxQuery, Args: slices.Concat(args, []any{OrgKindSandbox})},
+		Write(deleteSandboxQuery, slices.Concat(args, []any{OrgKindSandbox})...).Audited(audit, now),
 		Statement{Query: orgStandingQuery, Args: args},
 		Statement{Query: callerStandingQuery, Args: []any{by.id}},
 	).

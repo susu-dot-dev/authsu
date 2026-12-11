@@ -974,3 +974,79 @@ func TestDefaultAgentList(t *testing.T) {
 		t.Error("DefaultAgentList returned a shared slice")
 	}
 }
+
+func listOf(names ...string) scope.List { return append(scope.List{}, names...) }
+
+// TestBound: a list is issued only when every entry is held as written by the issuer and by the acting agent, and a
+// request that names nothing is the widest list the bound allows.
+func TestBound(t *testing.T) {
+	t.Parallel()
+
+	held := listOf("key:create", "key:read")
+	agent := listOf("key:create", "org:read")
+	none := listOf()
+
+	tests := []struct {
+		name      string
+		agent     *scope.List
+		requested *scope.List
+		want      []string
+		refused   bool
+	}{
+		{"no agent, nothing asked", nil, nil, []string{"key:create", "key:read"}, false},
+		{"no agent, equal", nil, &held, []string{"key:create", "key:read"}, false},
+		{"no agent, empty", nil, &none, []string{}, false},
+		{"no agent, one beyond", nil, asPtr(listOf("key:create", "org:read")), nil, true},
+		{"no agent, a bundle", nil, asPtr(listOf(scope.DefaultUser)), nil, true},
+		{"agent, nothing asked is the common entries", &agent, nil, []string{"key:create"}, false},
+		{"agent, the common entry", &agent, asPtr(listOf("key:create")), []string{"key:create"}, false},
+		{"agent, held only by the credential", &agent, asPtr(listOf("key:read")), nil, true},
+		{"agent, held only by the agent", &agent, asPtr(listOf("org:read")), nil, true},
+		{"agent with nothing, nothing asked", &none, nil, []string{}, false},
+		{"agent with nothing, anything asked", &none, asPtr(listOf("key:create")), nil, true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := scope.Bound(held, test.agent, test.requested).Get()
+			if test.refused {
+				if !errors.Is(err, scope.ErrExceedsIssuer) || len(got.List()) != 0 {
+					t.Errorf("Bound = %v, %v, want the refusal and no list", got.List(), err)
+				}
+
+				return
+			}
+
+			if err != nil || !slices.Equal(got.List(), scope.List(test.want)) {
+				t.Errorf("Bound = %v, %v, want %v", got.List(), err, test.want)
+			}
+		})
+	}
+}
+
+// TestIssuedIsACopy: the issued list shares nothing with its inputs or with what it hands out, and the zero value is
+// the empty list.
+func TestIssuedIsACopy(t *testing.T) {
+	t.Parallel()
+
+	asked := listOf("key:read")
+	issued := scope.Unbounded(asked)
+	asked[0] = "user:read"
+
+	out := issued.List()
+	out[0] = "user:revoke"
+
+	if !slices.Equal(issued.List(), listOf("key:read")) || issued.JSON() != `["key:read"]` ||
+		!slices.Equal(issued.Claim(), []string{"key:read"}) {
+		t.Errorf("issued = %v, want [key:read] unchanged by writes to what it was given or returned", issued.List())
+	}
+
+	var zero scope.Issued
+	if zero.JSON() != "[]" || zero.Claim() == nil || len(zero.List()) != 0 {
+		t.Errorf("the zero Issued = %s, want the empty list", zero.JSON())
+	}
+}
+
+func asPtr(l scope.List) *scope.List { return new(l) }

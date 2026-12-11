@@ -42,8 +42,8 @@ func createKeyAs(t *testing.T, body string) (createdKey, []store.Statement) {
 	t.Helper()
 
 	signedIn := newSession(t, memberID)
-	h := newHarness(t, fullEnv(), signedIn.activeSessionStep(roleMember),
-		step{match: "INSERT INTO secrets", results: batchOf(3), err: nil})
+	script := append([]step{signedIn.activeSessionStep(roleMember)}, approvedSteps()...)
+	h := newHarness(t, fullEnv(), append(script, step{match: "INSERT INTO secrets", results: batchOf(3), err: nil})...)
 
 	rec := h.do(request{
 		method: http.MethodPost, path: keyPathCollection, body: body, cookies: []*http.Cookie{signedIn.cookie},
@@ -119,21 +119,26 @@ func checkKeyValues(t *testing.T, created createdKey, secretArgs, key []any) {
 	}
 }
 
-// TestKeyCreateIsNotAcceptedWithoutASession: issuing a key needs a passkey
-// session, so a bearer token is refused at the boundary and writes nothing.
-func TestKeyCreateIsNotAcceptedWithoutASession(t *testing.T) {
+// TestKeyCreateByAKeyWritesNothingWithoutAnApproval: a bearer key may ask to issue a key, but it is a credential only
+// the owner may hand out, so the request stores an approval for the owner to decide and writes no key.
+func TestKeyCreateByAKeyWritesNothingWithoutAnApproval(t *testing.T) {
 	t.Parallel()
 
 	key := newAPIKey(t)
-	h := newHarness(t, fullEnv(), key.keyStep(memberID, roleMember, "", "", `["default:session"]`))
+	h := newHarness(t, fullEnv(), key.keyStep(memberID, roleMember, "", "", `["default:session"]`), noneStep(),
+		storedStep())
 
-	rec := h.do(request{method: http.MethodPost, path: keyPathCollection, body: `{"name":"x"}`, headers: key.headers})
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"forbidden"`) {
-		t.Errorf("a key issuing a key = %d %s, want 403 forbidden", rec.Code, rec.Body)
+	body := `{"name":"x","publicKey":"` + newPublicKey(t) + `"}`
+
+	rec := h.do(request{method: http.MethodPost, path: keyPathCollection, body: body, headers: key.headers})
+	approvalNeeded(t, rec.Code, rec.Body.String())
+
+	if h.ran("INSERT INTO api_keys") {
+		t.Error("a key was written without an approval")
 	}
 
-	if got := h.exec.callCount(); got != 1 {
-		t.Errorf("Exec calls = %d, want 1 (the key's lookup only)", got)
+	if !h.ran(insertApproval) {
+		t.Error("no approval was stored for the owner to decide")
 	}
 }
 
@@ -186,8 +191,8 @@ func TestKeyRevokeSparesThePresentedKey(t *testing.T) {
 	revokedRow := []any{target, "ci", `["default:user"]`, int64(4_102_444_800), int64(1_700_000_000), int64(1_600_000_000)}
 	results := []store.Result{{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 0, Rows: [][]any{revokedRow}}}
 
-	h := newHarness(t, fullEnv(), signedIn.activeSessionStep(roleMember),
-		step{match: "UPDATE secrets", results: results, err: nil})
+	script := append([]step{signedIn.activeSessionStep(roleMember)}, approvedSteps()...)
+	h := newHarness(t, fullEnv(), append(script, step{match: "UPDATE secrets", results: results, err: nil})...)
 
 	rec := h.do(request{
 		method: http.MethodDelete, path: keyPathCollection + "/" + target, cookies: []*http.Cookie{signedIn.cookie},
@@ -326,6 +331,7 @@ func TestKeyLifetimeCrossesTheSeam(t *testing.T) {
 		t.Errorf("366 days = %d %s, want 400 invalid_key_lifetime", rec.Code, rec.Body)
 	}
 
+	// A refused request asks for no approval: the parse comes before the gate.
 	if got := h.exec.callCount(); got != 1 {
 		t.Errorf("Exec calls = %d, want 1 (the session's lookup only)", got)
 	}

@@ -110,11 +110,11 @@ type Route struct {
 	Challenge func(getenv func(string) string) string
 	// Access is required for an Authenticated route and must be the zero value for any other.
 	Access Access
-	// Handle answers the request, after every check has passed. A route that needs an administrator's approval
-	// declares Approved instead, and exactly one of the two is set.
+	// Handle answers the request, after every check has passed. A route that needs its owner's approval declares
+	// Approved instead, and exactly one of the two is set.
 	Handle func(*Call) result.Result[httpapi.Response]
-	// Approved is the handler of a route that runs only with an administrator's approval of the exact request, made
-	// with WithApproval. Declaring it is what gates the route, so a gated route and an enforced one cannot differ.
+	// Approved is the handler of a route that runs only with the owner's approval of the exact request, at the
+	// route's level, made with WithApproval. Declaring it is what gates the route.
 	Approved *Gate
 }
 
@@ -324,7 +324,7 @@ func handlerProblem(route Route) string {
 	case route.Handle != nil && route.Approved != nil:
 		return "a route declares Handle or Approved, not both"
 	case route.Approved != nil && route.Credential != Authenticated:
-		return "Approved is for an Authenticated route: an approval is an administrator's"
+		return "Approved is for an Authenticated route: an approval is a person's"
 	}
 
 	return ""
@@ -446,7 +446,7 @@ func (r *router) handle(route Route, call *Call) result.Result[httpapi.Response]
 		return route.Handle(call)
 	}
 
-	return route.Approved.run(call, route.Method+" "+route.Path, *r.steps)
+	return route.Approved.run(call, route.Method+" "+route.Path, route.Approved.level, *r.steps)
 }
 
 // newCall builds the Call for req. Its id is not parsed yet.

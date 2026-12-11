@@ -16,7 +16,7 @@ An account owner needs to answer "was that me?", and the operator needs to answe
 
 **Keep it simple.** An append-only log of plain entries, not a system built for a scale authsu does not have. Reporting, throttling or a user-facing history can be built on it later, and the raw table is enough for an operator until then.
 
-**An entry says whose history it is in, and who did it, separately.** An administrator acting on someone else's account shows up in that account's history, so its owner sees it. When a change needed an administrator's approval, the entry also names the approval, as it names the credential: as the authority the change was made under ([approval_design.md](approval_design.md)).
+**An entry says whose history it is in, and who did it, separately.** An administrator acting on someone else's account shows up in that account's history, so its owner sees it. When a change needed a person's approval, the entry also names the approval, as it names the credential: as the authority the change was made under ([approval_design.md](approval_design.md)).
 
 **Only unauthenticated failures are left out.** A failure with no known account has nothing to belong to, and recording it would let anyone grow the log for free. That is rate limiting, not auditing.
 

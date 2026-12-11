@@ -140,9 +140,10 @@ func TestEveryRouteJudgesAnOAuthToken(t *testing.T) {
 	}
 }
 
-// TestAnOAuthTokenIsNeverTheAdministratorsOverride: a token reaches the store with no override, as
-// the user it speaks for, on every route that asks for the actor.
-func TestAnOAuthTokenIsNeverTheAdministratorsOverride(t *testing.T) {
+// TestAnOAuthTokenReachesThePlatformThroughTheRouteDeclaration: the route is declared platform-wide, so a
+// token reaches the store as the user it speaks for with the platform reach, exactly as a session or key does;
+// what stops a token acting beyond its holder is the approval and the role, not the credential's kind.
+func TestAnOAuthTokenReachesThePlatformThroughTheRouteDeclaration(t *testing.T) {
 	t.Parallel()
 
 	rg := newRig(t)
@@ -155,8 +156,8 @@ func TestAnOAuthTokenIsNeverTheAdministratorsOverride(t *testing.T) {
 		t.Fatalf("response = %d %s, want 200", rec.Code, rec.Body)
 	}
 
-	if len(rg.store.calls) != 1 || rg.store.calls[0].override || rg.store.calls[0].caller != adminID {
-		t.Errorf("store calls = %+v, want one as %s with no override", rg.store.calls, adminID)
+	if len(rg.store.calls) != 1 || !rg.store.calls[0].override || rg.store.calls[0].caller != adminID {
+		t.Errorf("store calls = %+v, want one as %s with the platform reach", rg.store.calls, adminID)
 	}
 }
 

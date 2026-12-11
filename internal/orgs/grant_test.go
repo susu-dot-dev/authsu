@@ -48,7 +48,7 @@ func grantCases() []grantCase {
 
 	var cases []grantCase
 
-	for _, route := range catalog() {
+	for _, route := range plainCatalog() {
 		// reached is what holding the scope gets: the route runs.
 		reached := outcome{}
 
@@ -90,7 +90,7 @@ func userHeldCases() []grantCase {
 
 	var cases []grantCase
 
-	for _, route := range catalog() {
+	for _, route := range plainCatalog() {
 		if !route.grant {
 			cases = append(cases, grantCase{"user-held, " + route.name + ": refused whatever the grant holds", route.name,
 				generous, http.StatusForbidden, auth.CodeOAuthNotAccepted})
@@ -121,7 +121,7 @@ func userHeldCases() []grantCase {
 	return cases
 }
 
-// TestGrantAtTheCatalog is the permission table of a grant over every route.
+// TestGrantAtTheCatalog is the permission table of a grant over every plain route.
 func TestGrantAtTheCatalog(t *testing.T) {
 	t.Parallel()
 
@@ -137,8 +137,8 @@ func TestGrantAtTheCatalog(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			at := slices.IndexFunc(catalog(), func(route catalogRoute) bool { return route.name == test.route })
-			route := catalog()[at]
+			at := slices.IndexFunc(plainCatalog(), func(route catalogRoute) bool { return route.name == test.route })
+			route := plainCatalog()[at]
 
 			rg := newRig(t)
 			rec := rg.serve(request{
@@ -159,8 +159,8 @@ func TestGrantAtTheCatalog(t *testing.T) {
 }
 
 // TestGrantActsAsTheUser: an OAuth token is asked of the store as the token's
-// user, never as the agent, and with no platform role whatever the user's role:
-// the platform administrator's override belongs to a session or key.
+// user, never as the agent, and on a plain route with no platform reach whatever the user's role:
+// the platform reach belongs to a route under /api/admin.
 func TestGrantActsAsTheUser(t *testing.T) {
 	t.Parallel()
 
@@ -193,8 +193,8 @@ func TestGrantActsAsTheUser(t *testing.T) {
 				t.Run(holder+"/"+user+"/"+test.name, func(t *testing.T) {
 					t.Parallel()
 
-					at := slices.IndexFunc(catalog(), func(route catalogRoute) bool { return route.name == test.route })
-					route := catalog()[at]
+					at := slices.IndexFunc(plainCatalog(), func(route catalogRoute) bool { return route.name == test.route })
+					route := plainCatalog()[at]
 
 					rg := newRig(t)
 					rg.serve(request{
@@ -267,5 +267,61 @@ func TestGrantAndSessionAreNotMixed(t *testing.T) {
 				t.Errorf("= %d, store calls %q; want 401 and none", rec.Code, rg.store.calls)
 			}
 		})
+	}
+}
+
+// TestAnAdministratorsGrantReachesThePlatformRoutes: an OAuth token reaches a route under /api/admin exactly as a
+// session does: its user must be a platform administrator and the token must hold the route's scope, and then the
+// store is asked as that user with the platform reach. What stops a token acting beyond its holder is the approval
+// the gated writes need, not the kind of credential.
+func TestAnAdministratorsGrantReachesThePlatformRoutes(t *testing.T) {
+	t.Parallel()
+
+	for _, route := range adminCatalog() {
+		tests := []struct {
+			name   string
+			spec   grantSpec
+			status int
+			code   string
+		}{
+			{"an administrator's token with the scope",
+				grantSpec{scope: "profile " + string(route.scope), role: roleAdmin, noAgent: true}, 0, ""},
+			{"an administrator's agent's token with the scope",
+				grantSpec{
+					scope: "profile " + string(route.scope), agentScopes: scopes(route.scope), role: roleAdmin,
+				}, 0, ""},
+			{"a member's token with the scope",
+				grantSpec{scope: "profile " + string(route.scope), role: roleMember, noAgent: true},
+				http.StatusForbidden, auth.CodeForbidden},
+			{"an administrator's token without the scope",
+				grantSpec{scope: "profile", role: roleAdmin, noAgent: true},
+				http.StatusForbidden, auth.CodeInsufficientScope},
+		}
+
+		for _, test := range tests {
+			t.Run(route.name+"/"+test.name, func(t *testing.T) {
+				t.Parallel()
+
+				rg := newRig(t)
+				rec := rg.serve(request{
+					method: route.method, target: route.target, body: route.body, authorization: rg.signInGrant(test.spec),
+				})
+
+				if test.status == 0 {
+					if len(rg.store.calls) != 1 || !strings.Contains(rg.store.calls[0], "caller="+userID+" override=true") {
+						t.Errorf("store calls = %q (status %d), want one as the user with the platform reach",
+							rg.store.calls, rec.Code)
+					}
+
+					return
+				}
+
+				if rec.Code != test.status || len(rg.logged) != 1 || rg.logged[0].Code != test.code {
+					t.Errorf("= %d, logged %v; want %d %q", rec.Code, rg.logged, test.status, test.code)
+				}
+
+				wantCalls(t, rg.store.calls, nil)
+			})
+		}
 	}
 }

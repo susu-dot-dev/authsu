@@ -110,7 +110,7 @@ type storeCall struct {
 	op     string
 	id     string
 	caller string
-	// override is whether the actor has the platform administrator's override, for a revocation.
+	// override is whether the caller reaches every organization, for a revocation.
 	override bool
 	now      time.Time
 	// cursor and limit are the list's page window.
@@ -151,13 +151,13 @@ func (f *fakeStore) GetUser(_ context.Context, id input.ID) (store.User, error) 
 }
 
 func (f *fakeStore) RevokeUser(
-	_ context.Context, id input.ID, by store.Actor, now time.Time, audit store.Audit,
+	_ context.Context, id input.ID, by store.Caller, now time.Time, audit store.Audit,
 ) (store.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.calls = append(f.calls, storeCall{
-		op: opRevoke, id: id.String(), caller: by.ID(), override: by.Overrides(), now: now, cursor: "", limit: 0,
+		op: opRevoke, id: id.String(), caller: by.ID(), override: by.Reach().Any(), now: now, cursor: "", limit: 0,
 	})
 	f.audits = append(f.audits, audit)
 
@@ -747,6 +747,11 @@ func (f *fakeApprovals) CreateApproval(_ context.Context, approval store.NewAppr
 	f.created = append(f.created, approval)
 
 	return f.createErr
+}
+
+// none programs the fake to hold no approval of whatever is asked.
+func (f *fakeApprovals) none() {
+	f.found, f.match = false, store.ApprovalMatch{}
 }
 
 // approvedApprovals is a fake that holds an approved approval for every request.

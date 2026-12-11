@@ -29,7 +29,7 @@ const (
 // platform administrator's override, as a session or an API key has it.
 //
 //nolint:gochecknoglobals // a fixed value shared by the table tests
-var sessionActor = store.ActorFor(callerID, true)
+var sessionActor = store.CallerFor(callerID, store.AnyOrg())
 
 // sessionArgs are the arguments every statement built on the caller conditions starts with, for
 // sessionActor and the subject: the subject, the account, the override and the protected role.
@@ -183,6 +183,13 @@ func runOpFailures(t *testing.T, failed, rejected string, call func(*store.Store
 	t.Helper()
 
 	runDefectFailures(t, orgWriteStatements, failed, rejected, orgsDescription, call)
+}
+
+// runAuditedOpFailures is runOpFailures for a write whose batch has the statement that records its event too.
+func runAuditedOpFailures(t *testing.T, failed, rejected string, call func(*store.Store) error) {
+	t.Helper()
+
+	runDefectFailures(t, orgWriteStatements+1, failed, rejected, orgsDescription, call)
 }
 
 const longAt = int64(1_900_000_456)
@@ -619,22 +626,23 @@ func TestDeleteSandbox(t *testing.T) {
 	t.Parallel()
 
 	call := func(s *store.Store) (store.Org, error) {
-		return s.DeleteSandbox(context.Background(), mustUserID(t, orgTestID), sessionActor)
+		return s.DeleteSandbox(
+			context.Background(), mustUserID(t, orgTestID), sessionActor, now, anEvent(store.EventOrgDelete))
 	}
 
 	expires := longAt
 
-	refused := func(of []any, admin int64) outcome { return batchOf(3, map[int][][]any{1: {standing(of, admin)}}) }
+	refused := func(of []any, admin int64) outcome { return batchOf(4, map[int][][]any{2: {standing(of, admin)}}) }
 
 	cases := []opCase[store.Org]{
-		{name: "a sandbox was deleted", out: batchOf(3, map[int][][]any{0: {sandboxRow(longAt)}}),
+		{name: "a sandbox was deleted", out: batchOf(4, map[int][][]any{0: {sandboxRow(longAt)}}),
 			want: store.Org{
 				ID: orgTestID, Kind: store.OrgKindSandbox, Name: "Acme", CreatedBy: callerID, ExpiresAt: &expires,
 				CreatedAt: 1_700_000_000,
 			}},
-		{name: "the caller may not see it", out: batchOf(3, nil), err: store.ErrNotFound},
-		{name: "the caller may not see it, and is not revoked", out: callerIs(0, batchOf(3, nil)), err: store.ErrNotFound},
-		{name: "the caller may not see it, because they are revoked", out: callerIs(1, batchOf(3, nil)),
+		{name: "the caller may not see it", out: batchOf(4, nil), err: store.ErrNotFound},
+		{name: "the caller may not see it, and is not revoked", out: callerIs(0, batchOf(4, nil)), err: store.ErrNotFound},
+		{name: "the caller may not see it, because they are revoked", out: callerIs(1, batchOf(4, nil)),
 			err: store.ErrAccountRevoked},
 		{name: "a revoked caller's standing is not read when the write said why", out: callerIs(1, refused(standardRow(), 0)),
 			err: store.ErrNotAdmin},
@@ -651,9 +659,9 @@ func TestDeleteSandbox(t *testing.T) {
 		{name: "the standing is not a flag", out: refused(standardRow(), 2), defect: true},
 	}
 
-	cases = append(cases, callerDefectCases[store.Org](3)...)
-	cases = append(cases, rowDefectCases[store.Org](3, 0, sandboxRow(longAt), orgKinds()...)...)
-	cases = append(cases, rowDefectCases[store.Org](3, 1, standing(standardRow(), 1),
+	cases = append(cases, callerDefectCases[store.Org](4)...)
+	cases = append(cases, rowDefectCases[store.Org](4, 0, sandboxRow(longAt), orgKinds()...)...)
+	cases = append(cases, rowDefectCases[store.Org](4, 2, standing(standardRow(), 1),
 		append(orgKinds(), "integer")...)...)
 
 	runOpCases(t, cases, store.CodeOrgDeleteRejected, call)
@@ -661,7 +669,7 @@ func TestDeleteSandbox(t *testing.T) {
 	t.Run("the statements", func(t *testing.T) {
 		t.Parallel()
 
-		fake := newFake(batchOf(3, map[int][][]any{0: {sandboxRow(longAt)}}))
+		fake := newFake(batchOf(4, map[int][][]any{0: {sandboxRow(longAt)}}))
 
 		_, err := call(fake.store())
 		checkErr(t, err, nil)
@@ -674,6 +682,7 @@ func TestDeleteSandbox(t *testing.T) {
 				}, administersFragments...),
 				args: append(sessionArgs(orgTestID), store.OrgKindSandbox),
 			},
+			wantEventIfChanged(anEvent(store.EventOrgDelete), now),
 			wantStatement{
 				fragments: []string{"AS administers FROM orgs o WHERE o.id = ?1 AND"},
 				args:      sessionArgs(orgTestID),
@@ -689,7 +698,7 @@ func TestDeleteSandbox(t *testing.T) {
 	t.Run("failures", func(t *testing.T) {
 		t.Parallel()
 
-		runOpFailures(t, store.CodeOrgDeleteFailed, store.CodeOrgDeleteRejected,
+		runAuditedOpFailures(t, store.CodeOrgDeleteFailed, store.CodeOrgDeleteRejected,
 			func(s *store.Store) error { return lastErr(call(s)) })
 	})
 }
@@ -723,17 +732,19 @@ func TestOrgCodes(t *testing.T) {
 	}
 }
 
-// The override is a flag bound by the store from the Actor, and every comparison of an account's
+// The reach is a flag bound by the store from the Caller, and every comparison of an account's
 // role sits behind it, so a caller that lacks it can never match the protected role through an
 // organization's conditions. The protected role itself is bound by the store, never by a caller.
-func TestThePlatformOverrideIsBoundFromTheActor(t *testing.T) {
+//
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
+func TestThePlatformReachIsBoundFromTheCaller(t *testing.T) {
 	t.Parallel()
 
 	id := mustUserID(t, orgTestID)
 	ctx := context.Background()
 
 	for _, overrides := range []bool{true, false} {
-		actor := store.ActorFor(callerID, overrides)
+		actor := callerReaching(callerID, overrides)
 		want := int64(0)
 
 		if overrides {
@@ -753,7 +764,9 @@ func TestThePlatformOverrideIsBoundFromTheActor(t *testing.T) {
 			"RenameOrg": {func(s *store.Store) {
 				_, _ = s.RenameOrg(ctx, id, orgNameOf(t, "New"), actor, now)
 			}, "?3", "?4", 2},
-			"DeleteSandbox": {func(s *store.Store) { _, _ = s.DeleteSandbox(ctx, id, actor) }, "?3", "?4", 2},
+			"DeleteSandbox": {func(s *store.Store) {
+				_, _ = s.DeleteSandbox(ctx, id, actor, now, anEvent(store.EventOrgDelete))
+			}, "?3", "?4", 2},
 		}
 
 		for name, test := range operations {

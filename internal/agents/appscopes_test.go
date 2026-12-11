@@ -647,28 +647,58 @@ func TestPatchReplacesAppScopes(t *testing.T) {
 	}
 }
 
-// TestPatchAppScopesRulesOfWhoMayUpdate: the rules of who may update are those of
-// every PATCH.
+// TestPatchAppScopesRulesOfWhoMayUpdate: the scope decides who may patch, and what a patch may do to the app scopes
+// depends on who asks. Only the person at a passkey session may add one. Every other credential, an agent's key and an
+// OAuth token included, may keep or take scopes away and is refused, with nothing written, for naming one the agent
+// does not hold, however the owner's approval would have gone: an approval confirms a request, it is not a bound.
 func TestPatchAppScopesRulesOfWhoMayUpdate(t *testing.T) {
 	t.Parallel()
 
-	const body = `{"appScopes":["mcp:read"]}`
+	const (
+		widen  = `{"appScopes":["pages:read","mcp:read"]}`
+		swap   = `{"appScopes":["mcp:read"]}`
+		narrow = `{"appScopes":[]}`
+		keep   = `{"appScopes":["pages:read"]}`
+		mixed  = `{"name":"renamed","appScopes":["pages:read","mcp:read"]}`
+	)
 
 	tests := []struct {
 		name   string
 		who    credential
 		target string
+		body   string
 		want   int
 		code   string
-		change bool
+		// scopes is what the agent holds after, and renamed whether the name changed.
+		scopes  []string
+		renamed bool
 	}{
-		{"the user's session", viaSession, agentA1, http.StatusOK, "", true},
-		{"the user's key with agent:update", viaUserKey, agentA1, http.StatusOK, "", true},
-		{"the user's key without agent:update", viaUserKeyReadOnly, agentA1, http.StatusForbidden, "insufficient_scope", false},
-		{"an agent, even with agent:update, even its own", viaAgentKeyUpdate, agentA1, http.StatusForbidden, "forbidden", false},
-		{"an OAuth token", viaUpdateGrant, agentA1, http.StatusForbidden, "oauth_not_accepted", false},
-		{"another user's agent", viaSession, agentB1, http.StatusNotFound, agents.CodeNotFound, false},
-		{"a revoked agent", viaSession, agentA2, http.StatusConflict, agents.CodeRevoked, false},
+		{"the user's session widens", viaSession, agentA1, widen, http.StatusOK, "", []string{pagesRead, mcpRead}, false},
+		{"the user's session swaps", viaSession, agentA1, swap, http.StatusOK, "", []string{mcpRead}, false},
+		{"the user's key narrows", viaUserKey, agentA1, narrow, http.StatusOK, "", []string{}, false},
+		{"the user's key keeps", viaUserKey, agentA1, keep, http.StatusOK, "", []string{pagesRead}, false},
+		{"the user's key may not widen", viaUserKey, agentA1, widen, http.StatusForbidden, agents.CodeAppScopesWidened,
+			[]string{pagesRead}, false},
+		{"the user's key may not swap", viaUserKey, agentA1, swap, http.StatusForbidden, agents.CodeAppScopesWidened,
+			[]string{pagesRead}, false},
+		{"the user's key may not widen beside a rename", viaUserKey, agentA1, mixed, http.StatusForbidden,
+			agents.CodeAppScopesWidened, []string{pagesRead}, false},
+		{"the user's key without agent:update", viaUserKeyReadOnly, agentA1, narrow, http.StatusForbidden,
+			"insufficient_scope", []string{pagesRead}, false},
+		{"an agent with agent:update narrows its own", viaAgentKeyUpdate, agentA1, narrow, http.StatusOK, "",
+			[]string{}, false},
+		{"an agent with agent:update may not widen its own", viaAgentKeyUpdate, agentA1, widen, http.StatusForbidden,
+			agents.CodeAppScopesWidened, []string{pagesRead}, false},
+		{"an agent with agent:update may not swap its own", viaAgentKeyUpdate, agentA1, swap, http.StatusForbidden,
+			agents.CodeAppScopesWidened, []string{pagesRead}, false},
+		{"an OAuth token holding agent:update narrows", viaUpdateGrant, agentA1, narrow, http.StatusOK, "",
+			[]string{}, false},
+		{"an OAuth token holding agent:update may not widen", viaUpdateGrant, agentA1, widen, http.StatusForbidden,
+			agents.CodeAppScopesWidened, []string{pagesRead}, false},
+		{"another user's agent", viaSession, agentB1, narrow, http.StatusNotFound, agents.CodeNotFound,
+			[]string{pagesRead}, false},
+		{"a revoked agent", viaSession, agentA2, narrow, http.StatusConflict, agents.CodeRevoked, []string{pagesRead},
+			false},
 	}
 
 	for _, test := range tests {
@@ -681,7 +711,7 @@ func TestPatchAppScopesRulesOfWhoMayUpdate(t *testing.T) {
 				withAppScopes(t, stored(agentA2, "gone", 200, &revoked), pagesRead))
 			rg.seed(userB, withAppScopes(t, stored(agentB1, "bravo", 300, nil), pagesRead))
 
-			rec := test.who.send(rg, http.MethodPatch, itemPrefix+test.target, body)
+			rec := test.who.send(rg, http.MethodPatch, itemPrefix+test.target, test.body)
 
 			if rec.Code != test.want {
 				t.Fatalf("status = %d (%s), want %d", rec.Code, rec.Body, test.want)
@@ -691,15 +721,42 @@ func TestPatchAppScopesRulesOfWhoMayUpdate(t *testing.T) {
 				wantCode(t, rg, rec, test.want, test.code)
 			}
 
-			want := []string{pagesRead}
-			if test.change {
-				want = []string{mcpRead}
+			if got := rg.store.agent(t, test.target).AppScopes.Claim(); !sameNames(got, test.scopes) {
+				t.Errorf("the agent's app scopes are %v, want %v", got, test.scopes)
 			}
 
-			if got := rg.store.agent(t, test.target).AppScopes.Claim(); !sameNames(got, want) {
-				t.Errorf("the agent's app scopes are %v, want %v", got, want)
+			// A refused list takes the rest of the patch with it.
+			if name := rg.store.agent(t, test.target).Name; (name == "renamed") != test.renamed {
+				t.Errorf("the agent is named %q, want it renamed = %t", name, test.renamed)
 			}
 		})
+	}
+}
+
+// TestPatchNarrowsOnlyForCredentialsThatAreNotASession: the store is told to hold a patch to the agent's own list for
+// every credential but a passkey session, which is how the write, and not the route, enforces it.
+func TestPatchNarrowsOnlyForCredentialsThatAreNotASession(t *testing.T) {
+	t.Parallel()
+
+	for who, want := range map[credential]bool{
+		viaSession: false, viaUserKey: true, viaAgentKeyUpdate: true, viaUpdateGrant: true,
+	} {
+		rg := newRig(t)
+		rg.seed(userA, withAppScopes(t, stored(agentA1, "alpha", 100, nil), pagesRead))
+
+		who.send(rg, http.MethodPatch, itemPrefix+agentA1, `{"appScopes":[]}`)
+
+		var patched []store.AgentPatch
+
+		for _, call := range rg.store.calls {
+			if call.method == methodPatch {
+				patched = append(patched, call.patch)
+			}
+		}
+
+		if len(patched) != 1 || patched[0].NarrowOnly != want {
+			t.Errorf("credential %d: patches %+v, want one with NarrowOnly = %t", who, patched, want)
+		}
 	}
 }
 

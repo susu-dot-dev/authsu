@@ -467,3 +467,12 @@ func runFailures(t *testing.T, statements int, failed, rejected, description str
 func defectOf(rejected string) *wantErr {
 	return &wantErr{kind: apierr.Internal, code: rejected, description: internalDescription}
 }
+
+// callerReaching is a caller that reaches every organization when wide is set, else only its own.
+func callerReaching(id string, wide bool) store.Caller {
+	if wide {
+		return store.CallerFor(id, store.AnyOrg())
+	}
+
+	return store.CallerFor(id, store.OwnOrgs())
+}

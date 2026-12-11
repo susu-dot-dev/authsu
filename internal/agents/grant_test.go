@@ -486,14 +486,17 @@ func grantCreateSealsTheKey(t *testing.T, spec grantSpec, body string) {
 	})
 }
 
-// TestGrantIsRefusedOnTheOtherAgentRoutes: renaming and revoking an agent never
-// take a grant, however much it and its agent hold, and nothing is written.
-func TestGrantIsRefusedOnTheOtherAgentRoutes(t *testing.T) {
+// TestGrantReachesTheOtherAgentRoutesOnlyThroughTheApproval: renaming and revoking an agent take a grant that holds
+// the scope, as creating one does, and need the owner's approval like every write: without one nothing is written
+// and the answer names the approval to decide.
+func TestGrantReachesTheOtherAgentRoutesOnlyThroughTheApproval(t *testing.T) {
 	t.Parallel()
 
+	const holdsWrites = tokenAll + " agent:update agent:revoke"
+
 	specs := map[string]grantSpec{
-		"held by an agent": {scope: tokenAll, agentScopes: scope.List{scope.DefaultSession}.JSON(), role: roleAdmin},
-		"held by the user": {scope: tokenAll, role: roleAdmin, noAgent: true},
+		"held by an agent": {scope: holdsWrites, agentScopes: scope.List{scope.DefaultSession}.JSON(), role: roleAdmin},
+		"held by the user": {scope: holdsWrites, role: roleAdmin, noAgent: true},
 	}
 
 	for who, spec := range specs {
@@ -506,12 +509,14 @@ func TestGrantIsRefusedOnTheOtherAgentRoutes(t *testing.T) {
 				t.Parallel()
 
 				rg := grantRig(t)
+				rg.approvals.none()
+
 				rec := rg.asGrant(spec, route.method, route.target, route.body)
 
-				wantCode(t, rg, rec, http.StatusForbidden, auth.CodeOAuthNotAccepted)
+				wantCode(t, rg, rec, http.StatusForbidden, auth.CodeApprovalNeeded)
 
 				if rg.writes() != 0 {
-					t.Errorf("a refused request wrote: %+v", rg.store.calls)
+					t.Errorf("a request without an approval wrote: %+v", rg.store.calls)
 				}
 			})
 		}

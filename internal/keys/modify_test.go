@@ -20,11 +20,17 @@ func TestRename(t *testing.T) {
 	rg := newRig(t)
 	rg.seed(userA, stored(keyA1, "ci", 100, nil), stored(keyA2, "other", 200, nil))
 
-	rec := rg.as(rg.signIn(userA, roleMember), http.MethodPatch, itemPrefix+keyA1, bodyRenamed)
+	cookie := rg.signIn(userA, roleMember)
+	session := onlySessionID(t, rg)
+
+	rec := rg.as(cookie, http.MethodPatch, itemPrefix+keyA1, bodyRenamed)
 
 	wantOK(t, rg, rec, keyJSON(keyA1, "renamed", 100, nil)+"\n")
 
-	want := []storeCall{{method: methodRename, owner: userA, id: keyA1, name: "renamed", now: rg.now}}
+	want := []storeCall{{
+		method: methodRename, owner: userA, id: keyA1, name: "renamed", now: rg.now,
+		audit: eventFor(store.EventKeyUpdate, keyA1, session),
+	}}
 	if !reflect.DeepEqual(rg.store.calls, want) {
 		t.Errorf("store calls = %+v, want %+v", rg.store.calls, want)
 	}
@@ -48,9 +54,11 @@ func TestRenameAKeyThatIsNoLongerActive(t *testing.T) {
 		name string
 		key  func(*rig) keyChange
 	}{
-		{"revoked", func(*rig) keyChange { return keyChange{revokedAt: new(int64(150)), expiresAt: farFuture} }},
+		{string(keys.StatusRevoked), func(*rig) keyChange {
+			return keyChange{revokedAt: new(int64(150)), expiresAt: farFuture}
+		}},
 		{"revoked and expired", func(*rig) keyChange { return keyChange{revokedAt: new(int64(150)), expiresAt: 200} }},
-		{"expired", func(*rig) keyChange { return keyChange{revokedAt: nil, expiresAt: 200} }},
+		{string(keys.StatusExpired), func(*rig) keyChange { return keyChange{revokedAt: nil, expiresAt: 200} }},
 		{"expired this very second", func(rg *rig) keyChange { return keyChange{revokedAt: nil, expiresAt: rg.now.Unix()} }},
 	}
 
@@ -148,6 +156,16 @@ func TestRevoke(t *testing.T) {
 			key:       func() store.Key { return stored(keyA1, nameCI, 100, new(int64(150))) },
 			revokedAt: func(*rig) int64 { return 150 },
 		},
+		{
+			name: "a key expired already",
+			key: func() store.Key {
+				expired := stored(keyA1, nameCI, 100, nil)
+				expired.ExpiresAt = 200
+
+				return expired
+			},
+			revokedAt: func(rg *rig) int64 { return rg.now.Unix() },
+		},
 	}
 
 	for _, tt := range tests {
@@ -162,7 +180,8 @@ func TestRevoke(t *testing.T) {
 
 			rec := rg.as(cookie, http.MethodDelete, itemPrefix+keyA1, "")
 
-			wantOK(t, rg, rec, keyJSON(keyA1, nameCI, 100, new(tt.revokedAt(rg)))+"\n")
+			body := keyJSONAt(keyA1, nameCI, 100, tt.key().ExpiresAt, new(tt.revokedAt(rg)), string(keys.StatusRevoked))
+			wantOK(t, rg, rec, body+"\n")
 
 			want := []storeCall{{
 				method: methodRevoke, owner: userA, id: keyA1, except: session, now: rg.now,

@@ -66,12 +66,12 @@ func Routes(deps Deps) []auth.Route {
 	return []auth.Route{
 		route(http.MethodGet, CollectionPath, auth.Needs(scope.InvitationRead).FromOAuth(), handlers.list),
 		gated(http.MethodPost, CollectionPath, auth.Needs(scope.InvitationCreate).FromOAuth(),
-			auth.WithApproval(handlers.parseCreateRequest, handlers.create)),
+			auth.WithApproval(auth.LevelPlatformAdmin(), handlers.parseCreateRequest, auth.RefuseNotAdmin, handlers.create)),
 		route(http.MethodGet, ItemPath, auth.Needs(scope.InvitationRead).FromOAuth(), handlers.get),
 		gated(http.MethodPatch, ItemPath, auth.Needs(scope.InvitationUpdate).FromOAuth(),
-			auth.WithApproval(parseUpdateRequest, handlers.update)),
+			auth.WithApproval(auth.LevelPlatformAdmin(), parseUpdateRequest, auth.RefuseNotAdmin, handlers.update)),
 		gated(http.MethodDelete, ItemPath, auth.Needs(scope.InvitationRevoke).FromOAuth(),
-			auth.WithApproval(parseRevokeRequest, handlers.revoke)),
+			auth.WithApproval(auth.LevelPlatformAdmin(), parseRevokeRequest, auth.RefuseNotAdmin, handlers.revoke)),
 	}
 }
 

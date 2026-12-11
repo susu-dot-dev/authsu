@@ -1,3 +1,4 @@
+//nolint:goconst // table-driven tests repeat case names and inputs on purpose; a constant per row would hide the table
 package app_test
 
 import (
@@ -18,6 +19,12 @@ const (
 	// The scopes the tool cases name more than once.
 	scopeUserRevoke = "user:revoke"
 	scopeOrgRead    = "org:read"
+
+	scopeOrgUpdate     = "org:update"
+	scopeSandboxRevoke = "sandbox:revoke"
+	scopeMemberRead    = "member:read"
+	scopeMemberUpdate  = "member:update"
+	scopeMemberRevoke  = "member:revoke"
 )
 
 // mcpCall is a tools/call message for tool with the given arguments.
@@ -42,6 +49,16 @@ func invitationRow() []any {
 		someID, "member", "workshop", int64(5), int64(2), int64(4_102_444_800), nil, adminID, int64(1_700_000_000),
 		nil, nil,
 	}
+}
+
+// keyReadRow is the row the database returns for a key.
+func keyReadRow() []any {
+	return []any{someID, "ci", `["key:read"]`, int64(4_102_444_800), nil, int64(1_700_000_000)}
+}
+
+// agentReadRow is the row the database returns for an agent.
+func agentReadRow() []any {
+	return []any{someID, "assistant", `["agent:read"]`, nil, int64(1_700_000_000), "[]", nil, "{}", "[]"}
 }
 
 // userRow is the row the database returns for an account.
@@ -82,7 +99,7 @@ type toolCase struct {
 	// db is the database's answer to the route, after the two credential reads. For a tool that needs an approval it
 	// is the answer to the change's batch alone: dbSteps adds the approval's lookup and use before it.
 	db step
-	// stepUp is true for a tool whose route needs an administrator's approval of the exact request.
+	// stepUp is true for a tool whose route needs its owner's approval of the exact request.
 	stepUp bool
 	// wantStructured is a member the route's JSON answer must have.
 	wantStructured string
@@ -132,12 +149,9 @@ func toolCases() []toolCase {
 		{
 			tool: "revoke_invitation", arguments: `{"id":"` + someID + `"}`, scope: "invitation:revoke", stepUp: true,
 			db: step{
-				match: revokeToken,
-				results: []store.Result{
-					{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
-					{Changes: 0, Rows: [][]any{invitationRow()}},
-				},
-				err: nil,
+				match:   revokeToken,
+				results: writtenThenRead(3, invitationRow()),
+				err:     nil,
 			},
 			wantStructured: memberStatus,
 		},
@@ -145,12 +159,9 @@ func toolCases() []toolCase {
 			tool: "create_invitation", scope: "invitation:create", stepUp: true,
 			arguments: `{"type":"member","numInvites":1,"publicKey":"KEY"}`,
 			db: step{
-				match: "INSERT INTO secrets",
-				results: []store.Result{
-					{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
-					{Changes: 0, Rows: [][]any{invitationRow()}},
-				},
-				err: nil,
+				match:   "INSERT INTO secrets",
+				results: writtenThenRead(3, invitationRow()),
+				err:     nil,
 			},
 			wantStructured: "sealed",
 		},
@@ -187,8 +198,8 @@ func toolCases() []toolCase {
 			wantStructured: memberKind,
 		},
 		{
-			tool: "rename_org", arguments: `{"id":"` + someID + `","name":"Acme"}`, scope: "org:update",
-			memberOK: true,
+			tool: "rename_org", arguments: `{"id":"` + someID + `","name":"Acme"}`, scope: scopeOrgUpdate,
+			memberOK: true, stepUp: true,
 			db: step{
 				match: "UPDATE orgs",
 				results: []store.Result{
@@ -199,20 +210,20 @@ func toolCases() []toolCase {
 			wantStructured: memberName,
 		},
 		{
-			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, scope: "sandbox:revoke",
-			memberOK: true,
+			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, scope: scopeSandboxRevoke,
+			memberOK: true, stepUp: true,
 			db: step{
 				match: "DELETE FROM orgs",
 				results: []store.Result{
 					{Changes: 1, Rows: [][]any{{someID, "sandbox", "Box", adminID, int64(4_102_444_800), int64(1_700_000_000)}}},
-					{}, callerStanding(),
+					{Changes: 1, Rows: nil}, {}, callerStanding(),
 				},
 				err: nil,
 			},
 			wantStructured: memberStatus,
 		},
 		{
-			tool: "list_org_members", arguments: `{"id":"` + someID + `"}`, scope: "member:read", memberOK: true,
+			tool: "list_org_members", arguments: `{"id":"` + someID + `"}`, scope: scopeMemberRead, memberOK: true,
 			db: step{
 				match: "FROM users u",
 				results: []store.Result{
@@ -223,25 +234,110 @@ func toolCases() []toolCase {
 			wantStructured: "members",
 		},
 		{
-			tool: "set_member_admin", arguments: `{"id":"` + someID + `","admin":true}`, scope: "member:update",
-			memberOK: true,
+			tool: "set_member_admin", arguments: `{"id":"` + someID + `","admin":true}`, scope: scopeMemberUpdate,
+			memberOK: true, stepUp: true,
 			db: step{
 				match: selectTarget,
 				results: []store.Result{
 					{Changes: 0, Rows: [][]any{append(memberRow(), int64(1))}},
-					{Changes: 1, Rows: [][]any{{someID}}}, callerStanding(),
+					{Changes: 1, Rows: [][]any{{someID}}}, {Changes: 1, Rows: nil}, callerStanding(),
 				},
 				err: nil,
 			},
 			wantStructured: memberAdmin,
 		},
 		{
-			tool: "revoke_member", arguments: `{"id":"` + someID + `"}`, scope: "member:revoke", memberOK: true,
+			tool: "revoke_member", arguments: `{"id":"` + someID + `"}`, scope: scopeMemberRevoke, memberOK: true,
+			stepUp: true,
 			db: step{
 				match: selectTarget,
 				results: []store.Result{
 					{Changes: 0, Rows: [][]any{append(memberRow(), int64(0), int64(1), int64(1))}},
 					{}, {}, {Changes: 1, Rows: [][]any{userRow(someID)}}, {Changes: 1, Rows: nil}, callerStanding(),
+				},
+				err: nil,
+			},
+			wantStructured: memberStatus,
+		},
+		{
+			tool: "update_invitation", arguments: `{"id":"` + someID + `","numInvites":7}`, scope: "invitation:update",
+			stepUp: true,
+			db: step{
+				match: "UPDATE invitations",
+				results: []store.Result{
+					{Changes: 0, Rows: [][]any{append([]any{int64(1)}, invitationRow()...)}}, {Changes: 1, Rows: nil},
+				},
+				err: nil,
+			},
+			wantStructured: "uses",
+		},
+		{
+			tool: "list_keys", arguments: `{}`, scope: "key:read", memberOK: true,
+			db:             step{match: "FROM api_keys k", results: rows(keyReadRow()), err: nil},
+			wantStructured: "keys",
+		},
+		{
+			tool: "get_key", arguments: `{"id":"` + someID + `"}`, scope: "key:read", memberOK: true,
+			db:             step{match: "FROM api_keys k", results: rows(keyReadRow()), err: nil},
+			wantStructured: memberName,
+		},
+		{
+			tool: "create_key", arguments: `{"name":"ci","publicKey":"KEY"}`, scope: "key:create", memberOK: true,
+			stepUp: true,
+			db: step{
+				match:   "INSERT INTO secrets",
+				results: createBatch(),
+				err:     nil,
+			},
+			wantStructured: "sealed",
+		},
+		{
+			tool: "rename_key", arguments: `{"id":"` + someID + `","name":"cd"}`, scope: "key:update", memberOK: true,
+			stepUp: true,
+			db: step{
+				match:   "UPDATE api_keys",
+				results: writtenThenRead(2, keyReadRow()),
+				err:     nil,
+			},
+			wantStructured: memberName,
+		},
+		{
+			tool: "revoke_key", arguments: `{"id":"` + someID + `"}`, scope: "key:revoke", memberOK: true, stepUp: true,
+			db: step{
+				match:   "UPDATE secrets",
+				results: writtenThenRead(2, keyReadRow()),
+				err:     nil,
+			},
+			wantStructured: memberStatus,
+		},
+		{
+			tool: "list_agents", arguments: `{}`, scope: "agent:read", memberOK: true,
+			db:             step{match: "FROM agents", results: rows(agentReadRow()), err: nil},
+			wantStructured: "agents",
+		},
+		{
+			tool: "get_agent", arguments: `{"id":"` + someID + `"}`, scope: "agent:read", memberOK: true,
+			db:             step{match: "FROM agents", results: rows(agentReadRow()), err: nil},
+			wantStructured: memberName,
+		},
+		{
+			tool: "update_agent", arguments: `{"id":"` + someID + `","name":"renamed"}`, scope: "agent:update",
+			memberOK: true, stepUp: true,
+			db: step{
+				match:   "UPDATE agents",
+				results: writtenThenRead(2, agentReadRow()),
+				err:     nil,
+			},
+			wantStructured: memberName,
+		},
+		{
+			tool: "revoke_agent", arguments: `{"id":"` + someID + `"}`, scope: "agent:revoke", memberOK: true,
+			stepUp: true,
+			db: step{
+				match: "UPDATE agents",
+				results: []store.Result{
+					{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: [][]any{agentReadRow()}},
+					{Changes: 1, Rows: nil},
 				},
 				err: nil,
 			},
@@ -347,7 +443,7 @@ func (tt toolCase) adminWithoutScope(t *testing.T) {
 	t.Helper()
 
 	key := newAPIKey(t)
-	other := `["agent:read"]`
+	other := tt.otherScope()
 	h := newHarness(t, fullEnv(),
 		key.keyStep(adminID, roleAdmin, "", "", other), key.keyStep(adminID, roleAdmin, "", "", other))
 
@@ -459,7 +555,7 @@ func (tt toolCase) tokenMemberWithScope(t *testing.T) {
 func (tt toolCase) tokenWithoutScope(t *testing.T) {
 	t.Helper()
 
-	for _, held := range []string{"agent:read", "openid profile email", "pages:read mcp:write"} {
+	for _, held := range []string{tt.otherScopeName(), "openid profile email", "pages:read mcp:write"} {
 		token := newAccessToken(t)
 		read := token.tokenStep(adminID, roleAdmin, "", "", held)
 		h := newHarness(t, fullEnv(), read, read)
@@ -474,7 +570,7 @@ func (tt toolCase) tokenAgentLacksScope(t *testing.T) {
 	t.Helper()
 
 	token := newAccessToken(t)
-	read := token.tokenStep(adminID, roleAdmin, agentRowID, `["agent:read"]`, tt.scope)
+	read := token.tokenStep(adminID, roleAdmin, agentRowID, tt.otherScope(), tt.scope)
 	h := newHarness(t, fullEnv(), read, read)
 
 	wantToolError(t, h, tt.callWith(h, token), `"code":"insufficient_scope"`)
@@ -492,6 +588,18 @@ func (tt toolCase) tokenAgentWithScope(t *testing.T) {
 		t.Fatalf("result = %+v, want the route's own answer", got.Result)
 	}
 }
+
+// otherScopeName is a scope that is not the tool's: one every tool lacks, whatever it needs.
+func (tt toolCase) otherScopeName() string {
+	if tt.scope == "grant:read" {
+		return "grant:revoke"
+	}
+
+	return "grant:read"
+}
+
+// otherScope is the list (JSON) of that scope.
+func (tt toolCase) otherScope() string { return `["` + tt.otherScopeName() + `"]` }
 
 // emptyBatch is the database's answer of nothing to every statement of a batch.
 func emptyBatch(of step) []store.Result {
@@ -579,5 +687,93 @@ func TestMCPInitializeNeedsNoDatabaseBeyondTheCredential(t *testing.T) {
 
 	if calls := h.exec.callCount(); calls != 1 {
 		t.Errorf("Exec calls = %d, want only the credential's", calls)
+	}
+}
+
+// listedToolNames is every tool the endpoint lists, in order.
+func listedToolNames(t *testing.T) []string {
+	t.Helper()
+
+	key := newAPIKey(t)
+	h := newHarness(t, fullEnv(), key.keyStep(adminID, roleAdmin, "", "", `[]`))
+
+	rec := h.do(request{
+		method: http.MethodPost, path: mcpPath, headers: key.headers, body: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+	})
+
+	var got struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+
+	err := json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("tools/list = %d %s (%v)", rec.Code, rec.Body.String(), err)
+	}
+
+	names := make([]string, 0, len(got.Result.Tools))
+	for _, tool := range got.Result.Tools {
+		names = append(names, tool.Name)
+	}
+
+	return names
+}
+
+// TestEveryPlatformToolIsForAdministratorsOnly: each admin_ tool reaches a route declared for administrators only,
+// derived from the tools the endpoint lists and not restated: a member who names the tool's scope is refused for the
+// role before the database is asked anything, and an administrator who does is let through to the route.
+func TestEveryPlatformToolIsForAdministratorsOnly(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]toolCase{}
+	for _, tc := range toolCases() {
+		cases[tc.tool] = tc
+	}
+
+	var platform []string
+
+	for _, name := range listedToolNames(t) {
+		if strings.HasPrefix(name, "admin_") {
+			platform = append(platform, name)
+		}
+	}
+
+	if len(platform) == 0 {
+		t.Fatal("no platform tools are listed")
+	}
+
+	for _, name := range platform {
+		plain, ok := cases[strings.TrimPrefix(name, "admin_")]
+		if !ok {
+			t.Fatalf("%s has a plain tool with no case in toolCases", name)
+		}
+
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			scopes := `["` + plain.scope + `"]`
+			key := newAPIKey(t)
+
+			// A member naming the scope is refused for the role, after the two credential reads only.
+			member := newHarness(t, fullEnv(),
+				key.keyStep(memberID, roleMember, "", "", scopes), key.keyStep(memberID, roleMember, "", "", scopes))
+			wantRefused(t, member, key, name, plain.arguments, `"code":"forbidden"`)
+
+			// An administrator with the scope is not refused for the role: the route runs as its plain copy does.
+			admin := newHarness(t, fullEnv(),
+				plain.withDB(key.keyStep(adminID, roleAdmin, "", "", scopes), key.keyStep(adminID, roleAdmin, "", "", scopes))...)
+
+			rec := admin.do(request{
+				method: http.MethodPost, path: mcpPath, body: mcpCall(name, plain.arguments), headers: key.headers,
+			})
+
+			if strings.Contains(rec.Body.String(), `"code":"forbidden"`) ||
+				strings.Contains(rec.Body.String(), `"code":"insufficient_scope"`) {
+				t.Errorf("an administrator with the scope was refused: %s", rec.Body.String())
+			}
+		})
 	}
 }

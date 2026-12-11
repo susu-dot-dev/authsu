@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/input"
@@ -14,22 +13,26 @@ import (
 )
 
 // TestRouteDeclarations is the permission-confusion test of the route table:
-// every route of the API, and for each the credential and the exact access it
-// declares. Every key route is the caller's own business, so none is an admin
-// scope. Issuing needs a session (a person was present) and refuses agents, and
-// renaming and revoking refuse agents too: keys are the user's to manage.
+// every route of the API, and for each the credential, the exact access and whether its approval is needed. Every
+// key route is the caller's own business, so none is an admin scope and none needs a role; each takes an OAuth
+// access token. Every write needs the owner's approval at the user level, which is what keeps a key from being made
+// or ended without the person: no credential kind is refused, because none gets past the approval.
+//
+//nolint:cyclop // each check is one assertion about one route
 func TestRouteDeclarations(t *testing.T) {
 	t.Parallel()
 
 	want := []struct {
 		method, path string
 		access       auth.Access
+		// gated is whether the route needs the owner's approval, at the user level.
+		gated bool
 	}{
-		{http.MethodGet, collection, auth.Needs(scope.KeyRead)},
-		{http.MethodPost, collection, auth.Needs(scope.KeyCreate).Sessions().WithoutAgents()},
-		{http.MethodGet, itemPattern, auth.Needs(scope.KeyRead)},
-		{http.MethodPatch, itemPattern, auth.Needs(scope.KeyUpdate).WithoutAgents()},
-		{http.MethodDelete, itemPattern, auth.Needs(scope.KeyRevoke).WithoutAgents()},
+		{http.MethodGet, collection, auth.Needs(scope.KeyRead).FromOAuth(), false},
+		{http.MethodPost, collection, auth.Needs(scope.KeyCreate).FromOAuth(), true},
+		{http.MethodGet, itemPattern, auth.Needs(scope.KeyRead).FromOAuth(), false},
+		{http.MethodPatch, itemPattern, auth.Needs(scope.KeyUpdate).FromOAuth(), true},
+		{http.MethodDelete, itemPattern, auth.Needs(scope.KeyRevoke).FromOAuth(), true},
 	}
 
 	routes := keys.Routes(newRig(t).deps())
@@ -63,8 +66,14 @@ func TestRouteDeclarations(t *testing.T) {
 				t.Errorf("%s is an admin scope; a key route is for the caller's own keys", route.Access.Scope)
 			}
 
-			if route.MaxBody != keys.MaxBody || route.Handle == nil {
-				t.Errorf("MaxBody = %d (want %d), Handle nil = %t", route.MaxBody, keys.MaxBody, route.Handle == nil)
+			if route.MaxBody != keys.MaxBody || (route.Handle == nil) == (route.Approved == nil) {
+				t.Errorf("MaxBody = %d (want %d), exactly one of Handle and Approved is declared: %t",
+					route.MaxBody, keys.MaxBody, (route.Handle == nil) != (route.Approved == nil))
+			}
+
+			gated := route.Approved != nil
+			if gated != expected.gated || gated && route.Approved.Level() != input.ApprovalLevelUser {
+				t.Errorf("gated = %t, want %t at the user level", route.Approved != nil, expected.gated)
 			}
 		})
 	}
@@ -104,30 +113,6 @@ func TestRoutesPanicOnAMissingDependency(t *testing.T) {
 			keys.Routes(deps)
 			t.Error("Routes did not panic")
 		})
-	}
-}
-
-// TestLimits pins the values the design and the clients rely on.
-func TestLimits(t *testing.T) {
-	t.Parallel()
-
-	if keys.MaxKeysPerUser != 50 {
-		t.Errorf("MaxKeysPerUser = %d, want 50", keys.MaxKeysPerUser)
-	}
-
-	if got := keys.DefaultScopes().JSON(); got != defaultUserJSON {
-		t.Errorf("DefaultScopes = %s, want the default:user bundle", got)
-	}
-
-	if input.DefaultKeyLifetime().Duration() != 90*24*time.Hour || auth.MaxUserKeyLifetime != 365*24*time.Hour {
-		t.Errorf("lifetimes = %v and %v, want 90 days and a year",
-			input.DefaultKeyLifetime().Duration(), auth.MaxUserKeyLifetime)
-	}
-
-	// The default scopes the API hands a user's key are written out in full as
-	// the user bundle, which holds every non-admin scope (docs/permissions_design.md).
-	if len(keys.DefaultScopes()) != 1 || keys.DefaultScopes()[0] != scope.DefaultUser {
-		t.Errorf("DefaultScopes = %v", keys.DefaultScopes())
 	}
 }
 

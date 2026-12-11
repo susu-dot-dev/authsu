@@ -97,9 +97,6 @@ const (
 	// fieldName is the member of a body that names an agent.
 	fieldName = "name"
 
-	// defaultAgentJSON is the stored form of the default agent bundle.
-	defaultAgentJSON = `["default:agent"]`
-
 	// Bodies several tables send.
 	bodyX         = `{"name":"x"}`
 	bodyAssistant = `{"name":"assistant"}`
@@ -300,13 +297,15 @@ func (f *fakeStore) CreateAgent(_ context.Context, agent store.NewAgent) (store.
 }
 
 // PatchAgent is the contract of store.PatchAgent: the whole patch takes effect
-// or none of it does. A revoked agent is returned as it is. The removals are
+// or none of it does, and a NarrowOnly patch whose app scopes are not within the agent's own is
+// store.ErrAppScopesExceeded. A revoked agent is returned as it is. The removals are
 // applied before the additions, an added label the agent has is a no-op, and a
 // patch that would leave the agent over patch.MaxLabels is ErrConflict.
 func (f *fakeStore) PatchAgent(
-	_ context.Context, owner string, id input.ID, patch store.AgentPatch,
+	_ context.Context, owner string, id input.ID, patch store.AgentPatch, now time.Time, audit store.Audit,
 ) (store.Agent, error) {
-	f.calls = append(f.calls, storeCall{method: methodPatch, owner: owner, id: id.String(), patch: patch})
+	f.calls = append(f.calls,
+		storeCall{method: methodPatch, owner: owner, id: id.String(), patch: patch, now: now, audit: audit})
 
 	err := f.fail(methodPatch)
 	if err != nil {
@@ -320,6 +319,11 @@ func (f *fakeStore) PatchAgent(
 
 	if f.rows[at].agent.RevokedAt != nil {
 		return normalised(f.rows[at].agent), nil
+	}
+
+	// The bound is part of the batch: a list beyond it fails the whole patch, as the real write's NOT NULL does.
+	if narrowRefuses(patch, f.rows[at].agent) {
+		return store.Agent{}, errors.Join(store.ErrAppScopesExceeded, store.ErrConflict)
 	}
 
 	updated := f.rows[at].agent
@@ -350,6 +354,11 @@ func (f *fakeStore) PatchAgent(
 	f.rows[at].agent = updated
 
 	return normalised(updated), nil
+}
+
+// narrowRefuses is whether a patch that may only narrow names an app scope the agent does not hold.
+func narrowRefuses(patch store.AgentPatch, agent store.Agent) bool {
+	return patch.NarrowOnly && patch.AppScopes != nil && !patch.AppScopes.SubsetOf(agent.AppScopes)
 }
 
 // applyProfileAndAppScopes is the part of a patch that changes the profile and the
@@ -486,7 +495,7 @@ func (f *fakeStore) inherited(agent store.NewAgent) (string, *string, error) {
 func (f *fakeStore) offered(agent store.NewAgent) (string, *string, error) {
 	named := agent.Sandbox.String()
 	if named == "" {
-		return agent.Scopes, nil, nil
+		return agent.Scopes.JSON(), nil, nil
 	}
 
 	have, ok := f.sandboxes[named]
@@ -494,7 +503,7 @@ func (f *fakeStore) offered(agent store.NewAgent) (string, *string, error) {
 		return "", nil, errors.Join(store.ErrSandboxUnavailable, store.ErrConflict)
 	}
 
-	return agent.Scopes, &named, nil
+	return agent.Scopes.JSON(), &named, nil
 }
 
 // matching is the agents the reach allows with an id below before (any, when it
@@ -664,6 +673,8 @@ type rig struct {
 	// makes sealing fail without calling seal.Seal.
 	sealCalls []sealCall
 	sealErr   error
+	// approvals is what the gated routes ask for approvals. By default every request is approved.
+	approvals *fakeApprovals
 	// logged records every error the boundary turned into a response.
 	logged  []*apierr.Error
 	handler http.Handler
@@ -680,9 +691,10 @@ func newRig(t *testing.T) *rig {
 			grants: map[string]store.ActiveOAuthAccess{},
 		},
 		// A fixed instant, in whole seconds: the response carries Unix seconds.
-		now:     time.Date(2030, time.March, 4, 5, 6, 7, 0, time.UTC),
-		entropy: &sequence{reads: 1 << 32},
-		signer:  &sequence{reads: 0},
+		now:       time.Date(2030, time.March, 4, 5, 6, 7, 0, time.UTC),
+		entropy:   &sequence{reads: 1 << 32},
+		signer:    &sequence{reads: 0},
+		approvals: approvedApprovals(),
 	}
 
 	rg.handler = auth.Handler(agents.Routes(rg.deps()), auth.Deps{
@@ -691,7 +703,7 @@ func newRig(t *testing.T) *rig {
 		Now:         func() time.Time { return rg.now },
 		Getenv:      func(string) string { return "" },
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { rg.logged = append(rg.logged, failure) },
-		StepUp:      auth.StepUpDeps{Approvals: noApprovals{}, NewID: func() string { return "" }},
+		StepUp:      auth.StepUpDeps{Approvals: rg.approvals, NewID: func() string { return "" }},
 	})
 
 	return rg
@@ -707,7 +719,7 @@ const firstSessionID = "00000000-0000-7000-8000-000000005001"
 func eventFor(kind, target, session string) store.Audit {
 	return store.Audit{
 		Type: kind, UserID: userA, CredentialKind: auth.KindSession, SecretID: session, TargetID: target,
-		Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
+		ApprovalID: approvalID, Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
 	}
 }
 
@@ -1074,7 +1086,7 @@ func withPublicKey(body string) string {
 func storeKeyRow(written store.NewAgent, rg *rig) store.ActiveAPIKey {
 	return store.ActiveAPIKey{
 		ID: written.KeyID, UserID: written.Owner, Role: roleMember, ExpiresAt: written.KeyExpiresAt,
-		AgentID: written.ID, AgentScopes: rg.store.agent2(written.ID).Scopes, Scope: written.KeyScope,
+		AgentID: written.ID, AgentScopes: rg.store.agent2(written.ID).Scopes, Scope: written.KeyScope.JSON(),
 		SandboxID: rg.store.sandboxOf(written.ID),
 	}
 }
@@ -1142,19 +1154,52 @@ func (r *rig) signInGrant(spec grantSpec) string {
 	return "Bearer " + issued.Token
 }
 
-// noApprovals is the approvals of a package whose routes ask for none: any use of it is a mistake in the test.
-type noApprovals struct{}
+// approvalID is the approval the routes find approved.
+const approvalID = "01890000-0000-7000-8000-0000000000ee"
 
-func (noApprovals) MatchApproval(
-	context.Context, string, input.RequestHash, time.Time,
+// fakeApprovals is the approvals the routes ask. By default it holds an approved approval of whatever is asked, so a
+// test of a route's own behaviour is not about approvals; a test of the gate programs it.
+type fakeApprovals struct {
+	// match is what MatchApproval answers, and found whether it answers one.
+	match store.ApprovalMatch
+	found bool
+	// gone is whether the approval is no longer there when it is redeemed.
+	gone bool
+	// matchErr, redeemErr and createErr fail the call.
+	matchErr, redeemErr, createErr error
+
+	// matched is every request hash asked about, redeemed every redemption and created every approval stored, in order.
+	matched  [][]byte
+	redeemed []store.Redeem
+	created  []store.NewApproval
+}
+
+func (f *fakeApprovals) MatchApproval(
+	_ context.Context, _ string, hash input.RequestHash, _ time.Time,
 ) (store.ApprovalMatch, bool, error) {
-	panic("this package's routes take no approval")
+	f.matched = append(f.matched, hash.Bytes())
+
+	return f.match, f.found, f.matchErr
 }
 
-func (noApprovals) RedeemApproval(context.Context, store.Redeem) (bool, error) {
-	panic("this package's routes take no approval")
+func (f *fakeApprovals) RedeemApproval(_ context.Context, redeem store.Redeem) (bool, error) {
+	f.redeemed = append(f.redeemed, redeem)
+
+	return !f.gone && f.redeemErr == nil, f.redeemErr
 }
 
-func (noApprovals) CreateApproval(context.Context, store.NewApproval) error {
-	panic("this package's routes take no approval")
+func (f *fakeApprovals) CreateApproval(_ context.Context, approval store.NewApproval) error {
+	f.created = append(f.created, approval)
+
+	return f.createErr
+}
+
+// none programs the fake to hold no approval of whatever is asked.
+func (f *fakeApprovals) none() {
+	f.found, f.match = false, store.ApprovalMatch{}
+}
+
+// approvedApprovals is a fake that holds an approved approval for every request.
+func approvedApprovals() *fakeApprovals {
+	return &fakeApprovals{match: store.ApprovalMatch{ID: approvalID, Approved: true}, found: true}
 }

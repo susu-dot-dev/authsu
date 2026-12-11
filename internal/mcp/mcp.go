@@ -121,6 +121,8 @@ func toolScopes() []scope.Scope {
 		scope.UserRead, scope.UserRevoke,
 		scope.OrgRead, scope.OrgUpdate, scope.SandboxRevoke,
 		scope.MemberRead, scope.MemberUpdate, scope.MemberRevoke,
+		scope.KeyRead, scope.KeyCreate, scope.KeyUpdate, scope.KeyRevoke,
+		scope.AgentRead, scope.AgentCreate, scope.AgentUpdate, scope.AgentRevoke,
 	}
 }
 

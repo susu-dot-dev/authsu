@@ -47,7 +47,9 @@ type Store interface {
 	// PatchAgent applies a patch as one batch and returns the agent as the batch
 	// left it (a revoked agent is unchanged), or store.ErrNotFound or
 	// store.ErrConflict.
-	PatchAgent(ctx context.Context, owner string, id input.ID, patch store.AgentPatch) (store.Agent, error)
+	PatchAgent(
+		ctx context.Context, owner string, id input.ID, patch store.AgentPatch, now time.Time, audit store.Audit,
+	) (store.Agent, error)
 	// RevokeAgent revokes an agent and its keys, or returns store.ErrNotFound.
 	RevokeAgent(ctx context.Context, owner string, id input.ID, now time.Time, audit store.Audit) (store.Agent, error)
 }

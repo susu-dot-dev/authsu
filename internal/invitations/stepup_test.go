@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/invitations"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -33,11 +35,11 @@ type stepUpRequest struct {
 func stepUpRequests() []stepUpRequest {
 	return []stepUpRequest{
 		{
-			name: "create", method: http.MethodPost, target: collectionPath, op: opCreate,
+			name: opCreate, method: http.MethodPost, target: collectionPath, op: opCreate,
 			body: createBody(text(typeCustom), "1", "", ""), route: "POST /api/invitation",
 		},
 		{
-			name: "update", method: http.MethodPatch, target: itemPath, op: opUpdate,
+			name: opUpdate, method: http.MethodPatch, target: itemPath, op: opUpdate,
 			body: capFive, route: "PATCH /api/invitation/{id}",
 		},
 		{
@@ -58,7 +60,7 @@ func (h *harness) stepUp(req stepUpRequest) *httptest.ResponseRecorder {
 
 // needed is the exact body of a refusal that names the approval to decide.
 func needed(id string) string {
-	return `{"error":{"code":"approval_needed","message":"an administrator's approval is needed",` +
+	return `{"error":{"code":"approval_needed","message":"an approval is needed",` +
 		`"data":{"approvalId":"` + id + `"}}}` + "\n"
 }
 
@@ -347,7 +349,7 @@ func TestAParseRefusalAsksForNoApproval(t *testing.T) {
 			t.Parallel()
 
 			harn := newHarness(t)
-			harn.approvals.match, harn.approvals.found = store.ApprovalMatch{}, false
+			harn.approvals.none()
 
 			rec := harn.stepUp(tc.req)
 
@@ -439,15 +441,24 @@ func TestAnApprovalCoversExactlyTheRequest(t *testing.T) {
 	other := "/api/invitation/00000000-0000-7000-8000-0000000000bc"
 	update := hashOf(itemPath, http.MethodPatch, capFive)
 
-	for name, got := range map[string]string{
-		"the update of another invitation": hashOf(other, http.MethodPatch, capFive),
-		"the update to another cap":        hashOf(itemPath, http.MethodPatch, `{"numInvites":6}`),
-		"the revocation of it":             hashOf(itemPath, http.MethodDelete, ""),
-		"the create":                       reference,
-	} {
-		if got == update {
-			t.Errorf("%s has the hash of the update it was not approved as", name)
-		}
+	updates := []struct {
+		name string
+		hash string
+		same bool
+	}{
+		{"the same update again", hashOf(itemPath, http.MethodPatch, capFive), true},
+		{"the invitation", hashOf(other, http.MethodPatch, capFive), false},
+		{"the cap", hashOf(itemPath, http.MethodPatch, `{"numInvites":6}`), false},
+		{"the revocation", hashOf(itemPath, http.MethodDelete, ""), false},
+		{"the create", reference, false},
+	}
+
+	for _, tc := range updates {
+		t.Run("update: "+tc.name, func(t *testing.T) {
+			if got := tc.hash == update; got != tc.same {
+				t.Errorf("hash equals the update's = %t, want %t", got, tc.same)
+			}
+		})
 	}
 }
 
@@ -482,7 +493,7 @@ func TestTheConsentPageDescribesTheCreate(t *testing.T) {
 	t.Parallel()
 
 	harn := newHarness(t)
-	harn.approvals.match, harn.approvals.found = store.ApprovalMatch{}, false
+	harn.approvals.none()
 
 	label := `has "quotes", a \ and {"nested":true}`
 	body := `{"type":"` + auth.InvitationAdmin + `","numInvites":3,"label":` + mustJSON(t, label) + `,"publicKey":"` +
@@ -783,6 +794,58 @@ func TestTwoRequestsWithOneApprovalRunOnce(t *testing.T) {
 			if won != 1 || needed != racers-1 || len(harn.store.calls) != 1 {
 				t.Errorf("%d ran and %d were refused of %d with store calls %v, want exactly one to run",
 					won, needed, racers, harn.opsCalled())
+			}
+		})
+	}
+}
+
+// TestTheLargestLegitimateRequestStoresDetailsTheApprovalAccepts: for every gated route, the request with the longest
+// label of the characters that grow most under JSON escaping, an organization and its role, a sealed-to key and an
+// explicit expiry is stored as an approval whose details the approval's own parser accepts, so a legitimate
+// request is never refused as a defect of the service.
+func TestTheLargestLegitimateRequestStoresDetailsTheApprovalAccepts(t *testing.T) {
+	t.Parallel()
+
+	label, err := json.Marshal(strings.Repeat(`"`, input.MaxInvitationLabelRunes))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	key := newClientPair(t).public
+
+	cases := []struct {
+		name, method, target, body string
+	}{
+		{opCreate, http.MethodPost, collectionPath,
+			`{"type":"admin","numInvites":` + strconv.Itoa(input.MaxNumInvites) + `,"label":` + string(label) +
+				`,"expiresAt":2000000000,"orgId":"` + namedOrg + `","orgRole":"admin","publicKey":"` + key + `"}`},
+		{opUpdate, http.MethodPatch, itemPath, `{"numInvites":` + strconv.Itoa(input.MaxNumInvites) + `}`},
+		{opRevoke, http.MethodDelete, itemPath, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			harn := newHarness(t)
+			harn.approvals.none()
+
+			rec := harn.do(request{
+				method: tc.method, target: tc.target, body: tc.body, cookie: harn.session(adminID, auth.RoleAdmin),
+				contentType: "",
+			})
+
+			if rec.Code != http.StatusForbidden || len(harn.approvals.created) != 1 {
+				t.Fatalf("response = %d %.200s with %d approvals created, want 403 and one", rec.Code, rec.Body,
+					len(harn.approvals.created))
+			}
+
+			details := harn.approvals.created[0].Details.String()
+
+			_, err := input.ParseApprovalDetails(details)
+			if err != nil {
+				t.Errorf("stored details of %d bytes (bound %d) are refused: %v", len(details),
+					input.MaxApprovalDetailsBytes, err)
 			}
 		})
 	}

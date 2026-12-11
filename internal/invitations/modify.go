@@ -45,17 +45,19 @@ type updateSubject struct {
 }
 
 // parseUpdateRequest is the update route's parse: the body into the new cap, and the subject the approval covers.
-func parseUpdateRequest(call *auth.Call) (updateCommand, auth.Subject, error) {
+func parseUpdateRequest(call *auth.Call) (updateCommand, auth.Asked, error) {
 	n, err := httpapi.Decode[updateBody](call.Request).Then(parseUpdate).Get()
 	if err != nil {
-		return updateCommand{}, nil, err //nolint:wrapcheck // every error in the chain is already classified
+		return updateCommand{}, auth.Asked{}, err //nolint:wrapcheck // every error in the chain is already classified
 	}
 
 	id := call.ID()
 
-	return updateCommand{id: id, n: n}, updateSubject{
+	subject := updateSubject{
 		Action: "change how many accounts an invitation may create", Invitation: id.String(), NumInvites: n.Int64(),
-	}, nil
+	}
+
+	return updateCommand{id: id, n: n}, auth.Asked{Subject: subject, Target: auth.PlatformTarget()}, nil
 }
 
 // update answers PATCH /api/invitation/{id}. The write reports its own outcome,
@@ -119,10 +121,12 @@ type revokeSubject struct {
 	Invitation string `json:"invitation"`
 }
 
-func parseRevokeRequest(call *auth.Call) (input.ID, auth.Subject, error) {
+func parseRevokeRequest(call *auth.Call) (input.ID, auth.Asked, error) {
 	id := call.ID()
 
-	return id, revokeSubject{Action: "revoke an invitation", Invitation: id.String()}, nil
+	subject := revokeSubject{Action: "revoke an invitation", Invitation: id.String()}
+
+	return id, auth.Asked{Subject: subject, Target: auth.PlatformTarget()}, nil
 }
 
 // revoke answers DELETE /api/invitation/{id}. It is idempotent: a retry reports

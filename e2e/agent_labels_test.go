@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -876,7 +877,9 @@ func TestAgentCreateWithLabelsAtTheAgentLimit(t *testing.T) {
 	post(t, pathAgent, lbCreate(t, "one too many", "a", "b", "c"), world.tokenB).
 		expect(t, "over the limit", http.StatusConflict, agCodeLimit)
 
-	if after := bndSnapshot(t); after != before {
+	// Asking for the approval and the owner's decision are recorded, so the audit trail is left out of the comparison:
+	// what the refused create must not write is any row of the agent, its key or its labels.
+	if after := withoutAudit(bndSnapshot(t)); after != withoutAudit(before) {
 		t.Errorf("a create over the limit wrote:\n before %s\n after  %s", before, after)
 	}
 
@@ -1179,4 +1182,9 @@ func TestAgentLabelsSchemaBackstops(t *testing.T) {
 
 	seedAgent(t, idAgentB, scalar(t, "SELECT user_id FROM agents WHERE id = ?", idAgentA), "other")
 	seed(t, "INSERT INTO agent_labels (agent_id, label) VALUES (?, 'dup')", idAgentB)
+}
+
+// withoutAudit drops the audit trail and the approvals from a snapshot.
+func withoutAudit(snapshot string) string {
+	return regexp.MustCompile(`(audit_events|approvals)=\S+ `).ReplaceAllString(snapshot, "")
 }

@@ -16,8 +16,8 @@ const (
 	MaxApprovalRouteBytes = 128
 
 	// MaxApprovalDetailsBytes bounds ApprovalDetails. Must fit within
-	// `length(cast(details AS BLOB)) BETWEEN 2 AND 4096` on approvals.details (migration 0008).
-	MaxApprovalDetailsBytes = 4096
+	// `length(cast(details AS BLOB)) BETWEEN 2 AND 16384` on approvals.details (migration 0010).
+	MaxApprovalDetailsBytes = 16384
 
 	// minApprovalDetailsBytes is the empty object.
 	minApprovalDetailsBytes = 2
@@ -37,7 +37,7 @@ const (
 const (
 	descInvalidApprovalRoute = "an approval's route must be 1 to 128 printable ASCII characters, " +
 		"not starting or ending with a space"
-	descInvalidApprovalDetails = "an approval's details must be a JSON object of valid UTF-8, at most 4096 bytes"
+	descInvalidApprovalDetails = "an approval's details must be a JSON object of valid UTF-8, at most 16384 bytes"
 	descInvalidRequestHash     = "a request hash must be exactly 32 bytes"
 )
 
@@ -94,15 +94,24 @@ func ParseRequestHash(raw []byte) (RequestHash, error) {
 func (h RequestHash) Bytes() []byte { return bytes.Clone(h.raw[:]) }
 
 // requestHashDomain keeps a digest made here from equalling any other SHA-256 the service computes.
-const requestHashDomain = "authsu/request/v1"
+const requestHashDomain = "authsu/request/v3"
 
-// HashRequest is the digest of one request: the administrator it is for, the route, and the details the server
-// wrote from what it parsed, which are the bytes the approval shows. Every part is length-prefixed, so no two
-// requests give the same bytes.
-func HashRequest(userID string, route ApprovalRoute, details ApprovalDetails) RequestHash {
+// HashRequest is the digest of one request: the account it is for, the credential that presented it, the standing
+// that account must hold, what the request acts on, the route, and the details the server wrote from what it parsed,
+// which are the bytes the approval shows. The credential is the secret id of the session, key or token the request
+// came in with, so an approval is found and used up only by the credential that asked for it, though another one, the
+// owner's passkey session, decides it. Every part is length-prefixed, so no two requests give the same bytes, and an
+// approval at one level, for one target or by one credential never matches a request of another.
+func HashRequest(
+	userID, credentialID string, level ApprovalLevel, target ApprovalTarget, route ApprovalRoute,
+	details ApprovalDetails,
+) RequestHash {
 	digest := sha256.New()
 
-	for _, part := range []string{requestHashDomain, userID, route.String(), details.String()} {
+	for _, part := range []string{
+		requestHashDomain, userID, credentialID, level.String(), target.Kind(), target.ID(), route.String(),
+		details.String(),
+	} {
 		var length [8]byte
 
 		binary.BigEndian.PutUint64(length[:], uint64(len(part)))

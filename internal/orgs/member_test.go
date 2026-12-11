@@ -26,7 +26,7 @@ func TestListMembers(t *testing.T) {
 
 	target := "/api/org/" + orgID + "/member"
 	call := func(cursor string, limit int) string {
-		return fmt.Sprintf("ListMembers id=%s caller=%s override=true cursor=%s limit=%d names=true",
+		return fmt.Sprintf("ListMembers id=%s caller=%s override=false cursor=%s limit=%d names=true",
 			orgID, userID, cursor, limit)
 	}
 
@@ -91,8 +91,10 @@ func TestSetMemberAdmin(t *testing.T) {
 
 	target := "/api/member/" + otherID
 	call := func(admin bool) string {
-		return fmt.Sprintf("SetMemberAdmin id=%s admin=%t caller=%s override=true at=%d",
-			otherID, admin, userID, now)
+		// The event is in the member's history, with the caller as its actor, under the approval that allowed it.
+		return fmt.Sprintf("SetMemberAdmin id=%s admin=%t caller=%s override=false at=%d audit=%s user=%s actor=%s "+
+			"target=%s approval=%s", otherID, admin, userID, now, store.EventMemberUpdate, otherID, userID, otherID,
+			approvalID)
 	}
 
 	cases := []routeCase{
@@ -186,8 +188,8 @@ func TestRevokeMember(t *testing.T) {
 
 	call := func(id string) string {
 		// The event is in the account revoked's history, with the caller as its actor and that account as its target.
-		return fmt.Sprintf("RevokeMember id=%s caller=%s override=true at=%d audit=%s user=%s actor=%s target=%s",
-			id, userID, now, store.EventUserRevoke, id, userID, id)
+		return fmt.Sprintf("RevokeMember id=%s caller=%s override=false at=%d audit=%s user=%s actor=%s target=%s "+
+			"approval=%s", id, userID, now, store.EventUserRevoke, id, userID, id, approvalID)
 	}
 
 	target := "/api/member/" + otherID
@@ -274,7 +276,7 @@ func TestDirectory(t *testing.T) {
 				t.Fatalf("response = %d %s", rec.Code, rec.Body)
 			}
 			if tc.status == 200 {
-				want := "Directory org=" + orgID + " caller=" + userID + " query=" + tc.query + " member=" + tc.id
+				want := "Directory org=" + orgID + " caller=" + userID + " override=false query=" + tc.query + " member=" + tc.id
 				body := line(`{"members":[{"id":"` + otherID + `","name":"Person"}]}`)
 				if !slices.Equal(rg.store.calls, []string{want}) || rec.Body.String() != body {
 					t.Errorf("calls = %q, response = %s", rg.store.calls, rec.Body)

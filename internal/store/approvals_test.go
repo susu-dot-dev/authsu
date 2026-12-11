@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -22,7 +24,7 @@ const approvalsUnavailable = "approvals are temporarily unavailable"
 func approvalReadRow(approvedAt any) []any {
 	return row(apID(1), apAdmin, "DELETE /api/user/{id}", reqHash(1), approvalDetails, int64(1_700_000_000),
 		int64(1_700_000_600), approvedAt, store.KindAPIKey, apRequester, apAgent, "203.0.113.7", "agent/1", "NL",
-		nil, nil, nil, nil)
+		nil, nil, nil, nil, input.ApprovalLevelPlatformAdmin, input.ApprovalTargetPlatform, nil)
 }
 
 // approvedReadRow is an approval that was approved at the instant, from a connection that reported itself, by a
@@ -50,12 +52,14 @@ func TestApprovalDecoding(t *testing.T) {
 			CreatedAt: 1_700_000_000, ExpiresAt: 1_700_000_600, RequesterKind: store.KindAPIKey,
 			RequesterSecretID: apRequester, RequesterAgentID: apAgent, RequesterIP: "203.0.113.7",
 			RequesterUserAgent: "agent/1", RequesterCountry: "NL",
+			Level: input.ApprovalLevelPlatformAdmin, TargetKind: input.ApprovalTargetPlatform,
 		}},
 		{"a pending approval with a sealing key", with(approvalReadRow(nil), 17, key), store.Approval{
 			ID: apID(1), UserID: apAdmin, Route: "DELETE /api/user/{id}", RequestHash: reqHash(1), Details: approvalDetails,
 			CreatedAt: 1_700_000_000, ExpiresAt: 1_700_000_600, RequesterKind: store.KindAPIKey,
 			RequesterSecretID: apRequester, RequesterAgentID: apAgent, RequesterIP: "203.0.113.7",
 			RequesterUserAgent: "agent/1", RequesterCountry: "NL", SealingKey: key,
+			Level: input.ApprovalLevelPlatformAdmin, TargetKind: input.ApprovalTargetPlatform,
 		}},
 		{"an approved approval with an approver", approvedReadRow(approvedAt),
 			store.Approval{
@@ -63,6 +67,7 @@ func TestApprovalDecoding(t *testing.T) {
 				CreatedAt: 1_700_000_000, ExpiresAt: 1_700_000_600, ApprovedAt: &approvedAt, RequesterKind: store.KindAPIKey,
 				RequesterSecretID: apRequester, RequesterIP: "203.0.113.7", RequesterUserAgent: "agent/1",
 				RequesterCountry: "NL", ApproverIP: "198.51.100.9", ApproverUserAgent: "b/2", ApproverCountry: "DE",
+				Level: input.ApprovalLevelPlatformAdmin, TargetKind: input.ApprovalTargetPlatform,
 			}},
 	}
 
@@ -99,7 +104,7 @@ func TestApprovalRowDefects(t *testing.T) {
 		name string
 		row  []any
 	}{
-		{"too few columns", approvalReadRow(nil)[:17]},
+		{"too few columns", approvalReadRow(nil)[:20]},
 		{"too many columns", append(approvalReadRow(nil), "extra")},
 		{"an id that is not text", with(approvalReadRow(nil), 0, int64(1))},
 		{"a hash that is not a blob", with(approvalReadRow(nil), 3, "text")},
@@ -110,6 +115,21 @@ func TestApprovalRowDefects(t *testing.T) {
 		{"a null requester kind", with(approvalReadRow(nil), 8, nil)},
 		{"a sealing key that is not a blob", with(approvalReadRow(nil), 17, "text")},
 		{"a requester address that is not text", with(approvalReadRow(nil), 11, int64(1))},
+		{"a level that is not text", with(approvalReadRow(nil), 18, int64(1))},
+		{"a null level", with(approvalReadRow(nil), 18, nil)},
+		{"a target kind that is not text", with(approvalReadRow(nil), 19, int64(1))},
+		{"a target id that is not text", with(approvalReadRow(nil), 20, int64(1))},
+		{"a level nobody knows", with(approvalReadRow(nil), 18, "root")},
+		{"an empty level", with(approvalReadRow(nil), 18, "")},
+		{"a target kind nobody knows", with(approvalReadRow(nil), 19, "grant")},
+		{"a platform target with an id", with(approvalReadRow(nil), 20, apMember)},
+		{"a member target with no id", with(with(approvalReadRow(nil), 19, input.ApprovalTargetMember), 20, nil)},
+		{"a member target with a malformed id", with(with(approvalReadRow(nil), 19, input.ApprovalTargetMember), 20, "x")},
+		{"an organization administrator over nothing",
+			with(with(approvalReadRow(nil), 18, input.ApprovalLevelOrgAdmin), 19, input.ApprovalTargetNone)},
+		{"an organization administrator over the platform", with(approvalReadRow(nil), 18, input.ApprovalLevelOrgAdmin)},
+		{"an organization administrator over a key", with(with(with(approvalReadRow(nil), 18, input.ApprovalLevelOrgAdmin),
+			19, input.ApprovalTargetKey), 20, apMember)},
 	}
 
 	for _, tt := range tests {
@@ -119,6 +139,38 @@ func TestApprovalRowDefects(t *testing.T) {
 			_, err := newFake(returning(tt.row)).store().GetApproval(t.Context(), apAdmin, mustApprovalID(t, 1), now)
 
 			checkErr(t, err, defectOf(store.CodeApprovalLookupRejected))
+		})
+	}
+}
+
+// TestCreateApprovalRefusesAPairingNoRequestCanMean: a level and a target that input.CheckApprovalScope refuses are the
+// caller's defect, and nothing is sent to the database for them.
+func TestCreateApprovalRefusesAPairingNoRequestCanMean(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{
+		input.ApprovalTargetNone, input.ApprovalTargetPlatform, input.ApprovalTargetKey, input.ApprovalTargetAgent,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
+			id := apMember
+			if kind == input.ApprovalTargetNone || kind == input.ApprovalTargetPlatform {
+				id = ""
+			}
+
+			fake := newFake()
+
+			err := fake.store().CreateApproval(t.Context(), anApproval(t, 1, func(a *store.NewApproval) {
+				a.Level = mustLevel(t, input.ApprovalLevelOrgAdmin)
+				a.Target = mustTarget(t, kind, id)
+			}))
+
+			checkErr(t, err, defectOf(store.CodeApprovalCreateRejected))
+
+			if len(fake.calls) != 0 {
+				t.Errorf("%d batches were sent for a pairing no request can mean", len(fake.calls))
+			}
 		})
 	}
 }
@@ -173,9 +225,13 @@ func TestCreateApprovalStatements(t *testing.T) {
 	ctx := context.Background()
 	admin := store.ProtectedRole
 
-	fake := newFake(outcome{results: []store.Result{{}, {Changes: 1}, {Changes: 1}}})
+	fake := newFake(outcome{results: []store.Result{{}, {Changes: 1}, {Changes: 1}, {}}})
 
-	sealed := func(a *store.NewApproval) { a.SealingKey = mustSealingKey(t) }
+	sealed := func(a *store.NewApproval) {
+		a.SealingKey = mustSealingKey(t)
+		a.Level = mustLevel(t, input.ApprovalLevelOrgAdmin)
+		a.Target = mustTarget(t, input.ApprovalTargetMember, apMember)
+	}
 
 	err := fake.store().CreateApproval(ctx, anApproval(t, 1, sealed))
 	if err != nil {
@@ -183,20 +239,24 @@ func TestCreateApprovalStatements(t *testing.T) {
 	}
 
 	batch := fake.calls[0]
-	if len(batch) != 3 {
-		t.Fatalf("batch = %d statements, want sweep, insert and event", len(batch))
+	if len(batch) != 4 {
+		t.Fatalf("batch = %d statements, want sweep, insert, event and the standing read", len(batch))
 	}
 
 	mustArgs(t, batch[0], now.Unix(), int64(50))
 
 	mustArgs(t, batch[1], apID(1), apAdmin, "DELETE /api/user/{id}", reqHash(1), approvalDetails,
 		mustSealingKey(t).Recipient(), store.KindAPIKey, apRequester, apAgent, "203.0.113.7", "agent/1", "NL",
-		now.Unix(), now.Add(store.ApprovalPendingTTL).Unix(), admin, int64(store.MaxOpenApprovals))
+		now.Unix(), now.Add(store.ApprovalPendingTTL).Unix(), admin, int64(store.MaxOpenApprovals),
+		input.ApprovalLevelOrgAdmin, apMember, input.ApprovalTargetMember)
 
 	if !strings.Contains(batch[2].Query, "INSERT INTO audit_events") || batch[2].Args[2] != store.EventApprovalCreate ||
 		batch[2].Args[8] != apID(1) {
 		t.Errorf("event = %q %v, want a create event naming the approval", batch[2].Query, batch[2].Args)
 	}
+
+	mustArgs(t, batch[3], apAdmin, now.Unix(), admin, int64(store.MaxOpenApprovals), input.ApprovalLevelOrgAdmin,
+		apMember, input.ApprovalTargetMember)
 }
 
 func TestApproveApprovalStatements(t *testing.T) {
@@ -284,6 +344,7 @@ func mustArgs(t *testing.T, statement store.Statement, want ...any) {
 	}
 }
 
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestCreateApprovalOutcomes(t *testing.T) {
 	t.Parallel()
 
@@ -295,12 +356,29 @@ func TestCreateApprovalOutcomes(t *testing.T) {
 		defect bool
 		calls  int
 	}{
-		{name: "inserted", out: outcome{results: []store.Result{{}, {Changes: 1}, {Changes: 1}}}, calls: 1},
-		{name: "nothing inserted", out: outcome{results: []store.Result{{}, {}, {}}}, want: store.ErrConflict, calls: 1},
-		{name: "swept rows are not an insert", out: outcome{results: []store.Result{{Changes: 50}, {}, {}}},
-			want: store.ErrConflict, calls: 1},
+		{name: "inserted", out: outcome{results: []store.Result{{}, {Changes: 1}, {Changes: 1}, {}}}, calls: 1},
+		{name: "nothing inserted and no account", out: outcome{results: []store.Result{{}, {}, {}, {}}},
+			want: store.ErrAccountRevoked, calls: 1},
+		{name: "nothing inserted and the account is revoked", out: standingOutcome(false, true, true, true, true),
+			want: store.ErrAccountRevoked, calls: 1},
+		{name: "nothing inserted and the level is not held", out: standingOutcome(true, false, true, true, true),
+			want: store.ErrApprovalStanding, calls: 1},
+		{name: "nothing inserted and the target is seen but not theirs", out: standingOutcome(true, true, false, true, true),
+			want: store.ErrApprovalStanding, calls: 1},
+		{name: "nothing inserted and the target is not even seen", out: standingOutcome(true, true, false, false, true),
+			want: store.ErrApprovalTargetHidden, calls: 1},
+		{name: "nothing inserted and neither is held", out: standingOutcome(true, false, false, true, true),
+			want: store.ErrApprovalStanding, calls: 1},
+		{name: "nothing inserted at the limit", out: standingOutcome(true, true, true, true, false),
+			want: store.ErrApprovalLimit, calls: 1},
+		{name: "swept rows are not an insert", out: outcome{results: []store.Result{{Changes: 50}, {}, {}, {}}},
+			want: store.ErrAccountRevoked, calls: 1},
+		{name: "nothing inserted though every condition held", out: standingOutcome(true, true, true, true, true),
+			defect: true, calls: 1},
+		{name: "a standing row that is not four booleans", out: outcome{results: []store.Result{
+			{}, {}, {}, {Rows: [][]any{row("x")}}}}, defect: true, calls: 1},
 		{
-			name: "two rows inserted", out: outcome{results: []store.Result{{}, {Changes: 2}, {Changes: 1}}},
+			name: "two rows inserted", out: outcome{results: []store.Result{{}, {Changes: 2}, {Changes: 1}, {}}},
 			defect: true, calls: 1,
 		},
 		{name: "a request with no credential", change: func(a *store.NewApproval) { a.Audit.CredentialKind = "" },
@@ -338,6 +416,21 @@ func TestCreateApprovalOutcomes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// standingOutcome is the results of a create that inserted nothing, with the owner's state the standing read saw.
+func standingOutcome(live, levelHeld, targetOwned, targetSeen, underLimit bool) outcome {
+	flag := func(on bool) int64 {
+		if on {
+			return 1
+		}
+
+		return 0
+	}
+
+	return outcome{results: []store.Result{
+		{}, {}, {}, {Rows: [][]any{row(flag(live), flag(levelHeld), flag(targetOwned), flag(targetSeen), flag(underLimit))}},
+	}}
 }
 
 // decideResults is the results of a decision's batch: the sweep, the write, its event, and the read.
@@ -425,7 +518,7 @@ func TestApprovalFailures(t *testing.T) {
 	t.Run("create", func(t *testing.T) {
 		t.Parallel()
 
-		runFailures(t, 3, store.CodeApprovalCreateFailed, store.CodeApprovalCreateRejected, approvalsUnavailable,
+		runFailures(t, 4, store.CodeApprovalCreateFailed, store.CodeApprovalCreateRejected, approvalsUnavailable,
 			func(s *store.Store) error { return s.CreateApproval(ctx, anApproval(t, 1)) })
 	})
 
@@ -561,6 +654,74 @@ func TestMatchApprovalStatement(t *testing.T) {
 			}
 
 			mustArgs(t, onlyStatement(t, fake), apAdmin, reqHash(1), now.Unix(), store.ProtectedRole)
+		})
+	}
+}
+
+// TestApprovalNamesAreInputs: the level and target names the SQL compares with are the ones internal/input parses,
+// so a name cannot be renamed in one place and keep matching in the other, and every name is compared somewhere.
+func TestApprovalNamesAreInputs(t *testing.T) {
+	t.Parallel()
+
+	query := store.ApprovalQueryText()
+
+	for name, spelled := range store.ApprovalNames() {
+		if name != spelled {
+			t.Errorf("the store spells %q where the table has %q", spelled, name)
+		}
+
+		if !strings.Contains(query, "'"+name+"'") && name != "none" {
+			t.Errorf("no approval statement compares with %q", name)
+		}
+	}
+
+	for _, name := range []string{
+		input.ApprovalLevelUser, input.ApprovalLevelOrgAdmin, input.ApprovalLevelPlatformAdmin,
+		input.ApprovalTargetNone, input.ApprovalTargetKey, input.ApprovalTargetAgent, input.ApprovalTargetMember,
+		input.ApprovalTargetOrg, input.ApprovalTargetPlatform,
+	} {
+		if _, known := store.ApprovalNames()[name]; !known {
+			t.Errorf("the store does not know %q, which input parses", name)
+		}
+	}
+}
+
+// TestStandingSpellingsAreOneText: the statements spell the owner's standing for their own row alias and role
+// placeholder, and nothing else differs, so a change made to one and not the others fails here.
+func TestStandingSpellingsAreOneText(t *testing.T) {
+	t.Parallel()
+
+	spellings := store.ApprovalStandings()
+
+	normal := func(s store.ApprovalStanding) string {
+		row := regexp.MustCompile(`\b`+regexp.QuoteMeta(s.Row)+`\.`).ReplaceAllString(s.Text, "ROW.")
+
+		return strings.Replace(row, "ou.role = "+s.Role, "ou.role = ROLE", 1)
+	}
+
+	for _, s := range spellings[1:] {
+		if got, want := normal(s), normal(spellings[0]); got != want {
+			t.Errorf("the standing for %s with the role at %s differs from the first:\n%s\nwant\n%s", s.Row, s.Role, got, want)
+		}
+	}
+}
+
+// TestCreateSpellingsAreOneText: the create's insert and standing read number their placeholders separately, and
+// are the same condition once the numbers are taken out.
+func TestCreateSpellingsAreOneText(t *testing.T) {
+	t.Parallel()
+
+	placeholder := regexp.MustCompile(`\?\d+`)
+
+	for name, pair := range store.ApprovalConditions() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// The insert has the owner's role at ?15 and the owner's row as u, as the read has at ?3: the same
+			// conditions, in the order their placeholders appear, written for different numbers.
+			if got, want := placeholder.ReplaceAllString(pair[0], "?"), placeholder.ReplaceAllString(pair[1], "?"); got != want {
+				t.Errorf("the insert's spelling differs from the read's:\n%s\nwant\n%s", got, want)
+			}
 		})
 	}
 }

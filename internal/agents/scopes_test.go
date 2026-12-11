@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/susu-dot-dev/authsu/internal/agents"
+	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
@@ -147,14 +148,14 @@ func checkWrittenLists(t *testing.T, rg *rig, response agents.CreateResponse, wa
 	t.Helper()
 
 	written := rg.store.calls[0].agent
-	if written.Scopes != scope.List(wantAgent).JSON() || written.KeyScope != scope.List(wantKey).JSON() {
+	if written.Scopes.JSON() != scope.List(wantAgent).JSON() || written.KeyScope.JSON() != scope.List(wantKey).JSON() {
 		t.Errorf("written scopes = %s and %s, want %s and %s",
-			written.Scopes, written.KeyScope, scope.List(wantAgent).JSON(), scope.List(wantKey).JSON())
+			written.Scopes.JSON(), written.KeyScope.JSON(), scope.List(wantAgent).JSON(), scope.List(wantKey).JSON())
 	}
 
-	if marshal(t, response.Key.Scopes) != written.KeyScope {
+	if marshal(t, response.Key.Scopes) != written.KeyScope.JSON() {
 		t.Errorf("the key's scopes = %s, the stored copy = %s: they must be the same",
-			marshal(t, response.Key.Scopes), written.KeyScope)
+			marshal(t, response.Key.Scopes), written.KeyScope.JSON())
 	}
 
 	if written.CreatedBy != "" {
@@ -418,8 +419,8 @@ func checkDelegated(t *testing.T, rg *rig, response agents.CreateResponse, creat
 		t.Errorf("the new agent's stored scopes = %s, want a copy of the creator's %s", made.Scopes, creator.JSON())
 	}
 
-	if written.KeyScope != scope.List(wantKey).JSON() {
-		t.Errorf("key scope written = %s, want %s", written.KeyScope, scope.List(wantKey).JSON())
+	if written.KeyScope.JSON() != scope.List(wantKey).JSON() {
+		t.Errorf("key scope written = %s, want %s", written.KeyScope.JSON(), scope.List(wantKey).JSON())
 	}
 }
 
@@ -573,9 +574,10 @@ func TestAnAgentThatWasRevokedCreatesNothing(t *testing.T) {
 	}
 }
 
-// TestAgentsMayNotRenameOrRevokeWhateverTheyHold: agents are peers under their
-// user, so even an agent that holds the scopes is refused before the handler.
-func TestAgentsMayNotRenameOrRevokeWhateverTheyHold(t *testing.T) {
+// TestAnAgentRenamesOrRevokesAPeerOnlyWithTheOwnersApproval: agents are peers under their user, and an agent that
+// holds the scopes may ask to rename or revoke one, but nothing is written until its owner approves the exact change;
+// without the approval the agent is told which to ask the owner for.
+func TestAnAgentRenamesOrRevokesAPeerOnlyWithTheOwnersApproval(t *testing.T) {
 	t.Parallel()
 
 	everything := scope.List{scope.DefaultSession}
@@ -591,14 +593,14 @@ func TestAgentsMayNotRenameOrRevokeWhateverTheyHold(t *testing.T) {
 
 			rg := newRig(t)
 			rg.seed(userA, stored(agentA1, "creator", 1, nil), stored(agentA2, "sibling", 2, nil))
+			rg.approvals.none()
 
 			rec := rg.withKey(agentCaller(rg, everything, everything), route.method, route.target, route.body)
 
-			wantFailure(t, rg, rec, http.StatusForbidden,
-				errorBody("forbidden", "an agent may not do this"), "forbidden")
+			wantCode(t, rg, rec, http.StatusForbidden, auth.CodeApprovalNeeded)
 
 			if rg.writes() != 0 {
-				t.Errorf("a refused request made %d writes", rg.writes())
+				t.Errorf("a request without an approval made %d writes", rg.writes())
 			}
 
 			if got := rg.store.agent(t, agentA2); got.Name != "sibling" || got.RevokedAt != nil {

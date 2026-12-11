@@ -370,31 +370,27 @@ func TestUnauthenticatedIsTheOneAnswer(t *testing.T) {
 	}
 }
 
-// TestActor: only a session and an API key carry the platform administrator's override. An OAuth
-// access token, and a credential of a kind nobody has taught the boundary about, are asked for as
-// the account with none, whatever its role and whoever holds the grant.
-func TestActor(t *testing.T) {
+// TestCallerReach: which reach a caller has is decided by the route's declaration, through Caller or
+// PlatformCaller, and never by the kind of credential, the role or the agent: no token or key carries a
+// platform reach on a route that did not declare it, and none is refused it on one that did.
+func TestCallerReach(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name string
 		kind string
 		role string
-		want bool
 	}{
-		{"a session of an administrator", auth.KindSession, auth.RoleAdmin, true},
-		{"a session of a member", auth.KindSession, roleMember, true},
-		{"an API key of an administrator", auth.KindAPIKey, auth.RoleAdmin, true},
-		{"an API key of a member", auth.KindAPIKey, roleMember, true},
-		{"an OAuth token of an administrator", auth.KindOAuthAccess, auth.RoleAdmin, false},
-		{"an OAuth token of a member", auth.KindOAuthAccess, roleMember, false},
-		{"an OAuth token of no role", auth.KindOAuthAccess, "", false},
-		{"no kind, of an administrator", "", auth.RoleAdmin, false},
-		{"a kind nobody knows", "passkey", auth.RoleAdmin, false},
-		{"a kind that only looks like a session", "Session", auth.RoleAdmin, false},
+		{"a session of an administrator", auth.KindSession, auth.RoleAdmin},
+		{"a session of a member", auth.KindSession, roleMember},
+		{"an API key of an administrator", auth.KindAPIKey, auth.RoleAdmin},
+		{"an OAuth token of an administrator", auth.KindOAuthAccess, auth.RoleAdmin},
+		{"an OAuth token of a member", auth.KindOAuthAccess, roleMember},
+		{"an OAuth token of no role", auth.KindOAuthAccess, ""},
+		{"no kind, of an administrator", "", auth.RoleAdmin},
+		{"a kind nobody knows", "passkey", auth.RoleAdmin},
 	}
 
-	// The override is decided by the kind of credential alone, not by who holds the grant.
 	for _, agent := range []string{"", agentOne} {
 		for _, test := range tests {
 			t.Run(test.name+" agent "+agent, func(t *testing.T) {
@@ -402,10 +398,14 @@ func TestActor(t *testing.T) {
 
 				who := auth.Principal{UserID: "the-user", Kind: test.kind, Role: test.role, AgentID: agent}
 
-				got := who.Actor()
-				if got.Overrides() != test.want || got.ID() != "the-user" {
-					t.Errorf("Actor() = {%q overrides %t}, want {%q overrides %t}",
-						got.ID(), got.Overrides(), "the-user", test.want)
+				own, platform := who.Caller(), who.PlatformCaller()
+				if own.ID() != "the-user" || own.Reach().Any() {
+					t.Errorf("Caller() = {%q any %t}, want {the-user any false}", own.ID(), own.Reach().Any())
+				}
+
+				if platform.ID() != "the-user" || !platform.Reach().Any() {
+					t.Errorf("PlatformCaller() = {%q any %t}, want {the-user any true}",
+						platform.ID(), platform.Reach().Any())
 				}
 			})
 		}

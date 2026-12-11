@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/orgs"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
@@ -29,6 +30,12 @@ type catalogRoute struct {
 	grant bool
 	// limit is the body cap the route must declare.
 	limit int64
+	// admin is true for a route of the platform administrator: for administrators only, and acting with their reach.
+	admin bool
+	// level is the standing a gated route needs, "" for a route that is not gated.
+	level string
+	// audited is true for a gated route whose write records the approval that allowed it.
+	audited bool
 }
 
 const (
@@ -36,34 +43,66 @@ const (
 	smallCap = 1 << 10
 )
 
-// catalog is every route the package declares, in the order Routes returns them.
+// catalog is every route the package declares: the plain routes, then the same routes under /api/admin.
 func catalog() []catalogRoute {
+	return append(plainCatalog(), adminCatalog()...)
+}
+
+func plainCatalog() []catalogRoute {
 	return []catalogRoute{
-		{name: "create sandbox", method: http.MethodPost, path: "/api/org", target: "/api/org",
-			body: `{"name":"Scratch"}`, scope: scope.SandboxCreate, grant: true, limit: bodyCap},
-		{name: "list orgs", method: http.MethodGet, path: "/api/org", target: "/api/org",
-			scope: scope.OrgRead, grant: true, limit: smallCap},
 		{name: "get org", method: http.MethodGet, path: "/api/org/{id}", target: "/api/org/" + orgID,
 			scope: scope.OrgRead, grant: true, limit: smallCap},
+		{name: "list orgs", method: http.MethodGet, path: "/api/org", target: "/api/org",
+			scope: scope.OrgRead, grant: true, limit: smallCap},
 		{name: "rename org", method: http.MethodPatch, path: "/api/org/{id}", target: "/api/org/" + orgID,
-			body: `{"name":"New"}`, scope: scope.OrgUpdate, grant: true, limit: bodyCap},
+			body: `{"name":"New"}`, scope: scope.OrgUpdate, grant: true, limit: bodyCap,
+			level: input.ApprovalLevelOrgAdmin},
 		{name: "delete sandbox", method: http.MethodDelete, path: "/api/org/{id}", target: "/api/org/" + orgID,
-			scope: scope.SandboxRevoke, grant: true, limit: smallCap},
+			scope: scope.SandboxRevoke, grant: true, limit: smallCap, level: input.ApprovalLevelUser, audited: true},
 		{name: "directory", method: http.MethodPost, path: "/api/org/{id}/directory",
 			target: "/api/org/" + orgID + "/directory",
 			body:   `{"query":"Pe"}`, scope: scope.DirectoryRead, grant: true, limit: smallCap},
 		{name: "list members", method: http.MethodGet, path: "/api/org/{id}/member", target: "/api/org/" + orgID + "/member",
 			scope: scope.MemberRead, grant: true, limit: smallCap},
 		{name: "set member admin", method: http.MethodPatch, path: "/api/member/{id}", target: "/api/member/" + otherID,
-			body: `{"admin":true}`, scope: scope.MemberUpdate, grant: true, limit: smallCap},
+			body: `{"admin":true}`, scope: scope.MemberUpdate, grant: true, limit: smallCap, level: input.ApprovalLevelOrgAdmin,
+			audited: true},
 		{name: "revoke member", method: http.MethodDelete, path: "/api/member/{id}", target: "/api/member/" + otherID,
-			scope: scope.MemberRevoke, grant: true, limit: smallCap},
+			scope: scope.MemberRevoke, grant: true, limit: smallCap, level: input.ApprovalLevelOrgAdmin,
+			audited: true},
+		{name: "create sandbox", method: http.MethodPost, path: "/api/org", target: "/api/org",
+			body: `{"name":"Scratch"}`, scope: scope.SandboxCreate, grant: true, limit: bodyCap},
 	}
 }
 
-// TestRouteDeclarations is the permission-confusion test: each route needs a
-// credential and exactly its own scope, and never opts in to a sandbox. None is an admin scope: the store decides
-// who looks after an organization, so the role gate never turns a member away.
+// adminCatalog is the platform administrator's copy of the routes, which has no create route.
+func adminCatalog() []catalogRoute {
+	var out []catalogRoute
+
+	for _, plain := range plainCatalog() {
+		if plain.name == "create sandbox" {
+			continue
+		}
+
+		admin := plain
+		admin.name = "admin " + plain.name
+		admin.path = "/api/admin" + strings.TrimPrefix(plain.path, "/api")
+		admin.target = "/api/admin" + strings.TrimPrefix(plain.target, "/api")
+		admin.admin = true
+
+		if plain.level != "" {
+			admin.level = input.ApprovalLevelPlatformAdmin
+		}
+
+		out = append(out, admin)
+	}
+
+	return out
+}
+
+// TestRouteDeclarations is the permission-confusion test: each route needs a credential and exactly its own scope,
+// and never opts in to a sandbox. A route under /api/admin is for administrators only and a plain route is for no
+// role in particular, because the store decides who looks after an organization.
 func TestRouteDeclarations(t *testing.T) {
 	t.Parallel()
 
@@ -74,11 +113,18 @@ func TestRouteDeclarations(t *testing.T) {
 		t.Fatalf("Routes declares %d routes, want %d", len(declared), len(cases))
 	}
 
-	for i, tc := range cases {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			checkDeclared(t, declared[i], tc)
+			at := slices.IndexFunc(declared, func(route auth.Route) bool {
+				return route.Method == tc.method && route.Path == tc.path
+			})
+			if at < 0 {
+				t.Fatalf("no route %s %s declared", tc.method, tc.path)
+			}
+
+			checkDeclared(t, declared[at], tc)
 		})
 	}
 }
@@ -91,16 +137,16 @@ func wantAccess(tc catalogRoute) auth.Access {
 		want = want.FromOAuth()
 	}
 
+	if tc.admin {
+		want = want.Admin()
+	}
+
 	return want
 }
 
 // checkDeclared checks one declared route against its catalog entry.
 func checkDeclared(t *testing.T, got auth.Route, tc catalogRoute) {
 	t.Helper()
-
-	if got.Method != tc.method || got.Path != tc.path {
-		t.Errorf("route = %s %s, want %s %s", got.Method, got.Path, tc.method, tc.path)
-	}
 
 	want := wantAccess(tc)
 	if got.Credential != auth.Authenticated || got.Access != want {
@@ -112,8 +158,29 @@ func checkDeclared(t *testing.T, got auth.Route, tc catalogRoute) {
 			tc.scope, got.Access.SandboxOK, scope.IsAdmin(tc.scope))
 	}
 
-	if got.Handle == nil || got.MaxBody != tc.limit {
-		t.Errorf("Handle nil = %t, MaxBody = %d, want a handler and %d", got.Handle == nil, got.MaxBody, tc.limit)
+	if got.MaxBody != tc.limit {
+		t.Errorf("MaxBody = %d, want %d", got.MaxBody, tc.limit)
+	}
+
+	checkGate(t, got, tc)
+}
+
+// checkGate checks that a route is gated exactly when its catalog entry says, at the level it says, and that a
+// platform copy is approved at the platform level.
+func checkGate(t *testing.T, got auth.Route, tc catalogRoute) {
+	t.Helper()
+
+	if (got.Approved != nil) != (tc.level != "") || (got.Handle != nil) == (got.Approved != nil) {
+		t.Errorf("gated = %t with a handler = %t, want gated = %t and exactly one of the two",
+			got.Approved != nil, got.Handle != nil, tc.level != "")
+	}
+
+	if got.Approved != nil && got.Approved.Level() != tc.level {
+		t.Errorf("level = %q, want %q", got.Approved.Level(), tc.level)
+	}
+
+	if tc.admin && tc.level != "" && tc.level != input.ApprovalLevelPlatformAdmin {
+		t.Errorf("a platform copy is approved at %q, want the platform level", tc.level)
 	}
 }
 
@@ -214,6 +281,10 @@ func scopes(names ...scope.Scope) scope.List {
 
 // keyed is a request signed with the key spec makes of the route.
 func keyed(r *rig, route catalogRoute, spec keySpec) request {
+	if route.admin {
+		spec.role = roleAdmin
+	}
+
 	return request{method: route.method, target: route.target, body: route.body, authorization: r.signInKey(spec)}
 }
 
@@ -258,23 +329,36 @@ func callerKinds() []callerKind {
 	}
 }
 
-// TestEverySessionReachesEveryRoute is the positive half of the matrix: a
-// member's session reaches every route, whatever it does, and no route needs
-// the platform administrator role.
-func TestEverySessionReachesEveryRoute(t *testing.T) {
+// TestTheRoleDecidesTheCopyOfTheRoute is the positive half of the matrix: a member's session reaches every plain
+// route, whatever it does, and no plain route needs the platform administrator role; a route under /api/admin is
+// reached by an administrator and refused to a member before the store is asked, however it is signed in.
+func TestTheRoleDecidesTheCopyOfTheRoute(t *testing.T) {
 	t.Parallel()
 
 	for _, route := range catalog() {
-		t.Run(route.name, func(t *testing.T) {
-			t.Parallel()
+		for _, role := range []string{roleMember, roleAdmin} {
+			t.Run(route.name+"/"+role, func(t *testing.T) {
+				t.Parallel()
 
-			rg := newRig(t)
-			rg.as(rg.signIn(userID, roleMember), route.method, route.target, route.body)
+				rg := newRig(t)
+				rec := rg.as(rg.signIn(userID, role), route.method, route.target, route.body)
 
-			if len(rg.store.calls) != 1 {
-				t.Errorf("store calls = %q, want exactly one", rg.store.calls)
-			}
-		})
+				if route.admin && role == roleMember {
+					if rec.Code != http.StatusForbidden || len(rg.logged) != 1 || rg.logged[0].Code != auth.CodeForbidden {
+						t.Errorf("a member on %s = %d, logged %v, want 403 %q", route.target, rec.Code, rg.logged,
+							auth.CodeForbidden)
+					}
+
+					wantCalls(t, rg.store.calls, nil)
+
+					return
+				}
+
+				if len(rg.store.calls) != 1 {
+					t.Errorf("store calls = %q, want exactly one", rg.store.calls)
+				}
+			})
+		}
 	}
 }
 
@@ -322,7 +406,7 @@ func TestBoundaryRefusalsBeforeTheStore(t *testing.T) {
 				t.Parallel()
 
 				rg := newRig(t)
-				tc.req.cookies = []*http.Cookie{rg.signIn(userID, roleMember)}
+				tc.req.cookies = []*http.Cookie{rg.signIn(userID, roleAdmin)}
 				rec := rg.serve(tc.req)
 
 				if rec.Code != tc.status {

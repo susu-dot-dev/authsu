@@ -12,12 +12,13 @@ import (
 )
 
 // TestRouteDeclarations is the permission-confusion test of the route table: every route, and for each the
-// credential and the exact access it declares. All three are an administrator's own passkey session: no API key,
-// agent or OAuth token, and no scope, since the role and the ownership of the approval are the whole rule.
+// credential and the exact access it declares. All three are the owner's own passkey session, whoever the owner
+// is: no API key, agent or OAuth token, no scope, and no role, since the ownership of the approval and the standing
+// stored on it are the whole rule.
 func TestRouteDeclarations(t *testing.T) {
 	t.Parallel()
 
-	access := auth.Open().Admin().Sessions().WithoutAgents()
+	access := auth.Open().Sessions().WithoutAgents()
 
 	want := []struct {
 		method, path string
@@ -53,22 +54,22 @@ func TestRouteDeclarations(t *testing.T) {
 			}
 
 			if route.Access != access {
-				t.Errorf("access = %+v, want %+v: administrators' sessions only, with no scope", route.Access, access)
+				t.Errorf("access = %+v, want %+v: sessions only, with no scope and no role", route.Access, access)
 			}
 
-			wantAdminSessionOnly(t, route.Access)
+			wantSessionOnly(t, route.Access)
 		})
 	}
 }
 
-// wantAdminSessionOnly pins each field of the access on its own, so a field that changes meaning fails here.
-func wantAdminSessionOnly(t *testing.T, access auth.Access) {
+// wantSessionOnly pins each field of the access on its own, so a field that changes meaning fails here.
+func wantSessionOnly(t *testing.T, access auth.Access) {
 	t.Helper()
 
 	optedIn := access.OAuthOK || access.SandboxOK
 	got := [5]bool{access.Scope == "", access.AdminOnly, access.SessionOnly, access.NoAgents, optedIn}
-	if want := [5]bool{true, true, true, true, false}; got != want {
-		t.Errorf("access %+v must be admin, session and no agents only, with no scope and no opt-in", access)
+	if want := [5]bool{true, false, true, true, false}; got != want {
+		t.Errorf("access %+v must be session and no agents only, with no scope, no role and no opt-in", access)
 	}
 }
 
@@ -165,7 +166,7 @@ func unknownCredentials() []situation {
 }
 
 // otherKindsOfCredential are credentials that authenticate, whatever their holder may do elsewhere, and are refused
-// here: no API key, agent or OAuth access token, and no member's session.
+// here: no API key, agent or OAuth access token. A session is judged by whose approval it asks for, not by role.
 func otherKindsOfCredential() []situation {
 	return []situation{
 		{"an administrator's API key", func(rg *rig, req *request) { req.authorization = rg.signInKey(adminA, roleAdmin) },
@@ -180,23 +181,13 @@ func otherKindsOfCredential() []situation {
 			req.authorization = rg.signInOAuth(adminA, roleAdmin, "00000000-0000-7000-8000-0000000000ab")
 		}, http.StatusForbidden, bodyOAuthRefused, auth.CodeOAuthNotAccepted},
 		{"a member's API key", func(rg *rig, req *request) { req.authorization = rg.signInKey(memberM, roleMember) },
-			http.StatusForbidden, bodyNotAdmin, auth.CodeForbidden},
-		{"a member's session", func(rg *rig, req *request) {
-			req.cookies = []*http.Cookie{rg.signIn(memberM, roleMember).cookie}
-		}, http.StatusForbidden, bodyNotAdmin, auth.CodeForbidden},
-		{"an account whose role is empty", func(rg *rig, req *request) {
-			req.cookies = []*http.Cookie{rg.signIn(adminA, "").cookie}
-		}, http.StatusForbidden, bodyNotAdmin, auth.CodeForbidden},
-		{"an account whose role is spelled differently", func(rg *rig, req *request) {
-			req.cookies = []*http.Cookie{rg.signIn(adminA, "Admin").cookie}
-		}, http.StatusForbidden, bodyNotAdmin, auth.CodeForbidden},
+			http.StatusForbidden, bodyNeedsSession, auth.CodeForbidden},
 	}
 }
 
-// TestEveryRouteNeedsAnAdministratorSession: whatever is presented in place of an administrator's session, the
-// handler never runs and nothing is read or written. A member who holds an approval's id learns only that they are
-// not an administrator, never whether the approval exists.
-func TestEveryRouteNeedsAnAdministratorSession(t *testing.T) {
+// TestEveryRouteNeedsASession: whatever is presented in place of a passkey session, the handler never runs and
+// nothing is read or written.
+func TestEveryRouteNeedsASession(t *testing.T) {
 	t.Parallel()
 
 	for _, rt := range everyRoute() {

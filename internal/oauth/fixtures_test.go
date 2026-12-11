@@ -355,7 +355,7 @@ func (f *fakeStore) CreateAgentGrant(_ context.Context, grant store.AgentGrant) 
 		f.agents[grant.AgentID] = grant.Owner
 		f.agentNames[grant.AgentID] = grant.NewAgent.Name.String()
 		f.activeAgents[grant.Owner]++
-		f.agentScopes[grant.AgentID] = slices.Clone([]string(grant.NewAgent.Scopes))
+		f.agentScopes[grant.AgentID] = grant.NewAgent.Scopes.Claim()
 		f.agentAppScopes[grant.AgentID] = grant.NewAgent.AppScopes.Claim()
 	}
 

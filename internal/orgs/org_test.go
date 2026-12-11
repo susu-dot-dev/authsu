@@ -225,7 +225,7 @@ func TestRenameOrg(t *testing.T) {
 	t.Parallel()
 
 	target := "/api/org/" + orgID
-	call := fmt.Sprintf("RenameOrg id=%s name=New caller=%s override=true at=%d", orgID, userID, now)
+	call := fmt.Sprintf("RenameOrg id=%s name=New caller=%s override=false at=%d", orgID, userID, now)
 
 	renamed := storedOrg(orgID)
 	renamed.Name = "New"
@@ -283,7 +283,8 @@ func TestDeleteSandbox(t *testing.T) {
 	t.Parallel()
 
 	target := "/api/org/" + orgID
-	call := fmt.Sprintf("DeleteSandbox id=%s caller=%s override=true", orgID, userID)
+	call := fmt.Sprintf("DeleteSandbox id=%s caller=%s override=false at=%d audit=%s target=%s approval=%s", orgID,
+		userID, now, store.EventOrgDelete, orgID, approvalID)
 
 	cases := []routeCase{
 		{name: "a sandbox is deleted", method: http.MethodDelete, target: target,
@@ -332,7 +333,7 @@ func TestGetOrg(t *testing.T) {
 	t.Parallel()
 
 	target := "/api/org/" + orgID
-	call := fmt.Sprintf("GetOrg id=%s caller=%s override=true", orgID, userID)
+	call := fmt.Sprintf("GetOrg id=%s caller=%s override=false", orgID, userID)
 
 	cases := []routeCase{
 		{name: "a standard organization", method: http.MethodGet, target: target,
@@ -366,7 +367,7 @@ func TestListOrgs(t *testing.T) {
 	t.Parallel()
 
 	call := func(cursor string, limit int) string {
-		return fmt.Sprintf("ListOrgs caller=%s override=true cursor=%s limit=%d", userID, cursor, limit)
+		return fmt.Sprintf("ListOrgs caller=%s override=false cursor=%s limit=%d", userID, cursor, limit)
 	}
 
 	page := store.OrgPage{Orgs: []store.Org{storedOrg(orgID), storedSandbox(sandboxID, future)}, Next: sandboxID}

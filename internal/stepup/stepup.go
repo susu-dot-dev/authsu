@@ -1,4 +1,4 @@
-// Package stepup implements the API an administrator uses to read an approval of their own and to decide it:
+// Package stepup implements the API an approval's owner uses to read an approval of their own and to decide it:
 // approve it with a passkey, or reject it. An approval is created by the request that needs it, not here. See
 // docs/approval_design.md.
 package stepup
@@ -64,7 +64,7 @@ type Status string
 
 // Statuses.
 const (
-	// StatusPending is waiting for its administrator.
+	// StatusPending is waiting for its owner.
 	StatusPending Status = "pending"
 	// StatusApproved is approved and not yet expired.
 	StatusApproved Status = "approved"
@@ -74,7 +74,7 @@ const (
 
 // Store is the part of the store the approval routes use. *store.Store satisfies it.
 type Store interface {
-	// GetApproval returns the unexpired approval of the administrator, or store.ErrNotFound.
+	// GetApproval returns the unexpired approval of the owner, or store.ErrNotFound.
 	GetApproval(ctx context.Context, userID string, id input.ID, now time.Time) (store.Approval, error)
 
 	// CredentialByID finds the passkey a credential id names, and reports false when there is none or its account
@@ -105,8 +105,9 @@ type handlers struct {
 	entropy io.Reader
 }
 
-// Routes returns the approval routes. Every route is for an administrator's own passkey session. It panics when a
-// dependency is missing.
+// Routes returns the approval routes. Every route is for the owner's own passkey session, whoever the owner is:
+// what an approval needs of its owner is stored on the approval, and the write that decides or uses it checks that
+// the owner still holds it. It panics when a dependency is missing.
 func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{
 		"Store": deps.Store == nil, "Now": deps.Now == nil, "Entropy": deps.Entropy == nil,
@@ -117,7 +118,7 @@ func Routes(deps Deps) []auth.Route {
 	}
 
 	handle := &handlers{store: deps.Store, now: deps.Now, entropy: deps.Entropy}
-	access := auth.Open().Admin().Sessions().WithoutAgents()
+	access := auth.Open().Sessions().WithoutAgents()
 
 	return []auth.Route{
 		{
@@ -135,12 +136,15 @@ func Routes(deps Deps) []auth.Route {
 	}
 }
 
-// Approval is an approval as its administrator reads it: what the server stored of what it covers, and nothing
-// the requester can influence beyond the stored description and the key it asked to be sealed to.
+// Approval is an approval as its owner reads it: what the server stored of what it covers, and nothing the
+// requester can influence beyond the stored description and the key it asked to be sealed to.
 type Approval struct {
 	ID     string `json:"id"`
 	Route  string `json:"route"`
 	Status Status `json:"status"`
+	// Level is the standing the owner must hold for the request to be allowed, and Target what it acts on.
+	Level  string `json:"level"`
+	Target Target `json:"target"`
 	// Details is the server's own description of the request, a JSON object.
 	Details json.RawMessage `json:"details"`
 	// Requester is the credential that asked and what the connection showed of it.
@@ -154,6 +158,12 @@ type Approval struct {
 	CreatedAt  int64  `json:"createdAt"`
 	ExpiresAt  int64  `json:"expiresAt"`
 	ApprovedAt *int64 `json:"approvedAt,omitempty"`
+}
+
+// Target is what a request acts on: a kind, and the id of the one thing when the kind names one.
+type Target struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id,omitempty"`
 }
 
 // Requester is who asked for an approval.
@@ -173,27 +183,32 @@ type Approver struct {
 	Country   string `json:"country,omitempty"`
 }
 
-// present is the client's view of a stored approval. The details are parsed again, because the database is not the
-// code.
-func present(stored store.Approval) (Approval, error) {
-	details, err := input.ParseApprovalDetails(stored.Details)
-	if err != nil {
-		return Approval{}, storedInvalid(err)
-	}
+// parsedFields are the stored values of an approval that are parsed again before they are shown.
+type parsedFields struct {
+	details input.ApprovalDetails
+	key     string
+	level   input.ApprovalLevel
+	target  input.ApprovalTarget
+}
 
-	key, err := presentKey(stored.SealingKey)
+// present is the client's view of a stored approval. What is stored is parsed again, because the database is not
+// the code.
+func present(stored store.Approval) (Approval, error) {
+	fields, err := parseStored(stored)
 	if err != nil {
 		return Approval{}, err
 	}
 
 	out := Approval{
-		ID: stored.ID, Route: stored.Route, Status: StatusPending, Details: json.RawMessage(details.String()),
+		ID: stored.ID, Route: stored.Route, Status: StatusPending, Level: fields.level.String(),
+		Target:  Target{Kind: fields.target.Kind(), ID: fields.target.ID()},
+		Details: json.RawMessage(fields.details.String()),
 		Requester: Requester{
 			CredentialKind: stored.RequesterKind, CredentialID: stored.RequesterSecretID, AgentID: stored.RequesterAgentID,
 			IP: stored.RequesterIP, UserAgent: stored.RequesterUserAgent, Country: stored.RequesterCountry,
 		},
 		Approver:  nil,
-		PublicKey: key,
+		PublicKey: fields.key,
 		CreatedAt: stored.CreatedAt, ExpiresAt: stored.ExpiresAt, ApprovedAt: stored.ApprovedAt,
 	}
 
@@ -207,6 +222,32 @@ func present(stored store.Approval) (Approval, error) {
 	return out, nil
 }
 
+// parseStored parses the stored details, sealing key, level and target, which must be a valid pair, and gives any
+// refusal as the service's own failure.
+func parseStored(stored store.Approval) (parsedFields, error) {
+	//nolint:wrapcheck // every error in the chain is classified as the service's own failure by MapErr
+	return result.Of(input.ParseApprovalDetails(stored.Details)).
+		Map(func(details input.ApprovalDetails) parsedFields { return parsedFields{details: details} }).
+		Then(func(fields parsedFields) (parsedFields, error) {
+			return result.Of(presentKey(stored.SealingKey)).
+				Map(func(key string) parsedFields { fields.key = key; return fields }).
+				Get()
+		}).
+		Then(func(fields parsedFields) (parsedFields, error) {
+			return result.Of(input.ParseApprovalLevel(stored.Level)).
+				Map(func(level input.ApprovalLevel) parsedFields { fields.level = level; return fields }).
+				Get()
+		}).
+		Then(func(fields parsedFields) (parsedFields, error) {
+			return result.Of(input.ParseApprovalTarget(stored.TargetKind, stored.TargetID)).
+				Check(func(target input.ApprovalTarget) error { return input.CheckApprovalScope(fields.level, target) }).
+				Map(func(target input.ApprovalTarget) parsedFields { fields.target = target; return fields }).
+				Get()
+		}).
+		MapErr(func(cause error) error { return storedInvalid(cause) }).
+		Get()
+}
+
 // presentKey is the stored sealing key as the client sent it, parsed again because the database is not the code;
 // "" when there is none.
 func presentKey(raw []byte) (string, error) {
@@ -216,14 +257,14 @@ func presentKey(raw []byte) (string, error) {
 
 	key, err := input.ParsePublicKey(base64.RawURLEncoding.EncodeToString(raw))
 	if err != nil {
-		return "", storedInvalid(err)
+		return "", err //nolint:wrapcheck // classified by the caller as the service's own failure
 	}
 
 	return key.String(), nil
 }
 
-// stored is the caller's own unexpired approval. An unknown id, an expired approval and another administrator's are
-// one answer.
+// stored is the caller's own unexpired approval. An unknown id, an expired approval and another account's are one
+// answer.
 func (h *handlers) stored(call *auth.Call, now time.Time) result.Result[store.Approval] {
 	approval, err := h.store.GetApproval(call.Request.Context, call.Principal.UserID, call.ID(), now)
 

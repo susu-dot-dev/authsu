@@ -317,7 +317,7 @@ func TestCreateAgentWritesNoAppScopes(t *testing.T) {
 			profile := mustAgentProfile(t, "pixel-cat_2")
 
 			result, err := db.store().CreateAgent(t.Context(), store.NewAgent{
-				ID: created, Owner: sqOwner, Name: name, Scopes: `["agent:read"]`, KeyScope: `[]`,
+				ID: created, Owner: sqOwner, Name: name, Scopes: issuedOf("agent:read"), KeyScope: issuedOf(),
 				CreatedBy: test.createdBy, Profile: profile, MaxActive: 25,
 				KeyID: sqOther, KeyHash: hashOf(91), KeyExpiresAt: farFuture, CreatedAt: now,
 				Audit: anEvent(store.EventAgentCreate),

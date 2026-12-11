@@ -22,6 +22,11 @@ import (
 const (
 	pathOrg    = "/api/org"
 	pathMember = "/api/member"
+
+	// The platform administrator's copy of each route, which reaches every organization: the plain routes reach only
+	// what the caller belongs to or administers, whoever the caller is.
+	adminPathOrg    = "/api/admin/org"
+	adminPathMember = "/api/admin/member"
 )
 
 // Error codes of the organization API, as internal/orgs documents them.
@@ -252,6 +257,8 @@ func orgCreate(t *testing.T, token, name string) reply {
 }
 
 func orgItem(id string) string { return pathOrg + "/" + id }
+
+func adminOrgItem(id string) string { return adminPathOrg + "/" + id }
 
 // orgMembership is the organization the user belongs to.
 func orgMembership(t *testing.T, user string) string {
@@ -580,9 +587,14 @@ func TestOrgStanding(t *testing.T) {
 				got.expect(t, what, want.status, want.code)
 			}
 
-			check("get", get(t, orgItem(world.org), actor.token), actor.get)
-			check("rename", patch(t, orgItem(world.org), []byte(`{"name":"Acme"}`), actor.token), actor.rename)
-			check("members", get(t, orgItem(world.org)+"/member", actor.token), actor.members)
+			item := orgItem(world.org)
+			if actor.token == world.platformToken {
+				item = adminOrgItem(world.org)
+			}
+
+			check("get", get(t, item, actor.token), actor.get)
+			check("rename", patch(t, item, []byte(`{"name":"Acme"}`), actor.token), actor.rename)
+			check("members", get(t, item+"/member", actor.token), actor.members)
 		})
 	}
 
@@ -649,7 +661,12 @@ func TestOrgListAndPaging(t *testing.T) {
 	list := func(token, query string) orgPage {
 		t.Helper()
 
-		got := get(t, pathOrg+query, token)
+		base := pathOrg
+		if token == world.platformToken {
+			base = adminPathOrg
+		}
+
+		got := get(t, base+query, token)
 		got.expect(t, "list "+query, http.StatusOK, "")
 
 		return orgDecode[orgPage](t, got)
@@ -727,7 +744,7 @@ func TestOrgListAndPaging(t *testing.T) {
 	}
 
 	for _, query := range []string{"?limit=0", "?limit=101", "?limit=x", "?limit=1&limit=2", "?cursor=nope", "?cursor="} {
-		get(t, pathOrg+query, world.platformToken).expect(t, query, http.StatusBadRequest, "")
+		get(t, adminPathOrg+query, world.platformToken).expect(t, query, http.StatusBadRequest, "")
 	}
 }
 
@@ -792,7 +809,7 @@ func TestOrgRename(t *testing.T) {
 		})
 	}
 
-	patch(t, orgItem(world.org), []byte(`{"name":"By platform"}`), world.platformToken).
+	patch(t, adminOrgItem(world.org), []byte(`{"name":"By platform"}`), world.platformToken).
 		expect(t, "platform rename", http.StatusOK, "")
 
 	expectCount(t, "orgs WHERE id = ? AND name = 'By platform' AND kind = 'standard'", "1", world.org)
@@ -818,7 +835,12 @@ func TestOrgDeleteRefusesAStandardOrganization(t *testing.T) {
 		{"a member", world.memberToken, http.StatusForbidden, orgCodeNotAdmin},
 		{"an outsider", world.outsiderToken, http.StatusNotFound, orgCodeNotFound},
 	} {
-		del(t, orgItem(world.org), tc.token).expect(t, tc.name, tc.status, tc.code)
+		item := orgItem(world.org)
+		if tc.token == world.platformToken {
+			item = adminOrgItem(world.org)
+		}
+
+		del(t, item, tc.token).expect(t, tc.name, tc.status, tc.code)
 	}
 
 	del(t, orgItem(world.org), world.adminToken).expect(t, "again", http.StatusConflict, orgCodeNotSandbox)
@@ -873,6 +895,9 @@ func TestOrgRosterDisplayNames(t *testing.T) {
 		{label: "key and agent both allow names", scope: directory, agentScope: directory, showsName: true},
 	} {
 		req := request{method: http.MethodGet, path: orgItem(world.org) + "/member", token: tc.session}
+		if tc.session == world.platformToken {
+			req.path = adminOrgItem(world.org) + "/member"
+		}
 		switch {
 		case tc.agentScope != "":
 			seed(t, "UPDATE agents SET scopes = ? WHERE id = ?", tc.agentScope, agent)
@@ -1019,7 +1044,7 @@ func TestOrgRevokeMember(t *testing.T) {
 	first := scalar(t, "SELECT revoked_at FROM users WHERE id = ?", world.member)
 
 	orgRevoked(t, "revoke again", del(t, pathMember+"/"+world.member, world.adminToken), world.member)
-	orgRevoked(t, "revoke again, platform", del(t, pathMember+"/"+world.member, world.platformToken), world.member)
+	orgRevoked(t, "revoke again, platform", del(t, adminPathMember+"/"+world.member, world.platformToken), world.member)
 
 	if got := scalar(t, "SELECT revoked_at FROM users WHERE id = ?", world.member); got != first {
 		t.Errorf("revoked_at moved from %s to %s", first, got)
@@ -1055,8 +1080,8 @@ func TestOrgRevokeMember(t *testing.T) {
 	seedUser(t, extra, roleAdmin)
 	orgJoin(t, world.org, extra, false)
 
-	orgRevoked(t, "platform revokes platform", del(t, pathMember+"/"+extra, world.platformToken), extra)
-	orgRevoked(t, "platform revokes the last administrator", del(t, pathMember+"/"+world.admin, world.platformToken), world.admin)
+	orgRevoked(t, "platform revokes platform", del(t, adminPathMember+"/"+extra, world.platformToken), extra)
+	orgRevoked(t, "platform revokes the last administrator", del(t, adminPathMember+"/"+world.admin, world.platformToken), world.admin)
 	expectCount(t, "org_admins a JOIN users u ON u.id = a.user_id WHERE a.org_id = ? AND u.revoked_at IS NULL", "0",
 		world.org)
 	orgSoleStillRefused(t, world)
@@ -1067,7 +1092,7 @@ func TestOrgRevokeMember(t *testing.T) {
 func orgSoleStillRefused(t *testing.T, world orgWorld) {
 	t.Helper()
 
-	del(t, pathMember+"/"+world.platform, world.platformToken).
+	del(t, adminPathMember+"/"+world.platform, world.platformToken).
 		expect(t, "the only platform administrator by member", http.StatusConflict, orgCodeLastPlatform)
 	del(t, usrItem(world.platform), world.platformToken).
 		expect(t, "the only platform administrator by user", http.StatusConflict, orgCodeLastPlatform)
@@ -1390,7 +1415,7 @@ func TestOrgRevokingTheLastAdministratorsAccountIsNotRefused(t *testing.T) {
 	patch(t, pathMember+"/"+world.member, []byte(`{"admin":true}`), world.memberToken).
 		expect(t, "a member promoting themself", http.StatusForbidden, orgCodeNotAdmin)
 
-	patch(t, pathMember+"/"+world.member, []byte(`{"admin":true}`), world.platformToken).
+	patch(t, adminPathMember+"/"+world.member, []byte(`{"admin":true}`), world.platformToken).
 		expect(t, "a platform administrator promoting a member", http.StatusOK, "")
 	patch(t, pathMember+"/"+world.second, []byte(`{"admin":true}`), world.memberToken).
 		expect(t, "the promoted member promoting another", http.StatusOK, "")
@@ -1577,7 +1602,7 @@ func TestOrgDeleteSandboxThroughTheWorker(t *testing.T) {
 		seedUser(t, orgUser(9), roleAdmin)
 		token := seedSession(t, idN(orgFamSession, 3), orgUser(9))
 
-		del(t, orgItem(idN(famSandbox, 1)), token).expect(t, "platform delete", http.StatusOK, "")
+		del(t, adminOrgItem(idN(famSandbox, 1)), token).expect(t, "platform delete", http.StatusOK, "")
 		orgExpectSandboxGone(t, gone, kept)
 	})
 
@@ -1720,4 +1745,80 @@ func TestDirectoryLookupByAScopedLogin(t *testing.T) {
 		t.Fatalf("scoped directory lookup = %s", got.body)
 	}
 	asGrant(t, grant, http.MethodGet, orgItem(w.org)+"/member", nil).expect(t, "directory grant cannot read the roster", http.StatusForbidden, "insufficient_scope")
+}
+
+// TestOrgRenameNeedsAnApprovalAtTheRoutesLevelOverItsOrganization: a rename is held until its administrator
+// approves the exact name, at the organization level on the plain route and the platform level on the platform
+// copy, and the approval cannot be spent on another organization or another name.
+//
+//nolint:paralleltest // shares one database
+func TestOrgRenameNeedsAnApprovalAtTheRoutesLevelOverItsOrganization(t *testing.T) {
+	world := orgNewWorld(t)
+	name := func(id string) string { return scalar(t, "SELECT name FROM orgs WHERE id = ?", id) }
+
+	for _, tc := range []struct {
+		name, path, token, level, kind, target string
+	}{
+		{"the plain route", orgItem(world.org), world.adminToken, "org_admin", "org", world.org},
+		{"the platform route", adminOrgItem(world.org), world.platformToken, "platform_admin", "org", world.org},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := name(world.org)
+			refusal := send(t, request{
+				method: http.MethodPatch, path: tc.path, body: []byte(`{"name":"Held"}`), token: tc.token, noApprove: true,
+			})
+			refusal.expect(t, "a rename without an approval", http.StatusForbidden, codeApprovalNeeded)
+
+			if got := name(world.org); got != before {
+				t.Errorf("name = %q before any approval, want %q", got, before)
+			}
+
+			expectCount(t, "approvals WHERE level = ? AND target_kind = ? AND coalesce(target_id, '') = ?", "1",
+				tc.level, tc.kind, tc.target)
+
+			patch(t, tc.path, []byte(`{"name":"Held"}`), tc.token).expect(t, "an approved rename", http.StatusOK, "")
+
+			if got := name(world.org); got != "Held" {
+				t.Errorf("name = %q after the approved rename, want Held", got)
+			}
+		})
+	}
+}
+
+// TestAnApprovalOfARenameIsNotSpentOnAnotherOrganizationOrName: the approval binds the organization and the name,
+// so the same administrator's approval for one rename covers neither another name nor an organization that is not
+// the one it was asked about.
+//
+//nolint:paralleltest // shares one database
+func TestAnApprovalOfARenameIsNotSpentOnAnotherOrganizationOrName(t *testing.T) {
+	world := orgNewWorld(t)
+	otherOrg := idN(orgFamOrg, 2)
+
+	orgSeedStandard(t, otherOrg, world.admin)
+	seed(t, "INSERT INTO org_admins (org_id, user_id, created_at) VALUES (?, ?, 1)", otherOrg, world.admin)
+
+	asked := send(t, request{
+		method: http.MethodPatch, path: orgItem(world.org), body: []byte(`{"name":"First"}`), token: world.adminToken,
+		noApprove: true,
+	})
+	asked.expect(t, "the first ask", http.StatusForbidden, codeApprovalNeeded)
+
+	approvedAs(t, request{
+		method: http.MethodPatch, path: orgItem(world.org), body: []byte(`{"name":"First"}`), token: world.adminToken,
+	}, asked).expect(t, "the approved rename", http.StatusOK, "")
+
+	expectCount(t, "orgs WHERE id = ? AND name = 'First'", "1", world.org)
+
+	for _, tc := range []struct{ what, path, body string }{
+		{"another name", orgItem(world.org), `{"name":"Second"}`},
+		{"another organization", orgItem(otherOrg), `{"name":"First"}`},
+	} {
+		got := send(t, request{
+			method: http.MethodPatch, path: tc.path, body: []byte(tc.body), token: world.adminToken, noApprove: true,
+		})
+		got.expect(t, tc.what+" needs its own approval", http.StatusForbidden, codeApprovalNeeded)
+	}
+
+	expectCount(t, "orgs WHERE name = 'Second'", "0")
+	expectCount(t, "orgs WHERE id = ? AND name = 'Acme'", "1", otherOrg)
 }

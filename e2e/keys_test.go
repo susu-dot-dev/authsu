@@ -163,32 +163,53 @@ func TestKeyRoutesNeedACredential(t *testing.T) {
 	}
 }
 
-// TestKeyIssuingNeedsASession: no key, even one holding every scope, can issue keys.
+// TestKeyIssuingNeedsTheOwnersApproval: no key, even one holding every scope, issues a key on its own: the request
+// is told which approval its user must decide, and nothing is created until the user does. Without a public key a
+// bearer is refused before any approval is asked, since a secret is only ever sent to it sealed.
 //
 //nolint:paralleltest // shares one database
-func TestKeyIssuingNeedsASession(t *testing.T) {
+func TestKeyIssuingNeedsTheOwnersApproval(t *testing.T) {
 	world := agNewPair(t, roleMember)
 	created := kMustCreate(t, world.tokenB, `{"name":"holder","scopes":["default:session"]}`)
-
-	before := count(t, "api_keys")
-
-	got := send(t, request{method: http.MethodPost, path: pathKey, body: []byte(`{"name":"child"}`), bearer: created.Token})
-	got.expect(t, "a key issuing a key", http.StatusForbidden, codeForbidden)
-	expectCount(t, "api_keys", before)
-
-	send(t, request{method: http.MethodGet, path: pathKey, bearer: created.Token}).
-		expect(t, "a key listing", http.StatusOK, "")
 
 	seedAgent(t, idAgentA, world.b.userID, "bot")
 	agentToken := seedAPIKey(t, idN(keyIDPrefix, 90), world.b.userID, idAgentA)
 	seed(t, "UPDATE agents SET scopes = '[\"default:session\"]' WHERE id = ?", idAgentA)
 	seed(t, "UPDATE api_keys SET scope = '[\"default:session\"]' WHERE id = ?", idN(keyIDPrefix, 90))
 
-	withAgent := count(t, "api_keys")
+	owner := world.b.userID
+	mine := func() string { return count(t, "api_keys WHERE user_id = ? AND agent_id IS NULL", owner) }
+	before := mine()
 
-	send(t, request{method: http.MethodPost, path: pathKey, body: []byte(`{"name":"child"}`), bearer: agentToken}).
-		expect(t, "an agent issuing a key", http.StatusForbidden, codeForbidden)
-	expectCount(t, "api_keys", withAgent)
+	send(t, request{
+		method: http.MethodPost, path: pathKey, body: []byte(`{"name":"child"}`), bearer: created.Token, noSeal: true,
+	}).expect(t, "a key issuing a key with no public key", http.StatusBadRequest, "public_key_required")
+	expectCount(t, "api_keys WHERE user_id = ? AND agent_id IS NULL", before, owner)
+	expectCount(t, "approvals", "0")
+
+	send(t, request{
+		method: http.MethodPost, path: pathKey, body: []byte(`{"name":"child"}`), bearer: created.Token, noApprove: true,
+	}).expect(t, "a key issuing a key without an approval", http.StatusForbidden, codeApprovalNeeded)
+	expectCount(t, "api_keys WHERE user_id = ? AND agent_id IS NULL", before, owner)
+	expectCount(t, "approvals WHERE level = 'user' AND target_kind = 'none'", "1")
+
+	send(t, request{method: http.MethodGet, path: pathKey, bearer: created.Token}).
+		expect(t, "a key listing", http.StatusOK, "")
+
+	send(t, request{
+		method: http.MethodPost, path: pathKey, body: []byte(`{"name":"child"}`), bearer: agentToken, noApprove: true,
+	}).expect(t, "an agent issuing a key without an approval", http.StatusForbidden, codeApprovalNeeded)
+	expectCount(t, "api_keys WHERE user_id = ? AND agent_id IS NULL", before, owner)
+
+	// The user decides the request at their own passkey, and the same request then goes through once.
+	send(t, request{method: http.MethodPost, path: pathKey, body: []byte(`{"name":"child"}`), bearer: created.Token}).
+		expect(t, "a key issuing a key the user approved", http.StatusCreated, "")
+	after, err := strconv.Atoi(before)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+
+	expectCount(t, "api_keys WHERE user_id = ? AND agent_id IS NULL", strconv.Itoa(after+1), owner)
 }
 
 // TestAdminBundleKeyIsGatedByTheRole: a key of the default:admin bundle only ever
@@ -991,4 +1012,47 @@ func TestKeyRouteMethods(t *testing.T) {
 	got := send(t, request{method: http.MethodPost, path: pathKey, body: []byte(`{"name":"x"}`), token: world.tokenB,
 		headers: map[string]string{"Content-Type": "text/plain"}})
 	got.expect(t, "a form post", http.StatusUnsupportedMediaType, codeUnsupportedType)
+}
+
+// TestAKeyIssuedByACredentialHoldsNoMoreThanItsIssuer: a key made by a key, an agent's key or a session is bounded
+// by what its issuer holds, before any approval is asked, so a refused request leaves no approval behind.
+//
+//nolint:paralleltest // shares one database
+func TestAKeyIssuedByACredentialHoldsNoMoreThanItsIssuer(t *testing.T) {
+	world := agNewPair(t, roleMember)
+	owner := world.b.userID
+
+	narrow := kMustCreate(t, world.tokenB, `{"name":"narrow","scopes":["key:create","key:read"]}`)
+
+	seedAgent(t, idAgentA, owner, "bot")
+	agentToken := seedAPIKey(t, idN(keyIDPrefix, 91), owner, idAgentA)
+	seed(t, "UPDATE agents SET scopes = '[\"key:create\"]' WHERE id = ?", idAgentA)
+	seed(t, "UPDATE api_keys SET scope = '[\"key:create\",\"key:read\"]' WHERE id = ?", idN(keyIDPrefix, 91))
+
+	for _, tc := range []struct {
+		name, bearer, body string
+		status             int
+		code               string
+	}{
+		{"a key asking for a bundle past its own", narrow.Token, `{"name":"x","scopes":["default:session"]}`,
+			http.StatusForbidden, "key_scopes_exceeded"},
+		{"a key asking for one entry past its own", narrow.Token, `{"name":"x","scopes":["key:create","key:revoke"]}`,
+			http.StatusForbidden, "key_scopes_exceeded"},
+		{"an agent's key asking for what only its key holds", agentToken, `{"name":"x","scopes":["key:read"]}`,
+			http.StatusForbidden, "key_scopes_exceeded"},
+		{"an agent's key asking for a bundle", agentToken, `{"name":"x","scopes":["default:session"]}`,
+			http.StatusForbidden, "key_scopes_exceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			send(t, request{
+				method: http.MethodPost, path: pathKey, body: []byte(tc.body), bearer: tc.bearer, noApprove: true,
+			}).expect(t, tc.name, tc.status, tc.code)
+			expectCount(t, "approvals", "0")
+		})
+	}
+
+	// What the issuer holds is asked about, and the approved key is bounded as asked.
+	send(t, request{
+		method: http.MethodPost, path: pathKey, body: []byte(`{"name":"ok","scopes":["key:read"]}`), bearer: narrow.Token,
+	}).expect(t, "a key asking for an entry it holds", http.StatusCreated, "")
 }

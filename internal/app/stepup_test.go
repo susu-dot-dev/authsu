@@ -1,9 +1,11 @@
+//nolint:goconst // table-driven tests repeat case names and inputs on purpose; a constant per row would hide the table
 package app_test
 
 import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,31 +23,135 @@ const (
 	revokeInvitationName = "revoke an invitation"
 )
 
-// gatedRoute is a route that needs an administrator's approval, as the real app serves it: how a client reaches it
-// over REST and as an MCP tool, and a fragment of the statement of its change, which must never run without one.
+// gatedRoute is a route that needs its owner's approval, as the real app serves it: how a client reaches it over
+// REST and as an MCP tool, who asks, and a fragment of the statement of its change, which must never run without one.
 type gatedRoute struct {
 	name, method, path, body string
-	// scope is what an API key needs to reach it, and tool and arguments are how the MCP endpoint reaches it.
+	// scope is what an API key needs to reach it, and tool and arguments are how the MCP endpoint reaches it; a route
+	// with no tool is reached over REST only.
 	scope, tool, arguments string
+	// role is the role of the account that asks: an administrator for a route that needs one, else a member.
+	role string
 	// change is a fragment of the statement the change runs.
 	change string
+	// unaudited is true for a route whose write records no event of its own, so it has none to name the approval.
+	unaudited bool
+}
+
+// asker is the account that asks for the route.
+func (r gatedRoute) asker() string {
+	if r.role == roleAdmin {
+		return adminID
+	}
+
+	return memberID
+}
+
+// gatedTools are the gated routes an MCP tool reaches.
+func gatedTools() []gatedRoute {
+	var out []gatedRoute
+
+	for _, route := range gatedRoutes() {
+		if route.tool != "" {
+			out = append(out, route)
+		}
+	}
+
+	return out
 }
 
 func gatedRoutes() []gatedRoute {
+	return slices.Concat(plainGatedRoutes(), platformGatedRoutes(), ownGatedRoutes())
+}
+
+// plainGatedRoutes are the routes of invitations, accounts, organizations and members for the caller's own reach.
+func plainGatedRoutes() []gatedRoute {
 	return []gatedRoute{
 		{
 			name: revokeUserName, method: http.MethodDelete, path: "/api/user/" + someID, scope: scopeUserRevoke,
-			tool: "revoke_user", arguments: `{"id":"` + someID + `"}`, change: selectTarget,
+			tool: "revoke_user", arguments: `{"id":"` + someID + `"}`, role: roleAdmin, change: selectTarget,
 		},
 		{
 			name: revokeInvitationName, method: http.MethodDelete, path: "/api/invitation/" + someID,
 			scope: "invitation:revoke", tool: "revoke_invitation", arguments: `{"id":"` + someID + `"}`,
-			change: revokeToken,
+			role: roleAdmin, change: revokeToken,
+		},
+		{
+			name: "revoke a member", method: http.MethodDelete, path: "/api/member/" + someID, scope: scopeMemberRevoke,
+			tool: "revoke_member", arguments: `{"id":"` + someID + `"}`, role: roleMember, change: selectTarget,
+		},
+		{
+			name: "set a member's admin", method: http.MethodPatch, path: "/api/member/" + someID,
+			body: `{"admin":true}`, scope: scopeMemberUpdate, tool: "set_member_admin",
+			arguments: `{"id":"` + someID + `","admin":true}`, role: roleMember, change: selectTarget,
+		},
+		{
+			name: "rename an organization", method: http.MethodPatch, path: "/api/org/" + someID,
+			body: `{"name":"New"}`, scope: scopeOrgUpdate, tool: "rename_org",
+			arguments: `{"id":"` + someID + `","name":"New"}`, role: roleMember, change: "UPDATE orgs SET name",
+			unaudited: true,
+		},
+		{
+			name: "delete a sandbox", method: http.MethodDelete, path: "/api/org/" + someID, scope: scopeSandboxRevoke,
+			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, role: roleMember, change: "DELETE FROM orgs",
 		},
 	}
 }
 
-// pendingStep is the lookup that finds the request's approval still waiting for its administrator.
+// platformGatedRoutes are the platform administrator's copies of the organization and member routes.
+func platformGatedRoutes() []gatedRoute {
+	return []gatedRoute{
+		{
+			name: "platform: revoke a member", method: http.MethodDelete, path: "/api/admin/member/" + someID,
+			scope: scopeMemberRevoke, role: roleAdmin, change: selectTarget,
+		},
+		{
+			name: "platform: set a member's admin", method: http.MethodPatch, path: "/api/admin/member/" + someID,
+			body: `{"admin":true}`, scope: scopeMemberUpdate, role: roleAdmin, change: selectTarget,
+		},
+		{
+			name: "platform: rename an organization", method: http.MethodPatch, path: "/api/admin/org/" + someID,
+			body: `{"name":"New"}`, scope: scopeOrgUpdate, role: roleAdmin, change: "UPDATE orgs SET name",
+			unaudited: true,
+		},
+		{
+			name: "platform: delete a sandbox", method: http.MethodDelete, path: "/api/admin/org/" + someID,
+			scope: scopeSandboxRevoke, role: roleAdmin, change: "DELETE FROM orgs",
+		},
+	}
+}
+
+// ownGatedRoutes are the routes of the caller's own keys and agents.
+func ownGatedRoutes() []gatedRoute {
+	return []gatedRoute{
+		{
+			name: "issue a key", method: http.MethodPost, path: "/api/key", body: `{"name":"ci"}`, scope: "key:create",
+			role: roleMember, change: "INSERT INTO secrets",
+		},
+		{
+			name: "rename a key", method: http.MethodPatch, path: "/api/key/" + someID, body: `{"name":"ci"}`,
+			scope: "key:update", role: roleMember, change: "UPDATE api_keys",
+		},
+		{
+			name: "revoke a key", method: http.MethodDelete, path: "/api/key/" + someID, scope: "key:revoke",
+			role: roleMember, change: "UPDATE secrets",
+		},
+		{
+			name: "create an agent", method: http.MethodPost, path: "/api/agent", body: `{"name":"assistant"}`,
+			scope: "agent:create", role: roleMember, change: "INSERT INTO agents",
+		},
+		{
+			name: "change an agent", method: http.MethodPatch, path: "/api/agent/" + someID, body: `{"name":"renamed"}`,
+			scope: "agent:update", role: roleMember, change: "UPDATE agents",
+		},
+		{
+			name: "revoke an agent", method: http.MethodDelete, path: "/api/agent/" + someID, scope: "agent:revoke",
+			role: roleMember, change: "UPDATE agents",
+		},
+	}
+}
+
+// pendingStep is the lookup that finds the request's approval still waiting for its owner.
 func pendingStep() step {
 	return step{match: matchApproval, results: rows([]any{approvalRowID, nil}), err: nil}
 }
@@ -53,11 +159,14 @@ func pendingStep() step {
 // noneStep is the lookup that finds no approval of the request.
 func noneStep() step { return step{match: matchApproval, results: rows(), err: nil} }
 
-// storedStep is the batch that stores a pending approval, and the event that records it.
+// storedStep is the batch that stores a pending approval, the event that records it, and the read of the owner's
+// standing that follows them.
 func storedStep() step {
 	return step{
-		match:   "DELETE FROM approvals WHERE id IN",
-		results: []store.Result{{Changes: 0, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}}, err: nil,
+		match: "DELETE FROM approvals WHERE id IN",
+		results: []store.Result{
+			{Changes: 0, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 0, Rows: nil},
+		}, err: nil,
 	}
 }
 
@@ -113,8 +222,8 @@ func TestAGatedRouteWithoutAnApprovalWritesNothing(t *testing.T) {
 			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				signedIn := newSession(t, adminID)
-				script := append([]step{signedIn.activeSessionStep(roleAdmin)}, tc.steps...)
+				signedIn := newSession(t, route.asker())
+				script := append([]step{signedIn.activeSessionStep(route.role)}, tc.steps...)
 
 				h := newHarness(t, fullEnv(), script...)
 				rec := h.do(request{
@@ -173,12 +282,12 @@ func toolError(t *testing.T, rec *httptest.ResponseRecorder) (string, map[string
 func TestAGatedMCPToolWithoutAnApprovalReportsItAndWritesNothing(t *testing.T) {
 	t.Parallel()
 
-	for _, route := range gatedRoutes() {
+	for _, route := range gatedTools() {
 		t.Run(route.tool, func(t *testing.T) {
 			t.Parallel()
 
 			key := newAPIKey(t)
-			read := key.keyStep(adminID, roleAdmin, "", "", `["`+route.scope+`"]`)
+			read := key.keyStep(route.asker(), route.role, "", "", `["`+route.scope+`"]`)
 
 			// The key is read for the tool call and again for the route the tool reaches.
 			h := newHarness(t, fullEnv(), read, read, noneStep(), storedStep())
@@ -204,12 +313,12 @@ func TestAGatedMCPToolWithoutAnApprovalReportsItAndWritesNothing(t *testing.T) {
 func TestAGatedMCPToolNamesTheCommandThatApprovesIt(t *testing.T) {
 	t.Parallel()
 
-	for _, route := range gatedRoutes() {
+	for _, route := range gatedTools() {
 		t.Run(route.tool, func(t *testing.T) {
 			t.Parallel()
 
 			key := newAPIKey(t)
-			read := key.keyStep(adminID, roleAdmin, "", "", `["`+route.scope+`"]`)
+			read := key.keyStep(route.asker(), route.role, "", "", `["`+route.scope+`"]`)
 
 			h := newHarness(t, fullEnv(), read, read, pendingStep())
 
@@ -242,10 +351,10 @@ func TestAnApprovedRequestNamesTheApprovalInTheEventOfItsChange(t *testing.T) {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
 
-			signedIn := newSession(t, adminID)
+			signedIn := newSession(t, route.asker())
 			change := step{match: route.change, results: batchOf(6), err: nil}
 
-			h := newHarness(t, fullEnv(), append([]step{signedIn.activeSessionStep(roleAdmin)},
+			h := newHarness(t, fullEnv(), append([]step{signedIn.activeSessionStep(route.role)},
 				append(approvedSteps(), change)...)...)
 
 			h.do(request{method: route.method, path: route.path, body: route.body, cookies: []*http.Cookie{signedIn.cookie}})
@@ -259,6 +368,10 @@ func TestAnApprovedRequestNamesTheApprovalInTheEventOfItsChange(t *testing.T) {
 			if use[eventArgType] != store.EventApprovalUse || use[eventArgApproval] != approvalRowID ||
 				use[eventArgTarget] != approvalRowID {
 				t.Errorf("the use's event = %v, want approval.use naming and targeting %s", use, approvalRowID)
+			}
+
+			if route.unaudited {
+				return
 			}
 
 			changed := eventOf(t, calls[3])

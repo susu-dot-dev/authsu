@@ -47,12 +47,17 @@ func CreatableInvitationType(invitationType string) bool {
 	return known && invitationType != store.InvitationFirstRun
 }
 
-// Actor is who the store acts for on this request: the principal's account, with the platform
-// administrator's override only for the kinds of credential that carry it, a session and an API key.
-// An OAuth access token never has it however much it names and whatever the account is, and a kind
-// this does not know has none either, so a new kind of credential starts without the override and is
-// given it here on purpose. It is the only way a feature obtains an Actor, so the override is decided
-// here, from the credential, and not by a feature passing a role. See docs/orgs_design.md.
-func (p Principal) Actor() store.Actor {
-	return store.ActorFor(p.UserID, p.Kind == KindSession || p.Kind == KindAPIKey)
+// Caller is who the store acts for on a route that serves a person's own standing: the principal's
+// account, reaching only the organizations it belongs to or administers. It is what every route that is
+// not declared platform-wide uses, whatever the credential and whatever the account is.
+func (p Principal) Caller() store.Caller {
+	return store.CallerFor(p.UserID, store.OwnOrgs())
+}
+
+// PlatformCaller is who the store acts for on a route declared platform-wide (an /api/admin route): the
+// principal's account, reaching every organization while it is a platform administrator, which the write
+// checks. The route is what declares it, never the credential: the declaration requires the administrator
+// role, and a gated write also needs an approval at the platform level. See docs/orgs_design.md.
+func (p Principal) PlatformCaller() store.Caller {
+	return store.CallerFor(p.UserID, store.AnyOrg())
 }

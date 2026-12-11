@@ -58,7 +58,7 @@ func scMakeAgent(t *testing.T, token, name string, agent, key []string) agCreate
 // TestAKeyAndItsAgentBoundWhatARequestMayDo: a key may do exactly the intersection of
 // its own scopes and its agent's, and routes that refuse agents refuse it regardless.
 //
-//nolint:paralleltest // shares one database
+//nolint:paralleltest,funlen // shares one database, and one scenario is read top to bottom
 func TestAKeyAndItsAgentBoundWhatARequestMayDo(t *testing.T) {
 	world := agNewPair(t, roleMember)
 
@@ -77,7 +77,7 @@ func TestAKeyAndItsAgentBoundWhatARequestMayDo(t *testing.T) {
 		{"read one", http.MethodGet, agItem(victim.Agent.ID), nil, http.StatusOK, "", false},
 		{"create: the key's bundle has it, the agent's list does not", http.MethodPost, pathAgent,
 			scCreateBody(t, "x", nil, nil), http.StatusForbidden, "insufficient_scope", true},
-		{"rename: refused to agents whatever they hold", http.MethodPatch, agItem(victim.Agent.ID),
+		{"rename: the key lacks the scope, so no approval is asked", http.MethodPatch, agItem(victim.Agent.ID),
 			[]byte(`{"name":"renamed"}`), http.StatusForbidden, "insufficient_scope", true},
 		{"revoke: the same", http.MethodDelete, agItem(victim.Agent.ID), nil, http.StatusForbidden, "insufficient_scope", true},
 	}
@@ -97,7 +97,8 @@ func TestAKeyAndItsAgentBoundWhatARequestMayDo(t *testing.T) {
 		})
 	}
 
-	// Agents are peers under their user: even with agent:update and agent:revoke they are refused.
+	// Agents are peers under their user: with agent:update and agent:revoke one may ask to rename or end another,
+	// but nothing happens until the user approves the exact request.
 	powerful := scMakeAgent(t, world.tokenB, "powerful",
 		[]string{scBundleUser}, []string{scBundleUser})
 
@@ -105,15 +106,57 @@ func TestAKeyAndItsAgentBoundWhatARequestMayDo(t *testing.T) {
 		method string
 		body   []byte
 	}{{http.MethodPatch, []byte(`{"name":"renamed"}`)}, {http.MethodDelete, nil}} {
-		got := scBearer(t, call.method, agItem(victim.Agent.ID), call.body, powerful.Key.Token)
-		got.expect(t, call.method+" by an agent holding the scope", http.StatusForbidden, "forbidden")
+		got := send(t, request{
+			method: call.method, path: agItem(victim.Agent.ID), body: call.body, bearer: powerful.Key.Token, noApprove: true,
+		})
+		got.expect(t, call.method+" by an agent holding the scope", http.StatusForbidden, codeApprovalNeeded)
 	}
 
 	if name := scalar(t, "SELECT name FROM agents WHERE id = ?", victim.Agent.ID); name != "victim" {
-		t.Errorf("a sibling was renamed by an agent: %q", name)
+		t.Errorf("a sibling was renamed by an agent before its user approved: %q", name)
 	}
 
 	expectCount(t, "agents WHERE id = ? AND revoked_at IS NULL", "1", victim.Agent.ID)
+
+	// With the user's approval, which send gets as the user at their own passkey, the same request goes through.
+	scBearer(t, http.MethodPatch, agItem(victim.Agent.ID), []byte(`{"name":"renamed"}`), powerful.Key.Token).
+		expect(t, "a rename the user approved", http.StatusOK, "")
+
+	if name := scalar(t, "SELECT name FROM agents WHERE id = ?", victim.Agent.ID); name != "renamed" {
+		t.Errorf("the approved rename did not apply: %q", name)
+	}
+}
+
+// TestAnUnsandboxedAgentActsOnItsSiblingsOnlyWithTheOwnersApproval: with the scope an agent may change or end a
+// sibling or itself, and each change is held for the owner's approval of that exact request.
+//
+//nolint:paralleltest // shares one database
+func TestAnUnsandboxedAgentActsOnItsSiblingsOnlyWithTheOwnersApproval(t *testing.T) {
+	world := agNewPair(t, roleMember)
+	acting := scMakeAgent(t, world.tokenB, "acting", []string{scBundleUser}, []string{scBundleUser})
+	sibling := scMakeAgent(t, world.tokenB, "sibling", nil, nil)
+
+	for _, tc := range []struct {
+		name, method string
+		target       string
+		body         []byte
+	}{
+		{"revoking a sibling", http.MethodDelete, sibling.Agent.ID, nil},
+		{"renaming a sibling", http.MethodPatch, sibling.Agent.ID, []byte(`{"name":"renamed"}`)},
+		{"revoking itself", http.MethodDelete, acting.Agent.ID, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			send(t, request{
+				method: tc.method, path: agItem(tc.target), body: tc.body, bearer: acting.Key.Token, noApprove: true,
+			}).expect(t, tc.name+" without approval", http.StatusForbidden, codeApprovalNeeded)
+			expectCount(t, "agents WHERE id IN (?, ?) AND revoked_at IS NULL", "2", acting.Agent.ID, sibling.Agent.ID)
+		})
+	}
+
+	send(t, request{method: http.MethodDelete, path: agItem(sibling.Agent.ID), bearer: acting.Key.Token}).
+		expect(t, "revoking a sibling the owner approved", http.StatusOK, "")
+	expectCount(t, "agents WHERE id = ? AND revoked_at IS NOT NULL", "1", sibling.Agent.ID)
+	expectCount(t, "agents WHERE id = ? AND revoked_at IS NULL", "1", acting.Agent.ID)
 }
 
 // TestAnAgentKeyReadsItsAgentsScopesLive: the agent's scopes are read on every

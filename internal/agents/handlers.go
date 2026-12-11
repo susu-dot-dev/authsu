@@ -45,6 +45,8 @@ const (
 
 	CodeAppScopesExceeded = "app_scopes_exceeded"
 
+	CodeAppScopesWidened = "app_scopes_widened"
+
 	CodeLabelLimit = "agent_label_limit_reached"
 )
 
@@ -56,9 +58,9 @@ const (
 // MaxBody is the largest request body any agent route reads, in bytes.
 const MaxBody = 8 << 10
 
-// Routes returns the agent routes; see docs/agents_design.md. Renaming and
-// revoking refuse agents whatever their scopes. It panics when a dependency is
-// nil.
+// Routes returns the agent routes; see docs/agents_design.md. Creating, changing and revoking an agent each need
+// the owner's approval of the exact request, so an agent exists, is widened or ends only with the person present,
+// whoever asks, an agent included (docs/approval_design.md). It panics when a dependency is nil.
 func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{
 		"Store": deps.Store == nil, "Now": deps.Now == nil, "NewID": deps.NewID == nil, "Entropy": deps.Entropy == nil,
@@ -72,10 +74,23 @@ func Routes(deps Deps) []auth.Route {
 
 	return []auth.Route{
 		declare(http.MethodGet, collectionPath, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), deps.list),
-		declare(http.MethodPost, collectionPath, auth.Needs(scope.AgentCreate).InSandbox().FromOAuth(), deps.create),
+		gated(http.MethodPost, collectionPath, auth.Needs(scope.AgentCreate).InSandbox().FromOAuth(),
+			auth.WithApproval(auth.LevelUser(), deps.parseCreateRequest, refuseAgent, deps.create)),
 		declare(http.MethodGet, itemPath, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), deps.get),
-		declare(http.MethodPatch, itemPath, auth.Needs(scope.AgentUpdate).WithoutAgents(), deps.patch),
-		declare(http.MethodDelete, itemPath, auth.Needs(scope.AgentRevoke).WithoutAgents(), deps.revoke),
+		gated(http.MethodPatch, itemPath, auth.Needs(scope.AgentUpdate).FromOAuth(),
+			auth.WithApproval(auth.LevelUser(), parsePatchRequest, refuseAgent, deps.patch)),
+		gated(http.MethodDelete, itemPath, auth.Needs(scope.AgentRevoke).FromOAuth(),
+			auth.WithApproval(auth.LevelUser(), parseRevokeRequest, refuseAgent, deps.revoke)),
+	}
+}
+
+// refuseAgent is the answer to an owner who may not ask for an approval over an agent: the route's own 404, which is
+// the same whether the agent is another's or unknown.
+func refuseAgent(err error) error { return noSuchAgent(err) }
+
+func gated(method, path string, access auth.Access, approved *auth.Gate) auth.Route {
+	return auth.Route{
+		Method: method, Path: path, MaxBody: MaxBody, Credential: auth.Authenticated, Access: access, Approved: approved,
 	}
 }
 
@@ -232,11 +247,15 @@ type Key struct {
 // request is a parsed create. Absent scope lists are nil, and sandbox and
 // recipient are zero values when not named.
 type request struct {
-	name      input.AgentName
-	labels    input.LabelSet
-	profile   input.AgentProfile
-	scopes    scope.List
-	keyScopes scope.List
+	name    input.AgentName
+	labels  input.LabelSet
+	profile input.AgentProfile
+	// askedScopes and askedKeyScopes are what the body named, nil when absent; scopes and keyScopes are the bounded
+	// lists resolveScopes decides, the only ones written.
+	askedScopes    *scope.List
+	askedKeyScopes *scope.List
+	scopes         scope.Issued
+	keyScopes      scope.Issued
 
 	appScopes input.AppScopeList
 	sandbox   input.SandboxID
@@ -259,12 +278,12 @@ func parseCreate(body createBody) result.Result[request] {
 		}).
 		Then(func(req request) (request, error) {
 			return parseOptionalScopes(body.Scopes).
-				Map(func(scopes scope.List) request { req.scopes = scopes; return req }).
+				Map(func(scopes *scope.List) request { req.askedScopes = scopes; return req }).
 				Get()
 		}).
 		Then(func(req request) (request, error) {
 			return parseOptionalScopes(body.KeyScopes).
-				Map(func(scopes scope.List) request { req.keyScopes = scopes; return req }).
+				Map(func(scopes *scope.List) request { req.askedKeyScopes = scopes; return req }).
 				Get()
 		}).
 		Then(func(req request) (request, error) {
@@ -287,15 +306,15 @@ func parseOptionalSandbox(raw *string) result.Result[input.SandboxID] {
 	return result.Of(input.ParseSandboxID(*raw))
 }
 
-// parseOptionalScopes returns nil for an absent list and a non-nil list for a
+// parseOptionalScopes returns nil for an absent list and a pointer to a non-nil list for a
 // present one, even if empty.
-func parseOptionalScopes(raw *[]string) result.Result[scope.List] {
+func parseOptionalScopes(raw *[]string) result.Result[*scope.List] {
 	if raw == nil {
-		return result.Ok(scope.List(nil))
+		return result.Ok[*scope.List](nil)
 	}
 
 	return result.Of(input.ParseScopeList(*raw)).
-		Map(func(parsed input.ScopeList) scope.List { return parsed.List() })
+		Map(func(parsed input.ScopeList) *scope.List { list := parsed.List(); return &list })
 }
 
 // creation is a planned create. scopes, sandbox and appScopes are set from the
@@ -306,7 +325,7 @@ type creation struct {
 	token  string
 	sealed string
 	// keyScopes is what the response reports for the key.
-	keyScopes scope.List
+	keyScopes scope.Issued
 	// scopes, sandbox and appScopes are set from the write's own result.
 	scopes scope.List
 	// sandbox is "" for none.
@@ -315,12 +334,45 @@ type creation struct {
 	appScopes audience.AppScopes
 }
 
-func (d Deps) create(call *auth.Call) result.Result[httpapi.Response] {
-	return httpapi.Decode[createBody](call.Request).
+// createSubject is what an approval of creating an agent covers: everything that sets what the new agent and its key
+// may do and where they live, as they are after the request is resolved against who asked, so an approval cannot be
+// spent on an agent that can do more. The token is sealed to the key named, or returned in the clear.
+type createSubject struct {
+	Action    string   `json:"action"`
+	Name      string   `json:"name"`
+	Labels    []string `json:"labels"`
+	Scopes    []string `json:"scopes"`
+	KeyScopes []string `json:"keyScopes"`
+	AppScopes []string `json:"appScopes"`
+	Sandbox   string   `json:"sandbox,omitempty"`
+	Profile   string   `json:"profile"`
+	// SealedTo is the key the agent's token is sealed to, so an approval cannot send it to another.
+	SealedTo string `json:"sealedTo,omitempty"`
+}
+
+// parseCreateRequest is the create route's parse: the body into a request resolved against who asked, which is what
+// the approval covers.
+func (d Deps) parseCreateRequest(call *auth.Call) (request, auth.Asked, error) {
+	req, err := httpapi.Decode[createBody](call.Request).
 		Then(func(body createBody) (request, error) { return d.parseRequest(call, body).Get() }).
 		Then(func(req request) (request, error) { return resolveScopes(call.Principal, req).Get() }).
 		Then(func(req request) (request, error) { return resolveSandbox(call.Principal, req).Get() }).
-		Then(func(req request) (creation, error) { return d.plan(call, req).Get() }).
+		Get()
+	if err != nil {
+		return request{}, auth.Asked{}, err //nolint:wrapcheck // every error in the chain is already classified
+	}
+
+	subject := createSubject{
+		Action: "create an agent and its API key", Name: req.name.String(), Labels: sortedLabels(req.labels),
+		Scopes: req.scopes.Claim(), KeyScopes: req.keyScopes.Claim(), AppScopes: req.appScopes.AppScopes().Claim(),
+		Sandbox: req.sandbox.String(), Profile: req.profile.JSON(), SealedTo: req.recipient.String(),
+	}
+
+	return req, auth.Asked{Subject: subject, Target: auth.NoTarget()}, nil
+}
+
+func (d Deps) create(call *auth.Call, req request) result.Result[httpapi.Response] {
+	return d.plan(call, req).
 		Then(func(plan creation) (creation, error) { return d.write(call, plan).Get() }).
 		MapErr(createRefused).
 		Map(respondCreated).
@@ -348,52 +400,42 @@ func (d Deps) write(call *auth.Call, plan creation) result.Result[creation] {
 }
 
 // resolveScopes decides the scope lists of the new agent and its key from who
-// is asking (docs/permissions_design.md).
+// is asking (docs/permissions_design.md). Every list leaves here as a scope.Issued, the
+// only form the store accepts, so none is written without a bound.
 func resolveScopes(who auth.Principal, req request) result.Result[request] {
-	if who.Kind == auth.KindOAuthAccess {
-		return resolveOAuthScopes(who, req)
+	if who.Kind != auth.KindOAuthAccess && who.AgentID != "" {
+		return resolveDelegated(who, req)
 	}
 
-	if who.AgentID == "" {
-		return result.Ok(userScopes(req))
-	}
+	return who.Issue(auth.UserChooses, req.askedScopes, DefaultScopes()).
+		MapErr(exceededAsOAuth).
+		Then(func(issued scope.Issued) (request, error) {
+			req.scopes = issued
 
-	if req.scopes != nil {
+			return who.Issue(auth.UserChooses, req.askedKeyScopes, DefaultScopes()).
+				MapErr(exceededAsOAuth).
+				Map(func(key scope.Issued) request { req.keyScopes = key; return req }).
+				Get()
+		})
+}
+
+// resolveDelegated is a create by an agent's own key: the new agent is a copy of the creating agent, set in the write,
+// so the request may not choose its list, and the new key is bounded by the creating key's list.
+func resolveDelegated(who auth.Principal, req request) result.Result[request] {
+	if req.askedScopes != nil {
 		return result.Fail[request](scopesInherited())
 	}
 
-	req.scopes = who.AgentScope
+	req.scopes = scope.Unbounded(who.AgentScope)
 
-	if req.keyScopes == nil {
-		req.keyScopes = who.Scope
-
-		return result.Ok(req)
-	}
-
-	if !who.MayIssue(req.keyScopes) {
-		return result.Fail[request](keyScopesExceeded())
-	}
-
-	return result.Ok(req)
+	return who.IssueKeyOnly(req.askedKeyScopes).
+		MapErr(func(error) error { return keyScopesExceeded() }).
+		Map(func(key scope.Issued) request { req.keyScopes = key; return req })
 }
 
-// resolveOAuthScopes bounds a create through an OAuth token by the intersection
-// of the token's list and its agent's (docs/permissions_design.md).
-func resolveOAuthScopes(who auth.Principal, req request) result.Result[request] {
-	if req.scopes == nil {
-		req.scopes = who.Common()
-	}
-
-	if req.keyScopes == nil {
-		req.keyScopes = who.Common()
-	}
-
-	if !who.MayIssueWithAgent(req.scopes) || !who.MayIssueWithAgent(req.keyScopes) {
-		return result.Fail[request](oauthScopesExceeded())
-	}
-
-	return result.Ok(req)
-}
+// exceededAsOAuth is the answer to Issue on this path, whose only refusal is a list beyond the bound, and which only
+// an OAuth access token can meet: a user chooses freely and an agent's key is handled by resolveDelegated.
+func exceededAsOAuth(error) error { return oauthScopesExceeded() }
 
 func oauthScopesExceeded() *apierr.Error {
 	return apierr.New(apierr.Forbidden, CodeOAuthScopesExceeded,
@@ -440,18 +482,6 @@ func oauthNeedsSandbox() *apierr.Error {
 func sandboxInherited() *apierr.Error {
 	return apierr.New(apierr.Forbidden, CodeSandboxInherited,
 		"an agent creates agents in its own sandbox and may not choose another")
-}
-
-func userScopes(req request) request {
-	if req.scopes == nil {
-		req.scopes = DefaultScopes()
-	}
-
-	if req.keyScopes == nil {
-		req.keyScopes = DefaultScopes()
-	}
-
-	return req
 }
 
 // createRefused maps the store's refusals of a create to the client's answer.
@@ -507,7 +537,7 @@ func (d Deps) plan(call *auth.Call, req request) result.Result[creation] {
 
 	return result.Ok(creation{
 		agent: store.NewAgent{
-			ID: id, Owner: owner, Name: req.name, Scopes: req.scopes.JSON(), KeyScope: req.keyScopes.JSON(),
+			ID: id, Owner: owner, Name: req.name, Scopes: req.scopes, KeyScope: req.keyScopes,
 			Labels: req.labels, Profile: req.profile, CreatedBy: creator(call.Principal), Sandbox: req.sandbox,
 			AppScopes: req.appScopes.AppScopes(), AppScopesBoundBy: call.Principal.AgentID,
 			MaxActive: MaxAgentsPerUser,
@@ -585,14 +615,72 @@ type change struct {
 	labels    input.LabelPatch
 }
 
-func (d Deps) patch(call *auth.Call) result.Result[httpapi.Response] {
-	return httpapi.Decode[patchBody](call.Request).
-		Then(parsePatch).
-		Then(func(c change) (store.Agent, error) {
-			return d.Store.PatchAgent(call.Request.Context, call.Principal.UserID, call.ID(), store.AgentPatch{
-				Name: c.name, Profile: c.profile, AppScopes: c.appScopes, Labels: c.labels, MaxLabels: input.MaxLabelsPerAgent,
-			})
-		}).
+// patchSubject is what an approval of changing an agent covers: each thing the request changes and to what, so an
+// approval to rename an agent is not one to give it other app scopes. A part the request leaves alone is absent.
+type patchSubject struct {
+	Action       string    `json:"action"`
+	Agent        string    `json:"agent"`
+	Name         *string   `json:"name,omitempty"`
+	Profile      *string   `json:"profile,omitempty"`
+	AppScopes    *[]string `json:"appScopes,omitempty"`
+	AddLabels    []string  `json:"addLabels,omitempty"`
+	RemoveLabels []string  `json:"removeLabels,omitempty"`
+}
+
+func labelTexts(labels []input.Label) []string {
+	text := make([]string, len(labels))
+	for i, label := range labels {
+		text[i] = label.String()
+	}
+
+	slices.Sort(text)
+
+	return text
+}
+
+// parsePatchRequest is the change route's parse: the agent is named by the id the boundary parsed, and what to
+// change by the body, which is what the approval covers.
+func parsePatchRequest(call *auth.Call) (change, auth.Asked, error) {
+	id := call.ID()
+
+	c, err := httpapi.Decode[patchBody](call.Request).Then(parsePatch).Get()
+	if err != nil {
+		return change{}, auth.Asked{}, err //nolint:wrapcheck // every error in the chain is already classified
+	}
+
+	subject := patchSubject{
+		Action: "change an agent", Agent: id.String(), AddLabels: labelTexts(c.labels.Add()),
+		RemoveLabels: labelTexts(c.labels.Remove()),
+	}
+
+	if c.name != nil {
+		name := c.name.String()
+		subject.Name = &name
+	}
+
+	if c.profile != nil {
+		profile := c.profile.JSON()
+		subject.Profile = &profile
+	}
+
+	if c.appScopes != nil {
+		appScopes := c.appScopes.Claim()
+		subject.AppScopes = &appScopes
+	}
+
+	return c, auth.Asked{Subject: subject, Target: auth.AgentTarget(id)}, nil
+}
+
+func (d Deps) patch(call *auth.Call, c change) result.Result[httpapi.Response] {
+	event := call.Audit(store.EventAgentUpdate).Target(call.ID().String())
+
+	return result.Of(d.Store.PatchAgent(call.Request.Context, call.Principal.UserID, call.ID(), store.AgentPatch{
+		Name: c.name, Profile: c.profile, AppScopes: c.appScopes, Labels: c.labels, MaxLabels: input.MaxLabelsPerAgent,
+		// Only the person at a passkey session widens what an agent may do at the app. Everything else, an agent's
+		// key and an OAuth token included, may take scopes away and never add: an approval confirms a request, it
+		// is not a bound (docs/permissions_design.md).
+		NarrowOnly: call.Principal.Kind != auth.KindSession,
+	}, d.Now(), event)).
 		MapErr(patchFailed).
 		Check(func(agent store.Agent) error {
 			if agent.RevokedAt != nil {
@@ -674,6 +762,8 @@ func patchFailed(err error) error {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return noSuchAgent(err)
+	case errors.Is(err, store.ErrAppScopesExceeded):
+		return appScopesWidened(err)
 	case errors.Is(err, store.ErrConflict):
 		return labelLimit(err)
 	default:
@@ -681,16 +771,37 @@ func patchFailed(err error) error {
 	}
 }
 
+func appScopesWidened(cause error) *apierr.Error {
+	return apierr.New(apierr.Forbidden, CodeAppScopesWidened,
+		"only a signed-in session may add app scopes to an agent: this credential may only take them away").
+		WithCause(cause)
+}
+
 func labelLimit(cause error) *apierr.Error {
 	return apierr.New(apierr.Conflict, CodeLabelLimit,
 		fmt.Sprintf("an agent may have at most %d labels", input.MaxLabelsPerAgent)).WithCause(cause)
 }
 
-func (d Deps) revoke(call *auth.Call) result.Result[httpapi.Response] {
-	now := d.Now()
-	event := call.Audit(store.EventAgentRevoke).Target(call.ID().String())
+// revokeSubject is what an approval of revoking an agent covers.
+type revokeSubject struct {
+	Action string `json:"action"`
+	Agent  string `json:"agent"`
+}
 
-	return result.Of(d.Store.RevokeAgent(call.Request.Context, call.Principal.UserID, call.ID(), now, event)).
+// parseRevokeRequest is the revoke route's parse: the agent is named by the id the boundary parsed.
+func parseRevokeRequest(call *auth.Call) (input.ID, auth.Asked, error) {
+	id := call.ID()
+
+	return id, auth.Asked{
+		Subject: revokeSubject{Action: "revoke an agent and its keys", Agent: id.String()}, Target: auth.AgentTarget(id),
+	}, nil
+}
+
+func (d Deps) revoke(call *auth.Call, id input.ID) result.Result[httpapi.Response] {
+	now := d.Now()
+	event := call.Audit(store.EventAgentRevoke).Target(id.String())
+
+	return result.Of(d.Store.RevokeAgent(call.Request.Context, call.Principal.UserID, id, now, event)).
 		MapErr(notFound).
 		Map(func(stored store.Agent) Agent { return d.present(call.Request, stored) }).
 		Map(func(out Agent) httpapi.Response { return httpapi.JSON(http.StatusOK, out) })

@@ -16,9 +16,8 @@ import (
 
 // The ids of the keys the audit tests create.
 const (
-	auditKeyOne   = "01900000-0000-7000-8000-000000000e01"
-	auditKeyTwo   = "01900000-0000-7000-8000-000000000e02"
-	auditKeyScope = `["key:read"]`
+	auditKeyOne = "01900000-0000-7000-8000-000000000e01"
+	auditKeyTwo = "01900000-0000-7000-8000-000000000e02"
 )
 
 // TestRevokeRecordsOneEventPerRevocation: a revocation writes its event, a repeat of a grant revocation writes
@@ -139,7 +138,7 @@ func TestEventStoresOnlyWhatItWasGiven(t *testing.T) {
 	event := anEvent(store.EventKeyCreate)
 
 	err := db.store().CreateKey(t.Context(), store.NewKey{
-		ID: auditKeyOne, Owner: sqOwner, Name: mustKeyName(t, "k"), Scope: auditKeyScope, Hash: hashOf(80),
+		ID: auditKeyOne, Owner: sqOwner, Name: mustKeyName(t, "k"), Scope: issuedOf("key:read"), Hash: hashOf(80),
 		ExpiresAt: farFuture, MaxActive: 5, CreatedAt: now, Audit: event,
 	})
 	if err != nil {
@@ -161,7 +160,7 @@ func TestEventStoresOnlyWhatItWasGiven(t *testing.T) {
 	bare.Client = input.ParseClient(input.ClientFacts{})
 
 	err = db.store().CreateKey(t.Context(), store.NewKey{
-		ID: auditKeyTwo, Owner: sqOwner, Name: mustKeyName(t, "k2"), Scope: auditKeyScope, Hash: hashOf(81),
+		ID: auditKeyTwo, Owner: sqOwner, Name: mustKeyName(t, "k2"), Scope: issuedOf("key:read"), Hash: hashOf(81),
 		ExpiresAt: farFuture, MaxActive: 5, CreatedAt: now, Audit: bare,
 	})
 	if err != nil {
@@ -201,7 +200,7 @@ func TestAWriteWithoutItsEventFails(t *testing.T) {
 	db.seedWorld()
 
 	err := db.store().CreateKey(t.Context(), store.NewKey{
-		ID: auditKeyOne, Owner: sqOwner, Name: mustKeyName(t, "unaudited"), Scope: auditKeyScope, Hash: hashOf(82),
+		ID: auditKeyOne, Owner: sqOwner, Name: mustKeyName(t, "unaudited"), Scope: issuedOf("key:read"), Hash: hashOf(82),
 		ExpiresAt: farFuture, MaxActive: 5, CreatedAt: now, Audit: store.Audit{},
 	})
 	if err == nil {

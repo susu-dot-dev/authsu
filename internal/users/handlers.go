@@ -129,10 +129,12 @@ type revokeSubject struct {
 }
 
 // parseRevoke is the route's parse: the account is named by the id the boundary parsed.
-func parseRevoke(call *auth.Call) (input.ID, auth.Subject, error) {
+func parseRevoke(call *auth.Call) (input.ID, auth.Asked, error) {
 	id := call.ID()
 
-	return id, revokeSubject{Action: "revoke an account", User: id.String()}, nil
+	return id, auth.Asked{
+		Subject: revokeSubject{Action: "revoke an account", User: id.String()}, Target: auth.PlatformTarget(),
+	}, nil
 }
 
 // revoke answers DELETE /api/user/{id}. Revoking a revoked account succeeds and
@@ -142,7 +144,7 @@ func (h handlers) revoke(call *auth.Call, id input.ID) result.Result[httpapi.Res
 	// The event is in the history of the account revoked, with the administrator as its actor.
 	event := call.Audit(store.EventUserRevoke).For(id.String()).Target(id.String())
 
-	return result.Of(h.store.RevokeUser(call.Request.Context, id, call.Principal.Actor(), now, event)).
+	return result.Of(h.store.RevokeUser(call.Request.Context, id, call.Principal.PlatformCaller(), now, event)).
 		MapErr(outcome).
 		Map(func(stored store.User) User { return h.present(call.Request, stored) }).
 		Map(ok)
