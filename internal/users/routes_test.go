@@ -22,8 +22,6 @@ func TestRouteDeclarations(t *testing.T) {
 		method string
 		path   string
 		scope  scope.Scope
-		// noAgents: revoking an account is for a person.
-		noAgents bool
 		// stepUp: revoking an account is permanent, so it needs an administrator's approval of the exact request.
 		stepUp bool
 	}{
@@ -32,7 +30,7 @@ func TestRouteDeclarations(t *testing.T) {
 		{name: "get", method: http.MethodGet, path: "/api/user/{id}", scope: scope.UserRead},
 		{
 			name: "revoke", method: http.MethodDelete, path: "/api/user/{id}", scope: scope.UserRevoke,
-			noAgents: true, stepUp: true,
+			stepUp: true,
 		},
 	}
 
@@ -46,19 +44,19 @@ func TestRouteDeclarations(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			checkDeclared(t, declared[i], tc.method, tc.path, tc.scope, tc.noAgents, tc.stepUp)
+			checkDeclared(t, declared[i], tc.method, tc.path, tc.scope, tc.stepUp)
 		})
 	}
 }
 
-func checkDeclared(t *testing.T, got auth.Route, method, path string, needs scope.Scope, noAgents, stepUp bool) {
+func checkDeclared(t *testing.T, got auth.Route, method, path string, needs scope.Scope, stepUp bool) {
 	t.Helper()
 
 	if got.Method != method || got.Path != path {
 		t.Errorf("route = %s %s, want %s %s", got.Method, got.Path, method, path)
 	}
 
-	want := wantedAccess(needs, noAgents)
+	want := auth.Needs(needs).FromOAuth()
 
 	if got.Credential != auth.Authenticated || got.Access != want {
 		t.Errorf("Credential = %v, Access = %+v, want Authenticated and %+v", got.Credential, got.Access, want)
@@ -77,16 +75,6 @@ func checkDeclared(t *testing.T, got auth.Route, method, path string, needs scop
 	if got.MaxBody <= 0 || got.MaxBody > 1024 {
 		t.Errorf("MaxBody = %d, want a small positive cap", got.MaxBody)
 	}
-}
-
-// wantedAccess is the access a route that needs the scope is declared with.
-func wantedAccess(needs scope.Scope, noAgents bool) auth.Access {
-	want := auth.Needs(needs).FromOAuth()
-	if noAgents {
-		want = want.WithoutAgents()
-	}
-
-	return want
 }
 
 func TestRoutesRefuseMissingDependencies(t *testing.T) {

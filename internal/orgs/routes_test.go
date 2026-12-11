@@ -25,12 +25,7 @@ type catalogRoute struct {
 	// body is a body the route accepts, or "".
 	body  string
 	scope scope.Scope
-	// reads is true for a route an agent may use when its scopes allow, and false
-	// for one that refuses every agent.
-	reads bool
-	// grant is true for a route an OAuth access token may use. On a route that
-	// refuses agents a token the user holds passes (it has no agent) and a token an
-	// agent holds does not, as an agent's API key does not.
+	// grant is true for a route an OAuth access token may use.
 	grant bool
 	// limit is the body cap the route must declare.
 	limit int64
@@ -45,31 +40,30 @@ const (
 func catalog() []catalogRoute {
 	return []catalogRoute{
 		{name: "create sandbox", method: http.MethodPost, path: "/api/org", target: "/api/org",
-			body: `{"name":"Scratch"}`, scope: scope.SandboxCreate, reads: false, grant: true, limit: bodyCap},
+			body: `{"name":"Scratch"}`, scope: scope.SandboxCreate, grant: true, limit: bodyCap},
 		{name: "list orgs", method: http.MethodGet, path: "/api/org", target: "/api/org",
-			scope: scope.OrgRead, reads: true, grant: true, limit: smallCap},
+			scope: scope.OrgRead, grant: true, limit: smallCap},
 		{name: "get org", method: http.MethodGet, path: "/api/org/{id}", target: "/api/org/" + orgID,
-			scope: scope.OrgRead, reads: true, grant: true, limit: smallCap},
+			scope: scope.OrgRead, grant: true, limit: smallCap},
 		{name: "rename org", method: http.MethodPatch, path: "/api/org/{id}", target: "/api/org/" + orgID,
-			body: `{"name":"New"}`, scope: scope.OrgUpdate, reads: false, grant: true, limit: bodyCap},
+			body: `{"name":"New"}`, scope: scope.OrgUpdate, grant: true, limit: bodyCap},
 		{name: "delete sandbox", method: http.MethodDelete, path: "/api/org/{id}", target: "/api/org/" + orgID,
-			scope: scope.SandboxRevoke, reads: false, grant: true, limit: smallCap},
+			scope: scope.SandboxRevoke, grant: true, limit: smallCap},
 		{name: "directory", method: http.MethodPost, path: "/api/org/{id}/directory",
 			target: "/api/org/" + orgID + "/directory",
-			body:   `{"query":"Pe"}`, scope: scope.DirectoryRead, reads: true, grant: true, limit: smallCap},
+			body:   `{"query":"Pe"}`, scope: scope.DirectoryRead, grant: true, limit: smallCap},
 		{name: "list members", method: http.MethodGet, path: "/api/org/{id}/member", target: "/api/org/" + orgID + "/member",
-			scope: scope.MemberRead, reads: true, grant: true, limit: smallCap},
+			scope: scope.MemberRead, grant: true, limit: smallCap},
 		{name: "set member admin", method: http.MethodPatch, path: "/api/member/{id}", target: "/api/member/" + otherID,
-			body: `{"admin":true}`, scope: scope.MemberUpdate, reads: false, grant: true, limit: smallCap},
+			body: `{"admin":true}`, scope: scope.MemberUpdate, grant: true, limit: smallCap},
 		{name: "revoke member", method: http.MethodDelete, path: "/api/member/{id}", target: "/api/member/" + otherID,
-			scope: scope.MemberRevoke, reads: false, grant: true, limit: smallCap},
+			scope: scope.MemberRevoke, grant: true, limit: smallCap},
 	}
 }
 
 // TestRouteDeclarations is the permission-confusion test: each route needs a
-// credential and exactly its own scope, refuses agents unless it only reads, and
-// never opts in to a sandbox. None is an admin scope: the store decides who looks
-// after an organization, so the role gate never turns a member away.
+// credential and exactly its own scope, and never opts in to a sandbox. None is an admin scope: the store decides
+// who looks after an organization, so the role gate never turns a member away.
 func TestRouteDeclarations(t *testing.T) {
 	t.Parallel()
 
@@ -92,9 +86,6 @@ func TestRouteDeclarations(t *testing.T) {
 // wantAccess is the access a catalog entry must declare.
 func wantAccess(tc catalogRoute) auth.Access {
 	want := auth.Needs(tc.scope)
-	if !tc.reads {
-		want = want.WithoutAgents()
-	}
 
 	if tc.grant {
 		want = want.FromOAuth()
@@ -170,9 +161,8 @@ type outcome struct {
 type callerKind struct {
 	name string
 	send func(r *rig, route catalogRoute) request
-	// outcome says what the boundary must answer on a route that changes
-	// something, and reading what it must answer on one that only reads.
-	changing, reading outcome
+	// outcome says what the boundary must answer.
+	outcome outcome
 }
 
 // TestCredentialMatrix is the boundary seen through every route: a credential
@@ -187,10 +177,7 @@ func TestCredentialMatrix(t *testing.T) {
 			t.Run(route.name+"/"+caller.name, func(t *testing.T) {
 				t.Parallel()
 
-				want := caller.changing
-				if route.reads {
-					want = caller.reading
-				}
+				want := caller.outcome
 
 				rg := newRig(t)
 				rec := rg.serve(caller.send(rg, route))
@@ -232,7 +219,6 @@ func keyed(r *rig, route catalogRoute, spec keySpec) request {
 
 // callerKinds are the credentials the matrix tries on every route.
 func callerKinds() []callerKind {
-	forbidden := outcome{status: http.StatusForbidden, code: auth.CodeForbidden}
 	lacks := outcome{status: http.StatusForbidden, code: auth.CodeInsufficientScope}
 	confined := outcome{status: http.StatusForbidden, code: auth.CodeSandboxConfined}
 	unauth := outcome{status: http.StatusUnauthorized, code: auth.CodeUnauthenticated}
@@ -245,30 +231,29 @@ func callerKinds() []callerKind {
 	}
 
 	return []callerKind{
-		{name: "no credential", changing: unauth, reading: unauth,
+		{name: "no credential", outcome: unauth,
 			send: func(_ *rig, route catalogRoute) request {
 				return request{method: route.method, target: route.target, body: route.body}
 			}},
-		{name: "a user key with only another scope", changing: lacks, reading: lacks,
+		{name: "a user key with only another scope", outcome: lacks,
 			send: func(r *rig, route catalogRoute) request {
 				return keyed(r, route, keySpec{scope: scopes(scope.AgentRead)})
 			}},
-		{name: "a user key with the scope", changing: runs, reading: runs,
+		{name: "a user key with the scope", outcome: runs,
 			send: func(r *rig, route catalogRoute) request {
 				return keyed(r, route, keySpec{scope: scopes(route.scope)})
 			}},
-		// An agent never changes organizations, whatever its scopes, and may read
-		// them when it has the scope.
-		{name: "an agent key with the scope", changing: forbidden, reading: runs,
+		// An agent is judged by its scopes like anyone else.
+		{name: "an agent key with the scope", outcome: runs,
 			send: func(r *rig, route catalogRoute) request { return keyed(r, route, agentOf(route, "")) }},
-		{name: "an agent key whose agent lacks the scope", changing: lacks, reading: lacks,
+		{name: "an agent key whose agent lacks the scope", outcome: lacks,
 			send: func(r *rig, route catalogRoute) request {
 				spec := agentOf(route, "")
 				spec.agentScopes = scopes(scope.AgentRead)
 
 				return keyed(r, route, spec)
 			}},
-		{name: "an agent of a sandbox with the scope", changing: confined, reading: confined,
+		{name: "an agent of a sandbox with the scope", outcome: confined,
 			send: func(r *rig, route catalogRoute) request { return keyed(r, route, agentOf(route, sandboxID)) }},
 	}
 }
@@ -364,8 +349,7 @@ type bundleCaller struct {
 // TestBundlesAtTheCatalog is the bundle half of the credential matrix: a user's
 // default key has every route's scope but member:revoke, which it has only when
 // it names it; a key with the session bundle has all; and an agent, whatever it
-// holds, is refused (forbidden) on every route that changes something it holds,
-// and lacks the scope (insufficient scope) on one it does not.
+// holds, is judged by its scopes alone.
 func TestBundlesAtTheCatalog(t *testing.T) {
 	t.Parallel()
 
@@ -412,8 +396,6 @@ func TestBundlesAtTheCatalog(t *testing.T) {
 				switch {
 				case !slices.Contains(caller.holds, route.scope):
 					wantRefused(t, rg, rec, auth.CodeInsufficientScope)
-				case caller.agent && !route.reads:
-					wantRefused(t, rg, rec, auth.CodeForbidden)
 				case len(rg.store.calls) != 1:
 					t.Errorf("= %d, store calls = %q, want the route to run once", rec.Code, rg.store.calls)
 				}

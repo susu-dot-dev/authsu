@@ -78,7 +78,7 @@ func Routes(deps Deps) []auth.Route {
 		},
 		{
 			Method: http.MethodDelete, Path: itemPath, MaxBody: maxBody,
-			Credential: auth.Authenticated, Access: auth.Needs(scope.UserRevoke).WithoutAgents().FromOAuth(),
+			Credential: auth.Authenticated, Access: auth.Needs(scope.UserRevoke).FromOAuth(),
 			Approved: auth.WithApproval(parseRevoke, api.revoke),
 		},
 	}

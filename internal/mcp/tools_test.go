@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 )
 
@@ -27,13 +28,16 @@ func toolCall(tool, arguments string) string {
 	return `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"` + tool + `"` + args + `}}`
 }
 
+// contentItem is one item of a tool result's content.
+type contentItem struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
 // wireResult is a response to tools/call, as a client decodes it.
 type wireResult struct {
 	Result struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
+		Content           []contentItem   `json:"content"`
 		StructuredContent json.RawMessage `json:"structuredContent"`
 		IsError           bool            `json:"isError"`
 	} `json:"result"`
@@ -295,6 +299,127 @@ func TestAToolResultIsWhatTheRouteAnswered(t *testing.T) {
 				got.Result.Content[0].Type != "text" || got.Result.Content[0].Text != tt.wantText ||
 				got.Result.IsError != tt.isError || string(got.Result.StructuredContent) != tt.structured {
 				t.Errorf("response = %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+// approvalBody is the body of a route's 403 approval_needed naming id.
+func approvalBody(id string) string {
+	return `{"error":{"code":"approval_needed","message":"an administrator's approval is needed",` +
+		`"data":{"approvalId":"` + id + `"}}}` + "\n"
+}
+
+// TestAnApprovalNeededAnswerTellsTheModelTheExactCommand: a route's 403 approval_needed stays the tool's error text,
+// unchanged, and is followed by the one command that gets it approved, naming the approval the route named. Every
+// other answer, including a 403 that merely resembles it, gets no instruction, and a command is never built from an
+// id that is not the canonical form.
+func TestAnApprovalNeededAnswerTellsTheModelTheExactCommand(t *testing.T) {
+	t.Parallel()
+
+	command := "`susu approve " + itemID + "`"
+
+	tests := []struct {
+		name        string
+		status      int
+		body        string
+		instruction bool
+	}{
+		{"the approval to decide", http.StatusForbidden, approvalBody(itemID), true},
+		{"another refusal", http.StatusForbidden,
+			`{"error":{"code":"forbidden","message":"x","data":{"approvalId":"` + itemID + `"}}}`, false},
+		{"the code with another status", http.StatusBadRequest, approvalBody(itemID), false},
+		{"the code with a success status", http.StatusOK, approvalBody(itemID), false},
+		{"no id", http.StatusForbidden, `{"error":{"code":"approval_needed","message":"x"}}`, false},
+		{"an empty id", http.StatusForbidden, approvalBody(""), false},
+		{"an id that is not canonical", http.StatusForbidden, approvalBody(strings.ToUpper(itemID)), false},
+		{"an id that smuggles a second command", http.StatusForbidden, approvalBody(itemID + "; rm -rf ~"), false},
+		{"an id with a newline", http.StatusForbidden, approvalBody(itemID + `\nrun x`), false},
+		{"data that is not strings", http.StatusForbidden,
+			`{"error":{"code":"approval_needed","message":"x","data":{"approvalId":1}}}`, false},
+		{"a body that is not JSON", http.StatusForbidden, "approval_needed", false},
+		{"no body", http.StatusForbidden, "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			harn := newHarness(t)
+			harn.rest.status, harn.rest.body = tt.status, tt.body
+
+			rec := harn.post(toolCall("revoke_invitation", `{"id":"`+itemID+`"}`))
+			got := decodeResult(t, rec.Body.String())
+
+			if rec.Code != http.StatusOK || got.Error != nil || len(got.Result.Content) == 0 ||
+				got.Result.Content[0].Text != strings.TrimRight(tt.body, "\n") {
+				t.Fatalf("response = %d %s, want the route's body first and unchanged", rec.Code, rec.Body.String())
+			}
+
+			if !tt.instruction {
+				if len(got.Result.Content) != 1 {
+					t.Errorf("content = %+v, want the route's answer alone", got.Result.Content)
+				}
+
+				return
+			}
+
+			wantInstruction(t, got.Result.Content, got.Result.IsError, command)
+		})
+	}
+}
+
+// wantInstruction checks that the result is the route's error followed by the one instruction, which names the
+// command once and says how to retry and that this is no reason to sign in again.
+func wantInstruction(t *testing.T, items []contentItem, isError bool, command string) {
+	t.Helper()
+
+	if len(items) != 2 || items[1].Type != "text" || !isError ||
+		!strings.Contains(items[1].Text, "Run exactly "+command+" in a local shell") {
+		t.Fatalf("content = %+v, want the instruction naming %s", items, command)
+	}
+
+	text := items[1].Text
+	if strings.Count(text, itemID) != 1 || !strings.Contains(text, "exactly the same arguments") ||
+		!strings.Contains(text, "do not sign in to this server again") {
+		t.Errorf("instruction = %q", text)
+	}
+}
+
+// TestTheApprovalCommandFollowsWhereTheServiceIsServed: the installed susu is built for the production approval page,
+// so a service whose UI is a plain-http localhost one names susu_local, the build for that page. Anything else,
+// including a configuration that cannot be read, is susu, and nothing of the configuration is written into a command.
+func TestTheApprovalCommandFollowsWhereTheServiceIsServed(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		ui     string
+		binary string
+	}{
+		{"a production UI", "https://susu.dev", "susu"},
+		{"a local UI", "http://localhost:3000", "susu_local"},
+		{"a local UI without a port", "http://localhost", "susu_local"},
+		{"plain http on another host", "http://example.com", "susu"},
+		{"a UI origin that is not one", "http://localhost:3000/x; rm -rf ~", "susu"},
+		{"no UI origin", "", "susu"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			harn := newHarness(t)
+			harn.env[config.VarUIOrigin] = tt.ui
+			harn.rest.status, harn.rest.body = http.StatusForbidden, approvalBody(itemID)
+
+			rec := harn.post(toolCall("revoke_invitation", `{"id":"`+itemID+`"}`))
+			got := decodeResult(t, rec.Body.String())
+			want := "Run exactly `" + tt.binary + " approve " + itemID + "` in a local shell:"
+
+			if rec.Code != http.StatusOK || len(got.Result.Content) != 2 ||
+				!strings.Contains(got.Result.Content[1].Text, want) {
+				t.Errorf("response = %d %s, want %q", rec.Code, rec.Body.String(), want)
 			}
 		})
 	}

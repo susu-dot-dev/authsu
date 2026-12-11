@@ -393,15 +393,13 @@ type refusal struct {
 	calls int
 }
 
-// expectedAccess is the order of the boundary's checks: the role for an admin scope, then the scope, then agents.
+// expectedAccess is the order of the boundary's checks: the role for an admin scope, then the scope.
 func expectedAccess(route accessRoute, cred credentialCase, role string) refusal {
 	switch {
 	case scope.IsAdmin(route.needs) && role != roleAdmin:
 		return refusal{status: http.StatusForbidden, code: auth.CodeForbidden, calls: 1}
 	case !slices.Contains(cred.holds, route.needs):
 		return refusal{status: http.StatusForbidden, code: auth.CodeInsufficientScope, calls: 1}
-	case cred.agent:
-		return refusal{status: http.StatusForbidden, code: auth.CodeForbidden, calls: 1}
 	default:
 		return refusal{status: http.StatusNotFound, code: "_not_found", calls: 2}
 	}

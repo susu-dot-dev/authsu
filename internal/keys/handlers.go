@@ -33,7 +33,7 @@ const (
 // MaxBody is the largest request body any key route reads, in bytes.
 const MaxBody = 8 << 10
 
-// Routes returns the key routes. Issuing, renaming and revoking refuse agents.
+// Routes returns the key routes. Issuing, renaming and revoking refuse agents: a key is a credential.
 // It panics when a dependency is nil.
 func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{

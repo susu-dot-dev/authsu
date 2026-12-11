@@ -29,20 +29,18 @@ type gatedRoute struct {
 	scope, tool, arguments string
 	// change is a fragment of the statement the change runs.
 	change string
-	// noAgents is whether the route refuses an agent's credential.
-	noAgents bool
 }
 
 func gatedRoutes() []gatedRoute {
 	return []gatedRoute{
 		{
 			name: revokeUserName, method: http.MethodDelete, path: "/api/user/" + someID, scope: scopeUserRevoke,
-			tool: "revoke_user", arguments: `{"id":"` + someID + `"}`, change: selectTarget, noAgents: true,
+			tool: "revoke_user", arguments: `{"id":"` + someID + `"}`, change: selectTarget,
 		},
 		{
 			name: revokeInvitationName, method: http.MethodDelete, path: "/api/invitation/" + someID,
 			scope: "invitation:revoke", tool: "revoke_invitation", arguments: `{"id":"` + someID + `"}`,
-			change: revokeToken, noAgents: false,
+			change: revokeToken,
 		},
 	}
 }
@@ -151,7 +149,7 @@ func toolError(t *testing.T, rec *httptest.ResponseRecorder) (string, map[string
 	var got mcpResult
 
 	err := json.Unmarshal(rec.Body.Bytes(), &got)
-	if rec.Code != http.StatusOK || err != nil || !got.Result.IsError || len(got.Result.Content) != 1 {
+	if rec.Code != http.StatusOK || err != nil || !got.Result.IsError || len(got.Result.Content) == 0 {
 		t.Fatalf("response = %d %s (%v), want a tool error", rec.Code, rec.Body.String(), err)
 	}
 
@@ -196,6 +194,39 @@ func TestAGatedMCPToolWithoutAnApprovalReportsItAndWritesNothing(t *testing.T) {
 			if h.ran(route.change) || !h.ran(insertApproval) {
 				t.Errorf("the change ran = %t and a pending approval was stored = %t, want false and true",
 					h.ran(route.change), h.ran(insertApproval))
+			}
+		})
+	}
+}
+
+// TestAGatedMCPToolNamesTheCommandThatApprovesIt: the tool result tells the model to run `susu approve` with the
+// id of the approval the route stored, the same one its error names.
+func TestAGatedMCPToolNamesTheCommandThatApprovesIt(t *testing.T) {
+	t.Parallel()
+
+	for _, route := range gatedRoutes() {
+		t.Run(route.tool, func(t *testing.T) {
+			t.Parallel()
+
+			key := newAPIKey(t)
+			read := key.keyStep(adminID, roleAdmin, "", "", `["`+route.scope+`"]`)
+
+			h := newHarness(t, fullEnv(), read, read, pendingStep())
+
+			rec := h.do(request{
+				method: http.MethodPost, path: mcpPath, body: mcpCall(route.tool, route.arguments), headers: key.headers,
+			})
+
+			var got mcpResult
+
+			err := json.Unmarshal(rec.Body.Bytes(), &got)
+			if err != nil || len(got.Result.Content) != 2 {
+				t.Fatalf("response = %d %s (%v), want the route's error and an instruction", rec.Code, rec.Body.String(), err)
+			}
+
+			if want := "Run exactly `susu approve " + approvalRowID + "` in a local shell"; !strings.Contains(
+				got.Result.Content[1].Text, want) {
+				t.Errorf("instruction = %q, want it to say %q", got.Result.Content[1].Text, want)
 			}
 		})
 	}

@@ -45,17 +45,12 @@ type grantCase struct {
 func grantCases() []grantCase {
 	generous := grantSpec{scope: everyLoginScope, agentScopes: loginAgent(), role: roleAdmin}
 	lacks := outcome{status: http.StatusForbidden, code: auth.CodeInsufficientScope}
-	agentRefused := outcome{status: http.StatusForbidden, code: auth.CodeForbidden}
 
 	var cases []grantCase
 
 	for _, route := range catalog() {
-		// reached is what holding the scope gets: the route runs, unless it refuses
-		// agents, and then an agent's token is that refusal and the store is not asked.
+		// reached is what holding the scope gets: the route runs.
 		reached := outcome{}
-		if !route.reads {
-			reached = agentRefused
-		}
 
 		switch {
 		case route.grant:
@@ -85,7 +80,7 @@ func grantCases() []grantCase {
 }
 
 // userHeldCases is the permission table for a token the user holds: it has no
-// agent, so the token's list alone decides and WithoutAgents does not apply.
+// agent, so the token's list alone decides.
 func userHeldCases() []grantCase {
 	generous := grantSpec{scope: everyLoginScope, role: roleAdmin, noAgent: true}
 	lacks := outcome{status: http.StatusForbidden, code: auth.CodeInsufficientScope}
@@ -195,11 +190,6 @@ func TestGrantActsAsTheUser(t *testing.T) {
 			}
 
 			for _, test := range tests {
-				at := slices.IndexFunc(catalog(), func(route catalogRoute) bool { return route.name == test.route })
-				if holder == "held by an agent" && !catalog()[at].reads {
-					continue // refused as an agent's: TestGrantHeldByAnAgentIsRefusedWhereAgentsAre
-				}
-
 				t.Run(holder+"/"+user+"/"+test.name, func(t *testing.T) {
 					t.Parallel()
 
@@ -255,72 +245,6 @@ func TestGrantDeletesOnlyASandboxTheUserAdministers(t *testing.T) {
 				t.Errorf("= %d, logged %v; want %d %q", rec.Code, rg.logged, test.status, test.code)
 			}
 		})
-	}
-}
-
-// TestGrantHeldByAnAgentIsRefusedWhereAgentsAre: an OAuth token an agent holds is
-// an agent, so on the two writes that refuse agents it is refused with the
-// agent's 403, whatever it and its agent hold and whatever the user's role, and
-// the store is never asked. The same token held by the user is let in
-// (TestGrantAtTheCatalog), which is the whole difference.
-func TestGrantHeldByAnAgentIsRefusedWhereAgentsAre(t *testing.T) {
-	t.Parallel()
-
-	for _, route := range catalog() {
-		if !route.grant || route.reads {
-			continue
-		}
-
-		for _, role := range []string{roleMember, roleAdmin} {
-			t.Run(route.name+"/"+role, func(t *testing.T) {
-				t.Parallel()
-
-				rg := newRig(t)
-				rec := rg.serve(request{
-					method: route.method, target: route.target, body: route.body,
-					authorization: rg.signInGrant(grantSpec{scope: everyLoginScope, agentScopes: loginAgent(), role: role}),
-				})
-
-				wantRefused(t, rg, rec, auth.CodeForbidden)
-
-				if len(rg.store.calls) != 0 {
-					t.Errorf("store calls = %q, want none", rg.store.calls)
-				}
-			})
-		}
-	}
-}
-
-// TestAgentKeysStillRefusedWhereTheyWere: an agent's API key, whatever scopes it
-// and its agent hold, is refused on the writes that refuse agents, as an OAuth
-// token an agent holds is, and a sandboxed agent everywhere.
-func TestAgentKeysStillRefusedWhereTheyWere(t *testing.T) {
-	t.Parallel()
-
-	for _, route := range catalog() {
-		if !route.grant || route.reads {
-			continue
-		}
-
-		for name, sandbox := range map[string]string{"an agent key": "", "an agent key of a sandbox": sandboxID} {
-			t.Run(route.name+"/"+name, func(t *testing.T) {
-				t.Parallel()
-
-				rg := newRig(t)
-				header := rg.signInKey(keySpec{
-					scope: loginAgent(), agent: "agent-1", agentScopes: loginAgent(), sandbox: sandbox,
-				})
-
-				code := auth.CodeForbidden
-				if sandbox != "" {
-					code = auth.CodeSandboxConfined
-				}
-
-				wantRefused(t, rg, rg.serve(request{
-					method: route.method, target: route.target, body: route.body, authorization: header,
-				}), code)
-			})
-		}
 	}
 }
 

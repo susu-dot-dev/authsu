@@ -53,10 +53,9 @@ const maxBody = 8 << 10
 
 const maxSmallBody = 1 << 10
 
-// Routes returns the organization routes (docs/orgs_design.md). Every route that
-// changes something refuses agents; none opts in to a sandbox. Five routes take
-// an OAuth access token (docs/oauth_design.md). It panics when a dependency is
-// nil.
+// Routes returns the organization routes (docs/orgs_design.md). None opts in to a
+// sandbox. Every route takes an OAuth access token (docs/oauth_design.md). It
+// panics when a dependency is nil.
 func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{
 		"Store": deps.Store == nil, "Now": deps.Now == nil, "NewID": deps.NewID == nil,
@@ -68,20 +67,20 @@ func Routes(deps Deps) []auth.Route {
 
 	return []auth.Route{
 		declare(http.MethodPost, orgCollectionPath, maxBody,
-			auth.Needs(scope.SandboxCreate).WithoutAgents().FromOAuth(), deps.createSandbox),
+			auth.Needs(scope.SandboxCreate).FromOAuth(), deps.createSandbox),
 		declare(http.MethodGet, orgCollectionPath, maxSmallBody, auth.Needs(scope.OrgRead).FromOAuth(), deps.listOrgs),
 		declare(http.MethodGet, orgItemPath, maxSmallBody, auth.Needs(scope.OrgRead).FromOAuth(), deps.getOrg),
 		declare(http.MethodPatch, orgItemPath, maxBody,
-			auth.Needs(scope.OrgUpdate).WithoutAgents().FromOAuth(), deps.renameOrg),
+			auth.Needs(scope.OrgUpdate).FromOAuth(), deps.renameOrg),
 		declare(http.MethodDelete, orgItemPath, maxSmallBody,
-			auth.Needs(scope.SandboxRevoke).WithoutAgents().FromOAuth(), deps.deleteSandbox),
+			auth.Needs(scope.SandboxRevoke).FromOAuth(), deps.deleteSandbox),
 		declare(http.MethodPost, "/api/org/{id}/directory", maxSmallBody,
 			auth.Needs(scope.DirectoryRead).FromOAuth(), deps.directory),
 		declare(http.MethodGet, orgMemberPath, maxSmallBody, auth.Needs(scope.MemberRead).FromOAuth(), deps.listMembers),
 		declare(http.MethodPatch, memberItemPath, maxSmallBody,
-			auth.Needs(scope.MemberUpdate).WithoutAgents().FromOAuth(), deps.setMemberAdmin),
+			auth.Needs(scope.MemberUpdate).FromOAuth(), deps.setMemberAdmin),
 		declare(http.MethodDelete, memberItemPath, maxSmallBody,
-			auth.Needs(scope.MemberRevoke).WithoutAgents().FromOAuth(), deps.revokeMember),
+			auth.Needs(scope.MemberRevoke).FromOAuth(), deps.revokeMember),
 	}
 }
 

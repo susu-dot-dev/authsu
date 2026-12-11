@@ -344,7 +344,20 @@ func (h *handlers) callTool(call *auth.Call, msg message) result.Result[httpapi.
 		return result.Fail[httpapi.Response](err)
 	}
 
-	return result.Ok(answer(msg.ID, outcome(local)))
+	return result.Ok(answer(msg.ID, outcome(local, h.approveCommand(call))))
+}
+
+// approveCommand is how the approval of an id is decided from where the model runs. The installed susu is built for
+// the production approval page, so a service whose UI is a local one names susu_local, the build for that page.
+func (h *handlers) approveCommand(call *auth.Call) func(input.ID) string {
+	binary := "susu"
+
+	cfg, err := call.Config()
+	if err == nil && cfg.UI.Local() {
+		binary = "susu_local"
+	}
+
+	return func(id input.ID) string { return binary + " approve " + id.String() }
 }
 
 // request is the path and body of the request to the tool's route for the
@@ -503,6 +516,9 @@ func pageQuery(limit *int64, cursor *string) (string, error) {
 	return "?" + values.Encode(), nil
 }
 
+// contentText is the type of a content item that is text.
+const contentText = "text"
+
 type content struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
@@ -516,10 +532,10 @@ type toolResult struct {
 	IsError           bool            `json:"isError"`
 }
 
-func outcome(local httpapi.LocalResponse) toolResult {
+func outcome(local httpapi.LocalResponse, command func(input.ID) string) toolResult {
 	text := bytes.TrimRight(local.Body, "\n")
 	out := toolResult{
-		Content: []content{{Type: "text", Text: string(text)}}, StructuredContent: nil,
+		Content: []content{{Type: contentText, Text: string(text)}}, StructuredContent: nil,
 		IsError: local.Status >= http.StatusBadRequest,
 	}
 
@@ -527,11 +543,51 @@ func outcome(local httpapi.LocalResponse) toolResult {
 		out.StructuredContent = text
 	}
 
+	if id, needed := approvalNeeded(local); needed {
+		out.Content = append(out.Content, content{Type: contentText, Text: approvalInstructions(command(id))})
+	}
+
 	return out
+}
+
+// approvalNeeded is the approval a route's 403 approval_needed asks the administrator to decide. The id is parsed
+// again, so only a canonical id is ever written into the command a model is told to run.
+func approvalNeeded(local httpapi.LocalResponse) (input.ID, bool) {
+	if local.Status != http.StatusForbidden {
+		return input.ID{}, false
+	}
+
+	var body struct {
+		Error struct {
+			Code string            `json:"code"`
+			Data map[string]string `json:"data"`
+		} `json:"error"`
+	}
+
+	err := json.Unmarshal(local.Body, &body)
+	if err != nil || body.Error.Code != auth.CodeApprovalNeeded {
+		return input.ID{}, false
+	}
+
+	id, err := input.ParseID(body.Error.Data["approvalId"])
+
+	return id, err == nil
+}
+
+// approvalInstructions tell the model exactly what to do next. They are the second content of the result, so the
+// route's own error stays first and unchanged.
+func approvalInstructions(command string) string {
+	return "This action needs the administrator's approval. Run exactly `" + command + "` in a local shell: " +
+		"it opens the approval page in the administrator's browser and waits for their decision. " +
+		"If it exits with 0 (stdout starts with `approved:`), repeat this same tool call with exactly the same " +
+		"arguments. If it exits with any other code the action was not approved: do not retry it, and tell the " +
+		"administrator what happened. An approval covers one attempt of this exact request, so a changed " +
+		"argument, or a repeat after the attempt, needs a new approval. This is not an authentication failure: " +
+		"do not sign in to this server again."
 }
 
 func refused(err error) toolResult {
 	text := bytes.TrimRight(httpapi.FailureBody(apierr.As(err)), "\n")
 
-	return toolResult{Content: []content{{Type: "text", Text: string(text)}}, StructuredContent: nil, IsError: true}
+	return toolResult{Content: []content{{Type: contentText, Text: string(text)}}, StructuredContent: nil, IsError: true}
 }

@@ -52,7 +52,7 @@ Three deliberate stances are worth recording because each departs from the stric
 Every client is identified, fetched and checked the same way. The only thing trust changes is **who holds the grant it creates**, and so whether there is a consent screen.
 
 - **The one trusted client is the Pages app.** It signs a person in with no consent screen, and the grant is held by the user. The person is using a product they opened, so there is no software to separate from them.
-- **Every other client goes through consent and its grant is held by an agent**: a new one created for the purpose, or one of the person's own. What a third party's token can do is bounded where it is used, not at consent: by the person's role, the agent's list and each route's own declaration. No token can issue a credential or end one directly; ending an account, which ends its credentials with it, is allowed because a token carries no platform override. Because consent no longer limits the scopes a client may ask for, the consent screen is told which of them are administrator scopes, so the person can see that approving them lets the client act as an administrator.
+- **Every other client goes through consent and its grant is held by an agent**: a new one created for the purpose, or one of the person's own. What a third party's token can do is bounded where it is used, not at consent: by the person's role, the agent's list and each route's own declaration. No token can issue a key or end a credential directly; creating an invitation is allowed because it needs an administrator's approval and its secret is returned sealed, and ending an account, which ends its credentials with it, is allowed because a token carries no platform override. Because consent no longer limits the scopes a client may ask for, the consent screen is told which of them are administrator scopes, so the person can see that approving them lets the client act as an administrator.
 
 Trust is a name in code compared whole, never a flag in a document, and it is enforced where the grant is written and not only where it is chosen. After the grant exists nothing branches on who the client was; a token's behaviour follows from the grant. The user is the subject and the agent, when there is one, the actor, exactly as for every agent credential ([agents_design.md](agents_design.md)).
 
@@ -85,7 +85,7 @@ authsu's own API accepts an OAuth access token only for the authsu resource, and
 Such a token is treated exactly as an API key is, through the same permission calculation, with no OAuth special case in it. Three decisions keep it from becoming a way to widen authority:
 
 - **It never carries the platform administrator's override**, even for an administrator, because it is held by an outside product. This is decided by the kind of credential and nothing else.
-- **Whether an agent holds the credential is the same question for every kind.** A route that refuses agents refuses an agent's token as it refuses the agent's key.
+- **Whether an agent holds the credential is the same question for every kind.** A route that refuses agents (only those that issue or end credentials) refuses an agent's token as it refuses the agent's key.
 - **It may create agents only inside a sandbox**, and what the new agent may hold is bounded by the token and by its agent, both. Creating further ordinary agents through a credential an outside product holds would be the way to widen what that token may do.
 
 ## Token exchange exists because the resources are separate
