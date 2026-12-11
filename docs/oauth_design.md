@@ -113,3 +113,14 @@ Four assumptions of the ordinary API do not hold for OAuth and are changed on pu
 - **A shared scope namespace**, for the reasons above.
 - **Registration, and secrets for third-party clients.** The one confidential client is the app.
 - **Reuse detection and signing-key overlap**, for the reasons in the secrets document and above: each trades a simpler, fully testable mechanism for a protection against a narrow case.
+
+A browser may cancel before it has an issuer session. The public request view
+therefore carries a denial callback built from the checked request. It grants
+nothing and does not relax the consent route's credential requirement. The
+client uses its own browser-bound transaction to recover the original destination;
+the sign-in UI need not learn or choose that destination.
+The holder of a sealed request can consequently see its full checked callback
+and state, including any registered callback query. That is the intended browser
+handoff boundary; deployments must not put credentials in registered callback
+URLs. The callback retains its issuer and registered query rather than changing
+the client's response contract.
