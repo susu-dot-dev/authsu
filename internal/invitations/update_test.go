@@ -38,9 +38,9 @@ func TestUpdateRefusesInvalidInput(t *testing.T) {
 		{"unknown field", `{"numInvites":2,"type":"first_run"}`, codeUnknownField},
 		{"only an unknown field", `{"revoked":true}`, codeUnknownField},
 		{"repeated field", `{"numInvites":2,"numInvites":3}`, codeDuplicateField},
-		{"empty body", "", "empty_body"},
-		{notJSON, garbage, "invalid_json"},
-		{"trailing data", updateBody("2") + `{}`, "trailing_data"},
+		{"empty body", "", codeEmptyBody},
+		{notJSON, garbage, codeInvalidJSON},
+		{"trailing data", updateBody("2") + `{}`, codeTrailingData},
 		{"an array", `[2]`, codeInvalidFieldType},
 	}
 
@@ -193,6 +193,10 @@ func TestUpdateReportsWhyItDidNotApply(t *testing.T) {
 		{"revoked and expired", func(r *store.Invitation) {
 			r.RevokedAt, r.ExpiresAt = new(now-5), now-1
 		}, invitations.CodeRevoked, nil},
+		{"a recovery", func(r *store.Invitation) { r.TargetUserID = new(memberID) }, invitations.CodeNotEditable, nil},
+		{"a recovery that is revoked, expired and over its cap", func(r *store.Invitation) {
+			r.TargetUserID, r.RevokedAt, r.ExpiresAt, r.Uses = new(memberID), new(now-5), now-1, 50
+		}, invitations.CodeNotEditable, nil},
 		{"below the accounts it has created", func(*store.Invitation) {}, invitations.CodeBelowUses, new(2.0)},
 		{"far below them", func(r *store.Invitation) { r.Uses = 10000 }, invitations.CodeBelowUses, new(10000.0)},
 		{"below them, and expired", func(r *store.Invitation) {

@@ -19,7 +19,7 @@ const (
 	capSix  = `{"numInvites":6}`
 )
 
-// stepUpRequest is one of the three routes that need an approval, as a request of an administrator's session.
+// stepUpRequest is one of the routes that need an approval, as a request of an administrator's session.
 type stepUpRequest struct {
 	name           string
 	method, target string
@@ -43,6 +43,10 @@ func stepUpRequests() []stepUpRequest {
 		{
 			name: "revoke", method: http.MethodDelete, target: itemPath, op: opRevoke,
 			body: "", route: "DELETE /api/invitation/{id}",
+		},
+		{
+			name: "recovery", method: http.MethodPost, target: recoveryPath, op: opRecovery,
+			body: `{}`, route: "POST /api/user/{id}/recovery",
 		},
 	}
 }

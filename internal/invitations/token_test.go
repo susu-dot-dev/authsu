@@ -15,7 +15,7 @@ const allInvitationScopes = "invitation:read invitation:create invitation:update
 func routeScopes() map[string]scope.Scope {
 	return map[string]scope.Scope{
 		opList: scope.InvitationRead, opCreate: scope.InvitationCreate, opGet: scope.InvitationRead,
-		opUpdate: scope.InvitationUpdate, opRevoke: scope.InvitationRevoke,
+		opUpdate: scope.InvitationUpdate, opRevoke: scope.InvitationRevoke, opRecovery: scope.InvitationCreate,
 	}
 }
 

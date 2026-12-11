@@ -131,9 +131,9 @@ func invalidShapes() []invalidCase {
 		{"a field of a stored invitation", `{"type":"member","numInvites":1,"id":"` + invID + `"}`, codeUnknownField},
 		{"repeated field", `{"type":"member","numInvites":1,"numInvites":2}`, codeDuplicateField},
 		{"field name in another case", `{"Type":"workshop","numInvites":1}`, codeUnknownField},
-		{"empty body", "", "empty_body"},
-		{notJSON, garbage, "invalid_json"},
-		{"trailing data", validCreate + validCreate, "trailing_data"},
+		{"empty body", "", codeEmptyBody},
+		{notJSON, garbage, codeInvalidJSON},
+		{"trailing data", validCreate + validCreate, codeTrailingData},
 		{"an array", "[]", codeInvalidFieldType},
 		{"a null body", "null", invitations.CodeInvalidType},
 		{"label with invalid UTF-8", "{\"type\":\"member\",\"numInvites\":1,\"label\":\"a\xffb\"}", "invalid_text"},
@@ -371,7 +371,8 @@ func sameInvitation(a, b wireInvitation) bool {
 
 func samePointers(a, b wireInvitation) bool {
 	return equalPtr(a.ExpiresAt, b.ExpiresAt) && equalPtr(a.RevokedAt, b.RevokedAt) &&
-		equalPtr(a.CreatedBy, b.CreatedBy) && equalPtr(a.OrgID, b.OrgID) && equalPtr(a.OrgRole, b.OrgRole)
+		equalPtr(a.CreatedBy, b.CreatedBy) && equalPtr(a.OrgID, b.OrgID) && equalPtr(a.OrgRole, b.OrgRole) &&
+		equalPtr(a.UserID, b.UserID)
 }
 
 func equalPtr[T comparable](a, b *T) bool {

@@ -59,6 +59,10 @@ const (
 	codeDuplicateField   = "duplicate_field"
 	codeInternal         = "internal"
 
+	codeEmptyBody    = "empty_body"
+	codeInvalidJSON  = "invalid_json"
+	codeTrailingData = "trailing_data"
+
 	garbage = "nope"
 	notJSON = "not JSON"
 
@@ -69,6 +73,8 @@ const (
 	opCreate = "create"
 	opUpdate = "update"
 	opRevoke = "revoke"
+	// opRecovery is the creation of a recovery invitation.
+	opRecovery = "recovery"
 )
 
 var (
@@ -138,6 +144,8 @@ type storeCall struct {
 	n       int64
 	now     time.Time
 	created store.NewInvitation
+	// recovery is what CreateRecoveryInvitation was given.
+	recovery store.NewRecovery
 	// audit is the event an update or a revoke was given.
 	audit store.Audit
 }
@@ -152,6 +160,8 @@ type fakeStore struct {
 	list []store.Invitation
 	// created, when set, replaces the echoed row.
 	created *store.Invitation
+	// recovered, when set, replaces the echoed row of a recovery.
+	recovered *store.Invitation
 	// got is what GetInvitation returns.
 	got store.Invitation
 	// updated and applied are what UpdateNumInvites returns.
@@ -195,6 +205,24 @@ func (f *fakeStore) CreateInvitation(_ context.Context, in store.NewInvitation) 
 	}
 
 	return out, nil
+}
+
+func (f *fakeStore) CreateRecoveryInvitation(_ context.Context, in store.NewRecovery) (store.Invitation, error) {
+	f.record(storeCall{op: opRecovery, recovery: in, audit: in.Audit})
+
+	if f.err != nil {
+		return store.Invitation{}, f.err
+	}
+
+	if f.recovered != nil {
+		return *f.recovered, nil
+	}
+
+	return store.Invitation{
+		ID: in.ID, Type: store.InvitationRecovery, Label: "", NumInvites: 1, Uses: 0,
+		ExpiresAt: in.ExpiresAt.Unix(), RevokedAt: nil, CreatedBy: &in.CreatedBy, CreatedAt: in.CreatedAt.Unix(),
+		OrgID: nil, OrgRole: nil, TargetUserID: new(in.TargetUserID.String()),
+	}, nil
 }
 
 func (f *fakeStore) UpdateNumInvites(
@@ -563,6 +591,7 @@ type wireInvitation struct {
 	CreatedAt  int64   `json:"createdAt"`
 	OrgID      *string `json:"orgId"`
 	OrgRole    *string `json:"orgRole"`
+	UserID     *string `json:"userId"`
 }
 
 type wireCreated struct {

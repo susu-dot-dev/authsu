@@ -65,6 +65,12 @@ The signature counter is not stored, because synced passkeys report zero.
 
 A person who registered on a laptop may want a passkey on a phone. They sign in, then add another; both carry the original account's user handle, so a relying application sees the same subject either way. The signed-in session identifies the account, the ceremony is bound to it, and a recent sign-in is required again when the credential is stored. An email or display name establishes no link to an account.
 
+## Recovering an account
+
+Recovery is the registration ceremony aimed at an existing account. The code is the security guarantee. The email is only there so the person and the administrator agree on which account is being restored, so a wrong email is refused exactly as an unknown code is.
+
+The new passkey carries the account's existing user handle, since login checks it against the account. It replaces every other passkey in one write, and the sessions they started end with them: a person recovering an account has to assume the old passkeys are in the wrong hands. No session is issued, as in registration. OAuth grants and API keys do not depend on a passkey and are left alone.
+
 ## Telling the client what an invitation offers
 
 The form depends on the invitation: one naming an organization admits its holder to it, and one naming none creates one the registrant may name. A separate route answers that for a holder of only a token. It is advisory like the first step, and finish settles the organization regardless. It is not an administrators' route, which name invitations by id. The token travels in the body to stay out of URLs and logs. It reveals the organization's name and the role, never its id, since holding a redeemable token entitles a caller to know where it leads. It uses the first step's conditions, so the two never disagree and it is no better an oracle.

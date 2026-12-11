@@ -22,6 +22,8 @@ const (
 	// CodeBelowUses is a cap under the accounts the invitation already created.
 	// Its data carries {"uses": n}.
 	CodeBelowUses = "num_invites_below_uses"
+	// CodeNotEditable is an update of a recovery invitation, which is always single use.
+	CodeNotEditable = "invitation_not_editable"
 	// CodeMissingNumInvites is an update without numInvites.
 	CodeMissingNumInvites = "missing_num_invites"
 )
@@ -94,8 +96,12 @@ func missingNumInvites() *apierr.Error {
 }
 
 // refusal says why a conditional update did not apply: the invitation was
-// revoked at now, or it had created more accounts than the new cap allows.
+// revoked at now, a recovery, or it had created more accounts than the new cap allows.
 func refusal(row store.Invitation, now time.Time) *apierr.Error {
+	if row.TargetUserID != nil {
+		return apierr.New(apierr.Conflict, CodeNotEditable, "a recovery invitation cannot be changed")
+	}
+
 	if row.RevokedAt != nil && *row.RevokedAt <= now.Unix() {
 		return apierr.New(apierr.Conflict, CodeRevoked, "the invitation is revoked and cannot be changed")
 	}

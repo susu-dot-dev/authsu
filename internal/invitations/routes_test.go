@@ -19,6 +19,8 @@ const validUpdate = `{"numInvites":3}`
 type routeCase struct {
 	name, method, target, body string
 	success                    int
+	// item is the id in target that a bad id replaces, and empty for the collection.
+	item string
 }
 
 // allRoutes is every route, as a client calls it. The create names a key to seal its secret to, as any create that
@@ -27,14 +29,21 @@ func allRoutes(t *testing.T) []routeCase {
 	t.Helper()
 
 	return []routeCase{
-		{name: opList, method: http.MethodGet, target: collectionPath, body: "", success: http.StatusOK},
+		{name: opList, method: http.MethodGet, target: collectionPath, body: "", success: http.StatusOK, item: ""},
 		{
 			name: opCreate, method: http.MethodPost, target: collectionPath, success: http.StatusCreated,
-			body: sealBody(newClientPair(t).public),
+			body: sealBody(newClientPair(t).public), item: "",
 		},
-		{name: opGet, method: http.MethodGet, target: itemPath, body: "", success: http.StatusOK},
-		{name: opUpdate, method: http.MethodPatch, target: itemPath, body: validUpdate, success: http.StatusOK},
-		{name: opRevoke, method: http.MethodDelete, target: itemPath, body: "", success: http.StatusOK},
+		{name: opGet, method: http.MethodGet, target: itemPath, body: "", success: http.StatusOK, item: invID},
+		{
+			name: opUpdate, method: http.MethodPatch, target: itemPath, body: validUpdate, success: http.StatusOK,
+			item: invID,
+		},
+		{name: opRevoke, method: http.MethodDelete, target: itemPath, body: "", success: http.StatusOK, item: invID},
+		{
+			name: opRecovery, method: http.MethodPost, target: recoveryPath, success: http.StatusCreated,
+			body: recoveryBody("", newClientPair(t).public), item: memberID,
+		},
 	}
 }
 
@@ -65,6 +74,7 @@ func TestRoutesAreDeclaredAsAdminOnlySessions(t *testing.T) {
 		{http.MethodGet, itemPattern, scope.InvitationRead, true, false},
 		{http.MethodPatch, itemPattern, scope.InvitationUpdate, true, true},
 		{http.MethodDelete, itemPattern, scope.InvitationRevoke, true, true},
+		{http.MethodPost, invitations.RecoveryPath, scope.InvitationCreate, true, true},
 	}
 
 	if len(routes) != len(want) {
@@ -244,6 +254,8 @@ func TestUnknownMethodsAreRefusedWithTheMethodsAPathHas(t *testing.T) {
 		{"delete on the collection", http.MethodDelete, collectionPath, "GET, POST"},
 		{"put on an item", http.MethodPut, itemPath, "DELETE, GET, PATCH"},
 		{"post on an item", http.MethodPost, itemPath, "DELETE, GET, PATCH"},
+		{"get on a recovery", http.MethodGet, recoveryPath, "POST"},
+		{"delete on a recovery", http.MethodDelete, recoveryPath, "POST"},
 	}
 
 	for _, tt := range tests {
@@ -287,7 +299,11 @@ func badIDs() map[string]string {
 func TestRequestsAreRefusedByTheBoundaryBeforeTheStore(t *testing.T) {
 	t.Parallel()
 
-	for _, route := range allRoutes(t)[2:] {
+	for _, route := range allRoutes(t) {
+		if route.item == "" {
+			continue
+		}
+
 		for name, id := range badIDs() {
 			t.Run(route.name+"/"+name, func(t *testing.T) {
 				t.Parallel()
@@ -295,7 +311,7 @@ func TestRequestsAreRefusedByTheBoundaryBeforeTheStore(t *testing.T) {
 				harn := newHarness(t)
 				programmed(harn)
 
-				rec := harn.asAdmin(route.method, collectionPath+"/"+id, route.body)
+				rec := harn.asAdmin(route.method, strings.Replace(route.target, route.item, id, 1), route.body)
 
 				wantError(t, harn, rec, http.StatusBadRequest, "invalid_id", "invalid_id")
 
@@ -357,6 +373,9 @@ func TestBodiesAreLimited(t *testing.T) {
 		{opList, http.MethodGet, collectionPath, func(size int) string { return strings.Repeat(" ", size) }, http.StatusOK},
 		{opGet, http.MethodGet, itemPath, func(size int) string { return strings.Repeat(" ", size) }, http.StatusOK},
 		{opRevoke, http.MethodDelete, itemPath, func(size int) string { return strings.Repeat(" ", size) }, http.StatusOK},
+		{opRecovery, http.MethodPost, recoveryPath, func(size int) string {
+			return `{"x":"` + strings.Repeat("a", size-len(`{"x":""}`)) + `"}`
+		}, http.StatusBadRequest},
 	}
 
 	for _, tt := range tests {

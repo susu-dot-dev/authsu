@@ -40,7 +40,7 @@ type mcpResult struct {
 func invitationRow() []any {
 	return []any{
 		someID, "member", "workshop", int64(5), int64(2), int64(4_102_444_800), nil, adminID, int64(1_700_000_000),
-		nil, nil,
+		nil, nil, nil,
 	}
 }
 

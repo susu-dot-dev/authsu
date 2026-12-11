@@ -445,7 +445,7 @@ func TestSecretCodes(t *testing.T) {
 
 // TestRevokeSecretStaysWithinTheUsersSecrets holds that no revoke statement writes
 // a bare secret id: every write to secrets is scoped through the owner's rows,
-// except the invitation revoke, which is matched by the bound invitation kind.
+// except the invitation revokes, which are matched by the bound invitation kind.
 func TestRevokeSecretStaysWithinTheUsersSecrets(t *testing.T) {
 	t.Parallel()
 
@@ -459,7 +459,9 @@ func TestRevokeSecretStaysWithinTheUsersSecrets(t *testing.T) {
 			strings.Contains(text, "id IN (SELECT id FROM api_keys") ||
 			strings.Contains(text, "id IN (SELECT g.id FROM oauth_grants_v3 g") ||
 			strings.Contains(text, "id IN (SELECT t.id FROM oauth_access_tokens_v3 t") ||
-			strings.Contains(text, "WHERE id = ?2 AND kind = ?3")
+			strings.Contains(text, "WHERE id = ?2 AND kind = ?3") ||
+			strings.Contains(text, "WHERE kind = ?2 AND revoked_at IS NULL AND id IN (SELECT i.id FROM invitations i "+
+				"WHERE i.target_user_id = ?3")
 		if !scoped {
 			t.Errorf("%s updates secrets without scoping them to an owner or a kind:\n%s", name, text)
 		}

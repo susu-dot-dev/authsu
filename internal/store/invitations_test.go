@@ -18,7 +18,7 @@ import (
 
 const invitationID = "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b"
 
-const invitationColumns = 11
+const invitationColumns = 12
 
 func invID(tb testing.TB) input.ID {
 	tb.Helper()
@@ -66,7 +66,7 @@ func invExpiry(tb testing.TB, unix int64, at time.Time) input.Expiry {
 
 func invitationRow() []any {
 	return row(invitationID, "member", "workshop", int64(5), int64(2), int64(1_800_000_000),
-		nil, "admin-1", int64(1_700_000_000), nil, nil)
+		nil, "admin-1", int64(1_700_000_000), nil, nil, nil)
 }
 
 const namedOrgID = "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a99"
@@ -207,11 +207,16 @@ func TestInvitationDecoding(t *testing.T) {
 	multibyte := wantInvitation()
 	multibyte.Label = "naïve ☕ Ωμέγα"
 
+	recovery := wantInvitation()
+	recovery.Type, recovery.TargetUserID = store.InvitationRecovery, new("user-1")
+
 	tests := []struct {
 		name string
 		row  []any
 		want store.Invitation
 	}{
+		{name: "a recovery names its account",
+			row: with(with(invitationRow(), 1, store.InvitationRecovery), 11, "user-1"), want: recovery},
 		{name: "every column set", row: invitationRow(), want: wantInvitation()},
 		{name: "a revoked invitation", row: with(invitationRow(), 6, int64(1_700_000_050)), want: revoked},
 		{name: "no creator (the first-run invitation)", row: with(invitationRow(), 7, nil), want: bare},
@@ -219,7 +224,7 @@ func TestInvitationDecoding(t *testing.T) {
 		{name: "a multibyte label", row: with(invitationRow(), 2, "naïve ☕ Ωμέγα"), want: multibyte},
 		{name: "integers at the largest value JavaScript holds exactly",
 			row: row(invitationID, "member", "workshop", int64(1<<53-1), int64(1<<53-1), int64(1<<53-1),
-				nil, "admin-1", int64(1<<53-1), nil, nil),
+				nil, "admin-1", int64(1<<53-1), nil, nil, nil),
 			want: extreme},
 		{name: "an invitation that names an organization, as a member", row: named("member"), want: namedMember},
 		{name: "an invitation that names an organization, as an administrator", row: named("admin"), want: namedAdmin},
@@ -284,6 +289,8 @@ func TestInvitationDefects(t *testing.T) {
 		{name: "org_id is a blob", row: with(named("member"), 9, []byte(namedOrgID))},
 		{name: "org_role is an integer", row: with(named("member"), 10, int64(1))},
 		{name: "org_role is a blob", row: with(named("member"), 10, []byte("member"))},
+		{name: "target_user_id is an integer", row: with(invitationRow(), 11, int64(1))},
+		{name: "target_user_id is a blob", row: with(invitationRow(), 11, []byte("user-1"))},
 		{name: "an organization with no role", row: with(named("member"), 10, nil)},
 		{name: "a role with no organization", row: with(named("member"), 9, nil)},
 		{name: "a column too few", row: invitationRow()[:invitationColumns-1]},
@@ -524,9 +531,9 @@ func TestUpdateNumInvitesVerdictDefects(t *testing.T) {
 }
 
 const invitationSelect = "SELECT i.id AS id, i.type AS type, i.label AS label, i.num_invites AS num_invites, " +
-	"(SELECT count(*) FROM users u WHERE u.invitation_id = i.id) AS uses, " +
+	"(SELECT count(*) FROM users u WHERE u.invitation_id = i.id) + (i.redeemed_at IS NOT NULL) AS uses, " +
 	"s.expires_at AS expires_at, s.revoked_at AS revoked_at, i.created_by AS created_by, " +
-	"s.created_at AS created_at, o.org_id AS org_id, o.role AS org_role " +
+	"s.created_at AS created_at, o.org_id AS org_id, o.role AS org_role, i.target_user_id AS target_user_id " +
 	"FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind " +
 	"LEFT JOIN invitation_orgs o ON o.invitation_id = i.id"
 
@@ -647,10 +654,11 @@ func TestCreateInvitationReturnsTheStoredRow(t *testing.T) {
 	t.Parallel()
 
 	stored := row("stored-id", "stored-type", "stored label", int64(77), int64(0), int64(99), nil, nil, int64(42),
-		"stored-org", "admin")
+		"stored-org", "admin", "stored-user")
 	want := store.Invitation{
 		ID: "stored-id", Type: "stored-type", Label: "stored label", NumInvites: 77, Uses: 0,
 		ExpiresAt: 99, RevokedAt: nil, CreatedBy: nil, CreatedAt: 42, OrgID: new("stored-org"), OrgRole: new("admin"),
+		TargetUserID: new("stored-user"),
 	}
 
 	fake := newFake(readLast(3)(stored))
@@ -979,11 +987,13 @@ func TestUpdateNumInvitesStatement(t *testing.T) {
 					"UPDATE invitations SET num_invites = CASE " +
 						"WHEN " + notRevoked + " " +
 						"AND (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) <= ?2 " +
-						"THEN ?1 ELSE num_invites END WHERE id = ?3",
+						"AND target_user_id IS NULL THEN ?1 ELSE num_invites END WHERE id = ?3",
 					"RETURNING (" + notRevoked + " " +
-						"AND (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) <= ?2) AS applied, " +
+						"AND (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) <= ?2 " +
+						"AND target_user_id IS NULL) AS applied, " +
 						"id, type, label, num_invites, " +
-						"(SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) AS uses, " +
+						"(SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) + " +
+						"(redeemed_at IS NOT NULL) AS uses, " +
 						"(SELECT s.expires_at FROM secrets s WHERE s.id = invitations.id AND s.kind = invitations.kind) " +
 						"AS expires_at, " +
 						"(SELECT s.revoked_at FROM secrets s WHERE s.id = invitations.id AND s.kind = invitations.kind) " +
@@ -991,14 +1001,16 @@ func TestUpdateNumInvitesStatement(t *testing.T) {
 						"(SELECT s.created_at FROM secrets s WHERE s.id = invitations.id AND s.kind = invitations.kind) " +
 						"AS created_at, " +
 						"(SELECT o.org_id FROM invitation_orgs o WHERE o.invitation_id = invitations.id) AS org_id, " +
-						"(SELECT o.role FROM invitation_orgs o WHERE o.invitation_id = invitations.id) AS org_role",
+						"(SELECT o.role FROM invitation_orgs o WHERE o.invitation_id = invitations.id) AS org_role, " +
+						"target_user_id",
 				},
 				args: []any{n, n, invitationID, now.Unix()},
 			}, wantStatement{
 				fragments: []string{
 					"INSERT INTO audit_events (id, at, type, user_id", "WHERE changes() > 0",
 					"EXISTS (SELECT 1 FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind " +
-						"WHERE i.id = ?16 AND i.num_invites = ?17 AND (s.revoked_at IS NULL OR s.revoked_at > ?18))",
+						"WHERE i.id = ?16 AND i.num_invites = ?17 AND i.target_user_id IS NULL " +
+						"AND (s.revoked_at IS NULL OR s.revoked_at > ?18))",
 				},
 				args: append(eventArgs(invitationEditEvent, firstEventID, now), invitationID, n, now.Unix()),
 			})

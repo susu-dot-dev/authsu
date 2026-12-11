@@ -19,7 +19,7 @@ const (
 	StatusRevoked Status = "revoked"
 	// StatusExpired means its expiry has passed.
 	StatusExpired Status = "expired"
-	// StatusExhausted means it has created as many accounts as it may.
+	// StatusExhausted means it has created as many accounts as it may, or a recovery has been redeemed.
 	StatusExhausted Status = "exhausted"
 	// StatusActive means it can still be redeemed.
 	StatusActive Status = "active"
@@ -46,6 +46,8 @@ type Invitation struct {
 	// OrgID and OrgRole are present together, or absent when it names none.
 	OrgID   *string `json:"orgId,omitempty"`
 	OrgRole *string `json:"orgRole,omitempty"`
+	// UserID is the account a recovery invitation restores, and absent for any other.
+	UserID *string `json:"userId,omitempty"`
 }
 
 // statusAt returns the status of row at now, by the same boundaries as the
@@ -71,7 +73,7 @@ func present(row store.Invitation, now time.Time) Invitation {
 		ID: row.ID, Type: row.Type, Label: row.Label,
 		NumInvites: row.NumInvites, Uses: row.Uses, Status: statusAt(row, now),
 		ExpiresAt: row.ExpiresAt, RevokedAt: row.RevokedAt, CreatedBy: row.CreatedBy,
-		CreatedAt: row.CreatedAt, OrgID: row.OrgID, OrgRole: row.OrgRole,
+		CreatedAt: row.CreatedAt, OrgID: row.OrgID, OrgRole: row.OrgRole, UserID: row.TargetUserID,
 	}
 }
 

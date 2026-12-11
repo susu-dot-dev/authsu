@@ -16,6 +16,8 @@ const (
 	EventSessionRevoke   = "session.revoke"
 	EventAccountRegister = "account.register"
 	EventPasskeyAdd      = "passkey.add"
+	EventRecoveryCreate  = "recovery.create"
+	EventAccountRecover  = "account.recover"
 	EventGrantCreate     = "oauth.grant.create"
 	EventCodeExchange    = "oauth.code.exchange"
 	EventGrantRevoke     = "oauth.grant.revoke"

@@ -1,6 +1,7 @@
 // Package invitations is the admin API for invitations: list, create, read,
 // change the number of accounts one may create, and revoke. A created token is
-// returned once, sealed to the caller's key when one is given. See
+// returned once, sealed to the caller's key when one is given. It also creates
+// the recovery invitation that restores an existing account. See
 // docs/invitations_design.md.
 package invitations
 
@@ -37,6 +38,9 @@ type Store interface {
 	// CreateInvitation inserts an invitation and returns the stored row. It reports
 	// store.ErrAccountRevoked and store.ErrInvitationOrgUnavailable.
 	CreateInvitation(ctx context.Context, invitation store.NewInvitation) (store.Invitation, error)
+	// CreateRecoveryInvitation inserts a recovery invitation for an account, replacing its open one, and returns
+	// the stored row. It reports store.ErrRecoveryTargetUnavailable.
+	CreateRecoveryInvitation(ctx context.Context, recovery store.NewRecovery) (store.Invitation, error)
 	// UpdateNumInvites sets the cap and returns the row as the write left it and
 	// whether it applied.
 	UpdateNumInvites(
@@ -72,6 +76,8 @@ func Routes(deps Deps) []auth.Route {
 			auth.WithApproval(parseUpdateRequest, handlers.update)),
 		gated(http.MethodDelete, ItemPath, auth.Needs(scope.InvitationRevoke).FromOAuth(),
 			auth.WithApproval(parseRevokeRequest, handlers.revoke)),
+		gated(http.MethodPost, RecoveryPath, auth.Needs(scope.InvitationCreate).FromOAuth(),
+			auth.WithApproval(handlers.parseRecoveryRequest, handlers.createRecovery)),
 	}
 }
 

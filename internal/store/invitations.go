@@ -37,7 +37,7 @@ type Invitation struct {
 
 	NumInvites int64
 
-	// Uses is the number of accounts that point at it.
+	// Uses is the number of accounts that point at it, or 1 for a recovery that was redeemed.
 	Uses int64
 
 	// Times are Unix seconds.
@@ -52,6 +52,9 @@ type Invitation struct {
 	// OrgID and OrgRole are both nil or both set. See docs/orgs_design.md.
 	OrgID   *string
 	OrgRole *string
+
+	// TargetUserID is the account a recovery invitation restores, and nil for any other invitation.
+	TargetUserID *string
 }
 
 // readInvitation reads the columns every invitation statement returns.
@@ -61,7 +64,7 @@ func readInvitation(r *row) Invitation {
 		ID: r.text(), Type: r.text(), Label: r.text(),
 		NumInvites: r.integer(), Uses: r.integer(),
 		ExpiresAt: r.integer(), RevokedAt: r.optInteger(), CreatedBy: r.optText(),
-		CreatedAt: r.integer(), OrgID: r.optText(), OrgRole: r.optText(),
+		CreatedAt: r.integer(), OrgID: r.optText(), OrgRole: r.optText(), TargetUserID: r.optText(),
 	}
 
 	if (invitation.OrgID == nil) != (invitation.OrgRole == nil) {
@@ -75,9 +78,9 @@ func readInvitation(r *row) Invitation {
 // orders invitations created in the same second.
 const listInvitationsQuery = `
 SELECT i.id AS id, i.type AS type, i.label AS label, i.num_invites AS num_invites,
-       (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) AS uses,
+       (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) + (i.redeemed_at IS NOT NULL) AS uses,
        s.expires_at AS expires_at, s.revoked_at AS revoked_at, i.created_by AS created_by,
-       s.created_at AS created_at, o.org_id AS org_id, o.role AS org_role
+       s.created_at AS created_at, o.org_id AS org_id, o.role AS org_role, i.target_user_id AS target_user_id
 FROM invitations i
 JOIN secrets s ON s.id = i.id AND s.kind = i.kind
 LEFT JOIN invitation_orgs o ON o.invitation_id = i.id
@@ -103,9 +106,9 @@ func (s *Store) GetInvitation(ctx context.Context, id input.ID) (Invitation, err
 // invitation as the batch left it. No single write can return all three tables.
 const readInvitationQuery = `
 SELECT i.id AS id, i.type AS type, i.label AS label, i.num_invites AS num_invites,
-       (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) AS uses,
+       (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) + (i.redeemed_at IS NOT NULL) AS uses,
        s.expires_at AS expires_at, s.revoked_at AS revoked_at, i.created_by AS created_by,
-       s.created_at AS created_at, o.org_id AS org_id, o.role AS org_role
+       s.created_at AS created_at, o.org_id AS org_id, o.role AS org_role, i.target_user_id AS target_user_id
 FROM invitations i
 JOIN secrets s ON s.id = i.id AND s.kind = i.kind
 LEFT JOIN invitation_orgs o ON o.invitation_id = i.id
@@ -241,6 +244,7 @@ SET num_invites = CASE
                    WHERE s.id = invitations.id AND s.kind = invitations.kind
                      AND (s.revoked_at IS NULL OR s.revoked_at > ?4))
        AND (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) <= ?2
+       AND target_user_id IS NULL
       THEN ?1
       ELSE num_invites
     END
@@ -249,15 +253,17 @@ RETURNING
   (EXISTS (SELECT 1 FROM secrets s
            WHERE s.id = invitations.id AND s.kind = invitations.kind
              AND (s.revoked_at IS NULL OR s.revoked_at > ?4))
-   AND (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) <= ?2) AS applied,
+   AND (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) <= ?2
+   AND target_user_id IS NULL) AS applied,
   id, type, label, num_invites,
-  (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) AS uses,
+  (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) + (redeemed_at IS NOT NULL) AS uses,
   (SELECT s.expires_at FROM secrets s WHERE s.id = invitations.id AND s.kind = invitations.kind) AS expires_at,
   (SELECT s.revoked_at FROM secrets s WHERE s.id = invitations.id AND s.kind = invitations.kind) AS revoked_at,
   created_by,
   (SELECT s.created_at FROM secrets s WHERE s.id = invitations.id AND s.kind = invitations.kind) AS created_at,
   (SELECT o.org_id FROM invitation_orgs o WHERE o.invitation_id = invitations.id) AS org_id,
-  (SELECT o.role FROM invitation_orgs o WHERE o.invitation_id = invitations.id) AS org_role`
+  (SELECT o.role FROM invitation_orgs o WHERE o.invitation_id = invitations.id) AS org_role,
+  target_user_id`
 
 // UpdateNumInvites sets an invitation's cap and returns the invitation as left and
 // whether the change applied. It returns ErrNotFound for an unknown invitation.
@@ -296,7 +302,8 @@ func (s *Store) UpdateNumInvites(
 // holds the cap that was asked for. An update to the cap it already held is applied too. Its parameters are the
 // invitation's id, the cap and the instant.
 const numInvitesApplied = `EXISTS (SELECT 1 FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind
-              WHERE i.id = ?1 AND i.num_invites = ?2 AND (s.revoked_at IS NULL OR s.revoked_at > ?3))`
+              WHERE i.id = ?1 AND i.num_invites = ?2 AND i.target_user_id IS NULL
+                AND (s.revoked_at IS NULL OR s.revoked_at > ?3))`
 
 // revokeInvitationSecretQuery keeps the earlier of the stored time and now, so a
 // revoke is never moved later and always takes effect at once. The kind in the

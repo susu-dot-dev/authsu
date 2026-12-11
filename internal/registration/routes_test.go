@@ -9,7 +9,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/registration"
 )
 
-// TestRoutesDeclarations: registration has no session, so the first three routes must be open with no requirement.
+// TestRoutesDeclarations: registration has no session, so the first five routes must be open with no requirement.
 func TestRoutesDeclarations(t *testing.T) {
 	t.Parallel()
 
@@ -23,6 +23,8 @@ func TestRoutesDeclarations(t *testing.T) {
 		{"pre-register", http.MethodPost, "/api/pre-register", 1 << 10, auth.None},
 		{"begin", http.MethodPost, "/api/register/begin", 16 << 10, auth.None},
 		{"finish", http.MethodPost, "/api/register/finish", 32 << 10, auth.None},
+		{"recover begin", http.MethodPost, "/api/recover/begin", 16 << 10, auth.None},
+		{"recover finish", http.MethodPost, "/api/recover/finish", 32 << 10, auth.None},
 		{"enroll begin", http.MethodPost, "/api/account/passkeys/begin", 16 << 10, auth.Authenticated},
 		{"enroll finish", http.MethodPost, "/api/account/passkeys/finish", 32 << 10, auth.Authenticated},
 	}

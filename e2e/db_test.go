@@ -328,7 +328,9 @@ func tables() []string {
 func reset(t *testing.T) {
 	t.Helper()
 
-	statements := make([]statement, 0, len(tables()))
+	// Recovery invitations name accounts and no account came from them, so they go before the accounts.
+	statements := make([]statement, 0, len(tables())+1)
+	statements = append(statements, sqlStmt("DELETE FROM invitations WHERE target_user_id IS NOT NULL"))
 
 	for _, table := range tables() {
 		statements = append(statements, sqlStmt("DELETE FROM "+table))
@@ -339,11 +341,12 @@ func reset(t *testing.T) {
 }
 
 // deleteAccounts deletes every account and organization; their credentials and
-// sessions must already be gone.
+// sessions must already be gone. Recovery invitations name accounts, so they go first.
 func deleteAccounts(t *testing.T) {
 	t.Helper()
 
-	seedAll(t, sqlStmt("DELETE FROM invitation_orgs"), sqlStmt("DELETE FROM org_admins"), sqlStmt("DELETE FROM orgs"),
+	seedAll(t, sqlStmt("DELETE FROM invitations WHERE target_user_id IS NOT NULL"),
+		sqlStmt("DELETE FROM invitation_orgs"), sqlStmt("DELETE FROM org_admins"), sqlStmt("DELETE FROM orgs"),
 		sqlStmt("DELETE FROM users"))
 }
 

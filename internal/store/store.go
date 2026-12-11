@@ -111,6 +111,9 @@ func containsAny(text string, substrings ...string) bool {
 // InvitationFirstRun is invitations.type of the first-run invitation. See docs/first_run_design.md.
 const InvitationFirstRun = "first_run"
 
+// InvitationRecovery is invitations.type of a recovery invitation, which names an existing account and grants no role.
+const InvitationRecovery = "recovery"
+
 // Store runs the service's database operations over an Exec.
 type Store struct {
 	exec Exec

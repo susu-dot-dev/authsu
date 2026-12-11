@@ -136,6 +136,8 @@ func gatedRoute(r request) bool {
 	switch {
 	case r.method == http.MethodPost && r.path == pathInvitation:
 		return true
+	case r.method == http.MethodPost && strings.HasPrefix(r.path, pathUser+"/") && strings.HasSuffix(r.path, "/recovery"):
+		return true
 	case r.method == http.MethodPatch || r.method == http.MethodDelete:
 		return strings.HasPrefix(r.path, pathInvitation+"/") || strings.HasPrefix(r.path, pathUser+"/")
 	}
