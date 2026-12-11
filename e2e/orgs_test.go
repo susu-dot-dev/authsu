@@ -1451,9 +1451,8 @@ func TestOrgBodyCaps(t *testing.T) {
 
 // ---- credentials -----------------------------------------------------------
 
-// TestOrgAgentsAndKeys: an agent never changes an organization whatever its scopes,
-// an agent of a sandbox reaches no organization route, and a user's own key does
-// what the user may within its scopes.
+// TestOrgAgentsAndKeys: an agent is judged by its scopes like anyone else and acts as its user, an agent of a
+// sandbox reaches no organization route, and a user's own key does what the user may within its scopes.
 //
 //nolint:paralleltest // shares one database
 func TestOrgAgentsAndKeys(t *testing.T) {
@@ -1485,15 +1484,20 @@ func TestOrgAgentsAndKeys(t *testing.T) {
 	as(freeKey, http.MethodGet, orgItem(world.org), nil).expect(t, "agent get", http.StatusOK, "")
 	as(freeKey, http.MethodGet, orgItem(world.org)+"/member", nil).expect(t, "agent members", http.StatusOK, "")
 
-	for what, got := range map[string]reply{
-		"create":  as(freeKey, http.MethodPost, pathOrg, orgCreateBody(t, "x")),
-		"rename":  as(freeKey, http.MethodPatch, orgItem(world.org), []byte(`{"name":"x"}`)),
-		"delete":  as(freeKey, http.MethodDelete, orgItem(world.org), nil),
-		"promote": as(freeKey, http.MethodPatch, pathMember+"/"+world.member, []byte(`{"admin":true}`)),
-		"revoke":  as(freeKey, http.MethodDelete, pathMember+"/"+world.member, nil),
-	} {
-		got.expect(t, "agent "+what, http.StatusForbidden, "")
-	}
+	// The agent acts as its user, who administers the organization: each write runs, in order.
+	made := as(freeKey, http.MethodPost, pathOrg, orgCreateBody(t, "x"))
+	made.expect(t, "agent create", http.StatusCreated, "")
+
+	as(freeKey, http.MethodPatch, orgItem(world.org), []byte(`{"name":"x"}`)).
+		expect(t, "agent rename", http.StatusOK, "")
+	as(freeKey, http.MethodDelete, orgItem(world.org), nil).
+		expect(t, "agent delete of a standard organization", http.StatusConflict, orgCodeNotSandbox)
+	as(freeKey, http.MethodPatch, pathMember+"/"+world.member, []byte(`{"admin":true}`)).
+		expect(t, "agent promote", http.StatusOK, "")
+	as(freeKey, http.MethodDelete, pathMember+"/"+world.member, nil).
+		expect(t, "agent revoke", http.StatusOK, "")
+	as(freeKey, http.MethodDelete, orgItem(orgDecode[orgView](t, made).ID), nil).
+		expect(t, "agent deletes the sandbox it made", http.StatusOK, "")
 
 	for what, got := range map[string]reply{
 		"list":   as(confinedKey, http.MethodGet, pathOrg, nil),
@@ -1505,7 +1509,7 @@ func TestOrgAgentsAndKeys(t *testing.T) {
 	}
 
 	expectCount(t, "orgs", "4")
-	expectCount(t, "users WHERE org_id = ?", "3", world.org)
+	expectCount(t, "users WHERE org_id = ? AND revoked_at IS NOT NULL", "1", world.org)
 
 	as(userKey, http.MethodGet, pathOrg, nil).expect(t, "user key list", http.StatusOK, "")
 	as(userKey, http.MethodPatch, orgItem(world.org), []byte(`{"name":"By key"}`)).

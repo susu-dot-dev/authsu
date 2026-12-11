@@ -157,11 +157,11 @@ func TestMCPAcceptsAnOAuthToken(t *testing.T) {
 		t.Fatalf("list_invitations with a token = %+v", listed)
 	}
 
-	// Creating an invitation takes a token like any admin tool: it is gated by the administrator's approval and its
-	// secret comes back sealed, so the token is asked for the approval, not refused.
+	// Creating an invitation takes a token like any admin tool: it is gated by the administrator's approval, which
+	// the harness gives, and its secret comes back sealed.
 	issued := mcpTool(t, token, "create_invitation", `{"type":"member","numInvites":1,"publicKey":"`+newClientPair(t).public+`"}`)
-	if !issued.IsError || mcpErrorCode(t, issued) != codeApprovalNeeded {
-		t.Errorf("create_invitation with a token = %+v, want approval_needed", issued)
+	if issued.IsError || issued.StructuredContent["sealed"] == nil {
+		t.Errorf("create_invitation with a token = %+v, want the sealed invitation", issued)
 	}
 
 	me := mcpTool(t, token, "get_user", `{"id":"me"}`)
@@ -169,10 +169,10 @@ func TestMCPAcceptsAnOAuthToken(t *testing.T) {
 		t.Errorf("get_user me with a token = %+v, want the user the grant is for", me)
 	}
 
-	// An agent is not refused a gated route: it is asked for the administrator's approval.
+	// An agent is not refused a gated route: once the administrator approves, the route's own answer comes back.
 	revoked := mcpTool(t, token, "revoke_user", `{"id":"`+idMissing+`"}`)
-	if !revoked.IsError || mcpErrorCode(t, revoked) != codeApprovalNeeded {
-		t.Errorf("revoke_user with an agent's token = %+v, want approval_needed", revoked)
+	if !revoked.IsError || mcpErrorCode(t, revoked) != "user_not_found" {
+		t.Errorf("revoke_user with an agent's token = %+v, want user_not_found", revoked)
 	}
 
 	// A scope the token was never given.
