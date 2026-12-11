@@ -8,7 +8,9 @@ package e2e_test
 // way. A D1 that worded one differently would show here as a 500.
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -252,6 +254,27 @@ func TestOAuthConsentRefusals(t *testing.T) {
 		consent(t, holder.session, pending, true, newAgentChoice("changed my mind")).
 			expect(t, "an approval after a refusal", http.StatusOK, "")
 	})
+}
+
+//nolint:paralleltest // shares one database
+func TestOAuthSignedOutCancellation(t *testing.T) {
+	holder := newOAuthHolder(t)
+	_, pending := oaPending(t)
+	view := get(t, pathOAuthRequest+"?request="+url.QueryEscape(pending), "")
+	var shown struct {
+		CancelRedirect string `json:"cancelRedirect"`
+	}
+	err := json.Unmarshal([]byte(view.body), &shown)
+	if view.status != http.StatusOK || err != nil {
+		t.Fatalf("signed-out request view = %d %s: %v", view.status, view.body, err)
+	}
+	oaNothingWritten(t, "a signed-out cancellation view", 0)
+
+	got := consent(t, holder.session, pending, false, nil)
+	redirect := consentRedirect(t, got)
+	if shown.CancelRedirect != redirect.String() {
+		t.Errorf("signed-out cancellation = %q, authenticated refusal = %q", shown.CancelRedirect, redirect.String())
+	}
 }
 
 // oaFlip returns s with the character at i replaced by another of the same alphabet.

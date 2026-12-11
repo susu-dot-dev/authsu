@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -132,7 +133,17 @@ func TestRequestView(t *testing.T) {
 
 			want := fmt.Sprintf(tt.want, expiresAt) + "\n"
 
-			if rec.Code != http.StatusOK || rec.Body.String() != want {
+			gotView := decodeRequestView(t, rec.Body.Bytes())
+			wantView := decodeRequestView(t, []byte(want))
+			params := authorizeParams()
+			if tt.edit != nil {
+				tt.edit(params)
+			}
+			wantView.CancelRedirect = params.Get("redirect_uri") + "?" + url.Values{
+				"error": {"access_denied"}, "error_description": {"the user denied the request"},
+				"iss": {r.config().API.String}, "state": {params.Get("state")},
+			}.Encode()
+			if rec.Code != http.StatusOK || !reflect.DeepEqual(gotView, wantView) {
 				t.Errorf("= %d %s, want 200 %s", rec.Code, rec.Body, want)
 			}
 
@@ -143,6 +154,39 @@ func TestRequestView(t *testing.T) {
 
 			if len(r.logged) != 0 || len(r.store.calls) != 0 {
 				t.Errorf("logged %v, store calls %v", r.loggedCodes(), r.store.calls)
+			}
+		})
+	}
+}
+
+func TestRequestCancellationReturnsToCheckedClientWithoutCredentials(t *testing.T) {
+	t.Parallel()
+	for name, state := range map[string]string{"with state": "shared-page&section=one", "without state": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			text := r.pending(func(v url.Values) {
+				v.Del("state")
+				if state != "" {
+					v.Set("state", state)
+				}
+			})
+			rec := r.get(requestTarget(text))
+			view := decodeRequestView(t, rec.Body.Bytes())
+			address, err := url.Parse(view.CancelRedirect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := url.Values{"error": {"access_denied"}, "error_description": {"the user denied the request"},
+				"iss": {r.config().API.String}}
+			if state != "" {
+				want.Set("state", state)
+			}
+			if rec.Code != http.StatusOK || address.String() != redirectURL+"?"+want.Encode() {
+				t.Fatalf("cancel redirect = %q, status = %d", view.CancelRedirect, rec.Code)
+			}
+			if len(r.store.calls) != 0 {
+				t.Fatal("cancellation view wrote or read account state")
 			}
 		})
 	}
@@ -546,4 +590,14 @@ func TestRequestFitsTheBounds(t *testing.T) {
 	if rec := r.get(requestTarget(largest)); rec.Code == http.StatusRequestEntityTooLarge {
 		t.Error("the largest sealed value is over the query bound")
 	}
+}
+
+func decodeRequestView(t *testing.T, body []byte) oauth.RequestView {
+	t.Helper()
+	var view oauth.RequestView
+	err := json.Unmarshal(body, &view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return view
 }
