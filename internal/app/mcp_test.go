@@ -63,7 +63,7 @@ func agentReadRow() []any {
 
 // userRow is the row the database returns for an account.
 func userRow(id string) []any {
-	return []any{id, "member", someID, `{"name":"Ada"}`, nil, int64(1_700_000_000)}
+	return []any{id, "member", someID, "Ada", "", "", nil, int64(1_700_000_000)}
 }
 
 // orgRow is the row the database returns for an organization.
@@ -129,6 +129,11 @@ const (
 	memberAdmin  = "admin"
 	fromUsers    = "FROM users"
 	selectTarget = "SELECT tu.id"
+
+	// previousPicture and sandboxPictures are the reads that open the batches of an agent change and a sandbox
+	// deletion, ahead of the write, which has the picture the write replaces or the pictures it deletes with it.
+	previousPicture = "SELECT picture FROM agents WHERE id"
+	sandboxPictures = "SELECT picture FROM agents\nWHERE sandbox_id"
 )
 
 // toolCases is every tool, with the one answer its route is given.
@@ -213,8 +218,9 @@ func toolCases() []toolCase {
 			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, scope: scopeSandboxRevoke,
 			memberOK: true, stepUp: true,
 			db: step{
-				match: "DELETE FROM orgs",
+				match: "SELECT picture FROM agents",
 				results: []store.Result{
+					{},
 					{Changes: 1, Rows: [][]any{{someID, "sandbox", "Box", adminID, int64(4_102_444_800), int64(1_700_000_000)}}},
 					{Changes: 1, Rows: nil}, {}, callerStanding(),
 				},
@@ -227,7 +233,7 @@ func toolCases() []toolCase {
 			db: step{
 				match: "FROM users u",
 				results: []store.Result{
-					{Changes: 0, Rows: [][]any{append(memberRow(), "")}}, {Changes: 0, Rows: [][]any{orgRow()}},
+					{Changes: 0, Rows: [][]any{append(memberRow(), "", "")}}, {Changes: 0, Rows: [][]any{orgRow()}},
 				},
 				err: nil,
 			},
@@ -324,8 +330,8 @@ func toolCases() []toolCase {
 			tool: "update_agent", arguments: `{"id":"` + someID + `","name":"renamed"}`, scope: "agent:update",
 			memberOK: true, stepUp: true,
 			db: step{
-				match:   "UPDATE agents",
-				results: writtenThenRead(2, agentReadRow()),
+				match:   previousPicture,
+				results: readWrittenThenRead(2, agentReadRow()),
 				err:     nil,
 			},
 			wantStructured: memberName,

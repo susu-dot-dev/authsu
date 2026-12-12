@@ -34,12 +34,6 @@ func TestList(t *testing.T) {
 	extreme.CreatedAt = maxSafeInteger
 	extreme.RevokedAt = new(int64(maxSafeInteger))
 
-	nested := userRow("01890000-0000-7000-8000-000000000006")
-	nested.Profile = `{"name":"Ada","tags":[1,2,{"a":null}],"nested":{"b":"c"}}`
-
-	badProfile := userRow("01890000-0000-7000-8000-000000000007")
-	badProfile.Profile = `{"name":`
-
 	cases := []outcomeCase{
 		{
 			name:    "no accounts is an empty array, never null",
@@ -58,16 +52,16 @@ func TestList(t *testing.T) {
 			},
 			status: http.StatusOK,
 			body: userPageJSON("",
-				userJSON(revoked.ID, roleMember, profileAda, "revoked", revoked.RevokedAt, "1700000000"),
-				userJSON(targetID, roleMember, profileAda, "active", nil, "1700000000"),
-				userJSON(adminID, roleAdmin, profileAda, "active", nil, "1700000000")) + "\n",
+				userJSON(revoked.ID, roleMember, nameAda, "revoked", revoked.RevokedAt, "1700000000"),
+				userJSON(targetID, roleMember, nameAda, "active", nil, "1700000000"),
+				userJSON(adminID, roleAdmin, nameAda, "active", nil, "1700000000")) + "\n",
 			logged: "", calls: listCalls,
 		},
 		{
 			name:    "a page with a next carries the cursor of the following one",
 			program: func(f *fakeStore) { f.users = store.UserPage{Users: []store.User{admin}, Next: adminID} },
 			status:  http.StatusOK,
-			body:    userPageJSON(adminID, userJSON(adminID, roleAdmin, profileAda, "active", nil, "1700000000")) + "\n",
+			body:    userPageJSON(adminID, userJSON(adminID, roleAdmin, nameAda, "active", nil, "1700000000")) + "\n",
 			logged:  "", calls: listCalls,
 		},
 		{
@@ -75,7 +69,7 @@ func TestList(t *testing.T) {
 			program: func(f *fakeStore) { f.users = store.UserPage{Users: []store.User{revokedAtEpoch}} },
 			status:  http.StatusOK,
 			body: userPageJSON("",
-				userJSON(revokedAtEpoch.ID, roleMember, profileAda, "revoked", revokedAtEpoch.RevokedAt, "1700000000")) + "\n",
+				userJSON(revokedAtEpoch.ID, roleMember, nameAda, "revoked", revokedAtEpoch.RevokedAt, "1700000000")) + "\n",
 			logged: "", calls: listCalls,
 		},
 		{
@@ -83,26 +77,8 @@ func TestList(t *testing.T) {
 			program: func(f *fakeStore) { f.users = store.UserPage{Users: []store.User{extreme}} },
 			status:  http.StatusOK,
 			body: userPageJSON("",
-				userJSON(extreme.ID, roleMember, profileAda, "revoked", extreme.RevokedAt, "9007199254740991")) + "\n",
+				userJSON(extreme.ID, roleMember, nameAda, "revoked", extreme.RevokedAt, "9007199254740991")) + "\n",
 			logged: "", calls: listCalls,
-		},
-		{
-			name:    "the profile is a JSON object in the response, not text",
-			program: func(f *fakeStore) { f.users = store.UserPage{Users: []store.User{nested}} },
-			status:  http.StatusOK,
-			body:    userPageJSON("", userJSON(nested.ID, roleMember, nested.Profile, "active", nil, "1700000000")) + "\n",
-			logged:  "", calls: listCalls,
-		},
-		{
-			name: "one account with a malformed profile is logged and listed with {}, and the rest are unaffected",
-			program: func(f *fakeStore) {
-				f.users = store.UserPage{Users: []store.User{userRow(targetID), badProfile}}
-			},
-			status: http.StatusOK,
-			body: userPageJSON("",
-				userJSON(targetID, roleMember, profileAda, "active", nil, "1700000000"),
-				userJSON(badProfile.ID, roleMember, `{}`, "active", nil, "1700000000")) + "\n",
-			logged: "user_profile_invalid", calls: listCalls,
 		},
 		{
 			name:    "the database is unavailable",

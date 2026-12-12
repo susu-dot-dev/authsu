@@ -65,7 +65,7 @@ type GrantAgent struct {
 	// authority is bounded live by the user's role.
 	Scopes scope.Issued
 
-	Profile input.AgentProfile
+	Picture input.Picture
 
 	// AppScopes is written as chosen and is not bounded by anything.
 	AppScopes audience.AppScopes
@@ -208,7 +208,7 @@ func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 	if grant.NewAgent != nil {
 		statements = append(statements,
 			agentInsert(grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(), created, grant.Owner,
-				grant.NewAgent.MaxActive, grant.NewAgent.Profile.JSON(), grant.NewAgent.AppScopes.JSON()))
+				grant.NewAgent.MaxActive, grant.NewAgent.Picture.String(), grant.NewAgent.AppScopes.JSON()))
 	}
 
 	statements = append(statements,

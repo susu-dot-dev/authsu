@@ -12,8 +12,10 @@ import (
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/auth"
+	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/oauth"
 	"github.com/susu-dot-dev/authsu/internal/secret"
+	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
 // This file drives UserInfo through the real route boundary with real tokens issued through the
@@ -196,7 +198,7 @@ func TestUserInfoReadsTheProfileLive(t *testing.T) {
 			t.Parallel()
 
 			r := newRig(t)
-			r.store.profiles[userA] = tt.profile
+			r.store.identities[userA] = tt.identity
 			cookie, _ := r.signIn(userA)
 
 			rec := r.userInfo(http.MethodGet, "", cookie)
@@ -226,7 +228,7 @@ func TestUserInfoOpenIDOnlyNeedsNoProfile(t *testing.T) {
 	wantUserInfo(t, r.userInfo(http.MethodGet, "Bearer "+tokens.access), userInfoClaims("openid", false))
 
 	for _, call := range r.store.calls[before:] {
-		if call.op == opUserProfile {
+		if call.op == opUserIdentity {
 			t.Error("the profile was read for a token that holds neither profile nor email")
 		}
 	}
@@ -266,7 +268,7 @@ func TestUserInfoWithoutOpenID(t *testing.T) {
 
 				// A refusal says nothing about the token and reads no profile.
 				for _, call := range r.store.calls[before:] {
-					if call.op == opUserProfile {
+					if call.op == opUserIdentity {
 						t.Error("the profile was read for a token that may not ask")
 					}
 				}
@@ -479,7 +481,7 @@ func TestUserInfoRefusesEveryOtherCredential(t *testing.T) {
 				wantRefused(t, rec, http.StatusUnauthorized, challengeInvalid, bodyInvalidToken)
 
 				for _, call := range r.store.calls[before:] {
-					if call.op == opUserProfile {
+					if call.op == opUserIdentity {
 						t.Error("the profile was read for a request without a valid credential")
 					}
 				}
@@ -573,6 +575,34 @@ func TestUserInfoMethodsAndMedia(t *testing.T) {
 // account revoked between the two reads is a 401.
 func TestUserInfoOutages(t *testing.T) {
 	t.Parallel()
+
+	t.Run("the deployment configuration fails", func(t *testing.T) {
+		t.Parallel()
+
+		r := newRig(t)
+		cookie, _ := r.signIn(userA)
+		r.store.identities[userA] = store.Identity{Picture: "upload:0123456789abcdef0123456789abcdef"}
+		r.env[config.VarAPIOrigin] = "not-a-url"
+
+		rec := r.userInfo(http.MethodGet, "", cookie)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("= %d, want 503", rec.Code)
+		}
+	})
+
+	t.Run("openid and email token ignores bad config even with an uploaded picture", func(t *testing.T) {
+		t.Parallel()
+
+		r := trustedRig(t)
+		tokens := loginAt(t, r, appResourceURL, "openid email pages:read")
+		r.store.identities[userA] = store.Identity{
+			Email:   "alice@example.com",
+			Picture: "upload:0123456789abcdef0123456789abcdef",
+		}
+		r.env[config.VarAPIOrigin] = "not-a-url"
+
+		wantUserInfo(t, r.userInfo(http.MethodGet, "Bearer "+tokens.access), userInfoClaims("openid email", false))
+	})
 
 	t.Run("the profile read fails", func(t *testing.T) {
 		t.Parallel()

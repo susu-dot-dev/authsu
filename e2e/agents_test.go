@@ -144,8 +144,8 @@ func agSeedMemberLogin(t *testing.T, id, role string) passkey {
 	credID := randomBytes(32)
 	cose := coseES256(t, key.X.FillBytes(make([]byte, 32)), key.Y.FillBytes(make([]byte, 32)))
 
-	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at) "+
-		"VALUES (?, ?, ?, (SELECT id FROM invitations LIMIT 1), '{\"name\":\"seeded\"}', strftime('%s','now'))",
+	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at) "+
+		"VALUES (?, ?, ?, (SELECT id FROM invitations LIMIT 1), 'seeded', strftime('%s','now'))",
 		id, handle, role)
 	seed(t, "INSERT INTO credentials (id, credential_id, user_id, public_key, flags, metadata, created_at) "+
 		"VALUES (?, ?, ?, ?, 5, '{}', strftime('%s','now'))", "c"+id[1:], credID, id, cose)
@@ -313,7 +313,7 @@ func TestAgentCreateStoresExactlyWhatItReturns(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 
-	wantAgentKeys := []string{"appScopes", "createdAt", "id", "labels", "name", "profile", "scopes", "status"}
+	wantAgentKeys := []string{"appScopes", "createdAt", "id", "labels", "name", "scopes", "status"}
 	wantKeyKeys := []string{"expiresAt", "id", "scopes", "token"}
 
 	if slices.Sorted(mapKeys(generic["agent"])) == nil || !slices.Equal(slices.Sorted(mapKeys(generic["agent"])), wantAgentKeys) {

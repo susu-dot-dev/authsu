@@ -54,11 +54,12 @@ func agentSchemaBounds(t *testing.T) []bound {
 		{name: "api_keys.scope bytes",
 			pattern: column("scope") + `length\(cast\(scope AS BLOB\)\) BETWEEN (\d+) AND (\d+)\), FOREIGN KEY`,
 			lowest:  len("[]"), highest: input.MaxScopeListJSONBytes, exact: false},
-		// The largest profile is the longest sprite; the smallest is "{}".
-		{name: "agents.profile characters",
-			pattern: `ALTER TABLE agents ADD COLUMN profile TEXT NOT NULL DEFAULT '\{\}' ` +
-				`CHECK \(typeof\(profile\) = 'text' AND json_valid\(profile\) AND length\(profile\) <= (\d+)\)`,
-			lowest: len("{}"), highest: input.MaxAgentProfileBytes, exact: false},
+		// The largest picture descriptor fits within input.MaxPictureBytes.
+		{name: "agents.picture bytes",
+			pattern: `ALTER TABLE agents ADD COLUMN picture TEXT NOT NULL DEFAULT '' ` +
+				`CHECK \(typeof\(picture\) = 'text' AND instr\(picture, char\(0\)\) = 0 ` +
+				`AND length\(cast\(picture AS BLOB\)\) <= (\d+)\)`,
+			lowest: input.MaxPictureBytes, highest: input.MaxPictureBytes, exact: true},
 		// A label's alphabet is ASCII, so bytes are characters.
 		{name: "agent_labels.label bytes", pattern: column("label") +
 			`length\(cast\(label AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,

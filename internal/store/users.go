@@ -16,6 +16,8 @@ const (
 	CodeUserListRejected   = "user_list_rejected"
 	CodeUserLookupFailed   = "user_lookup_failed"
 	CodeUserLookupRejected = "user_lookup_rejected"
+	CodeUserUpdateFailed   = "user_update_failed"
+	CodeUserUpdateRejected = "user_update_rejected"
 	CodeUserRevokeFailed   = "user_revoke_failed"
 	CodeUserRevokeRejected = "user_revoke_rejected"
 )
@@ -33,8 +35,9 @@ type User struct {
 
 	InvitationID string
 
-	// Profile is users.profile as stored (JSON text of an object).
-	Profile string
+	Name    string
+	Email   string
+	Picture string
 
 	// RevokedAt (Unix seconds) is nil unless revoked. Any value revokes, matching
 	// the session and login queries, which test only that it is set.
@@ -46,14 +49,15 @@ type User struct {
 func readUser(r *row) User {
 	// Fields are evaluated in order, which is the column order.
 	return User{
-		ID: r.text(), Role: r.text(), InvitationID: r.text(), Profile: r.text(),
+		ID: r.text(), Role: r.text(), InvitationID: r.text(),
+		Name: r.text(), Email: r.text(), Picture: r.text(),
 		RevokedAt: r.optInteger(), CreatedAt: r.integer(),
 	}
 }
 
 // listUsersQuery never selects the user handle.
 const listUsersQuery = `
-SELECT id, role, invitation_id, profile, revoked_at, created_at
+SELECT id, role, invitation_id, name, email, picture, revoked_at, created_at
 FROM users
 WHERE id < ?1
 ORDER BY id DESC
@@ -81,7 +85,7 @@ func (s *Store) ListUsers(ctx context.Context, cursor input.Cursor, limit input.
 }
 
 const getUserQuery = `
-SELECT id, role, invitation_id, profile, revoked_at, created_at
+SELECT id, role, invitation_id, name, email, picture, revoked_at, created_at
 FROM users
 WHERE id = ?`
 
@@ -92,21 +96,135 @@ func (s *Store) GetUser(ctx context.Context, id input.ID) (User, error) {
 	return queryOne(ctx, s, o, Statement{Query: getUserQuery, Args: []any{id.String()}}, readUser)
 }
 
-// userProfileQuery keeps the revocation condition in the read, so an account revoked
-// after its credential was resolved is not described.
-const userProfileQuery = `
-SELECT profile
+// Identity is the user's OIDC identity columns for ID tokens and UserInfo.
+type Identity struct {
+	Name    string
+	Email   string
+	Picture string
+}
+
+// userIdentityQuery keeps the revocation condition in the read, so an account
+// revoked after its credential was resolved is not described.
+const userIdentityQuery = `
+SELECT name, email, picture
 FROM users
 WHERE id = ? AND revoked_at IS NULL`
 
-// UserProfile returns users.profile of the account as stored, and false when the
+// UserIdentity returns the identity columns of the account, and false when the
 // account is unknown or revoked.
-func (s *Store) UserProfile(ctx context.Context, id string) (string, bool, error) {
+func (s *Store) UserIdentity(ctx context.Context, id string) (Identity, bool, error) {
 	o := op{failed: CodeUserLookupFailed, rejected: CodeUserLookupRejected, description: usersDescription}
 
 	return find(ctx, s, o,
-		Statement{Query: userProfileQuery, Args: []any{id}},
-		func(r *row) string { return r.text() })
+		Statement{Query: userIdentityQuery, Args: []any{id}},
+		func(r *row) Identity { return Identity{Name: r.text(), Email: r.text(), Picture: r.text()} })
+}
+
+// Profile is an active user's self-service profile.
+type Profile struct {
+	ID      string
+	OrgID   string
+	Role    string
+	Name    string
+	Email   string
+	Picture string
+}
+
+func readProfile(r *row) Profile {
+	return Profile{
+		ID: r.text(), OrgID: r.text(), Role: r.text(),
+		Name: r.text(), Email: r.text(), Picture: r.text(),
+	}
+}
+
+const getProfileQuery = `
+SELECT id, org_id, role, name, email, picture
+FROM users
+WHERE id = ? AND revoked_at IS NULL`
+
+// GetProfile returns the active user's profile, or false when unknown or revoked.
+func (s *Store) GetProfile(ctx context.Context, userID string) (Profile, bool, error) {
+	o := op{failed: CodeUserLookupFailed, rejected: CodeUserLookupRejected, description: usersDescription}
+
+	return find(ctx, s, o, Statement{Query: getProfileQuery, Args: []any{userID}}, readProfile)
+}
+
+// ProfilePatch describes an update to a user's name and/or picture.
+type ProfilePatch struct {
+	Name    *input.AccountName
+	Picture input.PicturePatch
+}
+
+// ProfileUpdate is the updated profile and the picture value replaced by the write.
+type ProfileUpdate struct {
+	Profile         Profile
+	PreviousPicture string
+}
+
+const previousUserPictureQuery = `SELECT picture FROM users WHERE id = ?1`
+
+const updateProfileQuery = `
+UPDATE users
+SET name = COALESCE(?2, name),
+    picture = CASE WHEN ?3 = 1 THEN ?4 ELSE picture END
+WHERE id = ?1 AND revoked_at IS NULL
+RETURNING id, org_id, role, name, email, picture`
+
+// UpdateProfile atomically updates the active user's name and/or picture and
+// returns the updated profile along with the prior picture descriptor.
+func (s *Store) UpdateProfile(
+	ctx context.Context, userID string, patch ProfilePatch, now time.Time, audit Audit,
+) (ProfileUpdate, error) {
+	return s.updateUserProfile(ctx, userID, patch.Name, patch.Picture.State(), patch.Picture.Value(), now, audit)
+}
+
+// SetUserPicture atomically sets or clears the active user's picture descriptor
+// (including server-issued upload:<token> descriptors).
+func (s *Store) SetUserPicture(
+	ctx context.Context, userID, picture string, now time.Time, audit Audit,
+) (ProfileUpdate, error) {
+	state := input.PatchNull
+	if picture != "" {
+		state = input.PatchSet
+	}
+
+	return s.updateUserProfile(ctx, userID, nil, state, picture, now, audit)
+}
+
+func (s *Store) updateUserProfile(
+	ctx context.Context, userID string, name *input.AccountName, picState input.PatchState, picVal string,
+	now time.Time, audit Audit,
+) (ProfileUpdate, error) {
+	o := op{failed: CodeUserUpdateFailed, rejected: CodeUserUpdateRejected, description: usersDescription}
+
+	var nameArg any
+	if name != nil {
+		nameArg = name.String()
+	}
+
+	changePic := int64(0)
+	if picState != input.PatchAbsent {
+		changePic = 1
+	}
+
+	return outcome(s.runChecked(ctx, o,
+		Read(previousUserPictureQuery, userID),
+		Write(updateProfileQuery, userID, nameArg, changePic, picVal).Audited(audit, now),
+	).Then(func(results []Result) (ProfileUpdate, error) {
+		prev, err := outcome(lookup(results[0].Rows, o, func(r *row) string { return r.text() }))
+		if err != nil {
+			return ProfileUpdate{}, err
+		}
+
+		updated, err := wroteOr(o, results[1].Rows, readProfile, func() (Profile, error) {
+			return Profile{}, ErrAccountRevoked
+		})
+		if err != nil {
+			return ProfileUpdate{}, err
+		}
+
+		return ProfileUpdate{Profile: updated, PreviousPicture: prev.value}, nil
+	}))
 }
 
 // The conditions of revoking an account, over tu (the account's row) with ?1 its id, ?2 the
@@ -153,7 +271,7 @@ const revokeUserQuery = `
 UPDATE users AS tu
 SET revoked_at = COALESCE(tu.revoked_at, ?5)
 WHERE tu.id = ?1 AND ` + revokeAllowed + `
-RETURNING id, role, invitation_id, profile, revoked_at, created_at`
+RETURNING id, role, invitation_id, name, email, picture, revoked_at, created_at`
 
 // revokeUserSecretsQuery revokes the account's sessions, keys (its agents' included),
 // grants and their access tokens. It must run before revokeUserQuery: afterwards a

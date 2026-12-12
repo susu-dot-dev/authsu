@@ -869,9 +869,9 @@ func orgMembers(t *testing.T, org, token, query string) orgPage {
 //nolint:paralleltest // shares one database
 func TestOrgRosterDisplayNames(t *testing.T) {
 	world := orgNewWorld(t)
-	seed(t, "UPDATE users SET profile = ? WHERE id = ?", `{"name":"River","email":"private@example.test"}`, world.admin)
-	seed(t, "UPDATE users SET profile = ? WHERE id = ?", `{"name":"private﹫example.test"}`, world.member)
-	seed(t, "UPDATE users SET profile = ?, revoked_at = 1 WHERE id = ?", `{"name":"Former member"}`, world.second)
+	seed(t, "UPDATE users SET name = 'River', email = 'private@example.test' WHERE id = ?", world.admin)
+	seed(t, "UPDATE users SET name = 'private﹫example.test' WHERE id = ?", world.member)
+	seed(t, "UPDATE users SET name = 'Former member', revoked_at = 1 WHERE id = ?", world.second)
 
 	const roster = `["member:read"]`
 	const directory = `["member:read","directory:read"]`
@@ -1687,7 +1687,7 @@ func orgExpectSandboxGone(t *testing.T, gone, kept []string) {
 //nolint:paralleltest // shares one database
 func TestDirectoryLooksUpActiveColleagues(t *testing.T) {
 	w := orgNewWorld(t)
-	seed(t, "UPDATE users SET profile = ? WHERE org_id IN (?, ?)", `{"name":"River Park","email":"private@example.test"}`, w.org, w.outsiderOrg)
+	seed(t, "UPDATE users SET name = 'River Park', email = 'private@example.test' WHERE org_id IN (?, ?)", w.org, w.outsiderOrg)
 	type entry struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
@@ -1718,11 +1718,10 @@ func TestDirectoryLooksUpActiveColleagues(t *testing.T) {
 	lookup(w.outsiderToken, w.org, exact)
 	seed(t, "UPDATE users SET revoked_at = 1 WHERE id = ?", w.second)
 	lookup(w.memberToken, w.org, exact)
-	for _, profile := range []string{
-		`{"name":"river@example.test"}`, `{"name":"river＠example.test"}`, `{"name":"river﹫example.test"}`,
-		`{"name":12}`, `{"name":""}`, `{"email":"private@example.test"}`,
+	for _, uName := range []string{
+		"river@example.test", "river＠example.test", "river﹫example.test", "",
 	} {
-		seed(t, "UPDATE users SET profile = ? WHERE id = ?", profile, w.admin)
+		seed(t, "UPDATE users SET name = ? WHERE id = ?", uName, w.admin)
 		lookup(w.memberToken, w.org, `{"query":"river"}`)
 		lookup(w.memberToken, w.org, `{"memberId":"`+w.admin+`"}`)
 	}
@@ -1734,7 +1733,7 @@ func TestDirectoryLooksUpActiveColleagues(t *testing.T) {
 //nolint:paralleltest // shares one database
 func TestDirectoryLookupByAScopedLogin(t *testing.T) {
 	w := orgNewWorld(t)
-	seed(t, "UPDATE users SET profile = ? WHERE org_id IN (?, ?)", `{"name":"River Park","email":"private@example.test"}`, w.org, w.outsiderOrg)
+	seed(t, "UPDATE users SET name = 'River Park', email = 'private@example.test' WHERE org_id IN (?, ?)", w.org, w.outsiderOrg)
 
 	exact := `{"memberId":"` + w.second + `"}`
 	client := firstPartyClient(t)

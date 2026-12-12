@@ -787,7 +787,7 @@ func TestCreateGrantsOnTheRealSchema(t *testing.T) {
 	agent.GrantedFrom, agent.CodeHash = hashOf(60), hashOf(61)
 	agent.NewAgent = &store.GrantAgent{
 		Name: mustAgentName(t, "bot"), MaxActive: 25, Scopes: issuedOf("agent:read"),
-		Profile: mustAgentProfile(t, "courier"),
+		Picture: mustPicture(t, "sprite:courier"),
 	}
 
 	err := db.store().CreateUserGrant(context.Background(), user)
@@ -1851,7 +1851,7 @@ func TestUserInfoReadsOnTheRealSchema(t *testing.T) {
 	t.Parallel()
 
 	world := newExchangeWorld(t)
-	world.must("UPDATE users SET profile = ? WHERE id = ?", `{"name":"Ada","email":"ada@example.com"}`, sqOwner)
+	world.must("UPDATE users SET name = ?, email = ? WHERE id = ?", "Ada", "ada@example.com", sqOwner)
 
 	issued, err := world.exchange(t, world.agentToken, appIdentifiers(t), mustAuthResourceID(t), 60, now)
 	if err != nil {
@@ -1978,24 +1978,25 @@ func TestResolveAccessTokenLivenessOnTheRealSchema(t *testing.T) {
 	}
 }
 
-func TestUserProfileOnTheRealSchema(t *testing.T) {
+func TestUserIdentityOnTheRealSchema(t *testing.T) {
 	t.Parallel()
 
-	const profile = `{"name":"Ada","email":"ada@example.com"}`
+	want := store.Identity{Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier"}
 
 	tests := []struct {
 		name   string
 		change func(testDB)
 		user   string
-		want   string
+		want   store.Identity
 		found  bool
 	}{
 		{"an active account", func(d testDB) {
-			d.must("UPDATE users SET profile = ? WHERE id = ?", profile, sqOwner)
-		}, sqOwner, profile, true},
-		{"the default profile", func(testDB) {}, sqOwner, "{}", true},
-		{"a revoked account", func(d testDB) { d.revokeAccount() }, sqOwner, "", false},
-		{"an account that does not exist", func(testDB) {}, sqOther, "", false},
+			d.must("UPDATE users SET name = ?, email = ?, picture = ? WHERE id = ?",
+				want.Name, want.Email, want.Picture, sqOwner)
+		}, sqOwner, want, true},
+		{"the default identity", func(testDB) {}, sqOwner, store.Identity{}, true},
+		{"a revoked account", func(d testDB) { d.revokeAccount() }, sqOwner, store.Identity{}, false},
+		{"an account that does not exist", func(testDB) {}, sqOther, store.Identity{}, false},
 	}
 
 	for _, tt := range tests {
@@ -2006,9 +2007,9 @@ func TestUserProfileOnTheRealSchema(t *testing.T) {
 			d.seedWorld()
 			tt.change(d)
 
-			got, found, err := d.store().UserProfile(t.Context(), tt.user)
+			got, found, err := d.store().UserIdentity(t.Context(), tt.user)
 			if err != nil || found != tt.found || got != tt.want {
-				t.Errorf("UserProfile = %q, %v, %v; want %q, %v", got, found, err, tt.want, tt.found)
+				t.Errorf("UserIdentity = %+v, %v, %v; want %+v, %v", got, found, err, tt.want, tt.found)
 			}
 		})
 	}

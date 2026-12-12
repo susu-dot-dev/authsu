@@ -24,7 +24,7 @@ const (
 // corsMethods are the methods a preflight may be answered for on the credentialed
 // policy. Every unsafe method also requires Content-Type: application/json.
 func corsMethods() []string {
-	return []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete}
+	return []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 }
 
 // publicMethods are the methods a preflight may be answered for on a public path.
@@ -47,6 +47,10 @@ type CORSPaths struct {
 
 	// None are the paths that get no CORS header at all, whatever the origin.
 	None []string
+
+	// PublicMatch, when set, marks additional paths (such as capability-token
+	// picture URLs) as public GET/HEAD paths without opening a broad prefix.
+	PublicMatch func(path string) bool
 }
 
 // corsPolicy is the policy of one path.
@@ -91,7 +95,12 @@ func CORS(getOrigin func() string, paths CORSPaths, next http.Handler) http.Hand
 	split := splitCORS(credentialed, next)
 
 	return http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
-		switch policies[req.URL.Path] {
+		p, matched := policies[req.URL.Path]
+		if !matched && paths.PublicMatch != nil && paths.PublicMatch(req.URL.Path) {
+			p = policyPublic
+		}
+
+		switch p {
 		case policyPublic:
 			writer.Header().Set(headerAllowOrigin, "*")
 

@@ -55,9 +55,9 @@ Every credential an agent holds names two parties: the **subject**, the user, an
 
 What an agent may do is the intersection of what it is allowed and what its user may do *now*. The user's standing is read live and never copied into the agent or its token, so demoting a user narrows every agent at once and revoking the user stops them all, with no cleanup step that could be forgotten.
 
-## An agent has a profile, which carries no authority
+## An agent has a picture, which carries no authority
 
-A user may give an agent a small presentation profile so interfaces can tell agents apart. It is presentation only: it grants nothing, is not bounded by the agent that creates another, and is edited by merging members so two edits of different members cannot undo each other.
+A user may give an agent a picture so interfaces can tell agents apart. It is presentation only: it grants nothing and is not bounded by the agent that creates another. It is set or cleared whole, so two concurrent edits leave one of them, never a mixture. It is still the owner's to change, with their approval like any other change to an agent: what an interface shows of an agent is what a person relies on to tell it from another, so software must not be able to dress one agent as another unseen.
 
 ## Revocation
 

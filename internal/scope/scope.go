@@ -32,6 +32,11 @@ const (
 	// KeyRevoke revokes one of the caller's own keys other than the one presented.
 	KeyRevoke Scope = "key:revoke"
 
+	// ProfileRead reads the caller's own profile.
+	ProfileRead Scope = "profile:read"
+	// ProfileUpdate updates the caller's own profile and picture.
+	ProfileUpdate Scope = "profile:update"
+
 	// GrantRead lists and reads the caller's OAuth grants.
 	GrantRead Scope = "grant:read"
 	// GrantRevoke revokes one of the caller's OAuth grants.
@@ -73,7 +78,7 @@ const (
 
 // The OpenID Connect scopes. They are in no bundle and Scopes does not list them.
 const (
-	// Profile asks for the user's name and email in the ID token.
+	// Profile asks for the user's name and picture in the ID token.
 	Profile Scope = "profile"
 	// Email is OpenID Connect's scope for the email claim.
 	Email Scope = "email"
@@ -127,6 +132,7 @@ func definitions() []definition {
 	return []definition{
 		{AgentRead, false}, {AgentCreate, false}, {AgentUpdate, false}, {AgentRevoke, false},
 		{KeyRead, false}, {KeyCreate, false}, {KeyUpdate, false}, {KeyRevoke, false},
+		{ProfileRead, false}, {ProfileUpdate, false},
 		{GrantRead, false}, {GrantRevoke, false},
 		{OrgRead, false}, {SandboxCreate, false}, {OrgUpdate, false}, {SandboxRevoke, false},
 		{DirectoryRead, false}, {MemberRead, false}, {MemberUpdate, false}, {MemberRevoke, false},
@@ -139,6 +145,7 @@ func definitions() []definition {
 func allScopes() []Scope {
 	return []Scope{
 		AgentRead, AgentCreate, AgentUpdate, AgentRevoke, KeyRead, KeyCreate, KeyUpdate, KeyRevoke,
+		ProfileRead, ProfileUpdate,
 		GrantRead, GrantRevoke,
 		OrgRead, SandboxCreate, OrgUpdate, SandboxRevoke, DirectoryRead, MemberRead, MemberUpdate, MemberRevoke,
 		InvitationRead, InvitationCreate, InvitationUpdate, InvitationRevoke, UserRead, UserRevoke,
@@ -152,6 +159,7 @@ func bundles() map[string][]Scope {
 		DefaultAdmin:   allScopes(),
 		DefaultUser: {
 			AgentRead, AgentCreate, AgentUpdate, AgentRevoke, KeyRead, KeyCreate, KeyUpdate, KeyRevoke,
+			ProfileRead, ProfileUpdate,
 			GrantRead, GrantRevoke,
 			OrgRead, SandboxCreate, OrgUpdate, SandboxRevoke, DirectoryRead, MemberRead, MemberUpdate,
 		},

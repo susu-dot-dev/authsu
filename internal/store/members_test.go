@@ -29,7 +29,7 @@ func TestListMembers(t *testing.T) {
 	t.Parallel()
 
 	listedRow := func(id string, admin int64, revoked any) []any {
-		return append(memberRowOf(id, admin, revoked), "")
+		return append(memberRowOf(id, admin, revoked), "", "")
 	}
 
 	listing := func(size string, names bool, cursor ...string) func(*store.Store) (store.MemberPage, error) {
@@ -48,7 +48,7 @@ func TestListMembers(t *testing.T) {
 	named.Name = "River"
 
 	cases := []opCase[store.MemberPage]{
-		{name: "a directory-visible name", out: listed(append(memberRowOf(callerID, 1, nil), "River")),
+		{name: "a directory-visible name", out: listed(append(memberRowOf(callerID, 1, nil), "River", "")),
 			want: store.MemberPage{Members: []store.Member{named}}},
 		{name: "nobody is an empty page, not nil", out: listed(),
 			want: store.MemberPage{Members: []store.Member{}}},
@@ -72,7 +72,7 @@ func TestListMembers(t *testing.T) {
 			listedRow(callerID, 0, nil)), defect: true},
 	}
 
-	for name, rows := range defectResults(listedRow(callerID, 0, nil), append(memberKinds(), "text")...) {
+	for name, rows := range defectResults(listedRow(callerID, 0, nil), append(memberKinds(), "text", "text")...) {
 		if name == "two rows" {
 			continue
 		}
@@ -109,7 +109,7 @@ func TestListMembers(t *testing.T) {
 						"ORDER BY u.id DESC LIMIT ?6",
 						"CASE WHEN u.revoked_at IS NULL AND EXISTS",
 						"WHERE reader.id = ?7 AND reader.org_id = u.org_id AND reader.revoked_at IS NULL",
-						"json_type(u.profile, '$.name') = 'text'",
+						"typeof(u.name) = 'text'",
 						"ELSE '' END AS name",
 						"EXISTS (SELECT 1 FROM org_admins ma WHERE ma.org_id = u.org_id AND ma.user_id = u.id) AS is_admin",
 					}, seesFragments...),
@@ -318,7 +318,7 @@ func TestRevokeMember(t *testing.T) {
 		{name: "the last platform administrator", out: refused(1, 1, 1), err: store.ErrLastAdmin},
 		{name: "a refusal nobody explains", out: refused(0, 1, 1), defect: true},
 		{name: "a defective account row",
-			out: revokeBatch(standing(0, nil, 0, 1, 1), with(activeUserRow(), 4, "now")), defect: true},
+			out: revokeBatch(standing(0, nil, 0, 1, 1), with(activeUserRow(), 7, "now")), defect: true},
 	}, store.CodeMemberRevokeRejected, revoking(targetID))
 
 	t.Run("the operation is the one of its failures", func(t *testing.T) {
@@ -359,8 +359,8 @@ func TestDirectoryRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []opCase[[]store.DirectoryMember]{{
-		name: "one public entry", out: batchOf(1, map[int][][]any{0: {row(targetID, "Person")}}),
-		want: []store.DirectoryMember{{ID: targetID, Name: "Person"}},
+		name: "one public entry", out: batchOf(1, map[int][][]any{0: {row(targetID, "Person", "sprite:courier")}}),
+		want: []store.DirectoryMember{{ID: targetID, Name: "Person", Picture: "sprite:courier"}},
 	}}
 	runOpCases(t, cases, store.CodeMemberListRejected, func(s *store.Store) ([]store.DirectoryMember, error) {
 		return s.Directory(context.Background(), mustUserID(t, orgTestID), sessionActor, pick)

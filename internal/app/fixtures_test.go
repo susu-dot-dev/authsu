@@ -30,6 +30,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
+	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -204,6 +205,31 @@ type harness struct {
 	logged []*apierr.Error
 }
 
+// fakeBlobs and fakeImages satisfy Platform's picture storage and processing ports in host tests.
+type fakeBlobs struct{}
+
+func (fakeBlobs) Get(context.Context, string) (media.Object, bool, error) {
+	return media.Object{}, false, nil
+}
+
+func (fakeBlobs) Head(context.Context, string) (media.Object, bool, error) {
+	return media.Object{}, false, nil
+}
+
+func (fakeBlobs) Put(context.Context, string, []byte, string, string) error { return nil }
+
+func (fakeBlobs) Delete(context.Context, ...string) error { return nil }
+
+type fakeImages struct{}
+
+func (fakeImages) Info(context.Context, []byte) (media.ImageInfo, error) {
+	return media.ImageInfo{Format: pngType, Width: 64, Height: 64}, nil
+}
+
+func (fakeImages) ResizeWebP(context.Context, []byte, int, int, int) ([]byte, error) {
+	return nil, nil
+}
+
 // newHarness builds the real handler over a fake Exec that answers from script.
 func newHarness(t *testing.T, env map[string]string, script ...step) *harness {
 	t.Helper()
@@ -221,7 +247,9 @@ func newHarness(t *testing.T, env map[string]string, script ...step) *harness {
 		// A call to the outbound fetch is a test bug: these tests only reach requests refused before it.
 		Fetch: func(*http.Request) (*http.Response, error) { return nil, errUnscripted },
 		// What Cloudflare would report of the connection, so a test can follow it into a stored event.
-		Edge: func(*http.Request) map[string]string { return edgeFacts() },
+		Edge:   func(*http.Request) map[string]string { return edgeFacts() },
+		Blobs:  fakeBlobs{},
+		Images: fakeImages{},
 	})
 
 	return harness
@@ -324,13 +352,13 @@ func (s session) activeSessionRow(row []any) step {
 	return step{match: readSession, results: []store.Result{{Changes: 0, Rows: [][]any{row}}}, err: nil}
 }
 
-// readProfile is the fragment of UserInfo's read of the account's profile.
-const readProfile = "SELECT profile"
+// readProfile is the fragment of UserInfo's read of the account's identity.
+const readProfile = "SELECT name, email, picture"
 
-// profileStep is the answer to the profile read.
+// profileStep is the answer to the identity read.
 func profileStep() step {
 	return step{
-		match: readProfile, results: rows([]any{`{"name":"` + registeredName + `","email":"` + registeredEmail + `"}`}),
+		match: readProfile, results: rows([]any{registeredName, registeredEmail, ""}),
 		err: nil,
 	}
 }
@@ -748,6 +776,11 @@ func writtenThenRead(written int, row []any) []store.Result {
 	}
 
 	return append(out, store.Result{Changes: 0, Rows: [][]any{row}})
+}
+
+// readWrittenThenRead is writtenThenRead for a batch that opens with the read of the picture the write replaces.
+func readWrittenThenRead(written int, row []any) []store.Result {
+	return append([]store.Result{{Changes: 0, Rows: [][]any{{""}}}}, writtenThenRead(written, row)...)
 }
 
 // createBatch is the batch of a create that writes three rows and answers with none of them.

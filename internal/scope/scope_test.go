@@ -278,6 +278,8 @@ func TestIsAdmin(t *testing.T) {
 		{"user revoke", scope.UserRevoke, true},
 		{"agent create", scope.AgentCreate, false},
 		{"key revoke", scope.KeyRevoke, false},
+		{"profile read", scope.ProfileRead, false},
+		{"profile update", scope.ProfileUpdate, false},
 		{"grant read", scope.GrantRead, false},
 		{"grant revoke", scope.GrantRevoke, false},
 		{"org read", scope.OrgRead, false},
@@ -851,6 +853,7 @@ func TestTheVocabulary(t *testing.T) {
 	internal := []scope.Scope{
 		scope.AgentRead, scope.AgentCreate, scope.AgentUpdate, scope.AgentRevoke,
 		scope.KeyRead, scope.KeyCreate, scope.KeyUpdate, scope.KeyRevoke,
+		scope.ProfileRead, scope.ProfileUpdate,
 		scope.GrantRead, scope.GrantRevoke,
 		scope.OrgRead, scope.SandboxCreate, scope.OrgUpdate, scope.SandboxRevoke,
 		scope.DirectoryRead, scope.MemberRead, scope.MemberUpdate, scope.MemberRevoke,
@@ -860,6 +863,7 @@ func TestTheVocabulary(t *testing.T) {
 	wantInternal := []string{
 		"agent:read", "agent:create", "agent:update", "agent:revoke",
 		"key:read", "key:create", "key:update", "key:revoke",
+		"profile:read", "profile:update",
 		"grant:read", "grant:revoke",
 		"org:read", "sandbox:create", "org:update", "sandbox:revoke",
 		"directory:read", "member:read", "member:update", "member:revoke",

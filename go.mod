@@ -27,6 +27,6 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-replace github.com/syumai/workers-go => github.com/intentionally-left-nil/workers-go v0.0.0-20261202113117-547c793a2381
+replace github.com/syumai/workers-go => github.com/intentionally-left-nil/workers-go v0.0.0-20261212233159-90b7a0407cd4
 
 tool golang.org/x/vuln/cmd/govulncheck

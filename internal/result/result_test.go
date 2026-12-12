@@ -124,3 +124,33 @@ func TestMapErr(t *testing.T) {
 		t.Errorf("MapErr on success = %v, want nil", succeeded)
 	}
 }
+
+func TestFound(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		value   int
+		found   bool
+		err     error
+		want    int
+		wantErr error
+	}{
+		"found":             {value: 5, found: true, want: 5},
+		"missing":           {value: 5, found: false, wantErr: errWrapped},
+		"error wins":        {value: 5, found: true, err: errBoom, wantErr: errBoom},
+		"error beats miss":  {found: false, err: errBoom, wantErr: errBoom},
+		"zero value found":  {found: true},
+		"zero value absent": {found: false, wantErr: errWrapped},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := result.Found(tt.value, tt.found, tt.err, errWrapped).Get()
+			if got != tt.want || !errors.Is(err, tt.wantErr) {
+				t.Errorf("Found = (%d, %v), want (%d, %v)", got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+}

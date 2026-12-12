@@ -158,7 +158,7 @@ func userTools() []tool {
 		{
 			name: "list_users", title: "List users",
 			description: "List accounts, newest first, one page at a time, revoked ones included. Each has its " +
-				"role, the invitation it came from, its profile and whether it is active or revoked. When the " +
+				"role, the invitation it came from, its name, email and picture and whether it is active or revoked. When the " +
 				"answer has a next member, pass it as cursor to read the following page.",
 			schema: json.RawMessage(`{"type":"object","properties":{` + limitProperty + `,` + cursorProperty +
 				`},"additionalProperties":false}`),
@@ -167,9 +167,9 @@ func userTools() []tool {
 		},
 		{
 			name: "get_user", title: "Get a user",
-			description: "Read one account: its role, the invitation it came from, its profile and whether it is " +
-				"active or revoked. Pass the id \"me\" for the account of the credential making the call, which " +
-				"is how an administrator reads their own profile.",
+			description: "Read one account: its role, the invitation it came from, its name, email and picture and " +
+				"whether it is active or revoked. Pass the id \"me\" for the account of the credential making the call, " +
+				"which is how an administrator reads their own account.",
 			schema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string",` +
 				`"description":"The account's id, as list_users returns it, or \"me\" for the caller's own."}},` +
 				`"required":["id"],"additionalProperties":false}`),
@@ -364,7 +364,7 @@ func agentTools() []tool {
 		},
 		{
 			name: "get_agent", title: "Get an agent",
-			description: "Read one agent: its name, scopes, app scopes, labels, profile and status.",
+			description: "Read one agent: its name, scopes, app scopes, labels, picture and status.",
 			schema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `},` +
 				`"required":["id"],"additionalProperties":false}`),
 			method: http.MethodGet, path: "/api/agent/" + idPlaceholder, args: idArgument,
@@ -386,7 +386,7 @@ func agentTools() []tool {
 				`"keyScopes":{"type":"array","items":{"type":"string"},"description":"What its key may do."},` +
 				`"appScopes":{"type":"array","items":{"type":"string"},"maxItems":16,` +
 				`"description":"The scopes of the app the agent is for."},` +
-				`"profile":{"type":"object","properties":{"sprite":{"type":"string"}},"additionalProperties":false},` +
+				`"picture":{"type":"string","description":"A built-in picture: sprite:<name> or monogram:<theme>:<text>."},` +
 				`"sandboxId":{"type":"string","description":"The sandbox to confine the agent to."},` +
 				`"publicKey":{"type":"string",` +
 				`"description":"The output of susu keygen: 44 base64url characters. Fresh for each call."}` +
@@ -396,11 +396,11 @@ func agentTools() []tool {
 		},
 		{
 			name: "update_agent", title: "Change an agent",
-			description: "Change an agent's name, profile, app scopes or labels. App scopes can only be taken away " +
+			description: "Change an agent's name, picture, app scopes or labels. App scopes can only be taken away " +
 				"here, never added: a list naming a scope the agent does not already hold is refused, and only the " +
 				"owner signed in can widen one. This needs the account owner's approval.",
 			schema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `,` +
-				`"name":{"type":"string"},"profile":{"type":"object","additionalProperties":{"type":["string","null"]}},` +
+				`"name":{"type":"string"},"picture":{"type":["string","null"],"description":"null clears it."},` +
 				`"appScopes":{"type":"array","items":{"type":"string"},"maxItems":16},` +
 				`"addLabels":{"type":"array","items":{"type":"string"},"maxItems":20},` +
 				`"removeLabels":{"type":"array","items":{"type":"string"},"maxItems":20}},` +

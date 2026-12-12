@@ -4,8 +4,8 @@ import "strings"
 
 const (
 	// MaxEmailBytes bounds Email in bytes. Must fit within
-	// `length(profile) <= 1024` on users.profile (migration 0001) beside a
-	// maximal name (MaxAccountNameBytes); RFC 5321's 254 would not.
+	// `length(cast(email AS BLOB)) <= 256` on users.email (migration 0011). It is
+	// below RFC 5321's 254 so an address is never close to the column's limit.
 	MaxEmailBytes = 200
 
 	// MaxEmailLocalBytes is the longest local part (RFC 5321).

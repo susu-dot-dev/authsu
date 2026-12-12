@@ -23,6 +23,8 @@ func completePlatform() app.Platform {
 		Log:    func(httpapi.Request, *apierr.Error) {},
 		Fetch:  func(*http.Request) (*http.Response, error) { return nil, errUnscripted },
 		Edge:   func(*http.Request) map[string]string { return nil },
+		Blobs:  fakeBlobs{},
+		Images: fakeImages{},
 	}
 }
 
@@ -40,6 +42,8 @@ func TestNewHandlerRequiresEveryResource(t *testing.T) {
 		"Log":    {without: func(p *app.Platform) { p.Log = nil }, field: "Log"},
 		"Fetch":  {without: func(p *app.Platform) { p.Fetch = nil }, field: "Fetch"},
 		"Edge":   {without: func(p *app.Platform) { p.Edge = nil }, field: "Edge"},
+		"Blobs":  {without: func(p *app.Platform) { p.Blobs = nil }, field: "Blobs"},
+		"Images": {without: func(p *app.Platform) { p.Images = nil }, field: "Images"},
 	}
 
 	for name, tt := range tests {

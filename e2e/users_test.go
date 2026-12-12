@@ -29,15 +29,17 @@ const (
 	usrRevoked      = "revoked"
 )
 
-// usrView is the JSON an account is served as; Profile is raw to tell an object from a string.
+// usrView is the JSON an account is served as.
 type usrView struct {
-	ID           string          `json:"id"`
-	Role         string          `json:"role"`
-	InvitationID string          `json:"invitationId"`
-	Profile      json.RawMessage `json:"profile"`
-	Status       string          `json:"status"`
-	RevokedAt    *int64          `json:"revokedAt"`
-	CreatedAt    int64           `json:"createdAt"`
+	ID           string `json:"id"`
+	Role         string `json:"role"`
+	InvitationID string `json:"invitationId"`
+	Name         string `json:"name,omitempty"`
+	Email        string `json:"email,omitempty"`
+	Picture      string `json:"picture,omitempty"`
+	Status       string `json:"status"`
+	RevokedAt    *int64 `json:"revokedAt"`
+	CreatedAt    int64  `json:"createdAt"`
 }
 
 func usrDecode(t *testing.T, body string, out any) {
@@ -235,8 +237,8 @@ func TestUserListShape(t *testing.T) {
 		handle := randomBytes(16)
 		handles[r.id] = handle
 
-		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, profile, revoked_at, created_at) "+
-			"VALUES (?, ?, 'e2e_none', ?, '{\"name\":\"seeded\"}', ?, ?)", r.id, handle, invitation, r.revoked, r.created)
+		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, name, revoked_at, created_at) "+
+			"VALUES (?, ?, 'e2e_none', ?, 'seeded', ?, ?)", r.id, handle, invitation, r.revoked, r.created)
 	}
 
 	got := get(t, pathUser+"?limit=100", token)
@@ -281,17 +283,21 @@ func TestUserListShape(t *testing.T) {
 
 		usrDecode(t, string(item["id"]), &id)
 
-		want := "createdAt,id,invitationId,profile,revokedAt,role,status"
-		if string(item["revokedAt"]) == "" {
-			want = "createdAt,id,invitationId,profile,role,status"
+		// A seeded account has a name and no email, and an account omits what it lacks rather than serving it empty.
+		// The administrator registered through the real flow, so it has both.
+		want := []string{"createdAt", "id", "invitationId", "name", "role", "status"}
+		if string(item["revokedAt"]) != "" {
+			want = append(want, "revokedAt")
 		}
 
-		if strings.Join(keys, ",") != want {
-			t.Errorf("%s members = %v, want %s", id, keys, want)
+		if id == admin.userID {
+			want = append(want, "email")
 		}
 
-		if !strings.HasPrefix(string(item["profile"]), "{") {
-			t.Errorf("%s profile = %s, want a JSON object and not a string", id, item["profile"])
+		slices.Sort(want)
+
+		if !slices.Equal(keys, want) {
+			t.Errorf("%s members = %v, want %v", id, keys, want)
 		}
 	}
 
@@ -354,16 +360,16 @@ func TestUserGet(t *testing.T) {
 	t.Run("active admin", func(t *testing.T) {
 		view := usrOne(t, token, admin.userID)
 		if view.Role != roleAdmin || view.Status != usrActive || view.RevokedAt != nil ||
-			string(view.Profile) != `{"name":"Admin","email":"`+testEmail+`"}` || view.InvitationID == "" {
-			t.Errorf("view = %+v profile %s", view, view.Profile)
+			view.Name != "Admin" || view.Email != testEmail || view.InvitationID == "" {
+			t.Errorf("view = %+v", view)
 		}
 	})
 
 	t.Run("revoked account is readable", func(t *testing.T) {
 		view := usrOne(t, token, idUserB)
 		if view.Status != usrRevoked || view.RevokedAt == nil || *view.RevokedAt != 12345 ||
-			string(view.Profile) != `{"name":"seeded"}` {
-			t.Errorf("view = %+v profile %s", view, view.Profile)
+			view.Name != "seeded" {
+			t.Errorf("view = %+v", view)
 		}
 	})
 
@@ -371,7 +377,8 @@ func TestUserGet(t *testing.T) {
 		for _, listed := range usrList(t, token) {
 			one := usrOne(t, token, listed.ID)
 			if one.ID != listed.ID || one.Role != listed.Role || one.Status != listed.Status ||
-				string(one.Profile) != string(listed.Profile) || one.CreatedAt != listed.CreatedAt {
+				one.Name != listed.Name || one.Email != listed.Email || one.Picture != listed.Picture ||
+				one.CreatedAt != listed.CreatedAt {
 				t.Errorf("get %+v differs from list %+v", one, listed)
 			}
 		}
@@ -464,26 +471,22 @@ func TestUserProfileServedAsObject(t *testing.T) {
 			pk := registerWith(t, value)
 			token := login(t, pk)
 
-			stored := scalar(t, "SELECT profile FROM users WHERE id = ?", pk.userID)
+			storedName := scalar(t, "SELECT name FROM users WHERE id = ?", pk.userID)
+			storedEmail := scalar(t, "SELECT email FROM users WHERE id = ?", pk.userID)
 
-			var want, fromDB struct {
-				Name  string `json:"name"`
-				Email string `json:"email"`
-			}
-
-			usrDecode(t, stored, &fromDB)
-
-			if fromDB.Name != value || fromDB.Email != testEmail {
-				t.Fatalf("stored profile %s does not hold the name %q and the email %q", stored, value, testEmail)
+			if storedName != value || storedEmail != testEmail {
+				t.Fatalf("stored identity = (%q, %q), want (%q, %q)", storedName, storedEmail, value, testEmail)
 			}
 
 			for what, body := range map[string]string{
 				"list": get(t, pathUser, token).body, "get": get(t, usrItem(pk.userID), token).body,
 			} {
 				var raw struct {
-					Profile json.RawMessage `json:"profile"`
-					Users   []struct {
-						Profile json.RawMessage `json:"profile"`
+					Name  string `json:"name"`
+					Email string `json:"email"`
+					Users []struct {
+						Name  string `json:"name"`
+						Email string `json:"email"`
 					} `json:"users"`
 				}
 
@@ -492,123 +495,17 @@ func TestUserProfileServedAsObject(t *testing.T) {
 					t.Fatalf("%s: response is not valid JSON: %v\n%s", what, err, body)
 				}
 
-				profile := raw.Profile
+				gotName, gotEmail := raw.Name, raw.Email
 				if what == "list" {
-					profile = raw.Users[0].Profile
+					gotName, gotEmail = raw.Users[0].Name, raw.Users[0].Email
 				}
 
-				if len(profile) == 0 || profile[0] != '{' {
-					t.Fatalf("%s: profile = %s, want a JSON object and not an escaped string", what, profile)
-				}
-
-				usrDecode(t, string(profile), &want)
-
-				if want.Name != value || want.Email != testEmail {
-					t.Errorf("%s: profile = %q, %q, want %q, %q (profile %s)", what, want.Name, want.Email, value, testEmail, profile)
+				if gotName != value || gotEmail != testEmail {
+					t.Errorf("%s: identity = (%q, %q), want (%q, %q)", what, gotName, gotEmail, value, testEmail)
 				}
 			}
 		})
 	}
-}
-
-// TestUserProfileDefects: stored profiles that json_valid accepts but are not objects
-// are served as {} without failing the request.
-//
-// Invalid UTF-8 never reaches Go: the D1 driver goes through JS strings, which replace
-// the bytes with U+FFFD, so the profile is served with the replacement character.
-//
-//nolint:paralleltest // shares one database
-func TestUserProfileDefects(t *testing.T) {
-	admin := newAdmin(t)
-	token := login(t, admin)
-
-	invitation := scalar(t, "SELECT id FROM invitations")
-
-	cases := []struct {
-		name    string
-		profile any
-		ok      bool
-		// served is the profile expected in a 200; a non-object is served as {}.
-		served string
-	}{
-		{"empty object", `{}`, true, `{}`},
-		{"whitespace around is dropped", " \n{ \"a\" : 1 }\t\n", true, `{"a":1}`},
-		{"nested", `{"a":[1,{"b":null}],"c":{"d":"e"}}`, true, `{"a":[1,{"b":null}],"c":{"d":"e"}}`},
-		{"duplicate keys are valid JSON", `{"a":1,"a":2}`, true, `{"a":1,"a":2}`},
-		{"lone surrogate escape", `{"name":"\ud800"}`, true, `{"name":"\ud800"}`},
-		{"escaped NUL", `{"name":"\u0000"}`, true, `{"name":"\u0000"}`},
-		{"array", `[1]`, false, ""},
-		{"string", `"x"`, false, ""},
-		{"number", `1`, false, ""},
-		{"null", `null`, false, ""},
-		{"true", `true`, false, ""},
-		{"leading whitespace then array", ` [1]`, false, ""},
-		{"invalid UTF-8 inside a string", "{\"name\":\"\xff\"}", true, "{\"name\":\"\ufffd\"}"},
-		{"2 byte overlong", "{\"name\":\"\xc0\xaf\"}", true, "{\"name\":\"\ufffd\ufffd\"}"},
-		{"BOM", "\ufeff{}", false, ""},
-		{"trailing text", `{} x`, false, ""},
-	}
-
-	for i, tt := range cases {
-		t.Run(tt.name, func(t *testing.T) {
-			id := idN("0c20", i+1)
-
-			deleteAccount(t, id)
-
-			refusedBySchema := refused(t, "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at, org_id) "+
-				"VALUES (?, randomblob(16), 'e2e_none', ?, ?, 1, (SELECT id FROM orgs LIMIT 1))", id, invitation, tt.profile)
-			if refusedBySchema {
-				t.Skipf("the schema's json_valid CHECK refuses %q already; the handler's check is unreachable for it", tt.profile)
-			}
-
-			usrSeedProfileFor(t, id, invitation, tt.profile)
-
-			one := get(t, usrItem(id), token)
-			list := get(t, pathUser, token)
-
-			if tt.ok {
-				one.expect(t, "GET "+tt.name, http.StatusOK, "")
-				list.expect(t, "list with "+tt.name, http.StatusOK, "")
-
-				var view usrView
-
-				usrDecode(t, one.body, &view)
-
-				if string(view.Profile) != tt.served {
-					t.Errorf("profile served = %s, want %s", view.Profile, tt.served)
-				}
-
-				return
-			}
-
-			one.expect(t, "GET "+tt.name, http.StatusOK, "")
-			list.expect(t, "list with "+tt.name, http.StatusOK, "")
-
-			var view usrView
-
-			usrDecode(t, one.body, &view)
-
-			if string(view.Profile) != "{}" {
-				t.Errorf("profile served = %s, want {}", view.Profile)
-			}
-
-			if !strings.Contains(list.body, id) || !strings.Contains(list.body, admin.userID) {
-				t.Errorf("the list lost an account: %s", list.body)
-			}
-
-			get(t, usrItem(admin.userID), token).expect(t, "GET the admin", http.StatusOK, "")
-			deleteAccount(t, id)
-		})
-	}
-
-	get(t, pathUser, token).expect(t, "list after cleanup", http.StatusOK, "")
-}
-
-func usrSeedProfileFor(t *testing.T, id, invitation string, profile any) {
-	t.Helper()
-
-	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at) "+
-		"VALUES (?, randomblob(16), 'e2e_none', ?, ?, 1)", id, invitation, profile)
 }
 
 // TestUserListLarge: 300 accounts are listed in full, in pages no larger than the route allows.
@@ -622,9 +519,9 @@ func TestUserListLarge(t *testing.T) {
 	invitation := scalar(t, "SELECT id FROM invitations")
 
 	for i := range n {
-		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at) "+
+		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at) "+
 			"VALUES (?, randomblob(16), 'e2e_none', ?, ?, ?)", idN("0c30", i+1), invitation,
-			`{"name":"`+strings.Repeat("<", 128)+`"}`, 1000+i)
+			strings.Repeat("<", 128), 1000+i)
 	}
 
 	started := time.Now()
@@ -677,8 +574,8 @@ func TestUserListPaging(t *testing.T) {
 	const n = 7
 
 	for i := range n {
-		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at) "+
-			"VALUES (?, randomblob(16), 'e2e_none', ?, '{}', ?)", idN("0c40", i+1), invitation, 1000)
+		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at) "+
+			"VALUES (?, randomblob(16), 'e2e_none', ?, '', ?)", idN("0c40", i+1), invitation, 1000)
 	}
 
 	everyone := usrList(t, token)
@@ -740,8 +637,8 @@ func TestUserListPaging(t *testing.T) {
 	t.Run("an account made after the first page does not move the second", func(t *testing.T) {
 		first := usrListPage(t, token, "?limit=3")
 
-		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at) "+
-			"VALUES (?, randomblob(16), 'e2e_none', ?, '{}', ?)", idN("ffff", 1), invitation, 1)
+		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at) "+
+			"VALUES (?, randomblob(16), 'e2e_none', ?, '', ?)", idN("ffff", 1), invitation, 1)
 
 		second := usrListPage(t, token, "?limit=3&cursor="+first.Next)
 
@@ -797,8 +694,8 @@ func TestUserSelf(t *testing.T) {
 		usrDecode(t, got.body, &me)
 
 		if me.ID != admin.userID || me.Role != roleAdmin || me.Status != usrActive ||
-			string(me.Profile) != `{"name":"Admin","email":"`+testEmail+`"}` {
-			t.Errorf("me = %+v profile %s", me, me.Profile)
+			me.Name != "Admin" || me.Email != testEmail {
+			t.Errorf("me = %+v", me)
 		}
 
 		byID := get(t, usrItem(admin.userID), token)
@@ -905,7 +802,7 @@ func TestUserRevoke(t *testing.T) {
 	usrDecode(t, first.body, &view)
 
 	if view.ID != idUserB || view.Status != usrRevoked || view.RevokedAt == nil || *view.RevokedAt < before ||
-		*view.RevokedAt > after || view.Role != roleMember || string(view.Profile) != `{"name":"seeded"}` {
+		*view.RevokedAt > after || view.Role != roleMember || view.Name != "seeded" {
 		t.Fatalf("revoke body = %+v, want revoked at now (%d..%d)", view, before, after)
 	}
 

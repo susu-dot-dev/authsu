@@ -264,8 +264,6 @@ func TestInvitationOfferFailures(t *testing.T) {
 //nolint:gochecknoglobals // a fixed event shared by the table tests
 var accountRegisterEvent = anEvent(store.EventAccountRegister)
 
-const annProfile = `{"name":"Ann","email":"ann@example.com"}`
-
 func newAccount(t *testing.T, edit func(*store.NewAccount)) store.NewAccount {
 	t.Helper()
 
@@ -298,8 +296,8 @@ func TestCreateAccountStatements(t *testing.T) {
 	t.Parallel()
 
 	userFragments := []string{
-		"INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at, org_id)",
-		"SELECT ?, ?, ?, i.id, ?, ?, COALESCE((SELECT o.org_id FROM invitation_orgs o " +
+		"INSERT INTO users (id, user_handle, role, invitation_id, name, email, created_at, org_id)",
+		"SELECT ?, ?, ?, i.id, ?, ?, ?, COALESCE((SELECT o.org_id FROM invitation_orgs o " +
 			"WHERE o.invitation_id = i.id), ?) FROM secrets s",
 		"JOIN invitations i ON i.id = s.id AND i.kind = s.kind",
 		"WHERE s.hash = ?",
@@ -340,42 +338,46 @@ func TestCreateAccountStatements(t *testing.T) {
 	tests := []struct {
 		name     string
 		edit     func(*store.NewAccount)
-		profile  string
+		accName  string
+		accEmail string
 		metadata string
 
 		orgName string
 
 		configuredHash any
 	}{
-		{name: "a member with one transport", profile: annProfile, metadata: metadataOf(`["usb"]`)},
+		{name: "a member with one transport", metadata: metadataOf(`["usb"]`)},
 		{name: "the presented token is the configured first-run secret",
-			edit:    func(a *store.NewAccount) { a.FirstRun = &configured },
-			profile: annProfile, metadata: metadataOf(`["usb"]`), configuredHash: configured.Hash()},
+			edit:           func(a *store.NewAccount) { a.FirstRun = &configured },
+			metadata:       metadataOf(`["usb"]`),
+			configuredHash: configured.Hash()},
 		{name: "no transports reported is an empty array",
-			edit:    func(a *store.NewAccount) { a.Transports = nil },
-			profile: annProfile, metadata: metadataOf(`[]`)},
+			edit:     func(a *store.NewAccount) { a.Transports = nil },
+			metadata: metadataOf(`[]`)},
 		{name: "an empty transport list is an empty array",
-			edit:    func(a *store.NewAccount) { a.Transports = []string{} },
-			profile: annProfile, metadata: metadataOf(`[]`)},
+			edit:     func(a *store.NewAccount) { a.Transports = []string{} },
+			metadata: metadataOf(`[]`)},
 		{name: "several transports keep their order",
-			edit:    func(a *store.NewAccount) { a.Transports = []string{"nfc", "ble", "usb"} },
-			profile: annProfile, metadata: metadataOf(`["nfc","ble","usb"]`)},
-		{name: "the name is escaped as JSON",
+			edit:     func(a *store.NewAccount) { a.Transports = []string{"nfc", "ble", "usb"} },
+			metadata: metadataOf(`["nfc","ble","usb"]`)},
+		{name: "the name with quotes and angles is kept verbatim",
 			edit:     func(a *store.NewAccount) { a.Name = mustName(t, `Ann "<&>" \ O'Neil`) },
-			profile:  `{"name":"Ann \"\u003c\u0026\u003e\" \\ O'Neil","email":"ann@example.com"}`,
+			accName:  `Ann "<&>" \ O'Neil`,
 			metadata: metadataOf(`["usb"]`)},
 		{name: "a non-ASCII name is kept",
-			edit:    func(a *store.NewAccount) { a.Name = mustName(t, "Zoë Ångström") },
-			profile: `{"name":"Zoë Ångström","email":"ann@example.com"}`, metadata: metadataOf(`["usb"]`)},
+			edit:     func(a *store.NewAccount) { a.Name = mustName(t, "Zoë Ångström") },
+			accName:  "Zoë Ångström",
+			metadata: metadataOf(`["usb"]`)},
 		{name: "the email is kept as given, in its own case",
-			edit:    func(a *store.NewAccount) { a.Email = mustEmail(t, "Ann.O'Neil+Tag@Example.COM") },
-			profile: `{"name":"Ann","email":"Ann.O'Neil+Tag@Example.COM"}`, metadata: metadataOf(`["usb"]`)},
+			edit:     func(a *store.NewAccount) { a.Email = mustEmail(t, "Ann.O'Neil+Tag@Example.COM") },
+			accEmail: "Ann.O'Neil+Tag@Example.COM",
+			metadata: metadataOf(`["usb"]`)},
 		{name: "the organization is written with the name it was given, not the account's",
-			edit:    func(a *store.NewAccount) { a.OrgName = mustOrgName(t, "Acme Corp") },
-			profile: annProfile, metadata: metadataOf(`["usb"]`), orgName: "Acme Corp"},
+			edit:     func(a *store.NewAccount) { a.OrgName = mustOrgName(t, "Acme Corp") },
+			metadata: metadataOf(`["usb"]`), orgName: "Acme Corp"},
 		{name: "the first-run type is bound apart from the redeemed type",
-			edit:    func(a *store.NewAccount) { a.InvitationType = store.InvitationFirstRun },
-			profile: annProfile, metadata: metadataOf(`["usb"]`)},
+			edit:     func(a *store.NewAccount) { a.InvitationType = store.InvitationFirstRun },
+			metadata: metadataOf(`["usb"]`)},
 	}
 
 	for _, test := range tests {
@@ -389,6 +391,8 @@ func TestCreateAccountStatements(t *testing.T) {
 
 			created := now.Unix()
 
+			accName := cmp.Or(test.accName, "Ann")
+			accEmail := cmp.Or(test.accEmail, "ann@example.com")
 			orgName := cmp.Or(test.orgName, "Ann")
 
 			checkBatch(t, fake,
@@ -409,7 +413,7 @@ func TestCreateAccountStatements(t *testing.T) {
 				wantStatement{
 					fragments: userFragments,
 					args: []any{
-						"user-1", []byte{1, 2, 3}, "admin", test.profile, created, "org-1",
+						"user-1", []byte{1, 2, 3}, "admin", accName, accEmail, created, "org-1",
 						account.Token.Hash(), store.KindInvitation, account.InvitationType, created, created,
 						store.InvitationFirstRun,
 					},
@@ -444,8 +448,7 @@ func TestCreateAccountEncodingFailure(t *testing.T) {
 		name   string
 		failAt int
 	}{
-		{name: "the profile", failAt: 1},
-		{name: "the credential metadata", failAt: 2},
+		{name: "the credential metadata", failAt: 1},
 	}
 
 	for _, test := range tests {

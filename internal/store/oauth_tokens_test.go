@@ -22,11 +22,14 @@ const tokensUnavailable = "tokens are temporarily unavailable"
 
 func exchangedRow() []any {
 	return row(grantOwner, grantAgent, oauthClient, oauthAppResource, "mcp:read openid", "n-1",
-		int64(1_699_999_000), exchangedProfile, grantOrg)
+		int64(1_699_999_000), exchangedName, exchangedEmail, exchangedPicture, grantOrg)
 }
 
-// exchangedProfile is the users.profile an exchange reports.
-const exchangedProfile = `{"name":"Alice A","email":"alice@example.com"}`
+const (
+	exchangedName    = "Alice A"
+	exchangedEmail   = "alice@example.com"
+	exchangedPicture = "sprite:courier"
+)
 
 // grantOrg is the users.org_id of the grant's owner, which an exchange and an
 // introspection report.
@@ -34,7 +37,7 @@ const grantOrg = "01900000-0000-7000-8000-0000000000b1"
 
 // exchangedKinds are the column kinds of exchangedRow, for defectResults.
 func exchangedKinds() []string {
-	return []string{"text", "optText", "text", "text", "text", "optText", "integer", "text", "text"}
+	return []string{"text", "optText", "text", "text", "text", "optText", "integer", "text", "text", "text", "text"}
 }
 
 // tokensRotated is a rotation batch of n statements: the rotation's rows, an
@@ -210,8 +213,10 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 				"(SELECT g.scope FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS scope",
 				"(SELECT g.nonce FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS nonce",
 				"(SELECT g.auth_time FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS auth_time",
-				// The subject's profile, read in the same statement, for the ID token.
-				"(SELECT u.profile FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS profile",
+				// The subject's identity columns, read in the same statement, for the ID token.
+				"(SELECT u.name FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS name",
+				"(SELECT u.email FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS email",
+				"(SELECT u.picture FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS picture",
 				// The subject's organization, in the same statement, for the ID token's oid.
 				"(SELECT u.org_id FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id",
 			},
@@ -332,22 +337,23 @@ func TestExchangeCodeDecoding(t *testing.T) {
 		{name: "a grant with a nonce", row: exchangedRow(), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
 			Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: &nonce, AuthTime: time.Unix(1_699_999_000, 0),
-			Profile: exchangedProfile, OrgID: grantOrg,
+			Name: exchangedName, Email: exchangedEmail, Picture: exchangedPicture, OrgID: grantOrg,
 		}},
 		{name: "a grant with none", row: with(exchangedRow(), 5, nil), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
 			Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: nil, AuthTime: time.Unix(1_699_999_000, 0),
-			Profile: exchangedProfile, OrgID: grantOrg,
+			Name: exchangedName, Email: exchangedEmail, Picture: exchangedPicture, OrgID: grantOrg,
 		}},
-		{name: "an empty profile is kept as it is", row: with(exchangedRow(), 7, `{}`), want: store.Exchanged{
+		{name: "an empty picture is kept as it is", row: with(exchangedRow(), 9, ""), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
 			Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: &nonce,
-			AuthTime: time.Unix(1_699_999_000, 0), Profile: `{}`, OrgID: grantOrg,
+			AuthTime: time.Unix(1_699_999_000, 0), Name: exchangedName, Email: exchangedEmail, Picture: "", OrgID: grantOrg,
 		}},
-		{name: "another organization", row: with(exchangedRow(), 8, "org-2"), want: store.Exchanged{
+		{name: "another organization", row: with(exchangedRow(), 10, "org-2"), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
 			Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: &nonce,
-			AuthTime: time.Unix(1_699_999_000, 0), Profile: exchangedProfile, OrgID: "org-2",
+			AuthTime: time.Unix(1_699_999_000, 0),
+			Name:     exchangedName, Email: exchangedEmail, Picture: exchangedPicture, OrgID: "org-2",
 		}},
 	}
 

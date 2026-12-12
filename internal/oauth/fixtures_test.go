@@ -164,18 +164,18 @@ type storeCall struct {
 
 // The operations a storeCall can be.
 const (
-	opCreateGrant = "CreateGrant"
-	opCreateUser  = "CreateUserGrant"
-	opExchange    = "ExchangeCode"
-	opRefresh     = "Refresh"
-	opIntrospect  = "IntrospectAccessToken"
-	opUserProfile = "UserProfile"
-	opExchangeKey = "CreateExchangedToken"
-	opRevokeRT    = "RevokeRefreshToken"
-	opRevokeAT    = "RevokeAccessToken"
-	opList        = "ListGrants"
-	opGet         = "GetGrant"
-	opRevokeGrant = "RevokeGrant"
+	opCreateGrant  = "CreateGrant"
+	opCreateUser   = "CreateUserGrant"
+	opExchange     = "ExchangeCode"
+	opRefresh      = "Refresh"
+	opIntrospect   = "IntrospectAccessToken"
+	opUserIdentity = "UserIdentity"
+	opExchangeKey  = "CreateExchangedToken"
+	opRevokeRT     = "RevokeRefreshToken"
+	opRevokeAT     = "RevokeAccessToken"
+	opList         = "ListGrants"
+	opGet          = "GetGrant"
+	opRevokeGrant  = "RevokeGrant"
 )
 
 // grantData is a grant as consent wrote it, of either kind, with the agent it creates.
@@ -284,7 +284,7 @@ type fakeStore struct {
 	sandboxed map[string]bool
 
 	// profiles is users.profile by user id, which an exchange reports.
-	profiles map[string]string
+	identities map[string]store.Identity
 
 	// orgs is users.org_id by user id, which an exchange and an introspection
 	// report.
@@ -318,8 +318,8 @@ func newFakeStore() *fakeStore {
 
 		agentScopes: map[string][]string{}, damagedLists: map[string]string{}, sandboxed: map[string]bool{},
 		agentAppScopes: map[string][]string{}, damagedAppLists: map[string]string{},
-		profiles: map[string]string{userA: `{"name":"Alice A","email":"alice@example.com"}`},
-		orgs:     map[string]string{userA: orgA, userB: orgB},
+		identities: map[string]store.Identity{userA: {Name: "Alice A", Email: "alice@example.com"}},
+		orgs:       map[string]string{userA: orgA, userB: orgB},
 	}
 }
 
@@ -461,21 +461,21 @@ func (f *fakeStore) IntrospectAccessToken(
 	return store.ActiveAccessToken{}, false, nil
 }
 
-// UserProfile is the contract of store.UserProfile: the stored profile of an
+// UserIdentity is the contract of store.UserIdentity: the stored identity of an
 // account that is not revoked, and nothing for one that is or is unknown.
-func (f *fakeStore) UserProfile(_ context.Context, id string) (string, bool, error) {
-	f.calls = append(f.calls, storeCall{op: opUserProfile, owner: id})
+func (f *fakeStore) UserIdentity(_ context.Context, id string) (store.Identity, bool, error) {
+	f.calls = append(f.calls, storeCall{op: opUserIdentity, owner: id})
 
 	if f.failure != nil {
-		return "", false, f.failure
+		return store.Identity{}, false, f.failure
 	}
 
-	profile, known := f.profiles[id]
+	identity, known := f.identities[id]
 	if !known || f.inactiveUsers[id] {
-		return "", false, nil
+		return store.Identity{}, false, nil
 	}
 
-	return profile, true, nil
+	return identity, true, nil
 }
 
 // CreateExchangedToken models store.CreateExchangedToken: the subject must be the grant's live
@@ -751,10 +751,11 @@ func (f *fakeStore) usable(g *grantRow) bool {
 
 // exchanged is the grant as a rotation reports it.
 func (f *fakeStore) exchanged(g *grantRow) store.Exchanged {
+	id := f.identities[g.grant.Owner]
 	out := store.Exchanged{
 		UserID: g.grant.Owner, AgentID: g.grant.AgentID, ClientID: g.grant.ClientID.String(),
 		Resource: g.grant.Resource.String(), Scope: g.accessScope, AuthTime: g.authTime,
-		Profile: f.profiles[g.grant.Owner], OrgID: f.orgs[g.grant.Owner],
+		Name: id.Name, Email: id.Email, Picture: id.Picture, OrgID: f.orgs[g.grant.Owner],
 	}
 
 	if g.grant.Nonce != nil {

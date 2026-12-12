@@ -356,6 +356,11 @@ func refusedRename(o op, rows, callerRows [][]any, now time.Time) (Org, error) {
 	})
 }
 
+const sandboxAgentPicturesQuery = `
+SELECT picture FROM agents
+WHERE sandbox_id = ?1 AND picture <> ''
+  AND EXISTS (SELECT 1 FROM orgs o WHERE o.id = ?1 AND o.kind = ?5 AND ` + callerAdministersOrg + `)`
+
 // deleteSandboxQuery is the whole deletion: foreign keys and triggers remove the
 // agents and everything behind them. See docs/orgs_design.md.
 const deleteSandboxQuery = `
@@ -363,23 +368,41 @@ DELETE FROM orgs
 WHERE id = ?1 AND kind = ?5 AND ` + callerAdministersOrg + `
 RETURNING id, kind, name, created_by, expires_at, created_at`
 
+// DeletedSandbox is a deleted sandbox as it was, with the picture descriptors of
+// the agents deleted with it, for the caller to delete the uploaded objects.
+type DeletedSandbox struct {
+	Org      Org
+	Pictures []string
+}
+
 // DeleteSandbox deletes a sandbox the caller administers, with everything that
 // belonged to it, and returns the row as it was. It returns ErrNotFound,
 // ErrAccountRevoked, ErrNotAdmin or ErrNotSandbox.
-func (s *Store) DeleteSandbox(ctx context.Context, id input.ID, by Caller, now time.Time, audit Audit) (Org, error) {
+func (s *Store) DeleteSandbox(
+	ctx context.Context, id input.ID, by Caller, now time.Time, audit Audit,
+) (DeletedSandbox, error) {
 	o := op{failed: CodeOrgDeleteFailed, rejected: CodeOrgDeleteRejected, description: orgsDescription}
 
 	args := by.callerArgs(id.String())
+	withKind := slices.Concat(args, []any{OrgKindSandbox})
 
 	return outcome(s.runChecked(ctx, o,
-		Write(deleteSandboxQuery, slices.Concat(args, []any{OrgKindSandbox})...).Audited(audit, now),
-		Statement{Query: orgStandingQuery, Args: args},
-		Statement{Query: callerStandingQuery, Args: []any{by.id}},
+		Read(sandboxAgentPicturesQuery, withKind...),
+		Write(deleteSandboxQuery, withKind...).Audited(audit, now),
+		Read(orgStandingQuery, args...),
+		Read(callerStandingQuery, by.id),
 	).
-		Then(func(results []Result) (Org, error) {
-			return wroteOr(o, results[0].Rows, readOrg, func() (Org, error) {
-				return refusedDelete(o, results[1].Rows, results[2].Rows)
+		Then(func(results []Result) (DeletedSandbox, error) {
+			pictures, err := all(results[0].Rows, o, func(r *row) string { return r.text() })
+			if err != nil {
+				return DeletedSandbox{}, err
+			}
+
+			org, err := wroteOr(o, results[1].Rows, readOrg, func() (Org, error) {
+				return refusedDelete(o, results[2].Rows, results[3].Rows)
 			})
+
+			return DeletedSandbox{Org: org, Pictures: pictures}, err
 		}),
 	)
 }

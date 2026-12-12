@@ -38,5 +38,14 @@
 			"database_id": "93eec6a2-6bd4-4c11-950f-7601edf5977c",
 			"migrations_dir": "migrations"
 		}
-	]
+	],
+	"r2_buckets": [
+		{
+			"binding": "PICTURES",
+			"bucket_name": "authsu-pictures"
+		}
+	],
+	"images": {
+		"binding": "IMAGES"
+	}
 }

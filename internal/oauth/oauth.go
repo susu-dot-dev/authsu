@@ -109,9 +109,9 @@ type Store interface {
 	// of the subject's own grant, conditional on the subject still being live;
 	// otherwise it returns store.ErrSubjectInactive and writes nothing.
 	CreateExchangedToken(ctx context.Context, token store.ExchangedToken) error
-	// UserProfile returns the stored profile (JSON text) of an account that is not
+	// UserIdentity returns the stored identity fields of an account that is not
 	// revoked, and reports false otherwise.
-	UserProfile(ctx context.Context, id string) (string, bool, error)
+	UserIdentity(ctx context.Context, id string) (store.Identity, bool, error)
 	// IntrospectAccessToken reads a live access token for exactly one of these
 	// identifiers of one resource, and reports false for any other.
 	IntrospectAccessToken(

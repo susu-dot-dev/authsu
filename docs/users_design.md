@@ -38,9 +38,9 @@ The check is part of the write, not a read before it. D1 has no interactive tran
 
 An organization's own administrators cannot revoke each other down to none, but the platform can always step in, so an organization whose administrators were all revoked can still be managed.
 
-## Stored data is checked on the way out
+## Structured identity fields
 
-A profile is stored as text the database does not fully constrain, so before it is sent it is checked. One that is not what registration writes is logged, naming the account, and the account is served with an empty profile. The request does not fail: one corrupt row must not hide every other account from the administrator who has to find and revoke it, and a revocation that was applied must not be reported as failed.
+Account identity attributes live in schema-constrained columns rather than an unconstrained JSON blob, so every row read from the database already conforms to the service's bounds and is served directly without runtime repair.
 
 ## What is deliberately not here
 

@@ -22,11 +22,11 @@ func sesStored(t *testing.T, column, id string) string {
 	return scalar(t, "SELECT "+column+" FROM secrets WHERE id = ?", id)
 }
 
-// profileMember is a member of the account's stored profile.
+// profileMember is a member of the account's stored identity.
 func profileMember(t *testing.T, pk passkey, member string) string {
 	t.Helper()
 
-	return scalar(t, "SELECT json_extract(profile, '$."+member+"') FROM users WHERE id = ?", pk.userID)
+	return scalar(t, "SELECT "+member+" FROM users WHERE id = ?", pk.userID)
 }
 
 // sesSnapshot is everything stored about a session's secret, in one string.

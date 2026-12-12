@@ -842,15 +842,15 @@ func TestSupersessionOfUserHeldGrants(t *testing.T) {
 // profileCase is a stored profile and the claims an ID token has of it when the
 // grant holds both profile and email.
 type profileCase struct {
-	profile string
-	want    map[string]any
-	absent  []string
+	identity store.Identity
+	want     map[string]any
+	absent   []string
 }
 
-// profileCases are the stored profiles an ID token is made from. email_verified
+// profileCases are the stored identity fields an ID token is made from. email_verified
 // goes with the email claim, always false, and is absent when there is no email.
 func profileCases() map[string]profileCase {
-	nothing := []string{"name", "email", "email_verified"}
+	nothing := []string{"name", "picture", "email", "email_verified"}
 
 	with := func(members map[string]any) map[string]any {
 		out := map[string]any{}
@@ -864,32 +864,30 @@ func profileCases() map[string]profileCase {
 	}
 
 	return map[string]profileCase{
-		"name and email": {
-			profile: `{"name":"Alice A","email":"alice@example.com"}`,
-			want:    with(map[string]any{"name": "Alice A", "email": "alice@example.com"}),
+		"name, picture and email": {
+			identity: store.Identity{
+				Name: "Alice A", Email: "alice@example.com",
+				Picture: "upload:0123456789abcdef0123456789abcdef",
+			},
+			want: with(map[string]any{
+				"name": "Alice A", "email": "alice@example.com",
+				"picture": "https://auth.example.com/picture/0123456789abcdef0123456789abcdef/256",
+			}),
 		},
 		"a profile with only a name": {
-			profile: `{"name":"Alice A"}`, want: with(map[string]any{"name": "Alice A"}),
-			absent: []string{"email", "email_verified"},
+			identity: store.Identity{Name: "Alice A"}, want: with(map[string]any{"name": "Alice A"}),
+			absent: []string{"picture", "email", "email_verified"},
 		},
-		"an empty profile":                         {profile: `{}`, absent: nothing},
-		"a profile that is not an object":          {profile: `[1]`, absent: nothing},
-		"a profile with members of the wrong type": {profile: `{"name":5,"email":true}`, absent: nothing},
-		"a wrong name does not cost the email": {
-			profile: `{"name":5,"email":"a@b.c"}`, want: with(map[string]any{"email": "a@b.c"}), absent: []string{"name"},
+		"a profile with only a sprite picture": {
+			identity: store.Identity{Picture: "sprite:courier"},
+			want:     with(map[string]any{"picture": "sprite:courier"}),
+			absent:   []string{"name", "email", "email_verified"},
 		},
-		"null members are no claims": {profile: `{"name":null,"email":null}`, absent: nothing},
-		"a null name does not cost the email": {
-			profile: `{"name":null,"email":"a@b.c"}`, want: with(map[string]any{"email": "a@b.c"}), absent: []string{"name"},
-		},
-		"members that are structures are no claims": {profile: `{"name":{},"email":[]}`, absent: nothing},
+		"an empty identity": {identity: store.Identity{}, absent: nothing},
 		"escaped and multibyte text is kept": {
-			profile: `{"name":"A\u003c\"ボット 🤖","email":"a@b.c"}`,
-			want:    with(map[string]any{"name": "A<\"ボット 🤖", "email": "a@b.c"}),
-		},
-		"unknown members are not claims": {
-			profile: `{"name":"A","email":"a@b.c","role":"admin"}`,
-			want:    with(map[string]any{"name": "A", "email": "a@b.c"}), absent: []string{"role"},
+			identity: store.Identity{Name: "A\u003c\"ボット 🤖", Email: "a@b.c"},
+			want:     with(map[string]any{"name": "A<\"ボット 🤖", "email": "a@b.c"}),
+			absent:   []string{"picture"},
 		},
 	}
 }
@@ -904,7 +902,7 @@ func TestProfileClaims(t *testing.T) {
 			t.Parallel()
 
 			r := loginRig(t)
-			r.store.profiles[userA] = tt.profile
+			r.store.identities[userA] = tt.identity
 
 			params := loginParams()
 			params.Set("scope", "openid profile email pages:read")

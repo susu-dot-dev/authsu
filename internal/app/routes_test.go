@@ -31,6 +31,8 @@ type inventoryRoute struct {
 	noCORS bool
 	// form is true when the route takes a form and answers in the RFC 6749 error format.
 	form bool
+	// image is true when the route accepts an image Content-Type (PNG, JPEG, or WebP).
+	image bool
 	// body is a request body that a route needing no credential refuses without touching the database.
 	body string
 	// script is the database's answers, for the routes that do read it.
@@ -45,6 +47,9 @@ type inventoryRoute struct {
 // formType is the media type of a route that takes a form.
 const formType = "application/x-www-form-urlencoded"
 
+// pngType is the media type the image routes are sent.
+const pngType = "image/png"
+
 // request is the request to send to the route: its body, and the media type it
 // takes, with the extra headers.
 func (r inventoryRoute) request(headers map[string]string) request {
@@ -53,6 +58,8 @@ func (r inventoryRoute) request(headers map[string]string) request {
 
 	if r.form {
 		out["Content-Type"] = formType
+	} else if r.image {
+		out["Content-Type"] = pngType
 	}
 
 	return request{method: r.method, path: r.path, body: r.body, headers: out}
@@ -191,6 +198,11 @@ func coreInventory() []inventoryRoute {
 		sessionRoute(http.MethodPost, "/api/agent"),
 		sessionRoute(http.MethodGet, "/api/agent/"+someID),
 		sessionRoute(http.MethodPatch, "/api/agent/"+someID),
+		{
+			method: http.MethodPut, path: "/api/agent/" + someID + "/picture",
+			session: true, image: true, wantStatus: http.StatusUnauthorized, wantBody: bodyUnauthenticated,
+		},
+		sessionRoute(http.MethodDelete, "/api/agent/"+someID+"/picture"),
 		sessionRoute(http.MethodDelete, "/api/agent/"+someID),
 		sessionRoute(http.MethodGet, "/api/key"),
 		sessionRoute(http.MethodPost, "/api/key"),
@@ -205,6 +217,29 @@ func coreInventory() []inventoryRoute {
 		sessionRoute(http.MethodGet, "/api/user"),
 		sessionRoute(http.MethodGet, "/api/user/"+someID),
 		sessionRoute(http.MethodDelete, "/api/user/"+someID),
+		sessionRoute(http.MethodGet, "/api/profile"),
+		sessionRoute(http.MethodPatch, "/api/profile"),
+		{
+			method: http.MethodPut, path: "/api/profile/picture",
+			session: true, image: true, wantStatus: http.StatusUnauthorized, wantBody: bodyUnauthenticated,
+		},
+		sessionRoute(http.MethodDelete, "/api/profile/picture"),
+		{
+			method: http.MethodGet, path: "/picture/0123456789abcdef0123456789abcdef/64",
+			public: true, wantStatus: http.StatusNotFound, wantBody: "picture_not_found",
+		},
+		{
+			method: http.MethodHead, path: "/picture/0123456789abcdef0123456789abcdef/64",
+			public: true, wantStatus: http.StatusNotFound, wantBody: "",
+		},
+		{
+			method: http.MethodGet, path: "/picture/0123456789abcdef0123456789abcdef/256",
+			public: true, wantStatus: http.StatusNotFound, wantBody: "picture_not_found",
+		},
+		{
+			method: http.MethodHead, path: "/picture/0123456789abcdef0123456789abcdef/256",
+			public: true, wantStatus: http.StatusNotFound, wantBody: "",
+		},
 		sessionRoute(http.MethodPost, "/api/org"),
 		sessionRoute(http.MethodGet, "/api/org"),
 		sessionRoute(http.MethodGet, "/api/org/"+someID),
@@ -402,7 +437,12 @@ func TestCredentialIsJudgedBeforeAPathID(t *testing.T) {
 				path := strings.Replace(route.path, someID, bad, 1)
 
 				h := newHarness(t, fullEnv())
-				rec := h.do(request{method: route.method, path: path})
+				req := request{method: route.method, path: path}
+				if route.image {
+					req.headers = map[string]string{"Content-Type": pngType}
+				}
+
+				rec := h.do(req)
 
 				if rec.Code != http.StatusUnauthorized || rec.Body.String() != bodyUnauthenticated {
 					t.Errorf("= %d %s, want the one 401", rec.Code, rec.Body)
@@ -416,6 +456,18 @@ func TestCredentialIsJudgedBeforeAPathID(t *testing.T) {
 	}
 }
 
+func wrongMediaTypes(route inventoryRoute) ([]string, string) {
+	if route.form {
+		return []string{"", "text/plain", jsonType, "multipart/form-data"}, `"error":"invalid_request"`
+	}
+
+	if route.image {
+		return []string{"", "text/plain", jsonType, formType, "multipart/form-data"}, `"unsupported_media_type"`
+	}
+
+	return []string{"", "text/plain", formType, "multipart/form-data"}, `"unsupported_media_type"`
+}
+
 // TestUnsafeRoutesRequireTheirMediaType: every unsafe route without its media
 // type is a 415 before any credential check, even with an empty body. The token
 // endpoints take a form, so that a cookie can mean nothing there.
@@ -423,17 +475,11 @@ func TestUnsafeRoutesRequireTheirMediaType(t *testing.T) {
 	t.Parallel()
 
 	for _, route := range inventory() {
-		if route.method == http.MethodGet {
+		if route.method == http.MethodGet || route.method == http.MethodHead {
 			continue
 		}
 
-		wrong := []string{"", "text/plain", formType, "multipart/form-data"}
-		wantBody := `"unsupported_media_type"`
-
-		if route.form {
-			wrong = []string{"", "text/plain", jsonType, "multipart/form-data"}
-			wantBody = `"error":"invalid_request"`
-		}
+		wrong, wantBody := wrongMediaTypes(route)
 
 		for _, contentType := range wrong {
 			label := contentType
@@ -502,6 +548,8 @@ func TestBodyLimits(t *testing.T) {
 		"agent create":      {http.MethodPost, "/api/agent", 8 << 10, unauth, nil},
 		"agent get":         {http.MethodGet, "/api/agent/" + someID, 8 << 10, unauth, nil},
 		"agent rename":      {http.MethodPatch, "/api/agent/" + someID, 8 << 10, unauth, nil},
+		"agent put picture": {http.MethodPut, "/api/agent/" + someID + "/picture", 1 << 20, unauth, nil},
+		"agent del picture": {http.MethodDelete, "/api/agent/" + someID + "/picture", 8 << 10, unauth, nil},
 		"agent revoke":      {http.MethodDelete, "/api/agent/" + someID, 8 << 10, unauth, nil},
 		"key list":          {http.MethodGet, "/api/key", 8 << 10, unauth, nil},
 		"key create":        {http.MethodPost, "/api/key", 8 << 10, unauth, nil},
@@ -516,19 +564,35 @@ func TestBodyLimits(t *testing.T) {
 		"user list":         {http.MethodGet, "/api/user", 1024, unauth, nil},
 		"user get":          {http.MethodGet, "/api/user/" + someID, 1024, unauth, nil},
 		"user revoke":       {http.MethodDelete, "/api/user/" + someID, 1024, unauth, nil},
-		"sandbox create":    {http.MethodPost, "/api/org", 8 << 10, unauth, nil},
-		"org list":          {http.MethodGet, "/api/org", 1024, unauth, nil},
-		"org get":           {http.MethodGet, "/api/org/" + someID, 1024, unauth, nil},
-		"org rename":        {http.MethodPatch, "/api/org/" + someID, 8 << 10, unauth, nil},
-		"sandbox delete":    {http.MethodDelete, "/api/org/" + someID, 1024, unauth, nil},
-		"member list":       {http.MethodGet, "/api/org/" + someID + "/member", 1024, unauth, nil},
-		"member update":     {http.MethodPatch, "/api/member/" + someID, 1024, unauth, nil},
-		"member remove":     {http.MethodDelete, "/api/member/" + someID, 1024, unauth, nil},
-		"approval get":      {http.MethodGet, "/api/approval/" + someID, 16 << 10, unauth, nil},
-		"approval decide":   {http.MethodPatch, "/api/approval/" + someID, 16 << 10, unauth, nil},
-		"approval begin":    {http.MethodPost, "/api/approval/" + someID + "/begin", 1 << 10, unauth, nil},
-		"mcp":               {http.MethodPost, "/mcp", 16 << 10, unauth, nil},
-		"mcp metadata":      {http.MethodGet, "/.well-known/oauth-protected-resource", 1024, http.StatusOK, nil},
+		"profile get":       {http.MethodGet, "/api/profile", 1024, unauth, nil},
+		"profile patch":     {http.MethodPatch, "/api/profile", 4 << 10, unauth, nil},
+		"profile put pic":   {http.MethodPut, "/api/profile/picture", 1 << 20, unauth, nil},
+		"profile del pic":   {http.MethodDelete, "/api/profile/picture", 1024, unauth, nil},
+		"picture 64 get": {
+			http.MethodGet, "/picture/0123456789abcdef0123456789abcdef/64", 1024, http.StatusNotFound, nil,
+		},
+		"picture 64 head": {
+			http.MethodHead, "/picture/0123456789abcdef0123456789abcdef/64", 1024, http.StatusNotFound, nil,
+		},
+		"picture 256 get": {
+			http.MethodGet, "/picture/0123456789abcdef0123456789abcdef/256", 1024, http.StatusNotFound, nil,
+		},
+		"picture 256 head": {
+			http.MethodHead, "/picture/0123456789abcdef0123456789abcdef/256", 1024, http.StatusNotFound, nil,
+		},
+		"sandbox create":  {http.MethodPost, "/api/org", 8 << 10, unauth, nil},
+		"org list":        {http.MethodGet, "/api/org", 1024, unauth, nil},
+		"org get":         {http.MethodGet, "/api/org/" + someID, 1024, unauth, nil},
+		"org rename":      {http.MethodPatch, "/api/org/" + someID, 8 << 10, unauth, nil},
+		"sandbox delete":  {http.MethodDelete, "/api/org/" + someID, 1024, unauth, nil},
+		"member list":     {http.MethodGet, "/api/org/" + someID + "/member", 1024, unauth, nil},
+		"member update":   {http.MethodPatch, "/api/member/" + someID, 1024, unauth, nil},
+		"member remove":   {http.MethodDelete, "/api/member/" + someID, 1024, unauth, nil},
+		"approval get":    {http.MethodGet, "/api/approval/" + someID, 16 << 10, unauth, nil},
+		"approval decide": {http.MethodPatch, "/api/approval/" + someID, 16 << 10, unauth, nil},
+		"approval begin":  {http.MethodPost, "/api/approval/" + someID + "/begin", 1 << 10, unauth, nil},
+		"mcp":             {http.MethodPost, "/mcp", 16 << 10, unauth, nil},
+		"mcp metadata":    {http.MethodGet, "/.well-known/oauth-protected-resource", 1024, http.StatusOK, nil},
 
 		"oauth metadata":       {http.MethodGet, "/.well-known/oauth-authorization-server", 1024, http.StatusOK, nil},
 		"openid configuration": {http.MethodGet, "/.well-known/openid-configuration", 1024, http.StatusOK, nil},
@@ -570,7 +634,7 @@ func TestBodyLimits(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t, fullEnv(), tt.script...)
-			headers := mediaHeaders(tt.path)
+			headers := mediaHeaders(tt.method, tt.path)
 
 			rec := h.do(request{method: tt.method, path: tt.path, body: strings.Repeat(" ", tt.limit), headers: headers})
 			if rec.Code != tt.atLimit {
@@ -592,9 +656,15 @@ func TestBodyLimits(t *testing.T) {
 }
 
 // mediaHeaders is the Content-Type header a route takes, when it is not JSON.
-func mediaHeaders(path string) map[string]string {
+func mediaHeaders(method, path string) map[string]string {
 	if isForm(path) {
 		return map[string]string{"Content-Type": formType}
+	}
+
+	if slices.ContainsFunc(inventory(), func(route inventoryRoute) bool {
+		return route.image && route.method == method && route.path == path
+	}) {
+		return map[string]string{"Content-Type": pngType}
 	}
 
 	return map[string]string{}

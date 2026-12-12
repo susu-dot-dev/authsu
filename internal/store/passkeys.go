@@ -25,7 +25,7 @@ var ErrPasskeyLimit = errors.New("account has reached its passkey limit")
 // The session and its proving credential must still belong to the same active
 // user at write time; a secret of another kind cannot satisfy the join.
 const enrollmentAccount = `WITH account AS (
-  SELECT u.id AS id, u.user_handle AS user_handle, u.profile AS profile
+  SELECT u.id AS id, u.user_handle AS user_handle, u.name AS name, u.email AS email
   FROM sessions x JOIN secrets s ON s.id = x.id AND s.kind = x.kind
   JOIN users u ON u.id = x.user_id
   JOIN credentials proof ON proof.id = x.credential_id AND proof.user_id = u.id
@@ -35,9 +35,7 @@ const enrollmentAccount = `WITH account AS (
 ) `
 
 const enrollmentOptionsQuery = enrollmentAccount + `
-SELECT a.user_handle AS user_handle,
-       coalesce(json_extract(a.profile, '$.name'), '') AS name,
-       coalesce(json_extract(a.profile, '$.email'), '') AS email, c.credential_id AS credential_id
+SELECT a.user_handle AS user_handle, a.name AS name, a.email AS email, c.credential_id AS credential_id
 FROM account a JOIN credentials c ON c.user_id = a.id ORDER BY c.id LIMIT ?5`
 
 // EnrollmentAccount supplies WebAuthn's existing user handle and exclusion list.

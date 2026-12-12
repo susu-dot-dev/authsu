@@ -23,8 +23,10 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
+	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
+	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/seal"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -110,11 +112,12 @@ const (
 // Names of the methods of fakeStore, for its call log and its programmed
 // failures.
 const (
-	methodList   = "ListAgents"
-	methodGet    = "GetAgent"
-	methodCreate = "CreateAgent"
-	methodPatch  = "PatchAgent"
-	methodRevoke = "RevokeAgent"
+	methodList    = "ListAgents"
+	methodGet     = "GetAgent"
+	methodCreate  = "CreateAgent"
+	methodPatch   = "PatchAgent"
+	methodPicture = "SetAgentPicture"
+	methodRevoke  = "RevokeAgent"
 )
 
 // unavailableErr is how the store reports a database that failed: 503 under
@@ -284,7 +287,7 @@ func (f *fakeStore) CreateAgent(_ context.Context, agent store.NewAgent) (store.
 
 	f.rows = append(f.rows, ownedAgent{owner: agent.Owner, agent: store.Agent{
 		ID: agent.ID, Name: agent.Name.String(), Scopes: scopes, RevokedAt: nil, CreatedAt: agent.CreatedAt.Unix(),
-		Labels: labels, SandboxID: sandbox, Profile: agent.Profile.JSON(), AppScopes: agent.AppScopes,
+		Labels: labels, SandboxID: sandbox, Picture: agent.Picture.String(), AppScopes: agent.AppScopes,
 	}})
 
 	// The contract: what the row holds is what is returned.
@@ -303,30 +306,31 @@ func (f *fakeStore) CreateAgent(_ context.Context, agent store.NewAgent) (store.
 // patch that would leave the agent over patch.MaxLabels is ErrConflict.
 func (f *fakeStore) PatchAgent(
 	_ context.Context, owner string, id input.ID, patch store.AgentPatch, now time.Time, audit store.Audit,
-) (store.Agent, error) {
+) (store.PatchedAgent, error) {
 	f.calls = append(f.calls,
 		storeCall{method: methodPatch, owner: owner, id: id.String(), patch: patch, now: now, audit: audit})
 
 	err := f.fail(methodPatch)
 	if err != nil {
-		return store.Agent{}, err
+		return store.PatchedAgent{}, err
 	}
 
 	at, ok := f.find(owner, id.String())
 	if !ok {
-		return store.Agent{}, store.ErrNotFound
+		return store.PatchedAgent{}, store.ErrNotFound
 	}
 
 	if f.rows[at].agent.RevokedAt != nil {
-		return normalised(f.rows[at].agent), nil
+		return store.PatchedAgent{Agent: normalised(f.rows[at].agent)}, nil
 	}
 
 	// The bound is part of the batch: a list beyond it fails the whole patch, as the real write's NOT NULL does.
 	if narrowRefuses(patch, f.rows[at].agent) {
-		return store.Agent{}, errors.Join(store.ErrAppScopesExceeded, store.ErrConflict)
+		return store.PatchedAgent{}, errors.Join(store.ErrAppScopesExceeded, store.ErrConflict)
 	}
 
 	updated := f.rows[at].agent
+	prevPic := updated.Picture
 	updated.Labels = slices.Clone(updated.Labels)
 
 	for _, label := range patch.Labels.Remove() {
@@ -339,7 +343,7 @@ func (f *fakeStore) PatchAgent(
 		}
 
 		if len(updated.Labels) >= patch.MaxLabels {
-			return store.Agent{}, store.ErrConflict
+			return store.PatchedAgent{}, store.ErrConflict
 		}
 
 		updated.Labels = append(updated.Labels, label.String())
@@ -349,11 +353,11 @@ func (f *fakeStore) PatchAgent(
 		updated.Name = patch.Name.String()
 	}
 
-	updated = applyProfileAndAppScopes(updated, patch)
+	updated = applyPictureAndAppScopes(updated, patch)
 
 	f.rows[at].agent = updated
 
-	return normalised(updated), nil
+	return store.PatchedAgent{Agent: normalised(updated), PreviousPicture: prevPic}, nil
 }
 
 // narrowRefuses is whether a patch that may only narrow names an app scope the agent does not hold.
@@ -361,12 +365,42 @@ func narrowRefuses(patch store.AgentPatch, agent store.Agent) bool {
 	return patch.NarrowOnly && patch.AppScopes != nil && !patch.AppScopes.SubsetOf(agent.AppScopes)
 }
 
-// applyProfileAndAppScopes is the part of a patch that changes the profile and the
-// app scopes. The contract: a profile patch is merged into the stored profile (RFC
-// 7396), and app scopes replace the stored list whole.
-func applyProfileAndAppScopes(agent store.Agent, patch store.AgentPatch) store.Agent {
-	if patch.Profile != nil {
-		agent.Profile = mergeProfile(agent.Profile, patch.Profile.JSON())
+func (f *fakeStore) SetAgentPicture(
+	_ context.Context, owner string, id input.ID, picture string, now time.Time, audit store.Audit,
+) (store.PatchedAgent, error) {
+	f.calls = append(f.calls, storeCall{method: methodPicture, owner: owner, id: id.String(), now: now, audit: audit})
+
+	err := f.fail(methodPicture)
+	if err != nil {
+		return store.PatchedAgent{}, err
+	}
+
+	at, ok := f.find(owner, id.String())
+	if !ok {
+		return store.PatchedAgent{}, store.ErrNotFound
+	}
+
+	if f.rows[at].agent.RevokedAt != nil {
+		return store.PatchedAgent{Agent: normalised(f.rows[at].agent)}, nil
+	}
+
+	updated := f.rows[at].agent
+	prevPic := updated.Picture
+	updated.Picture = picture
+	f.rows[at].agent = updated
+
+	return store.PatchedAgent{Agent: normalised(updated), PreviousPicture: prevPic}, nil
+}
+
+// applyPictureAndAppScopes is the part of a patch that changes the picture and the app scopes. The contract: a
+// picture is set or cleared whole, and app scopes replace the stored list whole.
+func applyPictureAndAppScopes(agent store.Agent, patch store.AgentPatch) store.Agent {
+	switch patch.Picture.State() {
+	case input.PatchSet:
+		agent.Picture = patch.Picture.Value()
+	case input.PatchNull:
+		agent.Picture = ""
+	case input.PatchAbsent:
 	}
 
 	if patch.AppScopes != nil {
@@ -374,39 +408,6 @@ func applyProfileAndAppScopes(agent store.Agent, patch store.AgentPatch) store.A
 	}
 
 	return agent
-}
-
-// mergeProfile is a reference JSON merge patch (RFC 7396) of an object by an
-// object, which is what the real store leaves to SQLite's json_patch: a member
-// of the patch overwrites, a null one removes, and an absent one is kept. A
-// target that is not an object is replaced by the patch.
-func mergeProfile(stored, patch string) string {
-	target := map[string]any{}
-
-	if json.Unmarshal([]byte(stored), &target) != nil || target == nil {
-		target = map[string]any{}
-	}
-
-	members := map[string]any{}
-	err := json.Unmarshal([]byte(patch), &members)
-	if err != nil {
-		panic("the patch is not a JSON object: " + err.Error())
-	}
-
-	for name, value := range members {
-		if value == nil {
-			delete(target, name)
-		} else {
-			target[name] = value
-		}
-	}
-
-	merged, err := json.Marshal(target)
-	if err != nil {
-		panic(err)
-	}
-
-	return string(merged)
 }
 
 // RevokeAgent is the contract of store.RevokeAgent: an agent already revoked
@@ -557,7 +558,7 @@ func (f *fakeStore) agent(t *testing.T, id string) store.Agent {
 func stored(id, name string, createdAt int64, revokedAt *int64) store.Agent {
 	return store.Agent{
 		ID: id, Name: name, Scopes: agents.DefaultScopes().JSON(), RevokedAt: revokedAt, CreatedAt: createdAt,
-		Labels: []string{}, Profile: "{}",
+		Labels: []string{},
 	}
 }
 
@@ -677,11 +678,81 @@ type rig struct {
 	approvals *fakeApprovals
 	// logged records every error the boundary turned into a response.
 	logged  []*apierr.Error
+	blobs   *fakeBlobs
+	images  *fakeImages
+	env     map[string]string
 	handler http.Handler
+}
+
+type fakeBlobs struct {
+	items   map[string]media.Object
+	deleted []string
+}
+
+func (f *fakeBlobs) Get(_ context.Context, key string) (media.Object, bool, error) {
+	obj, ok := f.items[key]
+
+	return obj, ok, nil
+}
+
+func (f *fakeBlobs) Head(_ context.Context, key string) (media.Object, bool, error) {
+	obj, ok := f.items[key]
+	obj.Body = nil
+
+	return obj, ok, nil
+}
+
+func (f *fakeBlobs) Put(_ context.Context, key string, data []byte, ct, _ string) error {
+	if f.items == nil {
+		f.items = map[string]media.Object{}
+	}
+
+	f.items[key] = media.Object{Body: slices.Clone(data), ContentType: ct}
+
+	return nil
+}
+
+func (f *fakeBlobs) Delete(_ context.Context, keys ...string) error {
+	f.deleted = append(f.deleted, keys...)
+	for _, k := range keys {
+		delete(f.items, k)
+	}
+
+	return nil
+}
+
+// errNotAnImage is how the Images service refuses a non-image: a rejection
+// carrying the code the service gives, which the code under test must turn into
+// a client error.
+var (
+	errNotAnImage        error = &media.ImageRejectionError{Code: media.ServiceNotAnImage, Cause: errNotAnImageMessage}
+	errNotAnImageMessage       = errors.New("not an image")
+)
+
+// fakeImages answers as the Images service would: a body that is not a real
+// image is refused by Info.
+type fakeImages struct{}
+
+func (f *fakeImages) Info(_ context.Context, data []byte) (media.ImageInfo, error) {
+	if !bytes.HasPrefix(data, []byte("\x89PNG")) {
+		return media.ImageInfo{}, fmt.Errorf("fake images: %w", errNotAnImage)
+	}
+
+	return media.ImageInfo{Format: "image/png", Width: 128, Height: 128}, nil
+}
+
+func (f *fakeImages) ResizeWebP(_ context.Context, _ []byte, _, _, _ int) ([]byte, error) {
+	return []byte("RIFF\x10\x00\x00\x00WEBPVP8 \x04\x00\x00\x00\x00\x00\x00\x00"), nil
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+
+	env := map[string]string{
+		config.SecretHMAC:   "agents-test-secret-0123456789ABCDEFGHIJKLMN",
+		config.VarAPIOrigin: "https://auth.example.com",
+		config.VarUIOrigin:  "https://example.com",
+	}
 
 	rg := &rig{
 		t:     t,
@@ -694,6 +765,9 @@ func newRig(t *testing.T) *rig {
 		now:       time.Date(2030, time.March, 4, 5, 6, 7, 0, time.UTC),
 		entropy:   &sequence{reads: 1 << 32},
 		signer:    &sequence{reads: 0},
+		blobs:     &fakeBlobs{items: map[string]media.Object{}},
+		images:    &fakeImages{},
+		env:       env,
 		approvals: approvedApprovals(),
 	}
 
@@ -701,7 +775,7 @@ func newRig(t *testing.T) *rig {
 		Credentials: rg.creds,
 		Resources:   audience.Select,
 		Now:         func() time.Time { return rg.now },
-		Getenv:      func(string) string { return "" },
+		Getenv:      func(name string) string { return rg.env[name] },
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { rg.logged = append(rg.logged, failure) },
 		StepUp:      auth.StepUpDeps{Approvals: rg.approvals, NewID: func() string { return "" }},
 	})
@@ -747,6 +821,8 @@ func (r *rig) deps() agents.Deps {
 		IssueAPIKey: r.issueAPIKey,
 		Seal:        r.seal,
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { r.logged = append(r.logged, failure) },
+		Blobs:       r.blobs,
+		Images:      r.images,
 	}
 }
 
@@ -883,7 +959,8 @@ func (r *rig) writes() int {
 	count := 0
 
 	for _, call := range r.store.calls {
-		if call.method == methodCreate || call.method == methodPatch || call.method == methodRevoke {
+		if call.method == methodCreate || call.method == methodPatch || call.method == methodPicture ||
+			call.method == methodRevoke {
 			count++
 		}
 	}
@@ -970,12 +1047,12 @@ func agentJSON(id, name string, createdAt int64, revokedAt *int64) string {
 func agentJSONWith(id, name string, createdAt int64, revokedAt *int64, labels string) string {
 	if revokedAt != nil {
 		return fmt.Sprintf(`{"id":%q,"name":%q,"scopes":["default:agent"],"appScopes":[],"status":"revoked","revokedAt":%d,`+
-			`"createdAt":%d,"labels":%s,"profile":{}}`,
+			`"createdAt":%d,"labels":%s}`,
 			id, name, *revokedAt, createdAt, labels)
 	}
 
 	return fmt.Sprintf(`{"id":%q,"name":%q,"scopes":["default:agent"],"appScopes":[],"status":"active",`+
-		`"createdAt":%d,"labels":%s,"profile":{}}`,
+		`"createdAt":%d,"labels":%s}`,
 		id, name, createdAt, labels)
 }
 

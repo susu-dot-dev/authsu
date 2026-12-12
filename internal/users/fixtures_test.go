@@ -49,7 +49,7 @@ const (
 	// invitationID is the invitation every account came from.
 	invitationID = "01890000-0000-7000-8000-0000000000bb"
 
-	profileAda = `{"name":"Ada"}`
+	nameAda = "Ada"
 
 	sessionBody = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefA"
 
@@ -257,6 +257,7 @@ type rig struct {
 	logged  []*apierr.Error
 	handler http.Handler
 	// build makes the handler over the rig's current approvals.
+	env   map[string]string
 	build func() http.Handler
 	// mu guards ids and logged, for a test that sends requests concurrently.
 	mu sync.Mutex
@@ -301,11 +302,12 @@ func newRig(t *testing.T) *rig {
 		ids:     0,
 		logged:  nil,
 		handler: nil,
+		env:     env,
 	}
 
 	clock := func() time.Time { return rg.now }
 
-	deps := users.Deps{Store: rg.store, Now: clock, Log: rg.log}
+	deps := users.Deps{Store: rg.store, Now: clock}
 	rg.build = func() http.Handler {
 		stepUp := auth.StepUpDeps{Approvals: rg.approvals, NewID: rg.newID}
 		if rg.ledger != nil {
@@ -483,14 +485,14 @@ func routeNamed(name string) route {
 
 func userRow(id string) store.User {
 	return store.User{
-		ID: id, Role: roleMember, InvitationID: invitationID, Profile: profileAda,
+		ID: id, Role: roleMember, InvitationID: invitationID, Name: nameAda,
 		RevokedAt: nil, CreatedAt: 1_700_000_000,
 	}
 }
 
-func userJSON(id, role, profile, status string, revoked *int64, created string) string {
-	out := `{"id":"` + id + `","role":"` + role + `","invitationId":"` + invitationID + `","profile":` + profile +
-		`,"status":"` + status + `"`
+func userJSON(id, role, _, status string, revoked *int64, created string) string {
+	out := `{"id":"` + id + `","role":"` + role + `","invitationId":"` + invitationID +
+		`","name":"` + nameAda + `","status":"` + status + `"`
 
 	if revoked != nil {
 		out += `,"revokedAt":` + itoa(*revoked)
@@ -630,7 +632,7 @@ func wantNoHandle(t *testing.T, body string) {
 func wantViewMembers(t *testing.T, view json.RawMessage) {
 	t.Helper()
 
-	allowed := []string{"id", "role", "invitationId", "profile", "status", "revokedAt", "createdAt"}
+	allowed := []string{"id", "role", "invitationId", "name", "email", "picture", "status", "revokedAt", "createdAt"}
 
 	var members map[string]json.RawMessage
 

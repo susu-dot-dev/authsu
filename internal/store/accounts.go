@@ -143,8 +143,8 @@ WHERE EXISTS (SELECT 1 FROM secrets WHERE id = ? AND kind = ?)`
 // type the caller read, stay in the insert so concurrent redemptions cannot both pass.
 // See docs/registration_design.md.
 const insertUserQuery = `
-INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at, org_id)
-SELECT ?, ?, ?, i.id, ?, ?,
+INSERT INTO users (id, user_handle, role, invitation_id, name, email, created_at, org_id)
+SELECT ?, ?, ?, i.id, ?, ?, ?,
        COALESCE((SELECT o.org_id FROM invitation_orgs o WHERE o.invitation_id = i.id), ?)
 FROM secrets s
 JOIN invitations i ON i.id = s.id AND i.kind = s.kind
@@ -182,12 +182,6 @@ WHERE u.id = ?
 const insertCredentialQuery = `
 INSERT INTO credentials (id, credential_id, user_id, public_key, flags, metadata, created_at)
 VALUES (?, ?, (SELECT id FROM users WHERE user_handle = ?), ?, ?, ?, ?)`
-
-// profile is users.profile.
-type profile struct {
-	Name  string `json:"name"`
-	Email string `json:"email"`
-}
 
 // credentialMetadata is credentials.metadata.
 type credentialMetadata struct {
@@ -259,11 +253,6 @@ func (s *Store) CreateAccount(ctx context.Context, account NewAccount) error {
 	o := op{failed: CodeRegistrationAcceptFailed, rejected: CodeRegistrationAcceptRejected,
 		description: descRegistrationUnavailable}
 
-	profileJSON, err := s.marshal(profile{Name: account.Name.String(), Email: account.Email.String()})
-	if err != nil {
-		return o.defect(fmt.Errorf("encode profile: %w", err))
-	}
-
 	metadataJSON, err := s.marshal(passkeyMetadata(account.AAGUID, account.Transports))
 	if err != nil {
 		return o.defect(fmt.Errorf("encode credential metadata: %w", err))
@@ -281,7 +270,8 @@ func (s *Store) CreateAccount(ctx context.Context, account NewAccount) error {
 			account.FirstRunID, KindInvitation,
 		}},
 		Statement{Query: insertUserQuery, Args: []any{
-			account.UserID, account.UserHandle, account.Role, string(profileJSON), created, account.OrgID,
+			account.UserID, account.UserHandle, account.Role, account.Name.String(), account.Email.String(),
+			created, account.OrgID,
 			account.Token.Hash(), KindInvitation, account.InvitationType, created, created, InvitationFirstRun,
 		}},
 		Statement{Query: insertPersonalOrgQuery, Args: []any{

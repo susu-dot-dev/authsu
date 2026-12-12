@@ -131,13 +131,13 @@ type approved struct {
 // wantNewAgent checks a grant creating an agent with the name alone chosen: the default list
 // and empty profile.
 func wantNewAgent(name string) func(*testing.T, grantData) {
-	return wantChosenAgent(name, []string{scope.DefaultAgent}, "{}")
+	return wantChosenAgent(name, []string{scope.DefaultAgent}, "")
 }
 
 // wantNoScopesAgent checks a grant that creates the agent named name with an
 // explicit empty scope list, which is not the default.
 func wantNoScopesAgent(name string) func(*testing.T, grantData) {
-	return wantChosenAgent(name, []string{}, "{}")
+	return wantChosenAgent(name, []string{}, "")
 }
 
 // wantMaxActive is the per-user agent limit every new agent is written with.
@@ -158,9 +158,9 @@ func wantChosenAgentWithApps(
 
 		if g.AgentID != newAgentID || g.NewAgent == nil || g.NewAgent.Name.String() != name ||
 			g.NewAgent.MaxActive != wantMaxActive || g.NewAgent.Scopes.Claim() == nil ||
-			!slices.Equal(g.NewAgent.Scopes.Claim(), scopes) || g.NewAgent.Profile.JSON() != profile ||
+			!slices.Equal(g.NewAgent.Scopes.Claim(), scopes) || g.NewAgent.Picture.String() != profile ||
 			!slices.Equal(slices.Sorted(slices.Values(g.NewAgent.AppScopes.Claim())), slices.Sorted(slices.Values(appScopes))) {
-			t.Errorf("agent = %q %+v, want %q with scopes %v (never nil), profile %s and app scopes %v, at most %d",
+			t.Errorf("agent = %q %+v, want %q with scopes %v (never nil), picture %s and app scopes %v, at most %d",
 				g.AgentID, g.NewAgent, name, scopes, profile, appScopes, wantMaxActive)
 		}
 	}
@@ -174,33 +174,33 @@ func chosenAgentApprovals() map[string]approved {
 	return map[string]approved{
 		"a new agent with a profile and scopes": {
 			agent: newAgentWith("Claude Code", map[string]any{
-				"profile": map[string]any{"sprite": "courier"}, "scopes": []string{"agent:read", "org:read"},
+				"picture": "sprite:courier", "scopes": []string{"agent:read", "org:read"},
 			}),
 			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
-			wantAgent: wantChosenAgent("Claude Code", []string{"agent:read", "org:read"}, `{"sprite":"courier"}`),
+			wantAgent: wantChosenAgent("Claude Code", []string{"agent:read", "org:read"}, "sprite:courier"),
 		},
 		"a new agent with a bundle and an admin scope, which the user's role bounds live": {
 			agent:     newAgentWith("A", map[string]any{"scopes": []string{"default:agent", "user:read"}}),
 			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
-			wantAgent: wantChosenAgent("A", []string{"default:agent", "user:read"}, "{}"),
+			wantAgent: wantChosenAgent("A", []string{"default:agent", "user:read"}, ""),
 		},
 		"a new agent with a scope list of one entry is that list, not the default": {
 			agent:     newAgentWith("A", map[string]any{"scopes": []string{"agent:read"}}),
 			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
-			wantAgent: wantChosenAgent("A", []string{"agent:read"}, "{}"),
+			wantAgent: wantChosenAgent("A", []string{"agent:read"}, ""),
 		},
 		"a new agent with no scopes member is given the default agent list": {
-			agent:     newAgentWith("A", map[string]any{"profile": map[string]any{}}),
+			agent:     newAgentWith("A", map[string]any{}),
 			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
 			wantAgent: wantNewAgent("A"),
 		},
 		"a new agent with empty scopes and an empty profile": {
-			agent:     newAgentWith("A", map[string]any{"profile": map[string]any{}, "scopes": []string{}}),
+			agent:     newAgentWith("A", map[string]any{"scopes": []string{}}),
 			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
 			wantAgent: wantNoScopesAgent("A"),
 		},
 		"a new agent with null profile, sprite and scopes": {
-			agent:     newAgentWith("A", map[string]any{"profile": map[string]any{"sprite": nil}, "scopes": nil}),
+			agent:     newAgentWith("A", map[string]any{"picture": nil, "scopes": nil}),
 			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
 			wantAgent: wantNewAgent("A"),
 		},
@@ -215,7 +215,7 @@ func appScopeApprovals() map[string]approved {
 	with := func(members map[string]any, want []string) approved {
 		return approved{
 			agent: newAgentWith("A", members), wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
-			wantAgent: wantChosenAgentWithApps("A", []string{scope.DefaultAgent}, "{}", want),
+			wantAgent: wantChosenAgentWithApps("A", []string{scope.DefaultAgent}, "", want),
 		}
 	}
 
@@ -230,17 +230,17 @@ func appScopeApprovals() map[string]approved {
 			edit:  func(v url.Values) { v.Set("scope", "mcp:read") },
 			agent: newAgentWith("A", map[string]any{"appScopes": []string{"pages:share", "mcp:write"}}), wantState: "xyz",
 			wantScope: "mcp:read", wantRedir: redirectURL,
-			wantAgent: wantChosenAgentWithApps("A", []string{scope.DefaultAgent}, "{}", []string{"pages:share", "mcp:write"}),
+			wantAgent: wantChosenAgentWithApps("A", []string{scope.DefaultAgent}, "", []string{"pages:share", "mcp:write"}),
 		},
 		"app scopes beside explicit empty authsu scopes": {
 			agent:     newAgentWith("A", map[string]any{"scopes": []string{}, "appScopes": []string{"mcp:read"}}),
 			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
-			wantAgent: wantChosenAgentWithApps("A", []string{}, "{}", []string{"mcp:read"}),
+			wantAgent: wantChosenAgentWithApps("A", []string{}, "", []string{"mcp:read"}),
 		},
 		"authsu scopes beside app scopes: apart": {
 			agent:     newAgentWith("A", map[string]any{"scopes": []string{"agent:read"}, "appScopes": []string{"pages:read"}}),
 			wantState: "xyz", wantScope: defaults, wantRedir: redirectURL,
-			wantAgent: wantChosenAgentWithApps("A", []string{"agent:read"}, "{}", []string{"pages:read"}),
+			wantAgent: wantChosenAgentWithApps("A", []string{"agent:read"}, "", []string{"pages:read"}),
 		},
 	}
 }
@@ -523,10 +523,10 @@ func newAgentShapeCases(t *testing.T, text string) map[string]bodyCase {
 		"a new agent with no name":   invalid(approving(map[string]any{"new": map[string]any{}})),
 		"a new agent with null name": invalid(approving(map[string]any{"new": map[string]any{"name": nil}})),
 		"a new agent with only a profile": invalid(approving(map[string]any{
-			"new": map[string]any{"profile": map[string]any{"sprite": "courier"}},
+			"new": map[string]any{"picture": "sprite:courier"},
 		})),
-		"a profile that is a string": {
-			body:     approving(map[string]any{"new": map[string]any{"name": "A", "profile": "courier"}}),
+		"a picture that is an object": {
+			body:     approving(map[string]any{"new": map[string]any{"name": "A", "picture": map[string]any{"sprite": "courier"}}}),
 			wantCode: "invalid_field_type",
 		},
 		"a profile with an unknown member": {
@@ -634,7 +634,7 @@ func memberCases(t *testing.T, text string) map[string]bodyCase {
 		return bodyCase{body: agent(newAgentWith("A", members)), wantCode: code}
 	}
 	sprite := func(value any, code string) bodyCase {
-		return chosen(map[string]any{"profile": map[string]any{"sprite": value}}, code)
+		return chosen(map[string]any{"picture": value}, code)
 	}
 	scopes := func(value any, code string) bodyCase { return chosen(map[string]any{"scopes": value}, code) }
 	apps := func(value any, code string) bodyCase { return chosen(map[string]any{"appScopes": value}, code) }
@@ -651,10 +651,10 @@ func memberCases(t *testing.T, text string) map[string]bodyCase {
 
 	return map[string]bodyCase{
 		"a sprite that is a number":           sprite(5, "invalid_field_type"),
-		"a sprite that is empty":              sprite("", "invalid_agent_profile"),
-		"a sprite in upper case":              sprite("Cat", "invalid_agent_profile"),
-		"a sprite with a space":               sprite("a b", "invalid_agent_profile"),
-		"a sprite over the bound":             sprite(strings.Repeat("a", input.MaxSpriteBytes+1), "invalid_agent_profile"),
+		"a sprite that is empty":              sprite("", input.CodeInvalidPicture),
+		"a sprite in upper case":              sprite("sprite:Cat", input.CodeInvalidPicture),
+		"a sprite with a space":               sprite("sprite:a b", input.CodeInvalidPicture),
+		"a sprite over the bound":             sprite("sprite:"+strings.Repeat("a", input.MaxPictureBytes), input.CodeInvalidPicture),
 		"scopes with an unknown name":         scopes([]string{"agent:read", "nope"}, "invalid_scope"),
 		"scopes with a name in another case":  scopes([]string{"Agent:Read"}, "invalid_scope"),
 		"scopes with a repeated name":         scopes([]string{"agent:read", "agent:read"}, "invalid_scope"),
@@ -1197,8 +1197,8 @@ func TestConsentBodyBound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	body := `{"request":"` + largest + `","approve":true,"agent":{"new":{"name":"` + escaped + `","profile":{"sprite":"` +
-		strings.Repeat("a", input.MaxSpriteBytes) + `"},"scopes":` + string(scopes) + `}}}`
+	body := `{"request":"` + largest + `","approve":true,"agent":{"new":{"name":"` + escaped + `","picture":"sprite:` +
+		strings.Repeat("a", input.MaxSpriteBytes) + `","scopes":` + string(scopes) + `}}}`
 
 	if len(body) > oauth.MaxConsentBody {
 		t.Fatalf("the widest body is %d bytes, over the cap %d", len(body), oauth.MaxConsentBody)

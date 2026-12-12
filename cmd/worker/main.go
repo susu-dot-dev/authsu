@@ -5,22 +5,31 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/syumai/workers-go"
 	"github.com/syumai/workers-go/cloudflare"
 	"github.com/syumai/workers-go/cloudflare/d1" // also registers the "d1" database/sql driver
 	workersfetch "github.com/syumai/workers-go/cloudflare/fetch"
+	"github.com/syumai/workers-go/cloudflare/r2"
+	"github.com/syumai/workers-go/exp/cloudflare/bindingerr"
+	"github.com/syumai/workers-go/exp/cloudflare/images"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/app"
 	"github.com/susu-dot-dev/authsu/internal/fetch"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
+	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -33,6 +42,7 @@ func main() {
 
 	workers.Serve(app.NewHandler(app.Platform{
 		Exec: batch(db), Getenv: cloudflare.Getenv, Log: logError, Fetch: outbound(), Edge: edge,
+		Blobs: r2Blobs("PICTURES"), Images: cfImages("IMAGES"),
 	}))
 }
 
@@ -121,4 +131,160 @@ func rowsOf(raw [][]driver.Value) [][]any {
 	}
 
 	return rows
+}
+
+type r2Blobs string
+
+func (b r2Blobs) Get(_ context.Context, key string) (media.Object, bool, error) {
+	bucket, err := r2.NewBucket(string(b))
+	if err != nil {
+		return media.Object{}, false, fmt.Errorf("open r2 bucket: %w", err)
+	}
+
+	obj, err := bucket.Get(key)
+	if err != nil {
+		return media.Object{}, false, fmt.Errorf("r2 get %s: %w", key, err)
+	}
+
+	if obj == nil {
+		return media.Object{}, false, nil
+	}
+
+	defer func() { _ = obj.Body.Close() }()
+
+	data, err := media.ReadBounded(obj.Body, media.MaxObjectBytes)
+	if err != nil {
+		return media.Object{}, false, fmt.Errorf("r2 read %s: %w", key, err)
+	}
+
+	return media.Object{Body: data, ContentType: obj.HTTPMetadata.ContentType}, true, nil
+}
+
+func (b r2Blobs) Head(_ context.Context, key string) (media.Object, bool, error) {
+	bucket, err := r2.NewBucket(string(b))
+	if err != nil {
+		return media.Object{}, false, fmt.Errorf("open r2 bucket: %w", err)
+	}
+
+	obj, err := bucket.Head(key)
+	if err != nil {
+		return media.Object{}, false, fmt.Errorf("r2 head %s: %w", key, err)
+	}
+
+	if obj == nil {
+		return media.Object{}, false, nil
+	}
+
+	return media.Object{ContentType: obj.HTTPMetadata.ContentType}, true, nil
+}
+
+func (b r2Blobs) Put(_ context.Context, key string, data []byte, contentType, cacheControl string) error {
+	bucket, err := r2.NewBucket(string(b))
+	if err != nil {
+		return fmt.Errorf("open r2 bucket: %w", err)
+	}
+
+	_, err = bucket.Put(key, io.NopCloser(bytes.NewReader(data)), &r2.PutOptions{
+		HTTPMetadata: r2.HTTPMetadata{ContentType: contentType, CacheControl: cacheControl},
+	})
+	if err != nil {
+		return fmt.Errorf("r2 put %s: %w", key, err)
+	}
+
+	return nil
+}
+
+// Delete removes keys concurrently, one R2 call each, so the time taken is that
+// of the slowest delete rather than the sum. It tries every key and joins the
+// failures.
+func (b r2Blobs) Delete(_ context.Context, keys ...string) error {
+	bucket, err := r2.NewBucket(string(b))
+	if err != nil {
+		return fmt.Errorf("open r2 bucket: %w", err)
+	}
+
+	errs := make([]error, len(keys))
+
+	var wg sync.WaitGroup
+
+	for i, key := range keys {
+		wg.Go(func() {
+			delErr := bucket.Delete(key)
+			if delErr != nil {
+				errs[i] = fmt.Errorf("r2 delete %s: %w", key, delErr)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	return errors.Join(errs...)
+}
+
+type cfImages string
+
+// rejected wraps a failed binding call so media can tell the service refusing
+// the input, by the code it gave, from every other failure.
+func rejected(what string, err error) error {
+	rejection, ok := errors.AsType[*bindingerr.Error](err)
+	if !ok {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+
+	return &media.ImageRejectionError{Code: rejection.Code, Cause: fmt.Errorf("%s: %w", what, err)}
+}
+
+func (i cfImages) Info(_ context.Context, data []byte) (media.ImageInfo, error) {
+	binding, err := images.NewImagesBinding(string(i))
+	if err != nil {
+		return media.ImageInfo{}, fmt.Errorf("open images binding: %w", err)
+	}
+
+	info, err := binding.Info(bytes.NewReader(data), images.ImageInputOptions{})
+	if err != nil {
+		return media.ImageInfo{}, rejected("images info", err)
+	}
+
+	return media.ImageInfo{Format: info.Format, Width: int(info.Width), Height: int(info.Height)}, nil
+}
+
+func (i cfImages) ResizeWebP(_ context.Context, data []byte, width, height, quality int) ([]byte, error) {
+	binding, err := images.NewImagesBinding(string(i))
+	if err != nil {
+		return nil, fmt.Errorf("open images binding: %w", err)
+	}
+
+	tr, err := binding.Input(bytes.NewReader(data), images.ImageInputOptions{})
+	if err != nil {
+		return nil, rejected("images input", err)
+	}
+
+	tr, err = tr.Transform(images.ImageTransform{Width: float64(width), Height: float64(height), Fit: "cover"})
+	if err != nil {
+		return nil, rejected("images transform", err)
+	}
+
+	// anim=false has the service flatten an animated input to its first frame.
+	still := false
+
+	res, err := tr.Output(images.ImageOutputOptions{
+		Format: media.ContentTypeWebP, Quality: float64(quality), Anim: &still,
+	})
+	if err != nil {
+		return nil, rejected("images output", err)
+	}
+
+	rc, err := res.Image(images.ImageTransformationOutputOptions{})
+	if err != nil {
+		return nil, rejected("images render", err)
+	}
+
+	defer func() { _ = rc.Close() }()
+
+	out, err := media.ReadBounded(rc, media.MaxObjectBytes)
+	if err != nil {
+		return nil, fmt.Errorf("images read output: %w", err)
+	}
+
+	return out, nil
 }

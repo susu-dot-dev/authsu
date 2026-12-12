@@ -26,14 +26,15 @@ import (
 // Where the values are in the statements the account batch binds (see
 // store.CreateAccount). The user and the credential are what accountOf returns.
 const (
-	userArgID      = 0
-	userArgHandle  = 1
-	userArgRole    = 2
-	userArgProfile = 3
-	userArgOrg     = 5
-	userArgHash    = 6
-	userArgKind    = 7
-	userArgType    = 8
+	userArgID     = 0
+	userArgHandle = 1
+	userArgRole   = 2
+	userArgName   = 3
+	userArgEmail  = 4
+	userArgOrg    = 6
+	userArgHash   = 7
+	userArgKind   = 8
+	userArgType   = 9
 
 	credArgRowID    = 0
 	credArgID       = 1
@@ -272,7 +273,8 @@ func TestRegistrationWritesWhatTheSchemaAndLoginExpect(t *testing.T) {
 			{"public key", `length\(public_key\) BETWEEN 1 AND (\d+)`, credential[credArgKey], false},
 			{"credential id", `length\(credential_id\) BETWEEN 1 AND (\d+)`, credential[credArgID], false},
 			{"user handle", `length\(user_handle\) BETWEEN 1 AND (\d+)`, user[userArgHandle], false},
-			{"profile", `length\(profile\) <= (\d+)`, user[userArgProfile], false},
+			{"user name", `length\(cast\(name AS BLOB\)\) <= (\d+)`, user[userArgName], false},
+			{"user email", `length\(cast\(email AS BLOB\)\) <= (\d+)`, user[userArgEmail], false},
 			{"metadata", `length\(metadata\) <= (\d+)`, credential[credArgMetadata], false},
 			{"role", `length\(role\) BETWEEN 1 AND (\d+)`, user[userArgRole], false},
 			{"invitation type", `length\(type\) BETWEEN 1 AND (\d+)`, user[userArgType], false},
@@ -299,7 +301,7 @@ func checkOrgBinds(t *testing.T, batch []store.Statement, user []any) {
 			user[userArgOrg], org[5], org[0])
 	}
 
-	if admin[0] != user[4] || admin[1] != user[userArgID] || admin[2] != store.OrgRoleAdmin {
+	if admin[0] != user[5] || admin[1] != user[userArgID] || admin[2] != store.OrgRoleAdmin {
 		t.Errorf("the administrator insert binds %v, want the creation time, the account and %s", admin, store.OrgRoleAdmin)
 	}
 }
@@ -315,9 +317,9 @@ func checkOrgInsert(t *testing.T, org, user []any) {
 
 	wantName := registeredName + "'s org"
 
-	if org[1] != store.OrgKindStandard || org[2] != wantName || org[3] != user[4] || org[4] != user[userArgID] {
+	if org[1] != store.OrgKindStandard || org[2] != wantName || org[3] != user[5] || org[4] != user[userArgID] {
 		t.Errorf("the organization binds %v, want %s named %q, created with the account %v at %v",
-			org[1:], store.OrgKindStandard, wantName, user[userArgID], user[4])
+			org[1:], store.OrgKindStandard, wantName, user[userArgID], user[5])
 	}
 
 	const nameBound = `length\(cast\(name AS BLOB\)\) BETWEEN 1 AND (\d+)\), created_by TEXT NOT NULL REFERENCES users`
@@ -461,8 +463,8 @@ func checkCeremonyValues(t *testing.T, pk passkey, user, credential []any) {
 
 	checkInvitationLookup(t, user)
 
-	if user[userArgProfile] != `{"name":"`+registeredName+`","email":"`+registeredEmail+`"}` {
-		t.Errorf("profile = %v", user[userArgProfile])
+	if user[userArgName] != registeredName || user[userArgEmail] != registeredEmail {
+		t.Errorf("name/email = (%v, %v)", user[userArgName], user[userArgEmail])
 	}
 
 	if credential[credArgFlags] != int64(0x05) {
@@ -927,9 +929,10 @@ func TestRegisteredProfileIsServedAsJSON(t *testing.T) {
 				t.Fatalf("register finish = %d %s", status, body)
 			}
 
-			profile := account[0].Args[userArgProfile]
+			nameVal := account[0].Args[userArgName]
+			emailVal := account[0].Args[userArgEmail]
 			signedIn := newSession(t, adminID)
-			row := []any{memberID, roleMember, someID, profile, nil, int64(1_700_000_000)}
+			row := []any{memberID, roleMember, someID, nameVal, emailVal, "", nil, int64(1_700_000_000)}
 
 			h.expect(signedIn.activeSessionStep(roleAdmin), step{match: "FROM users", results: rows(row), err: nil})
 
@@ -940,10 +943,8 @@ func TestRegisteredProfileIsServedAsJSON(t *testing.T) {
 
 			var listed struct {
 				Users []struct {
-					Profile struct {
-						Name  string `json:"name"`
-						Email string `json:"email"`
-					} `json:"profile"`
+					Name  string `json:"name"`
+					Email string `json:"email"`
 				} `json:"users"`
 			}
 
@@ -952,12 +953,12 @@ func TestRegisteredProfileIsServedAsJSON(t *testing.T) {
 				t.Fatalf("body %q: %v", rec.Body, err)
 			}
 
-			if got := listed.Users[0].Profile.Name; got != registered {
-				t.Errorf("profile name = %q, want %q", got, registered)
+			if got := listed.Users[0].Name; got != registered {
+				t.Errorf("name = %q, want %q", got, registered)
 			}
 
-			if got := listed.Users[0].Profile.Email; got != registeredEmail {
-				t.Errorf("profile email = %q, want %q", got, registeredEmail)
+			if got := listed.Users[0].Email; got != registeredEmail {
+				t.Errorf("email = %q, want %q", got, registeredEmail)
 			}
 		})
 	}

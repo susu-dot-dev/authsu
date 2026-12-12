@@ -69,8 +69,10 @@ type Exchanged struct {
 	// AuthTime is the creation of the session that approved the grant.
 	AuthTime time.Time
 
-	// Profile is the subject's users.profile JSON as stored.
-	Profile string
+	// Name, Email, Picture are the subject's identity columns on users.
+	Name    string
+	Email   string
+	Picture string
 
 	OrgID string
 }
@@ -78,7 +80,8 @@ type Exchanged struct {
 func readExchanged(r *row) Exchanged {
 	return Exchanged{
 		UserID: r.text(), AgentID: r.optString(), ClientID: r.text(), Resource: r.text(),
-		Scope: r.text(), Nonce: r.optText(), AuthTime: r.timestamp(), Profile: r.text(), OrgID: r.text(),
+		Scope: r.text(), Nonce: r.optText(), AuthTime: r.timestamp(),
+		Name: r.text(), Email: r.text(), Picture: r.text(), OrgID: r.text(),
 	}
 }
 
@@ -94,7 +97,9 @@ const exchangedReturning = `RETURNING
 const exchangedReturningRest = `,
   (SELECT g.nonce FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS nonce,
   (SELECT g.auth_time FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS auth_time,
-  (SELECT u.profile FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS profile,
+  (SELECT u.name FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS name,
+  (SELECT u.email FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS email,
+  (SELECT u.picture FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS picture,
   (SELECT u.org_id FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id`
 
 const grantScopeReturning = `(SELECT g.scope FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS scope`

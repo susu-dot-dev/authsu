@@ -4,6 +4,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"regexp"
 	"slices"
@@ -626,23 +627,38 @@ func TestDeleteSandbox(t *testing.T) {
 	t.Parallel()
 
 	call := func(s *store.Store) (store.Org, error) {
-		return s.DeleteSandbox(
+		gone, err := s.DeleteSandbox(
 			context.Background(), mustUserID(t, orgTestID), sessionActor, now, anEvent(store.EventOrgDelete))
+		if err != nil {
+			return store.Org{}, fmt.Errorf("delete sandbox: %w", err)
+		}
+
+		return gone.Org, nil
 	}
 
 	expires := longAt
 
-	refused := func(of []any, admin int64) outcome { return batchOf(4, map[int][][]any{2: {standing(of, admin)}}) }
+	// The batch is the pictures read, the delete, the statement that records its event, the organization's standing
+	// and the caller's, so the raw results are five.
+	const (
+		raw        = 5
+		deleted    = 1
+		standingAt = 3
+	)
+
+	refused := func(of []any, admin int64) outcome {
+		return batchOf(raw, map[int][][]any{standingAt: {standing(of, admin)}})
+	}
 
 	cases := []opCase[store.Org]{
-		{name: "a sandbox was deleted", out: batchOf(4, map[int][][]any{0: {sandboxRow(longAt)}}),
+		{name: "a sandbox was deleted", out: batchOf(raw, map[int][][]any{deleted: {sandboxRow(longAt)}}),
 			want: store.Org{
 				ID: orgTestID, Kind: store.OrgKindSandbox, Name: "Acme", CreatedBy: callerID, ExpiresAt: &expires,
 				CreatedAt: 1_700_000_000,
 			}},
-		{name: "the caller may not see it", out: batchOf(4, nil), err: store.ErrNotFound},
-		{name: "the caller may not see it, and is not revoked", out: callerIs(0, batchOf(4, nil)), err: store.ErrNotFound},
-		{name: "the caller may not see it, because they are revoked", out: callerIs(1, batchOf(4, nil)),
+		{name: "the caller may not see it", out: batchOf(raw, nil), err: store.ErrNotFound},
+		{name: "the caller may not see it, and is not revoked", out: callerIs(0, batchOf(raw, nil)), err: store.ErrNotFound},
+		{name: "the caller may not see it, because they are revoked", out: callerIs(1, batchOf(raw, nil)),
 			err: store.ErrAccountRevoked},
 		{name: "a revoked caller's standing is not read when the write said why", out: callerIs(1, refused(standardRow(), 0)),
 			err: store.ErrNotAdmin},
@@ -659,9 +675,9 @@ func TestDeleteSandbox(t *testing.T) {
 		{name: "the standing is not a flag", out: refused(standardRow(), 2), defect: true},
 	}
 
-	cases = append(cases, callerDefectCases[store.Org](4)...)
-	cases = append(cases, rowDefectCases[store.Org](4, 0, sandboxRow(longAt), orgKinds()...)...)
-	cases = append(cases, rowDefectCases[store.Org](4, 2, standing(standardRow(), 1),
+	cases = append(cases, callerDefectCases[store.Org](raw)...)
+	cases = append(cases, rowDefectCases[store.Org](raw, deleted, sandboxRow(longAt), orgKinds()...)...)
+	cases = append(cases, rowDefectCases[store.Org](raw, standingAt, standing(standardRow(), 1),
 		append(orgKinds(), "integer")...)...)
 
 	runOpCases(t, cases, store.CodeOrgDeleteRejected, call)
@@ -669,12 +685,18 @@ func TestDeleteSandbox(t *testing.T) {
 	t.Run("the statements", func(t *testing.T) {
 		t.Parallel()
 
-		fake := newFake(batchOf(4, map[int][][]any{0: {sandboxRow(longAt)}}))
+		fake := newFake(batchOf(raw, map[int][][]any{deleted: {sandboxRow(longAt)}}))
 
 		_, err := call(fake.store())
 		checkErr(t, err, nil)
 
 		checkNumberedStatements(t, fake,
+			wantStatement{
+				fragments: append([]string{
+					"SELECT picture FROM agents WHERE sandbox_id = ?1 AND picture <> ''",
+				}, administersFragments...),
+				args: append(sessionArgs(orgTestID), store.OrgKindSandbox),
+			},
 			wantStatement{
 				fragments: append([]string{
 					"DELETE FROM orgs WHERE id = ?1 AND kind = ?5 AND",
@@ -690,7 +712,7 @@ func TestDeleteSandbox(t *testing.T) {
 			callerStandingStatement(),
 		)
 
-		if query := squash(fake.calls[0][0].Query); strings.Contains(query, "expires_at >") {
+		if query := squash(fake.calls[0][1].Query); strings.Contains(query, "expires_at >") {
 			t.Errorf("the delete is conditioned on the expiry: %q", query)
 		}
 	})
@@ -698,7 +720,7 @@ func TestDeleteSandbox(t *testing.T) {
 	t.Run("failures", func(t *testing.T) {
 		t.Parallel()
 
-		runAuditedOpFailures(t, store.CodeOrgDeleteFailed, store.CodeOrgDeleteRejected,
+		runDefectFailures(t, raw, store.CodeOrgDeleteFailed, store.CodeOrgDeleteRejected, orgsDescription,
 			func(s *store.Store) error { return lastErr(call(s)) })
 	})
 }
