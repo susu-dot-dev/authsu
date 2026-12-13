@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	_ "modernc.org/sqlite" // pure Go: no cgo, never linked into the Worker
@@ -76,8 +77,30 @@ func d1File(state string) (string, error) {
 	return found[0], nil
 }
 
+// racing counts the races whose requests are in flight: orgRelease holds it above zero from the moment it releases
+// them until every one has answered.
+var racing atomic.Int64 //nolint:gochecknoglobals // one run-wide count, written by orgRelease and read by every seed
+
+// requireWorkerIdle fails the test if a race is in flight. The Worker's connection does not wait on SQLite's lock, so
+// a write made here while it is serving a request can fail that request with SQLITE_BUSY: a 503 that depends on
+// timing and says nothing about the Worker. Failing here instead names the write that broke the rule. The fix is to
+// do it before the race is released (see prepareApprovers).
+//
+// It reports with Errorf and lets the write go on: this runs on the goroutine of a racing request, where Fatalf would
+// end only that goroutine and leave its reply empty.
+func requireWorkerIdle(t *testing.T, what string) {
+	t.Helper()
+
+	if racing.Load() > 0 {
+		t.Errorf("%s writes the Worker's database while racing requests are in flight, which can fail one of them "+
+			"with SQLITE_BUSY: do it before the race is released (prepareApprovers)", what)
+	}
+}
+
 func seed(t *testing.T, query string, args ...any) {
 	t.Helper()
+
+	requireWorkerIdle(t, "seed "+query)
 
 	_, err := database(t).ExecContext(t.Context(), query, args...)
 	if err != nil {
@@ -108,6 +131,8 @@ func seedAll(t *testing.T, statements ...statement) {
 // the deferred foreign key is checked.
 func inTx(t *testing.T, statements ...statement) error {
 	t.Helper()
+
+	requireWorkerIdle(t, "a transaction")
 
 	tx, err := database(t).BeginTx(t.Context(), nil)
 	if err != nil {

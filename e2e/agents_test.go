@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -195,25 +194,7 @@ func agActiveAgents(t *testing.T, owner string) string {
 
 // agRelease starts n goroutines at once, each running fn(i), and returns their
 // replies in order.
-func agRelease(n int, fn func(i int) reply) []reply {
-	out := make([]reply, n)
-	start := make(chan struct{})
-
-	var group sync.WaitGroup
-
-	for i := range n {
-		group.Go(func() {
-			<-start
-
-			out[i] = fn(i)
-		})
-	}
-
-	close(start)
-	group.Wait()
-
-	return out
-}
+func agRelease(n int, fn func(i int) reply) []reply { return orgRelease(n, fn) }
 
 // agTally counts replies by "status code".
 func agTally(replies []reply) map[string]int {

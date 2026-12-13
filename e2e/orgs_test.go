@@ -125,6 +125,13 @@ type orgWorld struct {
 	outsiderOrg, platformOrg string
 }
 
+// accounts is every account of the world. A race may present any of them, and an account that has no approver when the
+// race is released is given one by the first racer to need it, which writes the database while the others are in
+// flight.
+func (w orgWorld) accounts() []string {
+	return []string{w.admin, w.member, w.second, w.outsider, w.platform}
+}
+
 // orgUser is the n-th account of the file.
 func orgUser(n int) string { return idN(orgFamUser, n) }
 
@@ -188,12 +195,16 @@ func orgJoin(t *testing.T, org, user string, admin bool) {
 }
 
 // orgRelease starts n goroutines at once, each running fn(i), and returns their
-// replies in order.
+// replies in order. While they run, the test must not write the database (see
+// requireWorkerIdle).
 func orgRelease(n int, fn func(i int) reply) []reply {
 	out := make([]reply, n)
 	start := make(chan struct{})
 
 	var group sync.WaitGroup
+
+	racing.Add(1)
+	defer racing.Add(-1)
 
 	for i := range n {
 		group.Go(func() {
@@ -1377,7 +1388,7 @@ func TestOrgRaces(t *testing.T) {
 					world := orgNewWorld(t)
 					run := race.build(t, world)
 
-					prepareApprovers(t, world.admin, world.platform)
+					prepareApprovers(t, world.accounts()...)
 
 					replies := orgRelease(len(run.racers), func(i int) reply { return run.racers[i]() })
 					orgNo5xx(t, race.name, replies)
@@ -1627,6 +1638,8 @@ func TestOrgDeleteSandboxThroughTheWorker(t *testing.T) {
 	t.Run("two deletes at once, one wins", func(t *testing.T) {
 		gone, kept := worldOfSandboxes(t)
 		token := seedSession(t, idN(orgFamSession, 1), idUserB)
+
+		prepareApprovers(t, idUserB)
 
 		replies := orgRelease(3, func(int) reply { return del(t, orgItem(idN(famSandbox, 1)), token) })
 		orgNo5xx(t, "deletes", replies)
