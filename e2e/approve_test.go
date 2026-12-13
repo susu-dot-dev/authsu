@@ -151,10 +151,9 @@ func gatedRoute(r request) bool {
 	return changesAnItem(r)
 }
 
-// changesAnItem reports whether the request changes, ends or uploads to an item of a gated collection. An upload
-// is a PUT, which only an agent's picture has.
+// changesAnItem reports whether the request changes or ends an item of a gated collection.
 func changesAnItem(r request) bool {
-	if r.method != http.MethodPatch && r.method != http.MethodDelete && r.method != http.MethodPut {
+	if r.method != http.MethodPatch && r.method != http.MethodDelete {
 		return false
 	}
 

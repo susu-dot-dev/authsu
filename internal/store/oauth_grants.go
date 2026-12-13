@@ -194,7 +194,7 @@ func (s *Store) CreateUserGrant(ctx context.Context, grant UserGrant) error {
 }
 
 // CreateAgentGrant writes the agent if requested, the code's secret and the grant
-// row as one batch. It returns ErrUserInactive, ErrSessionInactive, ErrAgentLimit
+// row as one batch. It returns ErrPictureNotFound, ErrUserInactive, ErrSessionInactive, ErrAgentLimit
 // or ErrAgentUnavailable, or ErrGrantReplayed (first match in that order), else
 // the bare ErrConflict. A replay after the user reached the agent limit reports
 // the limit.
@@ -208,7 +208,7 @@ func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 	if grant.NewAgent != nil {
 		statements = append(statements,
 			agentInsert(grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(), created, grant.Owner,
-				grant.NewAgent.MaxActive, grant.NewAgent.Picture.String(), grant.NewAgent.AppScopes.JSON()))
+				grant.NewAgent.MaxActive, grant.NewAgent.Picture.Stored(), grant.NewAgent.AppScopes.JSON()))
 	}
 
 	statements = append(statements,
@@ -254,6 +254,7 @@ func agentGrantRefusals(newAgent bool) []refusal {
 	}
 
 	return []refusal{
+		{agentPictureColumn, ErrPictureNotFound},
 		{"oauth_grants_v3.user_id", ErrUserInactive},
 		{"oauth_grants_v3.auth_time", ErrSessionInactive},
 		{grantHeldByConstraint, missingAgent},

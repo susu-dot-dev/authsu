@@ -20,7 +20,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/orgs"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -114,7 +113,6 @@ type fakeStore struct {
 	list         reply[store.OrgPage]
 	rename       reply[store.Org]
 	remove       reply[store.Org]
-	removePics   []string
 	directoryRes []store.DirectoryMember
 	members      reply[store.MemberPage]
 	setAdmin     reply[store.Member]
@@ -164,11 +162,11 @@ func (f *fakeStore) RenameOrg(
 
 func (f *fakeStore) DeleteSandbox(
 	_ context.Context, id input.ID, by store.Caller, now time.Time, audit store.Audit,
-) (store.DeletedSandbox, error) {
+) (store.Org, error) {
 	f.recordf("DeleteSandbox id=%s %s at=%d audit=%s target=%s approval=%s", id, actorText(by), now.Unix(), audit.Type,
 		audit.TargetID, audit.ApprovalID)
 
-	return store.DeletedSandbox{Org: f.remove.value, Pictures: f.removePics}, f.remove.err
+	return f.remove.value, f.remove.err
 }
 
 func (f *fakeStore) Directory(
@@ -291,31 +289,8 @@ type rig struct {
 	signs  int
 	// logged records every error the boundary turned into a response.
 	logged  []*apierr.Error
-	blobs   *fakeBlobs
 	env     map[string]string
 	handler http.Handler
-}
-
-type fakeBlobs struct {
-	deleted []string
-}
-
-func (f *fakeBlobs) Get(_ context.Context, _ string) (media.Object, bool, error) {
-	return media.Object{}, false, nil
-}
-
-func (f *fakeBlobs) Head(_ context.Context, _ string) (media.Object, bool, error) {
-	return media.Object{}, false, nil
-}
-
-func (f *fakeBlobs) Put(_ context.Context, _ string, _ []byte, _, _ string) error {
-	return nil
-}
-
-func (f *fakeBlobs) Delete(_ context.Context, keys ...string) error {
-	f.deleted = append(f.deleted, keys...)
-
-	return nil
 }
 
 func newRig(t *testing.T) *rig {
@@ -335,7 +310,6 @@ func newRig(t *testing.T) *rig {
 			grants: map[string]store.ActiveOAuthAccess{},
 		},
 		signer:    &sequence{},
-		blobs:     &fakeBlobs{},
 		env:       env,
 		approvals: approvedApprovals(),
 	}
@@ -344,8 +318,6 @@ func newRig(t *testing.T) *rig {
 		Store: rg.store,
 		Now:   func() time.Time { return clockAt },
 		NewID: func() string { return newID },
-		Blobs: rg.blobs,
-		Log:   func(_ httpapi.Request, failure *apierr.Error) { rg.logged = append(rg.logged, failure) },
 	}), auth.Deps{
 		Credentials: rg.creds,
 		Resources:   audience.Select,

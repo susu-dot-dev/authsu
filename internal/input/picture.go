@@ -11,7 +11,8 @@ import (
 )
 
 // Picture bounds, fitting within `length(cast(picture AS BLOB)) <= 256` on
-// users.picture and agents.picture (migration 0011).
+// users.picture and agents.picture (migration 0011). A library picture is held as its id in picture_id and not in
+// that column.
 const (
 	MaxPictureBytes       = 256
 	MaxSpriteBytes        = 63
@@ -29,7 +30,10 @@ const (
 	spritePrefix   = "sprite:"
 	monogramPrefix = "monogram:"
 
-	descInvalidPicture = "picture must be sprite:<name> or monogram:<theme>:<text> within 256 bytes"
+	// LibraryPrefix starts the descriptor of a picture from the owner's library: "picture:<id>".
+	LibraryPrefix = "picture:"
+
+	descInvalidPicture = "picture must be sprite:<name>, monogram:<theme>:<text> or picture:<id> within 256 bytes"
 	descInvalidToken   = "picture token must be 32 lowercase hexadecimal characters"
 )
 
@@ -49,15 +53,34 @@ func isTokenByte(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
 }
 
-// Picture is a validated, namespaced picture descriptor a client may set:
-// sprite or monogram. Upload descriptors are issued only by the server.
+// Picture is a validated, namespaced picture descriptor a client may set: a
+// sprite, a monogram, or a picture of the library named by id. That a library
+// picture exists and is the owner's is decided by the write that stores it.
 type Picture struct{ v string }
 
-// ParsePicture parses a client-supplied picture descriptor: "sprite:<name>" or
-// "monogram:<theme>:<text>". Uploaded descriptors ("upload:...") are refused.
+// Stored is where a picture is kept: a built-in descriptor in the picture column and a library picture's id in
+// picture_id, never both. The zero value is no picture.
+type Stored struct {
+	// Descriptor is the built-in descriptor, or "" for none or for a library picture.
+	Descriptor string
+
+	// LibraryID is the id of the library picture, or "" for none or for a built-in one.
+	LibraryID string
+}
+
+// ParsePicture parses a client-supplied picture descriptor: "sprite:<name>",
+// "monogram:<theme>:<text>" or "picture:<id>".
 func ParsePicture(raw string) (Picture, error) {
 	if len(raw) == 0 || len(raw) > MaxPictureBytes {
 		return Picture{}, refuse(CodeInvalidPicture, descInvalidPicture)
+	}
+
+	if id, ok := strings.CutPrefix(raw, LibraryPrefix); ok {
+		if !canonicalUUID(id) {
+			return Picture{}, refuse(CodeInvalidPicture, descInvalidPicture)
+		}
+
+		return Picture{v: raw}, nil
 	}
 
 	if name, ok := strings.CutPrefix(raw, spritePrefix); ok {
@@ -122,6 +145,9 @@ func ParseOptionalPicture(raw *string) (Picture, error) {
 // String returns the canonical descriptor, or "" when unset.
 func (p Picture) String() string { return p.v }
 
+// Stored returns the picture as the columns that hold it take it.
+func (p Picture) Stored() Stored { return storedOf(p.v) }
+
 // PicturePatch is a parsed update to a picture field: absent, null (clear), or
 // a validated client-settable descriptor.
 type PicturePatch struct {
@@ -152,6 +178,24 @@ func (p PicturePatch) State() PatchState { return p.state }
 
 // Value returns the new picture descriptor when State() == PatchSet.
 func (p PicturePatch) Value() string { return p.v }
+
+// Stored returns the picture the patch sets as the columns that hold it take it; a patch that clears it, or leaves
+// it, is the zero Stored.
+func (p PicturePatch) Stored() Stored {
+	if p.state != PatchSet {
+		return Stored{}
+	}
+
+	return storedOf(p.v)
+}
+
+func storedOf(descriptor string) Stored {
+	if id, ok := strings.CutPrefix(descriptor, LibraryPrefix); ok {
+		return Stored{LibraryID: id}
+	}
+
+	return Stored{Descriptor: descriptor}
+}
 
 // PictureToken is a picture object token, as media defines it.
 type PictureToken struct{ v string }

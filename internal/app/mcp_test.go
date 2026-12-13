@@ -167,10 +167,10 @@ const (
 	fromUsers    = "FROM users"
 	selectTarget = "SELECT tu.id"
 
-	// previousPicture and sandboxPictures are the reads that open the batches of an agent change and a sandbox
-	// deletion, ahead of the write, which has the picture the write replaces or the pictures it deletes with it.
-	previousPicture = "SELECT picture FROM agents WHERE id"
-	sandboxPictures = "SELECT picture FROM agents\nWHERE sandbox_id"
+	// agentChange and sandboxDeletion are the writes that open the batches of an agent change and a sandbox
+	// deletion.
+	agentChange     = "UPDATE agents\nSET name"
+	sandboxDeletion = "DELETE FROM orgs\nWHERE id"
 )
 
 // toolCases is every tool, with the one answer its route is given.
@@ -255,9 +255,8 @@ func toolCases() []toolCase {
 			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, scope: scopeSandboxRevoke,
 			memberOK: true, stepUp: true,
 			db: step{
-				match: "SELECT picture FROM agents",
+				match: sandboxDeletion,
 				results: []store.Result{
-					{},
 					{Changes: 1, Rows: [][]any{{someID, "sandbox", "Box", adminID, int64(4_102_444_800), int64(1_700_000_000)}}},
 					{Changes: 1, Rows: nil}, {}, callerStanding(),
 				},
@@ -367,8 +366,8 @@ func toolCases() []toolCase {
 			tool: "update_agent", arguments: `{"id":"` + someID + `","name":"renamed"}`, scope: "agent:update",
 			memberOK: true, stepUp: true,
 			db: step{
-				match:   previousPicture,
-				results: readWrittenThenRead(2, agentReadRow()),
+				match:   agentChange,
+				results: writtenThenRead(2, agentReadRow()),
 				err:     nil,
 			},
 			wantStructured: memberName,

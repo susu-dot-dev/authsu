@@ -135,7 +135,16 @@ func checkNumbering(t *testing.T, at int, query string, args int) {
 	}
 }
 
-const userColumns = "id, role, invitation_id, name, email, picture, revoked_at, created_at"
+// shownUserPictureFragment is the picture a reader shows, written out: see shownAgentPictureFragment.
+const shownUserPictureFragment = "COALESCE((SELECT 'upload:' || sp.token FROM pictures sp " +
+	"WHERE sp.id = users.picture_id), users.picture)"
+
+// shownColleaguePictureFragment is shownUserPictureFragment read through the alias u.
+const shownColleaguePictureFragment = "COALESCE((SELECT 'upload:' || sp.token FROM pictures sp " +
+	"WHERE sp.id = u.picture_id), u.picture)"
+
+const userColumns = "id, role, invitation_id, name, email, " + shownUserPictureFragment +
+	" AS picture, revoked_at, created_at"
 
 func listUsers(t *testing.T, s *store.Store, limit string) (store.UserPage, error) {
 	t.Helper()
@@ -408,8 +417,9 @@ func TestUserIdentity(t *testing.T) {
 		}
 
 		checkStatements(t, fake, wantStatement{
-			fragments: []string{"SELECT name, email, picture FROM users WHERE id = ? AND revoked_at IS NULL"},
-			args:      []any{userID1},
+			fragments: []string{"SELECT name, email, " + shownUserPictureFragment +
+				" AS picture FROM users WHERE id = ? AND revoked_at IS NULL"},
+			args: []any{userID1},
 		})
 	})
 
@@ -635,7 +645,7 @@ func TestRevokeUserStatements(t *testing.T) {
 				wantStatement{
 					fragments: append([]string{
 
-						"UPDATE agents SET revoked_at = ?5",
+						"UPDATE agents SET revoked_at = ?5, picture_id = NULL",
 						"WHERE user_id = ?1 AND revoked_at IS NULL",
 						exists,
 					}, revokeAllowedFragments()...),

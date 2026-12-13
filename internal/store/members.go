@@ -83,7 +83,7 @@ SELECT u.id AS id, u.org_id AS org_id,
        ) AND ` + visibleProfileName + ` THEN ` + profileName + ` ELSE '' END AS name,
        CASE WHEN u.revoked_at IS NULL AND EXISTS (
          SELECT 1 FROM users reader WHERE reader.id = ?7 AND reader.org_id = u.org_id AND reader.revoked_at IS NULL
-       ) THEN u.picture ELSE '' END AS picture
+       ) THEN ` + shownColleaguePicture + ` ELSE '' END AS picture
 FROM users u
 WHERE u.org_id = ?1 AND u.id < ?5 AND ` + callerSeesOrg + `
 ORDER BY u.id DESC

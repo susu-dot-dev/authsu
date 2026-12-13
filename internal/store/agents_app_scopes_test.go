@@ -189,7 +189,7 @@ func (d testDB) holdsFirstPartyGone() {
 		d.t.Errorf("%d first_party columns are left on agents", got)
 	}
 
-	want := "id,user_id,name,scopes,revoked_at,created_at,sandbox_id,sandbox_kind,app_scopes,picture"
+	want := "id,user_id,name,scopes,revoked_at,created_at,sandbox_id,sandbox_kind,app_scopes,picture,picture_id"
 
 	var got string
 

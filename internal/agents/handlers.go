@@ -1,8 +1,6 @@
 package agents
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -49,12 +47,13 @@ const (
 	CodeAppScopesWidened = "app_scopes_widened"
 
 	CodeLabelLimit = "agent_label_limit_reached"
+
+	CodePictureNotFound = store.CodePictureNotFound
 )
 
 const (
 	collectionPath = "/api/agent"
 	itemPath       = "/api/agent/{id}"
-	picturePath    = "/api/agent/{id}/picture"
 )
 
 // MaxBody is the largest JSON request body any agent route reads, in bytes.
@@ -66,9 +65,7 @@ const MaxBody = 8 << 10
 func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{
 		"Store": deps.Store == nil, "Now": deps.Now == nil, "NewID": deps.NewID == nil, "Entropy": deps.Entropy == nil,
-		"IssueAPIKey": deps.IssueAPIKey == nil,
-		"Seal":        deps.Seal == nil, "Log": deps.Log == nil,
-		"Blobs": deps.Blobs == nil, "Images": deps.Images == nil,
+		"IssueAPIKey": deps.IssueAPIKey == nil, "Seal": deps.Seal == nil,
 	} {
 		if missing {
 			panic("agents: Deps." + name + " is required")
@@ -82,13 +79,6 @@ func Routes(deps Deps) []auth.Route {
 		declare(http.MethodGet, itemPath, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), deps.get),
 		gated(http.MethodPatch, itemPath, auth.Needs(scope.AgentUpdate).FromOAuth(),
 			auth.WithApproval(auth.LevelUser(), parsePatchRequest, refuseAgent, deps.patch)),
-		{
-			Method: http.MethodPut, Path: picturePath, MaxBody: media.MaxUploadBytes, Media: httpapi.MediaImage,
-			Credential: auth.Authenticated, Access: auth.Needs(scope.AgentUpdate).FromOAuth(),
-			Approved: auth.WithApproval(auth.LevelUser(), parseUploadRequest, refuseAgent, deps.putPicture),
-		},
-		gated(http.MethodDelete, picturePath, auth.Needs(scope.AgentUpdate).FromOAuth(),
-			auth.WithApproval(auth.LevelUser(), parseClearPictureRequest, refuseAgent, deps.deletePicture)),
 		gated(http.MethodDelete, itemPath, auth.Needs(scope.AgentRevoke).FromOAuth(),
 			auth.WithApproval(auth.LevelUser(), parseRevokeRequest, refuseAgent, deps.revoke)),
 	}
@@ -331,6 +321,8 @@ type creation struct {
 	sandbox string
 	// appScopes is the app scope list the write stored.
 	appScopes audience.AppScopes
+	// picture is the picture as the write stored it, resolved to what readers show.
+	picture string
 }
 
 // createSubject is what an approval of creating an agent covers: everything that sets what the new agent and its key
@@ -371,11 +363,14 @@ func (d Deps) parseCreateRequest(call *auth.Call) (request, auth.Asked, error) {
 }
 
 func (d Deps) create(call *auth.Call, req request) result.Result[httpapi.Response] {
-	return d.plan(call, req).
-		Then(func(plan creation) (creation, error) { return d.write(call, plan).Get() }).
-		MapErr(createRefused).
-		Map(respondCreated).
-		Map(func(out CreateResponse) httpapi.Response { return httpapi.JSON(http.StatusCreated, out) })
+	return result.Of(call.Config()).Then(func(cfg config.Config) (httpapi.Response, error) {
+		return d.plan(call, req).
+			Then(func(plan creation) (creation, error) { return d.write(call, plan).Get() }).
+			MapErr(createRefused).
+			Map(func(plan creation) CreateResponse { return respondCreated(cfg.API.String, plan) }).
+			Map(func(out CreateResponse) httpapi.Response { return httpapi.JSON(http.StatusCreated, out) }).
+			Get()
+	})
 }
 
 func parseRequest(body createBody) result.Result[request] {
@@ -393,6 +388,7 @@ func (d Deps) write(call *auth.Call, plan creation) result.Result[creation] {
 			plan.scopes = scope.Read(stored.Scopes)
 			plan.sandbox = stored.SandboxID
 			plan.appScopes = stored.AppScopes
+			plan.picture = stored.Picture
 
 			return plan
 		})
@@ -492,6 +488,8 @@ func createRefused(err error) error {
 		return appScopesExceeded(err)
 	case errors.Is(err, store.ErrSandboxUnavailable):
 		return noSuchSandbox(err)
+	case errors.Is(err, store.ErrPictureNotFound):
+		return noSuchPicture(err)
 	case errors.Is(err, store.ErrConflict):
 		return atLimit(err)
 	default:
@@ -502,6 +500,10 @@ func createRefused(err error) error {
 func appScopesExceeded(cause error) *apierr.Error {
 	return apierr.New(apierr.Forbidden, CodeAppScopesExceeded,
 		"the new agent may only hold app scopes the creating agent holds").WithCause(cause)
+}
+
+func noSuchPicture(cause error) *apierr.Error {
+	return apierr.New(apierr.NotFound, CodePictureNotFound, "no such picture").WithCause(cause)
 }
 
 func noSuchSandbox(cause error) *apierr.Error {
@@ -554,7 +556,7 @@ func creator(who auth.Principal) string {
 	return who.AgentID
 }
 
-func respondCreated(plan creation) CreateResponse {
+func respondCreated(apiOrigin string, plan creation) CreateResponse {
 	agent := plan.agent
 
 	var sandbox *string
@@ -566,7 +568,7 @@ func respondCreated(plan creation) CreateResponse {
 		Agent: Agent{
 			ID: agent.ID, Name: agent.Name.String(), Scopes: plan.scopes.Claim(), AppScopes: plan.appScopes.Claim(),
 			Status: StatusActive, RevokedAt: nil, CreatedAt: agent.CreatedAt.Unix(), Labels: sortedLabels(agent.Labels),
-			SandboxID: sandbox, Picture: agent.Picture.String(),
+			SandboxID: sandbox, Picture: media.FormatURL(apiOrigin, plan.picture),
 		},
 		Key: Key{
 			ID: agent.KeyID, Sealed: plan.sealed, Scopes: plan.keyScopes.Claim(),
@@ -677,7 +679,9 @@ func (d Deps) patch(call *auth.Call, c change) result.Result[httpapi.Response] {
 		}, d.Now(), event)).
 			MapErr(patchFailed).
 			Check(notRevoked).
-			Map(d.replaced(call, cfg)).
+			Map(func(patched store.Agent) httpapi.Response {
+				return httpapi.JSON(http.StatusOK, d.present(cfg.API.String, patched))
+			}).
 			Get()
 	})
 }
@@ -746,6 +750,8 @@ func patchFailed(err error) error {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return noSuchAgent(err)
+	case errors.Is(err, store.ErrPictureNotFound):
+		return noSuchPicture(err)
 	case errors.Is(err, store.ErrAppScopesExceeded):
 		return appScopesWidened(err)
 	case errors.Is(err, store.ErrConflict):
@@ -781,89 +787,10 @@ func parseRevokeRequest(call *auth.Call) (input.ID, auth.Asked, error) {
 	}, nil
 }
 
-// uploadSubject is what an approval of uploading an agent's picture covers: the digest of the image as sent, so an
-// approval cannot be spent on another image.
-type uploadSubject struct {
-	Action      string `json:"action"`
-	Agent       string `json:"agent"`
-	ContentType string `json:"contentType"`
-	SHA256      string `json:"sha256"`
-}
-
-// parseUploadRequest is the upload route's parse: the agent is named by the id the boundary parsed, and the image
-// by the digest of its bytes, which the approval then covers.
-func parseUploadRequest(call *auth.Call) ([]byte, auth.Asked, error) {
-	id := call.ID()
-	digest := sha256.Sum256(call.Request.Body)
-
-	return call.Request.Body, auth.Asked{
-		Subject: uploadSubject{
-			Action: "set an agent's picture to an uploaded image", Agent: id.String(),
-			ContentType: call.Request.ContentType, SHA256: hex.EncodeToString(digest[:]),
-		},
-		Target: auth.AgentTarget(id),
-	}, nil
-}
-
-// clearPictureSubject is what an approval of clearing an agent's picture covers.
-type clearPictureSubject struct {
-	Action string `json:"action"`
-	Agent  string `json:"agent"`
-}
-
-// parseClearPictureRequest is the clear route's parse: the agent is named by the id the boundary parsed.
-func parseClearPictureRequest(call *auth.Call) (struct{}, auth.Asked, error) {
-	id := call.ID()
-
-	return struct{}{}, auth.Asked{
-		Subject: clearPictureSubject{Action: "clear an agent's picture", Agent: id.String()},
-		Target:  auth.AgentTarget(id),
-	}, nil
-}
-
-func (d Deps) putPicture(call *auth.Call, image []byte) result.Result[httpapi.Response] {
-	return result.Of(call.Config()).Then(func(cfg config.Config) (httpapi.Response, error) {
-		// The approval covers these bytes, so these are the ones processed.
-		req := call.Request
-		req.Body = image
-
-		return media.Upload(d.pictures(), req, func(descriptor string) (store.PatchedAgent, error) {
-			return d.setPicture(call, descriptor).
-				MapErr(patchFailed).
-				Check(notRevoked).
-				Get()
-		}).
-			Map(d.replaced(call, cfg)).
-			Get()
-	})
-}
-
-func (d Deps) pictures() media.Pictures {
-	return media.Pictures{Blobs: d.Blobs, Images: d.Images, Entropy: d.Entropy, Log: d.Log}
-}
-
-func (d Deps) deletePicture(call *auth.Call, _ struct{}) result.Result[httpapi.Response] {
-	return result.Of(call.Config()).Then(func(cfg config.Config) (httpapi.Response, error) {
-		return d.setPicture(call, "").
-			MapErr(patchFailed).
-			Check(notRevoked).
-			Map(d.replaced(call, cfg)).
-			Get()
-	})
-}
-
-func (d Deps) setPicture(call *auth.Call, picture string) result.Result[store.PatchedAgent] {
-	audit := call.Audit(store.EventAgentPictureUpdate).Target(call.ID().String())
-
-	return result.Of(d.Store.SetAgentPicture(
-		call.Request.Context, call.Principal.UserID, call.ID(), picture, d.Now(), audit,
-	))
-}
-
 // notRevoked refuses a patch that came back for a revoked agent, which the
 // store leaves unchanged.
-func notRevoked(patched store.PatchedAgent) error {
-	if patched.Agent.RevokedAt != nil {
+func notRevoked(patched store.Agent) error {
+	if patched.RevokedAt != nil {
 		return revokedAgent()
 	}
 
@@ -872,16 +799,6 @@ func notRevoked(patched store.PatchedAgent) error {
 
 func revokedAgent() *apierr.Error {
 	return apierr.New(apierr.Conflict, CodeRevoked, "the agent is revoked and cannot be changed")
-}
-
-// replaced answers with the patched agent, after deleting the uploaded picture
-// the patch replaced, if there was one.
-func (d Deps) replaced(call *auth.Call, cfg config.Config) func(store.PatchedAgent) httpapi.Response {
-	return func(patched store.PatchedAgent) httpapi.Response {
-		d.pictures().Replaced(call.Request, patched.PreviousPicture, patched.Agent.Picture)
-
-		return httpapi.JSON(http.StatusOK, d.present(cfg.API.String, patched.Agent))
-	}
 }
 
 func (d Deps) revoke(call *auth.Call, id input.ID) result.Result[httpapi.Response] {

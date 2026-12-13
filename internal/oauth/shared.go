@@ -47,6 +47,10 @@ const (
 	// its value is agents' CodeNotFound.
 	CodeAgentNotFound = "agent_not_found"
 
+	// CodePictureNotFound is an approval of a new agent whose picture is not one of the user's library; its value is
+	// store.CodePictureNotFound.
+	CodePictureNotFound = "picture_not_found"
+
 	// CodeIssueFailed is an authorization code that could not be issued.
 	CodeIssueFailed = "oauth_code_issue_failed"
 

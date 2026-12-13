@@ -1,7 +1,6 @@
 package profile_test
 
 import (
-	"bytes"
 	"net/http"
 	"reflect"
 	"testing"
@@ -9,7 +8,6 @@ import (
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
-	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/profile"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
@@ -34,31 +32,6 @@ func wantRoutes() []wantRoute {
 			name: "patch profile", method: http.MethodPatch, path: "/api/profile",
 			credential: auth.Authenticated, access: auth.Needs(scope.ProfileUpdate).WithoutAgents(), maxBody: 4096,
 		},
-		{
-			name: "put profile picture", method: http.MethodPut, path: "/api/profile/picture",
-			credential: auth.Authenticated, access: auth.Needs(scope.ProfileUpdate).WithoutAgents(),
-			media: httpapi.MediaImage, maxBody: media.MaxUploadBytes,
-		},
-		{
-			name: "delete profile picture", method: http.MethodDelete, path: "/api/profile/picture",
-			credential: auth.Authenticated, access: auth.Needs(scope.ProfileUpdate).WithoutAgents(), maxBody: 1024,
-		},
-		{
-			name: "get small picture", method: http.MethodGet, path: "/picture/{token}/64",
-			credential: auth.None, maxBody: 1024,
-		},
-		{
-			name: "head small picture", method: http.MethodHead, path: "/picture/{token}/64",
-			credential: auth.None, maxBody: 1024,
-		},
-		{
-			name: "get large picture", method: http.MethodGet, path: "/picture/{token}/256",
-			credential: auth.None, maxBody: 1024,
-		},
-		{
-			name: "head large picture", method: http.MethodHead, path: "/picture/{token}/256",
-			credential: auth.None, maxBody: 1024,
-		},
 	}
 }
 
@@ -67,10 +40,7 @@ func TestRouteDeclarations(t *testing.T) {
 
 	cases := wantRoutes()
 
-	declared := profile.Routes(profile.Deps{
-		Store: &fakeStore{}, Blobs: &fakeBlobs{}, Images: &fakeImages{},
-		Now: time.Now, Entropy: bytes.NewReader(nil), Log: noLog,
-	})
+	declared := profile.Routes(profile.Deps{Store: &fakeStore{}, Now: time.Now})
 
 	if len(declared) != len(cases) {
 		t.Fatalf("Routes declared %d routes, want %d", len(declared), len(cases))
@@ -99,23 +69,14 @@ func TestRouteDeclarations(t *testing.T) {
 func TestRoutesRefuseMissingDependencies(t *testing.T) {
 	t.Parallel()
 
-	base := func() profile.Deps {
-		return profile.Deps{
-			Store: &fakeStore{}, Blobs: &fakeBlobs{}, Images: &fakeImages{},
-			Now: time.Now, Entropy: bytes.NewReader(nil), Log: noLog,
-		}
-	}
+	base := func() profile.Deps { return profile.Deps{Store: &fakeStore{}, Now: time.Now} }
 
 	cases := []struct {
 		name string
 		edit func(*profile.Deps)
 	}{
 		{name: "no store", edit: func(d *profile.Deps) { d.Store = nil }},
-		{name: "no blobs", edit: func(d *profile.Deps) { d.Blobs = nil }},
-		{name: "no images", edit: func(d *profile.Deps) { d.Images = nil }},
 		{name: "no clock", edit: func(d *profile.Deps) { d.Now = nil }},
-		{name: "no entropy", edit: func(d *profile.Deps) { d.Entropy = nil }},
-		{name: "no log", edit: func(d *profile.Deps) { d.Log = nil }},
 	}
 
 	for _, tc := range cases {

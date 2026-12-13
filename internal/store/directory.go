@@ -19,7 +19,7 @@ const visibleProfileName = "typeof(u.name) = 'text' AND length(u.name) > 0" +
 
 // The visibleProfileName condition keeps email-shaped names out of the directory.
 const directoryQuery = `
-SELECT u.id, u.name AS name, u.picture AS picture
+SELECT u.id, u.name AS name, ` + shownColleaguePicture + ` AS picture
 FROM users caller JOIN users u ON u.org_id = caller.org_id
 WHERE caller.id = ?1 AND caller.org_id = ?2 AND caller.revoked_at IS NULL
   AND u.id <> caller.id AND u.revoked_at IS NULL

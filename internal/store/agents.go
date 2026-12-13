@@ -153,7 +153,7 @@ const agentListQuery = `
 SELECT id, name, scopes, revoked_at, created_at,
   (SELECT json_group_array(label)
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, picture, app_scopes
+  sandbox_id, ` + shownAgentPicture + ` AS picture, app_scopes
 FROM agents
 WHERE user_id = ?1 AND id < ?2
   AND (?4 IS NULL OR EXISTS (SELECT 1 FROM agent_labels f WHERE f.agent_id = agents.id AND f.label = ?4))
@@ -229,7 +229,7 @@ const agentGetQuery = `
 SELECT id, name, scopes, revoked_at, created_at,
   (SELECT json_group_array(label)
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, picture, app_scopes
+  sandbox_id, ` + shownAgentPicture + ` AS picture, app_scopes
 FROM agents
 WHERE id = ?1 AND user_id = ?2 AND ` + agentGetReach
 
@@ -272,13 +272,15 @@ const agentSandboxKind = `CASE WHEN ?10 IS NULL THEN ?11
 // scopes conditions are column values that fail NOT NULL, so the column name says
 // which failed. See docs/agents_design.md.
 const insertAgentQuery = `
-INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, sandbox_kind, picture, app_scopes)
-SELECT ?1, u.id, ?2, ?3, ?4, ?10, ` + agentSandboxKind + `, ?7, ` + appScopesWithinBound + `
+INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, sandbox_kind, picture, picture_id, app_scopes)
+SELECT ?1, u.id, ?2, ?3, ?4, ?10, ` + agentSandboxKind + `,
+       ` + agentCreatePicture + `, ` + agentCreatePictureID + `, ` + appScopesWithinBound + `
 FROM users u
 WHERE u.id = ?5
   AND u.revoked_at IS NULL
   AND ` + ownerHasRoomForAgent + `
-RETURNING scopes, sandbox_id, app_scopes`
+RETURNING agents.scopes AS scopes, agents.sandbox_id AS sandbox_id, agents.app_scopes AS app_scopes,
+          ` + shownAgentPicture + ` AS picture`
 
 // insertAgentByAgentQuery is insertAgentQuery for an agent creating another. The
 // scopes and sandbox are copied from the creating agent's row in the write, never
@@ -286,8 +288,9 @@ RETURNING scopes, sandbox_id, app_scopes`
 // scopes are the request's, bounded by the creating agent (?3 and ?9 are the same
 // agent). See docs/agents_design.md.
 const insertAgentByAgentQuery = `
-INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, picture, app_scopes)
-SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7, ` + appScopesWithinBound + `
+INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, picture, picture_id, app_scopes)
+SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id,
+       ` + agentCreatePictureByAgent + `, ` + agentCreatePictureIDByAgent + `, ` + appScopesWithinBound + `
 FROM users u
 JOIN agents c ON c.user_id = u.id AND c.id = ?3 AND c.revoked_at IS NULL
 WHERE u.id = ?5
@@ -295,7 +298,8 @@ WHERE u.id = ?5
   AND ` + ownerHasRoomForAgent + `
   AND (c.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g
                                        WHERE g.id = c.sandbox_id AND g.kind = c.sandbox_kind AND g.expires_at > ?4))
-RETURNING scopes, sandbox_id, app_scopes`
+RETURNING agents.scopes AS scopes, agents.sandbox_id AS sandbox_id, agents.app_scopes AS app_scopes,
+          ` + shownAgentPicture + ` AS picture`
 
 // insertAgentKeyQuery reads the owner and agent id from the agent's row, so the key
 // belongs to the agent's owner by construction. If the agent was not created the
@@ -369,6 +373,9 @@ type CreatedAgent struct {
 	SandboxID string
 
 	AppScopes audience.AppScopes
+
+	// Picture is the picture as every reader shows it: a library picture is its "upload:<token>" descriptor.
+	Picture string
 }
 
 // CreateAgent writes an agent, its first key and its labels as one batch and
@@ -380,7 +387,7 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 	o := op{failed: CodeAgentCreateFailed, rejected: CodeAgentCreateRejected, description: agentsDescription}
 
 	created := agent.CreatedAt.Unix()
-	picture := agent.Picture.String()
+	descriptor, library := pictureArgs(agent.Picture.Stored())
 	appScopes := agent.AppScopes.JSON()
 
 	var bound any
@@ -389,8 +396,8 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 	}
 
 	insert := Statement{Query: insertAgentByAgentQuery, Args: []any{
-		agent.ID, agent.Name.String(), agent.CreatedBy, created, agent.Owner, int64(agent.MaxActive), picture, appScopes,
-		bound,
+		agent.ID, agent.Name.String(), agent.CreatedBy, created, agent.Owner, int64(agent.MaxActive), descriptor, appScopes,
+		bound, library,
 	}}
 
 	if agent.CreatedBy == "" {
@@ -400,9 +407,9 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 		}
 
 		insert = Statement{Query: insertAgentQuery, Args: []any{
-			agent.ID, agent.Name.String(), agent.Scopes.JSON(), created, agent.Owner, int64(agent.MaxActive), picture,
+			agent.ID, agent.Name.String(), agent.Scopes.JSON(), created, agent.Owner, int64(agent.MaxActive), descriptor,
 			appScopes,
-			bound, sandbox, OrgKindSandbox,
+			bound, sandbox, OrgKindSandbox, library,
 		}}
 	}
 
@@ -434,10 +441,12 @@ var ErrSandboxUnavailable = errors.New("the sandbox is not an unexpired sandbox 
 
 // agentInsert is the insert of an unbounded agent a user creates in no sandbox, as a consent does.
 func agentInsert(
-	id, name, scopes string, created int64, owner string, maxActive int, picture, appScopes string,
+	id, name, scopes string, created int64, owner string, maxActive int, picture input.Stored, appScopes string,
 ) Statement {
+	descriptor, library := pictureArgs(picture)
+
 	return Statement{Query: insertAgentQuery, Args: []any{
-		id, name, scopes, created, owner, int64(maxActive), picture, appScopes, nil, nil, OrgKindSandbox,
+		id, name, scopes, created, owner, int64(maxActive), descriptor, appScopes, nil, nil, OrgKindSandbox, library,
 	}}
 }
 
@@ -453,14 +462,16 @@ const (
 )
 
 // agentInsertShape classifies an agent create's failure. SQLite checks NOT NULL in
-// column order and sandbox_kind precedes app_scopes, so a create failing both is
-// reported as the sandbox.
+// column order, so a create failing more than one condition is reported as the first of sandbox_kind, picture and
+// app_scopes.
 func agentInsertShape(o op, err error) error {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		return o.defect(fmt.Errorf("%w: the insert returned no row", errRowCount))
 	case errors.Is(err, ErrConflict) && failedOn(err, agentSandboxColumn):
 		return fmt.Errorf("%w: %w", ErrSandboxUnavailable, err)
+	case errors.Is(err, ErrConflict) && failedOn(err, agentPictureColumn):
+		return fmt.Errorf("%w: %w", ErrPictureNotFound, err)
 	case errors.Is(err, ErrConflict) && failedOn(err, agentAppScopesColumn):
 		return fmt.Errorf("%w: %w", ErrAppScopesExceeded, err)
 	default:
@@ -469,13 +480,14 @@ func agentInsertShape(o op, err error) error {
 }
 
 func readCreated(r *row) CreatedAgent {
-	created := CreatedAgent{Scopes: r.text(), SandboxID: "", AppScopes: audience.NoAppScopes()}
+	created := CreatedAgent{Scopes: r.text(), SandboxID: "", AppScopes: audience.NoAppScopes(), Picture: ""}
 
 	if sandbox := r.optText(); sandbox != nil {
 		created.SandboxID = *sandbox
 	}
 
 	created.AppScopes = audience.ReadAppScopes(r.text())
+	created.Picture = r.text()
 
 	return created
 }
@@ -486,7 +498,7 @@ const agentPatchReadQuery = `
 SELECT id, name, scopes, revoked_at, created_at,
   (SELECT json_group_array(label)
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, picture, app_scopes
+  sandbox_id, ` + shownAgentPicture + ` AS picture, app_scopes
 FROM agents
 WHERE id = ?1 AND user_id = ?2`
 
@@ -517,12 +529,13 @@ UPDATE agents
 SET name = ?1
 WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL`
 
-const agentPreviousPictureQuery = `
-SELECT picture FROM agents WHERE id = ?1 AND user_id = ?2`
-
+// agentPatchPictureQuery sets the picture whole: ?1 is its built-in descriptor and ?4 the id of a library picture, one
+// of them empty. A library picture must be the owner's, judged in the write (agentPatchPicture), and a picture that
+// is not fails NOT NULL on agents.picture, which pictureShape reads.
 const agentPatchPictureQuery = `
 UPDATE agents
-SET picture = ?1
+SET picture = ` + agentPatchPicture + `,
+    picture_id = ` + agentPatchPictureID + `
 WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL`
 
 // agentPatchAppScopesQuery replaces the list whole. ?4 is 1 for a caller that may only narrow, in which case every
@@ -558,20 +571,14 @@ type AgentPatch struct {
 	NarrowOnly bool
 }
 
-// PatchedAgent is the agent as left by a patch or picture update, together with
-// its prior picture descriptor for R2 cleanup.
-type PatchedAgent struct {
-	Agent           Agent
-	PreviousPicture string
-}
-
 // PatchAgent applies a patch as one batch (all or nothing) and returns the agent as
-// left with its prior picture. A revoked agent comes back unchanged for the caller to refuse. It returns
-// ErrNotFound for an unknown agent, ErrAppScopesExceeded when a NarrowOnly patch names an app scope the agent does
-// not hold, and ErrConflict when the patch would exceed MaxLabels.
+// left. A revoked agent comes back unchanged for the caller to refuse. It returns
+// ErrNotFound for an unknown agent, ErrPictureNotFound when the patch sets a library picture that is not the
+// owner's, ErrAppScopesExceeded when a NarrowOnly patch names an app scope the agent does not hold, and
+// ErrConflict when the patch would exceed MaxLabels.
 func (s *Store) PatchAgent(
 	ctx context.Context, owner string, id input.ID, patch AgentPatch, now time.Time, audit Audit,
-) (PatchedAgent, error) {
+) (Agent, error) {
 	o := op{failed: CodeAgentUpdateFailed, rejected: CodeAgentUpdateRejected, description: agentsDescription}
 
 	statements := patchStatements(owner, id, patch)
@@ -582,42 +589,25 @@ func (s *Store) PatchAgent(
 		statements[0] = statements[0].Audited(audit, now)
 	}
 
-	// The picture read comes first so it sees the descriptor the writes replace; the agent read comes last.
-	all := slices.Concat(
-		[]Statement{Read(agentPreviousPictureQuery, id.String(), owner)}, statements,
-		[]Statement{Read(agentPatchReadQuery, id.String(), owner)},
-	)
-
-	results, err := s.run(ctx, o, all...)
+	results, err := s.run(ctx, o, slices.Concat(statements, []Statement{Read(agentPatchReadQuery, id.String(), owner)})...)
 	if err != nil {
-		return PatchedAgent{}, patchShape(err)
+		return Agent{}, patchShape(err)
 	}
 
-	return patchedAgent(o, results[0].Rows, results[len(results)-1].Rows)
+	return one(results[len(results)-1].Rows, o, readAgent)
 }
 
-// patchedAgent reads the picture the patch replaced and the agent it left.
-func patchedAgent(o op, previous, left [][]any) (PatchedAgent, error) {
-	prev, err := outcome(lookup(previous, o, func(r *row) string { return r.text() }))
-	if err != nil {
-		return PatchedAgent{}, err
-	}
-
-	agent, err := one(left, o, readAgent)
-	if err != nil {
-		return PatchedAgent{}, err
-	}
-
-	return PatchedAgent{Agent: agent, PreviousPicture: prev.value}, nil
-}
-
-// patchShape names the one NOT NULL failure of a patch that is not the label cap: the app scope bound.
+// patchShape names the NOT NULL failures of a patch that are not the label cap: the picture that is not the owner's
+// and the app scope bound.
 func patchShape(err error) error {
-	if errors.Is(err, ErrConflict) && failedOn(err, agentAppScopesColumn) {
+	switch {
+	case errors.Is(err, ErrConflict) && failedOn(err, agentPictureColumn):
+		return fmt.Errorf("%w: %w", ErrPictureNotFound, err)
+	case errors.Is(err, ErrConflict) && failedOn(err, agentAppScopesColumn):
 		return fmt.Errorf("%w: %w", ErrAppScopesExceeded, err)
+	default:
+		return err
 	}
-
-	return err
 }
 
 // narrowArg is the 0 or 1 the patch query binds for whether the caller may only narrow.
@@ -639,7 +629,9 @@ func patchStatements(owner string, id input.ID, patch AgentPatch) []Statement {
 	}
 
 	if patch.Picture.State() != input.PatchAbsent {
-		statements = append(statements, Write(agentPatchPictureQuery, patch.Picture.Value(), id.String(), owner))
+		descriptor, library := pictureArgs(patch.Picture.Stored())
+
+		statements = append(statements, Write(agentPatchPictureQuery, descriptor, id.String(), owner, library))
 	}
 
 	if patch.AppScopes != nil {
@@ -659,25 +651,6 @@ func patchStatements(owner string, id input.ID, patch AgentPatch) []Statement {
 	return statements
 }
 
-// SetAgentPicture atomically updates or clears an active agent's picture
-// descriptor (including server-issued upload:<token> descriptors).
-func (s *Store) SetAgentPicture(
-	ctx context.Context, owner string, id input.ID, picture string, now time.Time, audit Audit,
-) (PatchedAgent, error) {
-	o := op{failed: CodeAgentUpdateFailed, rejected: CodeAgentUpdateRejected, description: agentsDescription}
-
-	results, err := s.run(ctx, o,
-		Read(agentPreviousPictureQuery, id.String(), owner),
-		Write(agentPatchPictureQuery, picture, id.String(), owner).Audited(audit, now),
-		Read(agentPatchReadQuery, id.String(), owner),
-	)
-	if err != nil {
-		return PatchedAgent{}, rejectAgentConflict(o, err)
-	}
-
-	return patchedAgent(o, results[0].Rows, results[len(results)-1].Rows)
-}
-
 // agentRevokeQuery matches by id and owner and keeps an earlier revocation time (the COALESCE).
 const agentRevokeQuery = `
 UPDATE agents
@@ -686,13 +659,13 @@ WHERE id = ?2 AND user_id = ?3
 RETURNING id, name, scopes, revoked_at, created_at,
   (SELECT json_group_array(label)
    FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, picture, app_scopes`
+  sandbox_id, ` + shownAgentPicture + ` AS picture, app_scopes`
 
 // agentRevokeFirstQuery revokes an agent only if it is not revoked yet, so its change count says
-// whether this call is the one that revoked it.
+// whether this call is the one that revoked it. A revoked agent shows no library picture, which the schema holds.
 const agentRevokeFirstQuery = `
 UPDATE agents
-SET revoked_at = ?1
+SET revoked_at = ?1, picture_id = NULL
 WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL`
 
 // agentRevokeKeysQuery revokes the agent's keys, grants and access tokens. It must run

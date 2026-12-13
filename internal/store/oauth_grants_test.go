@@ -735,7 +735,8 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 			args: []any{
 				grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(),
 				grant.CreatedAt.Unix(), grant.Owner, int64(grant.NewAgent.MaxActive),
-				grant.NewAgent.Picture.String(), grant.NewAgent.AppScopes.JSON(), nil, nil, store.OrgKindSandbox,
+				grant.NewAgent.Picture.Stored().Descriptor, grant.NewAgent.AppScopes.JSON(), nil, nil, store.OrgKindSandbox,
+				grant.NewAgent.Picture.Stored().LibraryID,
 			},
 		})
 	}
@@ -890,7 +891,8 @@ func agentGrantRefusals() []grantRefusal {
 
 func allGrantRefusals() []error {
 	return []error{
-		store.ErrUserInactive, store.ErrAgentLimit, store.ErrAgentUnavailable, store.ErrSessionInactive,
+		store.ErrPictureNotFound, store.ErrUserInactive, store.ErrAgentLimit, store.ErrAgentUnavailable,
+		store.ErrSessionInactive,
 		store.ErrGrantReplayed, store.ErrClientNotTrusted,
 	}
 }
@@ -965,6 +967,26 @@ func TestCreateAgentGrantRefusals(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestCreateAgentGrantRefusesAPictureThatIsNotTheOwners: a new agent whose picture the write refuses is the
+// missing picture, ahead of any grant condition, whatever else the database names.
+func TestCreateAgentGrantRefusesAPictureThatIsNotTheOwners(t *testing.T) {
+	t.Parallel()
+
+	grant := agentGrantCases(t)[1].grant
+
+	for _, other := range []string{"", notNullFailure("oauth_grants_v3.user_id")} {
+		text := notNullFailure("agents.picture")
+		if other != "" {
+			text += "; " + other
+		}
+
+		fake := newFake(failing(store.Classify(dbError(text))))
+
+		err := fake.store().CreateAgentGrant(context.Background(), grant)
+		requireRefusal(t, err, store.ErrPictureNotFound, "agents.picture")
 	}
 }
 

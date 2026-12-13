@@ -338,6 +338,8 @@ func refused(err error) error {
 		return atAgentLimit(err)
 	case errors.Is(err, store.ErrAgentUnavailable):
 		return noSuchAgent(err)
+	case errors.Is(err, store.ErrPictureNotFound):
+		return noSuchPicture(err)
 	case errors.Is(err, store.ErrUserInactive), errors.Is(err, store.ErrSessionInactive):
 		//nolint:wrapcheck // auth classifies it: it is the 401 every request without a session gets
 		return auth.Unauthenticated(err)
@@ -359,6 +361,10 @@ func atAgentLimit(cause error) *apierr.Error {
 
 func noSuchAgent(cause error) *apierr.Error {
 	return apierr.New(apierr.NotFound, CodeAgentNotFound, "no such agent").WithCause(cause)
+}
+
+func noSuchPicture(cause error) *apierr.Error {
+	return apierr.New(apierr.NotFound, CodePictureNotFound, "no such picture").WithCause(cause)
 }
 
 func unrecorded(cause error) *apierr.Error {

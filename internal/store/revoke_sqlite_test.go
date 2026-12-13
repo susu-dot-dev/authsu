@@ -66,6 +66,35 @@ func TestRevokeUserTakesEverythingTheAccountHoldsOrNothing(t *testing.T) {
 	}
 }
 
+// TestRevokingAnAccountClearsItsAgentsPictures: the agents of a revoked account show no library picture, so the
+// pictures they showed can be deleted, and the account's own is left as the account chose.
+func TestRevokingAnAccountClearsItsAgentsPictures(t *testing.T) {
+	t.Parallel()
+
+	db := openDB(t, "")
+	pmWorldOf([3]pmTrait{{administers: true}, {}, {}}, [3]int{1, 1, 1}).write(db)
+
+	db.must("INSERT INTO pictures (id, user_id, token, created_at) VALUES (?, ?, ?, 1)",
+		libPicture(1), rvAccount(2), libTokenA)
+	db.must("INSERT INTO agents (id, user_id, name, scopes, created_at, picture_id) VALUES (?, ?, 'bot', '[]', ?, ?)",
+		grantAgent, rvAccount(2), now.Unix(), libPicture(1))
+
+	err := userRevoke(1, false)(t, db, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if held := db.cells("SELECT picture_id FROM agents WHERE id = ?", grantAgent)[0]; held != nil {
+		t.Errorf("the revoked account's agent holds picture_id %v", held)
+	}
+
+	_, err = db.store().DeletePicture(t.Context(), rvAccount(2), mustUserID(t, libPicture(1)), now,
+		anEvent(store.EventPictureDelete))
+	if err != nil {
+		t.Errorf("deleting the picture an agent of a revoked account showed = %v, want it deleted", err)
+	}
+}
+
 // repeatCase is one write run several times by TestAcceptedRepeatsRecordAgain. A write returns its error, and
 // refused says whether the case expects every call to be refused.
 type repeatCase struct {

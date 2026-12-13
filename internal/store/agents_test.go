@@ -226,7 +226,7 @@ func agentReadOps(t *testing.T) []agentOp {
 					Name: &name, Labels: mustAgentLabelPatch(t, nil, nil), MaxLabels: input.MaxLabelsPerAgent,
 				}, now, anEvent(store.EventAgentUpdate))
 
-				return single(patched.Agent, err)
+				return single(patched, err)
 			},
 		},
 		{
@@ -722,7 +722,7 @@ func TestGetAgentStatement(t *testing.T) {
 			checkBatch(t, fake, wantStatement{
 				fragments: []string{
 					"SELECT id, name, scopes, revoked_at, created_at,",
-					"sandbox_id, picture, app_scopes FROM agents",
+					"sandbox_id, " + shownAgentPictureFragment + " AS picture, app_scopes FROM agents",
 					"WHERE id = ?1 AND user_id = ?2 AND " + reachSQL("?3", "?4", "?5"),
 				},
 				args: []any{agentTarget, agentOwner, test.mode, test.confinedTo, store.OrgKindSandbox},
@@ -868,26 +868,50 @@ func createLabelStatement(agent, label string) wantStatement {
 }
 
 // appScopesBoundFragment is written out on purpose: it is the text both agent inserts share.
+// The picture a reader shows and the picture a write stores are the production text, written out so changing what a
+// stored descriptor shows, or whose picture a write may name, is a security change that must change this line with
+// it (pictures_library_test.go runs both against real SQLite).
+const (
+	shownAgentPictureFragment = "COALESCE((SELECT 'upload:' || sp.token FROM pictures sp " +
+		"WHERE sp.id = agents.picture_id), agents.picture)"
+
+	// createPictureFragment is the picture and picture_id values of an agent a user creates, whose library id is ?12.
+	createPictureFragment = "CASE WHEN ?12 = '' THEN ?7 " +
+		"WHEN EXISTS (SELECT 1 FROM pictures wp WHERE wp.id = ?12 AND wp.user_id = u.id) THEN '' END, NULLIF(?12, '')"
+
+	// createByAgentPictureFragment is the same for an agent creating the agent, whose library id is ?10.
+	createByAgentPictureFragment = "CASE WHEN ?10 = '' THEN ?7 " +
+		"WHEN EXISTS (SELECT 1 FROM pictures wp WHERE wp.id = ?10 AND wp.user_id = u.id) THEN '' END, NULLIF(?10, '')"
+
+	patchPictureFragment = "CASE WHEN ?4 = '' THEN ?1 " +
+		"WHEN EXISTS (SELECT 1 FROM pictures wp WHERE wp.id = ?4 AND wp.user_id = agents.user_id) THEN '' END, " +
+		"picture_id = NULLIF(?4, '')"
+
+	createReturningFragment = "RETURNING agents.scopes AS scopes, agents.sandbox_id AS sandbox_id, " +
+		"agents.app_scopes AS app_scopes, " + shownAgentPictureFragment + " AS picture"
+)
+
 const appScopesBoundFragment = "CASE WHEN ?9 IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(?8) n " +
 	"WHERE NOT EXISTS (SELECT 1 FROM agents c, json_each(c.app_scopes) h " +
 	"WHERE c.id = ?9 AND c.user_id = ?5 AND c.revoked_at IS NULL AND h.value = n.value)) THEN ?8 END"
 
 func agentInsertFragments() []string {
 	return []string{
-		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, sandbox_kind, picture, app_scopes)",
+		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, sandbox_kind, picture, picture_id, " +
+			"app_scopes)",
 		// The sandbox and app scopes conditions are column values: each is NULL, a NOT NULL failure
 		// naming its own column, when its condition does not hold.
 		"SELECT ?1, u.id, ?2, ?3, ?4, ?10, CASE WHEN ?10 IS NULL THEN ?11 ELSE " +
 			"(SELECT g.kind FROM orgs g JOIN org_admins m ON m.org_id = g.id " +
-			"WHERE g.id = ?10 AND g.kind = ?11 AND g.expires_at > ?4 AND m.user_id = ?5) END, ?7, " +
-			appScopesBoundFragment + " FROM users u",
+			"WHERE g.id = ?10 AND g.kind = ?11 AND g.expires_at > ?4 AND m.user_id = ?5) END, " +
+			createPictureFragment + ", " + appScopesBoundFragment + " FROM users u",
 
 		"WHERE u.id = ?5 AND u.revoked_at IS NULL",
 		// Agents of a sandbox that has expired as of the write do not count.
 		"AND (SELECT count(*) FROM agents a WHERE a.user_id = u.id AND a.revoked_at IS NULL",
 		"AND (a.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g WHERE g.id = a.sandbox_id AND g.expires_at > ?4))) < ?6",
 
-		"RETURNING scopes, sandbox_id, app_scopes",
+		createReturningFragment,
 	}
 }
 
@@ -906,8 +930,8 @@ func createAgentWant(test createAgentCase) []wantStatement {
 			fragments: agentInsertFragments(),
 			args: []any{
 				agent.ID, agent.Name.String(), agent.Scopes.JSON(), agent.CreatedAt.Unix(),
-				agent.Owner, int64(agent.MaxActive), agent.Picture.String(), agent.AppScopes.JSON(), nil,
-				sandbox, store.OrgKindSandbox,
+				agent.Owner, int64(agent.MaxActive), agent.Picture.Stored().Descriptor, agent.AppScopes.JSON(), nil,
+				sandbox, store.OrgKindSandbox, agent.Picture.Stored().LibraryID,
 			},
 		},
 		{
@@ -949,7 +973,7 @@ func TestCreateAgentStatements(t *testing.T) {
 				sandbox = agent.Sandbox.String()
 			}
 
-			fake := newFake(createdAgent(row(agent.Scopes.JSON(), sandbox, agent.AppScopes.JSON()), test.labels...))
+			fake := newFake(createdAgent(row(agent.Scopes.JSON(), sandbox, agent.AppScopes.JSON(), ""), test.labels...))
 
 			stored, err := fake.store().CreateAgent(context.Background(), agent)
 			checkErr(t, err, nil)
@@ -1017,7 +1041,7 @@ func TestSandboxExpiryIsExclusiveAtTheRequestSecond(t *testing.T) {
 				sandbox = test.sandbox
 			}
 
-			fake := newFake(createdAgent(row("[]", sandbox, "[]")))
+			fake := newFake(createdAgent(row("[]", sandbox, "[]", "")))
 
 			_, err := fake.store().CreateAgent(context.Background(), agent)
 			checkErr(t, err, nil)
@@ -1086,9 +1110,10 @@ func TestCreateAgentWithLabelsFailures(t *testing.T) {
 
 func agentByAgentInsertFragments() []string {
 	return []string{
-		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, picture, app_scopes)",
+		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, picture, picture_id, app_scopes)",
 
-		"SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7, " + appScopesBoundFragment + " FROM users u",
+		"SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, " + createByAgentPictureFragment + ", " +
+			appScopesBoundFragment + " FROM users u",
 
 		"JOIN agents c ON c.user_id = u.id AND c.id = ?3 AND c.revoked_at IS NULL",
 		"WHERE u.id = ?5 AND u.revoked_at IS NULL",
@@ -1099,7 +1124,7 @@ func agentByAgentInsertFragments() []string {
 		"AND (c.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g",
 		"WHERE g.id = c.sandbox_id AND g.kind = c.sandbox_kind AND g.expires_at > ?4))",
 
-		"RETURNING scopes, sandbox_id, app_scopes",
+		createReturningFragment,
 	}
 }
 
@@ -1121,7 +1146,7 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 
 	const creatorScopes = `["default:agent","agent:create"]`
 
-	fake := newFake(createdAgent(row(creatorScopes, agentSandbox, `["pages:read"]`)))
+	fake := newFake(createdAgent(row(creatorScopes, agentSandbox, `["pages:read"]`, "")))
 
 	stored, err := fake.store().CreateAgent(context.Background(), agent)
 	checkErr(t, err, nil)
@@ -1137,7 +1162,8 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 			fragments: agentByAgentInsertFragments(),
 			args: []any{
 				agent.ID, agent.Name.String(), agent.CreatedBy, agent.CreatedAt.Unix(), agent.Owner, int64(agent.MaxActive),
-				agent.Picture.String(), agent.AppScopes.JSON(), agent.AppScopesBoundBy,
+				agent.Picture.Stored().Descriptor, agent.AppScopes.JSON(), agent.AppScopesBoundBy,
+				agent.Picture.Stored().LibraryID,
 			},
 		},
 		wantEvent(agentCreateEvent, agent.CreatedAt),
@@ -1219,17 +1245,20 @@ func TestCreateAgentResultShape(t *testing.T) {
 		out  outcome
 	}{
 		{name: "no row returned", out: two(nil)},
-		{name: "two rows returned", out: two([][]any{row("[]", nil, "[]"), row("[]", nil, "[]")})},
-		{name: "scopes not text", out: two([][]any{row(int64(1), nil, "[]")})},
-		{name: "scopes is NULL", out: two([][]any{row(nil, nil, "[]")})},
-		{name: "the sandbox is an integer", out: two([][]any{row("[]", int64(1), "[]")})},
-		{name: "the sandbox is a blob", out: two([][]any{row("[]", []byte("x"), "[]")})},
-		{name: "the app scopes are not text", out: two([][]any{row("[]", nil, int64(1))})},
-		{name: "the app scopes are NULL", out: two([][]any{row("[]", nil, nil)})},
-		{name: "the app scopes are a blob", out: two([][]any{row("[]", nil, []byte("[]"))})},
+		{name: "two rows returned", out: two([][]any{row("[]", nil, "[]", ""), row("[]", nil, "[]", "")})},
+		{name: "scopes not text", out: two([][]any{row(int64(1), nil, "[]", "")})},
+		{name: "scopes is NULL", out: two([][]any{row(nil, nil, "[]", "")})},
+		{name: "the sandbox is an integer", out: two([][]any{row("[]", int64(1), "[]", "")})},
+		{name: "the sandbox is a blob", out: two([][]any{row("[]", []byte("x"), "[]", "")})},
+		{name: "the app scopes are not text", out: two([][]any{row("[]", nil, int64(1), "")})},
+		{name: "the app scopes are NULL", out: two([][]any{row("[]", nil, nil, "")})},
+		{name: "the app scopes are a blob", out: two([][]any{row("[]", nil, []byte("[]"), "")})},
+		{name: "the picture is not text", out: two([][]any{row("[]", nil, "[]", int64(1))})},
+		{name: "the picture is NULL", out: two([][]any{row("[]", nil, "[]", nil)})},
+		{name: "the picture column is missing", out: two([][]any{row("[]", nil, "[]")})},
 		{name: "the app scopes column is missing", out: two([][]any{row("[]", nil)})},
 		{name: "the sandbox column is missing", out: two([][]any{row("[]")})},
-		{name: "an extra column", out: two([][]any{row("[]", nil, "[]", "[]")})},
+		{name: "an extra column", out: two([][]any{row("[]", nil, "[]", "", "[]")})},
 		{name: "no column", out: two([][]any{row()})},
 	}
 
@@ -1384,7 +1413,7 @@ func TestCreateAgentHasNoGuards(t *testing.T) {
 				sandbox = agentSandbox
 			}
 
-			fake := newFake(createdAgent(row("[]", sandbox, "[]")))
+			fake := newFake(createdAgent(row("[]", sandbox, "[]", "")))
 
 			_, err := fake.store().CreateAgent(context.Background(), agent)
 			checkErr(t, err, nil)
@@ -1422,12 +1451,10 @@ func labelsJSON(labels ...string) string {
 }
 
 func patchRead(writes int, rows ...[]any) outcome {
-	// The picture the patch replaces is read first, the event that records the patch follows the first write, and
-	// the read of the agent comes last.
+	// The event that records the patch follows the first write, and the read of the agent comes last.
 	events := min(writes, 1)
-	results := make([]store.Result, 1+writes+events+1)
-	results[0] = store.Result{Rows: [][]any{row("")}}
-	results[1+writes+events] = store.Result{Changes: 0, Rows: rows}
+	results := make([]store.Result, writes+events+1)
+	results[writes+events] = store.Result{Changes: 0, Rows: rows}
 
 	return outcome{results: results, err: nil}
 }
@@ -1477,8 +1504,8 @@ func TestPatchAgentOutcomes(t *testing.T) {
 				t.Fatalf("error = %v, want %v", err, test.err)
 			}
 
-			if !reflect.DeepEqual(got.Agent, test.want) {
-				t.Errorf("agent = %+v, want %+v", got.Agent, test.want)
+			if !reflect.DeepEqual(got, test.want) {
+				t.Errorf("agent = %+v, want %+v", got, test.want)
 			}
 		})
 	}
@@ -1496,22 +1523,15 @@ func patchRename(name input.AgentName) wantStatement {
 	}
 }
 
-func patchPrevPictureStatement() wantStatement {
-	return wantStatement{
-		fragments: []string{"SELECT picture FROM agents WHERE id = ?1 AND user_id = ?2"},
-		args:      []any{agentTarget, agentOwner},
-	}
-}
-
 func patchPicture(picture input.PicturePatch) wantStatement {
 	return wantStatement{
 		fragments: []string{
 			"UPDATE agents",
-			"SET picture = ?1",
+			"SET picture = " + patchPictureFragment,
 			// A revoked agent is final.
 			"WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
 		},
-		args: []any{picture.Value(), agentTarget, agentOwner},
+		args: []any{picture.Stored().Descriptor, agentTarget, agentOwner, picture.Stored().LibraryID},
 	}
 }
 
@@ -1535,7 +1555,7 @@ func patchReadStatement() wantStatement {
 		fragments: []string{
 			"SELECT id, name, scopes, revoked_at, created_at,",
 			agentLabelsColumn,
-			"sandbox_id, picture, app_scopes FROM agents WHERE id = ?1 AND user_id = ?2",
+			"sandbox_id, " + shownAgentPictureFragment + " AS picture, app_scopes FROM agents WHERE id = ?1 AND user_id = ?2",
 		},
 		args: []any{agentTarget, agentOwner},
 	}
@@ -1578,7 +1598,6 @@ func TestPatchAgentStatements(t *testing.T) {
 	none := mustAgentLabelPatch(t, nil, nil)
 	read := patchReadStatement()
 	ev := wantEventIfChanged(anEvent(store.EventAgentUpdate), now)
-	prev := patchPrevPictureStatement()
 	sprite := mustPicturePatch(t, new("sprite:pixel-cat"))
 	some, cleared := appScopesNamed("mcp:write", "pages:read"), audience.NoAppScopes()
 
@@ -1590,42 +1609,42 @@ func TestPatchAgentStatements(t *testing.T) {
 		{
 			name:  "app scopes alone",
 			patch: store.AgentPatch{AppScopes: &some, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{prev, patchAppScopes(some, 0), ev, read},
+			want:  []wantStatement{patchAppScopes(some, 0), ev, read},
 		},
 		{
 			name:  "app scopes by a caller that may only narrow bind the bound",
 			patch: store.AgentPatch{AppScopes: &some, Labels: none, MaxLabels: 20, NarrowOnly: true},
-			want:  []wantStatement{prev, patchAppScopes(some, 1), ev, read},
+			want:  []wantStatement{patchAppScopes(some, 1), ev, read},
 		},
 		{
 			name:  "an empty list clears them, and is a write",
 			patch: store.AgentPatch{AppScopes: &cleared, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{prev, patchAppScopes(cleared, 0), ev, read},
+			want:  []wantStatement{patchAppScopes(cleared, 0), ev, read},
 		},
 		{
 			name:  "absent app scopes are not written",
 			patch: store.AgentPatch{Name: &name, AppScopes: nil, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{prev, patchRename(name), ev, read},
+			want:  []wantStatement{patchRename(name), ev, read},
 		},
 		{
 			name:  "nothing but the read",
 			patch: store.AgentPatch{Name: nil, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{prev, read},
+			want:  []wantStatement{read},
 		},
 		{
 			name:  "a rename",
 			patch: store.AgentPatch{Name: &name, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{prev, patchRename(name), ev, read},
+			want:  []wantStatement{patchRename(name), ev, read},
 		},
 		{
 			name:  "one addition",
 			patch: store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, []string{"a"}, nil), MaxLabels: 20},
-			want:  []wantStatement{prev, patchAddition("a", 20), ev, read},
+			want:  []wantStatement{patchAddition("a", 20), ev, read},
 		},
 		{
 			name:  "one removal",
 			patch: store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, nil, []string{"a"}), MaxLabels: 20},
-			want:  []wantStatement{prev, patchRemoval("a"), ev, read},
+			want:  []wantStatement{patchRemoval("a"), ev, read},
 		},
 		{
 			name: "everything: rename, picture, app scopes, removals in order, additions in order, read",
@@ -1635,7 +1654,7 @@ func TestPatchAgentStatements(t *testing.T) {
 				MaxLabels: 7, NarrowOnly: true,
 			},
 			want: []wantStatement{
-				prev, patchRename(name), ev, patchPicture(sprite), patchAppScopes(some, 1), patchRemoval("y"),
+				patchRename(name), ev, patchPicture(sprite), patchAppScopes(some, 1), patchRemoval("y"),
 				patchRemoval("c"),
 				patchAddition("z", 7), patchAddition("b", 7), read,
 			},
@@ -1646,9 +1665,8 @@ func TestPatchAgentStatements(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			// Every statement but the picture read, the event and the agent read is a write; a patch with none has no
-			// event either.
-			fake := newFake(patchRead(max(len(test.want)-3, 0), agentRow()))
+			// Every statement but the event and the agent read is a write; a patch with none has no event either.
+			fake := newFake(patchRead(max(len(test.want)-2, 0), agentRow()))
 
 			_, err := fake.store().PatchAgent(
 				context.Background(), agentOwner, mustAgentID(t), test.patch, now, anEvent(store.EventAgentUpdate))
@@ -1676,7 +1694,7 @@ func TestPatchAgentPictureStatement(t *testing.T) {
 			}, now, anEvent(store.EventAgentUpdate))
 			checkErr(t, err, nil)
 
-			checkBatch(t, fake, patchPrevPictureStatement(), patchPicture(pic),
+			checkBatch(t, fake, patchPicture(pic),
 				wantEventIfChanged(anEvent(store.EventAgentUpdate), now), patchReadStatement())
 		})
 	}
@@ -1708,7 +1726,7 @@ func TestPatchAgentFailures(t *testing.T) {
 
 	patch := store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, []string{"a"}, nil), MaxLabels: 20}
 
-	for _, f := range infraFailures(4, store.CodeAgentUpdateFailed, store.CodeAgentUpdateRejected, agentsUnavailable) {
+	for _, f := range infraFailures(3, store.CodeAgentUpdateFailed, store.CodeAgentUpdateRejected, agentsUnavailable) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -1760,7 +1778,7 @@ func TestPatchAgentDefects(t *testing.T) {
 
 			checkErr(t, err, defectOf(store.CodeAgentUpdateRejected))
 
-			if got.Agent.ID != "" {
+			if got.ID != "" {
 				t.Errorf("a defective result returned %+v", got)
 			}
 		})
@@ -1773,7 +1791,8 @@ func revokeStatements() []wantStatement {
 			fragments: []string{
 				"UPDATE agents",
 
-				"SET revoked_at = ?1",
+				// A revoked agent shows no library picture, so the one it showed can be deleted.
+				"SET revoked_at = ?1, picture_id = NULL",
 				"WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
 			},
 			args: []any{now.Unix(), agentTarget, agentOwner},

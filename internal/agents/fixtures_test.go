@@ -112,12 +112,11 @@ const (
 // Names of the methods of fakeStore, for its call log and its programmed
 // failures.
 const (
-	methodList    = "ListAgents"
-	methodGet     = "GetAgent"
-	methodCreate  = "CreateAgent"
-	methodPatch   = "PatchAgent"
-	methodPicture = "SetAgentPicture"
-	methodRevoke  = "RevokeAgent"
+	methodList   = "ListAgents"
+	methodGet    = "GetAgent"
+	methodCreate = "CreateAgent"
+	methodPatch  = "PatchAgent"
+	methodRevoke = "RevokeAgent"
 )
 
 // unavailableErr is how the store reports a database that failed: 503 under
@@ -175,6 +174,8 @@ type ownedAgent struct {
 // real one is, with a programmable failure per method. It records every call.
 type fakeStore struct {
 	rows []ownedAgent
+	// library is each owner's pictures: id to token. A library picture is shown only for the owner who holds it.
+	library map[string]map[string]string
 	// sandboxes are the sandboxes that exist, by id.
 	sandboxes map[string]fakeSandbox
 	// failures are returned by the named method instead of its normal outcome.
@@ -243,7 +244,7 @@ func (f *fakeStore) GetAgent(_ context.Context, reach store.AgentReach, id input
 		return store.Agent{}, store.ErrNotFound
 	}
 
-	return normalised(f.rows[at].agent), nil
+	return f.shown(reach.Owner(), normalised(f.rows[at].agent)), nil
 }
 
 // normalised returns agent with a non-nil, sorted label list, as the store
@@ -265,6 +266,11 @@ func (f *fakeStore) CreateAgent(_ context.Context, agent store.NewAgent) (store.
 	err := f.fail(methodCreate)
 	if err != nil {
 		return store.CreatedAgent{}, err
+	}
+
+	// The picture is judged in the write: a library picture that is not the owner's fails the whole create.
+	if !f.mayShow(agent.Owner, agent.Picture.String(), agent.Picture.String() != "") {
+		return store.CreatedAgent{}, store.ErrPictureNotFound
 	}
 
 	scopes, sandbox, err := f.inherited(agent)
@@ -291,7 +297,10 @@ func (f *fakeStore) CreateAgent(_ context.Context, agent store.NewAgent) (store.
 	}})
 
 	// The contract: what the row holds is what is returned.
-	created := store.CreatedAgent{Scopes: scopes, SandboxID: "", AppScopes: agent.AppScopes}
+	created := store.CreatedAgent{
+		Scopes: scopes, SandboxID: "", AppScopes: agent.AppScopes,
+		Picture: f.shown(agent.Owner, store.Agent{Picture: agent.Picture.String()}).Picture,
+	}
 	if sandbox != nil {
 		created.SandboxID = *sandbox
 	}
@@ -306,47 +315,37 @@ func (f *fakeStore) CreateAgent(_ context.Context, agent store.NewAgent) (store.
 // patch that would leave the agent over patch.MaxLabels is ErrConflict.
 func (f *fakeStore) PatchAgent(
 	_ context.Context, owner string, id input.ID, patch store.AgentPatch, now time.Time, audit store.Audit,
-) (store.PatchedAgent, error) {
+) (store.Agent, error) {
 	f.calls = append(f.calls,
 		storeCall{method: methodPatch, owner: owner, id: id.String(), patch: patch, now: now, audit: audit})
 
 	err := f.fail(methodPatch)
 	if err != nil {
-		return store.PatchedAgent{}, err
+		return store.Agent{}, err
 	}
 
 	at, ok := f.find(owner, id.String())
 	if !ok {
-		return store.PatchedAgent{}, store.ErrNotFound
+		return store.Agent{}, store.ErrNotFound
 	}
 
 	if f.rows[at].agent.RevokedAt != nil {
-		return store.PatchedAgent{Agent: normalised(f.rows[at].agent)}, nil
+		return f.shown(owner, normalised(f.rows[at].agent)), nil
+	}
+
+	// The picture is judged in the write: a library picture that is not the owner's fails the whole patch.
+	if !f.mayShow(owner, patch.Picture.Value(), patch.Picture.State() == input.PatchSet) {
+		return store.Agent{}, store.ErrPictureNotFound
 	}
 
 	// The bound is part of the batch: a list beyond it fails the whole patch, as the real write's NOT NULL does.
 	if narrowRefuses(patch, f.rows[at].agent) {
-		return store.PatchedAgent{}, errors.Join(store.ErrAppScopesExceeded, store.ErrConflict)
+		return store.Agent{}, errors.Join(store.ErrAppScopesExceeded, store.ErrConflict)
 	}
 
-	updated := f.rows[at].agent
-	prevPic := updated.Picture
-	updated.Labels = slices.Clone(updated.Labels)
-
-	for _, label := range patch.Labels.Remove() {
-		updated.Labels = slices.DeleteFunc(updated.Labels, func(have string) bool { return have == label.String() })
-	}
-
-	for _, label := range patch.Labels.Add() {
-		if slices.Contains(updated.Labels, label.String()) {
-			continue
-		}
-
-		if len(updated.Labels) >= patch.MaxLabels {
-			return store.PatchedAgent{}, store.ErrConflict
-		}
-
-		updated.Labels = append(updated.Labels, label.String())
+	updated, err := applyLabels(f.rows[at].agent, patch)
+	if err != nil {
+		return store.Agent{}, err
 	}
 
 	if patch.Name != nil {
@@ -357,39 +356,36 @@ func (f *fakeStore) PatchAgent(
 
 	f.rows[at].agent = updated
 
-	return store.PatchedAgent{Agent: normalised(updated), PreviousPicture: prevPic}, nil
+	return f.shown(owner, normalised(updated)), nil
+}
+
+// applyLabels is the part of a patch that changes the labels: the removals come first, an added label the agent has
+// is a no-op, and a patch that would leave the agent over the cap is store.ErrConflict.
+func applyLabels(agent store.Agent, patch store.AgentPatch) (store.Agent, error) {
+	agent.Labels = slices.Clone(agent.Labels)
+
+	for _, label := range patch.Labels.Remove() {
+		agent.Labels = slices.DeleteFunc(agent.Labels, func(have string) bool { return have == label.String() })
+	}
+
+	for _, label := range patch.Labels.Add() {
+		if slices.Contains(agent.Labels, label.String()) {
+			continue
+		}
+
+		if len(agent.Labels) >= patch.MaxLabels {
+			return store.Agent{}, store.ErrConflict
+		}
+
+		agent.Labels = append(agent.Labels, label.String())
+	}
+
+	return agent, nil
 }
 
 // narrowRefuses is whether a patch that may only narrow names an app scope the agent does not hold.
 func narrowRefuses(patch store.AgentPatch, agent store.Agent) bool {
 	return patch.NarrowOnly && patch.AppScopes != nil && !patch.AppScopes.SubsetOf(agent.AppScopes)
-}
-
-func (f *fakeStore) SetAgentPicture(
-	_ context.Context, owner string, id input.ID, picture string, now time.Time, audit store.Audit,
-) (store.PatchedAgent, error) {
-	f.calls = append(f.calls, storeCall{method: methodPicture, owner: owner, id: id.String(), now: now, audit: audit})
-
-	err := f.fail(methodPicture)
-	if err != nil {
-		return store.PatchedAgent{}, err
-	}
-
-	at, ok := f.find(owner, id.String())
-	if !ok {
-		return store.PatchedAgent{}, store.ErrNotFound
-	}
-
-	if f.rows[at].agent.RevokedAt != nil {
-		return store.PatchedAgent{Agent: normalised(f.rows[at].agent)}, nil
-	}
-
-	updated := f.rows[at].agent
-	prevPic := updated.Picture
-	updated.Picture = picture
-	f.rows[at].agent = updated
-
-	return store.PatchedAgent{Agent: normalised(updated), PreviousPicture: prevPic}, nil
 }
 
 // applyPictureAndAppScopes is the part of a patch that changes the picture and the app scopes. The contract: a
@@ -433,6 +429,30 @@ func (f *fakeStore) RevokeAgent(
 	}
 
 	return normalised(f.rows[at].agent), nil
+}
+
+// mayShow is the contract of a write that sets a picture: a library picture ("picture:<id>") is the owner's, or the
+// write is refused whole. Any other descriptor needs no library. set is false for a write that does not set one.
+func (f *fakeStore) mayShow(owner, descriptor string, set bool) bool {
+	id, library := strings.CutPrefix(descriptor, input.LibraryPrefix)
+	if !set || !library {
+		return true
+	}
+
+	return f.library[owner][id] != ""
+}
+
+// shown is the contract of a read of a picture column: a library descriptor is the stored-object descriptor of the
+// picture it names, which is none if the picture is gone.
+func (f *fakeStore) shown(owner string, agent store.Agent) store.Agent {
+	if id, library := strings.CutPrefix(agent.Picture, input.LibraryPrefix); library {
+		agent.Picture = ""
+		if token := f.library[owner][id]; token != "" {
+			agent.Picture = media.UploadPrefix + token
+		}
+	}
+
+	return agent
 }
 
 // boundAppScopes is the app scopes bound of a create: when the create names a
@@ -678,71 +698,8 @@ type rig struct {
 	approvals *fakeApprovals
 	// logged records every error the boundary turned into a response.
 	logged  []*apierr.Error
-	blobs   *fakeBlobs
-	images  *fakeImages
 	env     map[string]string
 	handler http.Handler
-}
-
-type fakeBlobs struct {
-	items   map[string]media.Object
-	deleted []string
-}
-
-func (f *fakeBlobs) Get(_ context.Context, key string) (media.Object, bool, error) {
-	obj, ok := f.items[key]
-
-	return obj, ok, nil
-}
-
-func (f *fakeBlobs) Head(_ context.Context, key string) (media.Object, bool, error) {
-	obj, ok := f.items[key]
-	obj.Body = nil
-
-	return obj, ok, nil
-}
-
-func (f *fakeBlobs) Put(_ context.Context, key string, data []byte, ct, _ string) error {
-	if f.items == nil {
-		f.items = map[string]media.Object{}
-	}
-
-	f.items[key] = media.Object{Body: slices.Clone(data), ContentType: ct}
-
-	return nil
-}
-
-func (f *fakeBlobs) Delete(_ context.Context, keys ...string) error {
-	f.deleted = append(f.deleted, keys...)
-	for _, k := range keys {
-		delete(f.items, k)
-	}
-
-	return nil
-}
-
-// errNotAnImage is how the Images service refuses a non-image: a rejection
-// carrying the code the service gives, which the code under test must turn into
-// a client error.
-var (
-	errNotAnImage        error = &media.ImageRejectionError{Code: media.ServiceNotAnImage, Cause: errNotAnImageMessage}
-	errNotAnImageMessage       = errors.New("not an image")
-)
-
-// fakeImages answers as the Images service would: a body that is not a real
-// image is refused by Info.
-type fakeImages struct{}
-
-func (f *fakeImages) Info(_ context.Context, data []byte) (media.ImageInfo, error) {
-	if !bytes.HasPrefix(data, []byte("\x89PNG")) {
-		return media.ImageInfo{}, fmt.Errorf("fake images: %w", errNotAnImage)
-	}
-
-	return media.ImageInfo{Format: "image/png", Width: 128, Height: 128}, nil
-}
-
-func (f *fakeImages) ResizeWebP(_ context.Context, _ []byte, _, _, _ int) ([]byte, error) {
-	return []byte("RIFF\x10\x00\x00\x00WEBPVP8 \x04\x00\x00\x00\x00\x00\x00\x00"), nil
 }
 
 func newRig(t *testing.T) *rig {
@@ -765,8 +722,6 @@ func newRig(t *testing.T) *rig {
 		now:       time.Date(2030, time.March, 4, 5, 6, 7, 0, time.UTC),
 		entropy:   &sequence{reads: 1 << 32},
 		signer:    &sequence{reads: 0},
-		blobs:     &fakeBlobs{items: map[string]media.Object{}},
-		images:    &fakeImages{},
 		env:       env,
 		approvals: approvedApprovals(),
 	}
@@ -820,9 +775,6 @@ func (r *rig) deps() agents.Deps {
 		Entropy:     readerFunc(func(p []byte) (int, error) { return r.entropy.Read(p) }),
 		IssueAPIKey: r.issueAPIKey,
 		Seal:        r.seal,
-		Log:         func(_ httpapi.Request, failure *apierr.Error) { r.logged = append(r.logged, failure) },
-		Blobs:       r.blobs,
-		Images:      r.images,
 	}
 }
 
@@ -970,8 +922,7 @@ func (r *rig) writes() int {
 	count := 0
 
 	for _, call := range r.store.calls {
-		if call.method == methodCreate || call.method == methodPatch || call.method == methodPicture ||
-			call.method == methodRevoke {
+		if call.method == methodCreate || call.method == methodPatch || call.method == methodRevoke {
 			count++
 		}
 	}

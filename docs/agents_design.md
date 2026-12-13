@@ -57,7 +57,7 @@ What an agent may do is the intersection of what it is allowed and what its user
 
 ## An agent has a picture, which carries no authority
 
-A user may give an agent a picture so interfaces can tell agents apart. It is presentation only: it grants nothing and is not bounded by the agent that creates another. It is set or cleared whole, so two concurrent edits leave one of them, never a mixture. It is still the owner's to change, with their approval like any other change to an agent: what an interface shows of an agent is what a person relies on to tell it from another, so software must not be able to dress one agent as another unseen.
+A user may give an agent a picture so interfaces can tell agents apart. It is presentation only: it grants nothing and is not bounded by the agent that creates another. It is set or cleared whole, so two concurrent edits leave one of them, never a mixture. Choosing a picture is separate from uploading one ([pictures_design.md](pictures_design.md)). It is still the owner's to change, with their approval like any other change to an agent: what an interface shows of an agent is what a person relies on to tell it from another, so software must not be able to dress one agent as another unseen.
 
 ## Revocation
 

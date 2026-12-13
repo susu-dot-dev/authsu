@@ -398,10 +398,8 @@ func wrapProcessError(err error) error {
 	return apierr.Wrap(err, apierr.Unavailable, CodeProcessFailed, "image processing is temporarily unavailable")
 }
 
-// Pictures is what a feature needs to put an uploaded picture behind a database
-// write and to clean up after it. It owns the two rules that must be the same
-// for every kind of account: a new upload nothing refers to is dropped, and a
-// replaced one is deleted once the write that replaced it has succeeded.
+// Pictures is what a feature needs to store an uploaded picture and to remove the objects of one the library no
+// longer holds.
 type Pictures struct {
 	Blobs   BlobStore
 	Images  ImageProcessor
@@ -409,47 +407,26 @@ type Pictures struct {
 	Log     httpapi.Logger
 }
 
-// Upload processes and stores the image in req, then hands the descriptor it
-// created to write, which records it. When write fails the new objects are
-// deleted, since nothing refers to them.
+// Upload processes and stores the image in req, then hands the token it created to record, which puts the picture in
+// the library. When record fails the new objects are deleted, since nothing refers to them.
 func Upload[T any](
-	p Pictures, req httpapi.Request, write func(descriptor string) (T, error),
+	p Pictures, req httpapi.Request, record func(token string) (T, error),
 ) result.Result[T] {
 	return result.Of(ProcessAndStore(req.Context, p.Blobs, p.Images, p.Entropy, req.ContentType, req.Body)).
 		Then(func(token string) (T, error) {
-			descriptor := UploadPrefix + token
-
-			written, err := write(descriptor)
+			recorded, err := record(token)
 			if err != nil {
-				p.Cleanup(req, descriptor)
+				p.Remove(req, token)
 			}
 
-			return written, err
+			return recorded, err
 		})
 }
 
-// Replaced deletes the uploaded picture a write replaced. It does nothing when
-// the picture is unchanged, which a write that touched only other fields leaves.
-func (p Pictures) Replaced(req httpapi.Request, previous, current string) {
-	if previous != current {
-		p.Cleanup(req, previous)
-	}
-}
-
-// Cleanup best-effort deletes the R2 objects of any "upload:<token>" value in
-// storedPictures, logging errors without failing the caller.
-func (p Pictures) Cleanup(req httpapi.Request, storedPictures ...string) {
-	var keys []string
-
-	for _, stored := range storedPictures {
-		if token, ok := UploadToken(stored); ok {
-			keys = append(keys, ObjectKeys(token)...)
-		}
-	}
-
-	if len(keys) == 0 {
-		return
-	}
+// Remove best-effort deletes the stored objects of the picture with token, logging errors without failing the
+// caller: the database is authoritative, and an object left behind is unreachable.
+func (p Pictures) Remove(req httpapi.Request, token string) {
+	keys := ObjectKeys(token)
 
 	err := p.Blobs.Delete(req.Context, keys...)
 	if err != nil {

@@ -203,8 +203,15 @@ func TestAnApprovalCoversExactlyTheChangeAsked(t *testing.T) {
 		{"a label removed", patch(agentA1, `{"name":"x","removeLabels":["a"]}`), false},
 		{"a picture", patch(agentA1, `{"name":"x","picture":"sprite:s"}`), false},
 		{"a cleared picture", patch(agentA1, `{"name":"x","picture":null}`), false},
+		{"a library picture", patch(agentA1, `{"name":"x","picture":"picture:`+libPic1+`"}`), false},
 		{"the method", askedRequest{http.MethodDelete, itemPrefix + agentA1, ""}, false},
 		{"the order of members", patch(agentA1, `{"name":"x"}`), true},
+	})
+
+	// An approval for one library picture is not one for another.
+	checkHashes(t, patch(agentA1, `{"name":"x","picture":"picture:`+libPic1+`"}`), []hashRow{
+		{"another library picture", patch(agentA1, `{"name":"x","picture":"picture:`+libPic2+`"}`), false},
+		{"the same library picture", patch(agentA1, `{"picture":"picture:`+libPic1+`","name":"x"}`), true},
 	})
 }
 
@@ -226,8 +233,20 @@ func TestAnApprovalCoversTheAgentAsItWillBeCreated(t *testing.T) {
 		{"the key scopes", create(`{"name":"a","appScopes":["pages:read"],"keyScopes":["agent:read"]}`), false},
 		{"a label", create(`{"name":"a","appScopes":["pages:read"],"labels":["x"]}`), false},
 		{"a picture", create(`{"name":"a","appScopes":["pages:read"],"picture":"sprite:s"}`), false},
+		{"a library picture", create(`{"name":"a","appScopes":["pages:read"],"picture":"picture:` + libPic1 + `"}`), false},
 		{"the public key", create(`{"name":"a","appScopes":["pages:read"],"publicKey":"` + otherKey() + `"}`), false},
 		{"the order of members", create(`{"appScopes":["pages:read"],"name":"a"}`), true},
+	})
+
+	// An approval for one library picture is not one for another.
+	withPicture := func(id string) askedRequest {
+		return create(`{"name":"a","appScopes":["pages:read"],"picture":"picture:` + id + `"}`)
+	}
+
+	checkHashes(t, withPicture(libPic1), []hashRow{
+		{"another library picture", withPicture(libPic2), false},
+		{"the order of members", create(
+			`{"picture":"picture:` + libPic1 + `","name":"a","appScopes":["pages:read"]}`), true},
 	})
 }
 

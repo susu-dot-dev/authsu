@@ -149,3 +149,17 @@ func ApprovalConditions() map[string][2]string {
 		"level held":   {levelHeldInsert, levelHeldStanding},
 	}
 }
+
+// The picture SQL fragments, for the test that holds their prefixes to the Go names.
+const (
+	ShownUserPicture      = shownUserPicture
+	ShownAgentPicture     = shownAgentPicture
+	ShownColleaguePicture = shownColleaguePicture
+	AgentCreatePicture    = agentCreatePicture
+	AgentPatchPicture     = agentPatchPicture
+	UserPatchPicture      = userPatchPicture
+
+	AgentCreatePictureByAgent = agentCreatePictureByAgent
+	PictureUses               = pictureUses
+	DeletePictureQuery        = deletePictureQuery
+)

@@ -557,23 +557,17 @@ func TestProcessAndStoreErrors(t *testing.T) {
 	}
 }
 
-func TestCleanupUploaded(t *testing.T) {
+func TestRemove(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name     string
-		stored   []string
 		delErr   error
-		wantDels int
-		wantKeys int
+		wantKeys []string
 		wantLogs int
 	}{
-		{"nothing", nil, nil, 0, 0, 0},
-		{"descriptors that are not uploads", []string{sprite, "monogram:cobalt:CL", ""}, nil, 0, 0, 0},
-		{"one upload", []string{"upload:" + token}, nil, 1, 2, 0},
-		{"two uploads in one delete", []string{"upload:" + token, "upload:" + strings.Repeat("a", 32)}, nil, 1, 4, 0},
-		{"an upload among others", []string{sprite, "upload:" + token}, nil, 1, 2, 0},
-		{"a failed delete is logged, not returned", []string{"upload:" + token}, errFakeR2, 1, 2, 1},
+		{"both variants go in one delete", nil, media.ObjectKeys(token), 0},
+		{"a failed delete is logged, not returned", errFakeR2, media.ObjectKeys(token), 1},
 	}
 
 	for _, tt := range tests {
@@ -586,57 +580,11 @@ func TestCleanupUploaded(t *testing.T) {
 
 			logger := func(httpapi.Request, *apierr.Error) { logged++ }
 
-			media.Pictures{Blobs: blobs, Log: logger}.Cleanup(httpapi.Request{Context: context.Background()}, tt.stored...)
+			media.Pictures{Blobs: blobs, Log: logger}.Remove(httpapi.Request{Context: context.Background()}, token)
 
-			var keys int
-			for _, call := range blobs.delLog {
-				keys += len(call)
-			}
-
-			if len(blobs.delLog) != tt.wantDels || keys != tt.wantKeys || logged != tt.wantLogs {
-				t.Errorf("deletes = %d, keys = %d, logged = %d; want %d, %d, %d",
-					len(blobs.delLog), keys, logged, tt.wantDels, tt.wantKeys, tt.wantLogs)
-			}
-		})
-	}
-}
-
-func TestReplaced(t *testing.T) {
-	t.Parallel()
-
-	up := "upload:" + token
-	other := "upload:" + strings.Repeat("b", 32)
-
-	tests := []struct {
-		name              string
-		previous, current string
-		wantKeys          int
-	}{
-		{"replaced by another upload", up, other, 2},
-		{"replaced by a sprite", up, sprite, 2},
-		{"cleared", up, "", 2},
-		{"unchanged, as when only another field was written", up, up, 0},
-		{"a sprite replaced by an upload has nothing to delete", sprite, up, 0},
-		{"nothing before, nothing after", "", "", 0},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			blobs := &fakeBlobs{}
-			logger := func(httpapi.Request, *apierr.Error) {}
-
-			media.Pictures{Blobs: blobs, Log: logger}.
-				Replaced(httpapi.Request{Context: context.Background()}, tt.previous, tt.current)
-
-			var keys int
-			for _, call := range blobs.delLog {
-				keys += len(call)
-			}
-
-			if keys != tt.wantKeys {
-				t.Errorf("deleted %d keys, want %d", keys, tt.wantKeys)
+			if len(blobs.delLog) != 1 || !slices.Equal(blobs.delLog[0], tt.wantKeys) || logged != tt.wantLogs {
+				t.Errorf("deletes = %v, logged = %d; want one delete of %v and %d logs",
+					blobs.delLog, logged, tt.wantKeys, tt.wantLogs)
 			}
 		})
 	}
@@ -653,22 +601,22 @@ func uploadPictures(blobs *fakeBlobs) media.Pictures {
 	}
 }
 
-func TestUploadWritesTheDescriptorItMade(t *testing.T) {
+func TestUploadRecordsTheTokenItMade(t *testing.T) {
 	t.Parallel()
 
 	blobs := &fakeBlobs{}
 
-	var wrote string
+	var recorded string
 
-	got, err := media.Upload(uploadPictures(blobs), uploadRequest(), func(descriptor string) (string, error) {
-		wrote = descriptor
+	got, err := media.Upload(uploadPictures(blobs), uploadRequest(), func(token string) (string, error) {
+		recorded = token
 
 		return "written", nil
 	}).Get()
 
-	want := "upload:" + strings.Repeat("cd", 16)
-	if err != nil || got != "written" || wrote != want {
-		t.Fatalf("got %q, %v, wrote %q; want written, nil, %q", got, err, wrote, want)
+	want := strings.Repeat("cd", 16)
+	if err != nil || got != "written" || recorded != want {
+		t.Fatalf("got %q, %v, recorded %q; want written, nil, %q", got, err, recorded, want)
 	}
 
 	if len(blobs.data) != 2 || len(blobs.delLog) != 0 {
@@ -676,7 +624,7 @@ func TestUploadWritesTheDescriptorItMade(t *testing.T) {
 	}
 }
 
-func TestUploadTakesTheObjectsBackWhenTheWriteFails(t *testing.T) {
+func TestUploadTakesTheObjectsBackWhenRecordingFails(t *testing.T) {
 	t.Parallel()
 
 	blobs := &fakeBlobs{}
@@ -689,7 +637,7 @@ func TestUploadTakesTheObjectsBackWhenTheWriteFails(t *testing.T) {
 	}
 
 	if len(blobs.data) != 0 {
-		t.Errorf("%d objects left stored after the write failed: %v", len(blobs.data), blobs.data)
+		t.Errorf("%d objects left stored after recording failed: %v", len(blobs.data), blobs.data)
 	}
 }
 

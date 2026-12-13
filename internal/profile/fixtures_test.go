@@ -3,15 +3,10 @@ package profile_test
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"image"
-	"image/color"
-	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"testing"
 	"time"
 
@@ -21,49 +16,18 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/profile"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-var (
-	_ profile.Store = (*store.Store)(nil)
-
-	errR2Down = errors.New("r2 down")
-
-	// errNotAnImage is how the Images service refuses a non-image: a rejection
-	// carrying the code the service gives, which the code under test must turn
-	// into a client error.
-	errNotAnImage error = &media.ImageRejectionError{Code: media.ServiceNotAnImage, Cause: errNotAnImageMessage}
-
-	errNotAnImageMessage = errors.New("not an image")
-)
+var _ profile.Store = (*store.Store)(nil)
 
 const (
 	testUserID = "01890000-0000-7000-8000-000000000001"
 	testOrgID  = "01890000-0000-7000-8000-000000000002"
-	testToken  = "0123456789abcdef0123456789abcdef"
-	otherToken = "fedcba9876543210fedcba9876543210"
-	testWebP   = "RIFF\x10\x00\x00\x00WEBPVP8 \x04\x00\x00\x00\x00\x00\x00\x00"
 	roleMember = "member"
 )
-
-func makeTestPNG(t *testing.T) []byte {
-	t.Helper()
-
-	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
-	img.Set(0, 0, color.RGBA{R: 255, A: 255})
-
-	var buf bytes.Buffer
-
-	err := png.Encode(&buf, img)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return buf.Bytes()
-}
 
 func noLog(httpapi.Request, *apierr.Error) {}
 
@@ -72,10 +36,7 @@ type fakeStore struct {
 	found     bool
 	getErr    error
 	updateErr error
-	setErr    error
-	prevPic   string
 	lastPatch store.ProfilePatch
-	lastSet   string
 }
 
 func (f *fakeStore) GetProfile(_ context.Context, _ string) (store.Profile, bool, error) {
@@ -88,14 +49,13 @@ func (f *fakeStore) GetProfile(_ context.Context, _ string) (store.Profile, bool
 
 func (f *fakeStore) UpdateProfile(
 	_ context.Context, _ string, patch store.ProfilePatch, _ time.Time, _ store.Audit,
-) (store.ProfileUpdate, error) {
+) (store.Profile, error) {
 	f.lastPatch = patch
 	if f.updateErr != nil {
-		return store.ProfileUpdate{}, f.updateErr
+		return store.Profile{}, f.updateErr
 	}
 
 	out := f.prof
-	prev := out.Picture
 
 	if patch.Name != nil {
 		out.Name = patch.Name.String()
@@ -111,99 +71,7 @@ func (f *fakeStore) UpdateProfile(
 
 	f.prof = out
 
-	return store.ProfileUpdate{Profile: out, PreviousPicture: prev}, nil
-}
-
-func (f *fakeStore) SetUserPicture(
-	_ context.Context, _ string, picture string, _ time.Time, _ store.Audit,
-) (store.ProfileUpdate, error) {
-	f.lastSet = picture
-	if f.setErr != nil {
-		return store.ProfileUpdate{}, f.setErr
-	}
-
-	prev := f.prof.Picture
-	if f.prevPic != "" {
-		prev = f.prevPic
-	}
-
-	f.prof.Picture = picture
-
-	return store.ProfileUpdate{Profile: f.prof, PreviousPicture: prev}, nil
-}
-
-type fakeBlobs struct {
-	items   map[string]media.Object
-	getErr  error
-	putErr  error
-	deleted []string
-	// gets and heads count the reads, so a HEAD can be seen to read no body.
-	gets  int
-	heads int
-}
-
-func (f *fakeBlobs) Head(_ context.Context, key string) (media.Object, bool, error) {
-	f.heads++
-
-	if f.getErr != nil {
-		return media.Object{}, false, f.getErr
-	}
-
-	obj, ok := f.items[key]
-	obj.Body = nil
-
-	return obj, ok, nil
-}
-
-func (f *fakeBlobs) Get(_ context.Context, key string) (media.Object, bool, error) {
-	f.gets++
-
-	if f.getErr != nil {
-		return media.Object{}, false, f.getErr
-	}
-
-	obj, ok := f.items[key]
-
-	return obj, ok, nil
-}
-
-func (f *fakeBlobs) Put(_ context.Context, key string, data []byte, ct, _ string) error {
-	if f.putErr != nil {
-		return f.putErr
-	}
-
-	if f.items == nil {
-		f.items = map[string]media.Object{}
-	}
-
-	f.items[key] = media.Object{Body: slices.Clone(data), ContentType: ct}
-
-	return nil
-}
-
-func (f *fakeBlobs) Delete(_ context.Context, keys ...string) error {
-	f.deleted = append(f.deleted, keys...)
-	for _, k := range keys {
-		delete(f.items, k)
-	}
-
-	return nil
-}
-
-type fakeImages struct {
-	infoErr error
-}
-
-func (f *fakeImages) Info(_ context.Context, _ []byte) (media.ImageInfo, error) {
-	if f.infoErr != nil {
-		return media.ImageInfo{}, f.infoErr
-	}
-
-	return media.ImageInfo{Format: "image/png", Width: 128, Height: 128}, nil
-}
-
-func (f *fakeImages) ResizeWebP(_ context.Context, _ []byte, _, _, _ int) ([]byte, error) {
-	return []byte(testWebP), nil
+	return out, nil
 }
 
 type fakeCreds struct {
@@ -262,8 +130,6 @@ func (fakeApprovals) CreateApproval(_ context.Context, _ store.NewApproval) erro
 
 type rig struct {
 	store   *fakeStore
-	blobs   *fakeBlobs
-	images  *fakeImages
 	creds   *fakeCreds
 	env     map[string]string
 	handler http.Handler
@@ -303,18 +169,13 @@ func newRig(t *testing.T) *rig {
 			ID: testUserID, OrgID: testOrgID, Role: roleMember, Name: "Ada", Email: "ada@example.com",
 		},
 	}
-	blobs := &fakeBlobs{items: map[string]media.Object{}}
-	imgs := &fakeImages{}
 	env := map[string]string{
 		config.SecretHMAC:   "profile-test-secret-0123456789ABCDEFGHIJKLMNOP",
 		config.VarAPIOrigin: "https://auth.example.com",
 		config.VarUIOrigin:  "https://example.com",
 	}
 
-	deps := profile.Deps{
-		Store: st, Blobs: blobs, Images: imgs,
-		Now: func() time.Time { return now }, Entropy: bytes.NewReader(bytes.Repeat([]byte{0x11}, 256)), Log: noLog,
-	}
+	deps := profile.Deps{Store: st, Now: func() time.Time { return now }}
 
 	h := auth.Handler(profile.Routes(deps), auth.Deps{
 		Credentials: creds,
@@ -326,7 +187,7 @@ func newRig(t *testing.T) *rig {
 	})
 
 	return &rig{
-		store: st, blobs: blobs, images: imgs, creds: creds, env: env,
+		store: st, creds: creds, env: env,
 		handler: h, cookie: issued.Token, now: now, entropy: entropy, newID: newID,
 	}
 }
