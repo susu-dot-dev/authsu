@@ -28,6 +28,11 @@ type orgAuth struct {
 	orgB, sandbox string
 }
 
+// accounts is every account of the world, those of orgWorld and the two more it adds.
+func (w orgAuth) accounts() []string {
+	return append(w.orgWorld.accounts(), w.foreign, w.platform2)
+}
+
 func (w orgAuth) users() map[string]string {
 	return map[string]string{
 		"admin": w.admin, "member": w.member, "second": w.second, "outsider": w.outsider,
@@ -1364,7 +1369,7 @@ func TestOrgAuthorityRaces(t *testing.T) {
 					world := orgAuthNewWorld(t)
 					run := race.build(t, world)
 
-					prepareApprovers(t, world.admin, world.platform, world.platform2)
+					prepareApprovers(t, world.accounts()...)
 
 					replies := orgRelease(len(run.racers), func(i int) reply { return run.racers[i]() })
 					t.Logf("%v", orgTally(replies))
