@@ -37,9 +37,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: make test coverage
+      - run: make coverage
 
-  # The policy matrix over every combination; `test` already runs it over every distinct situation.
+  # The policy matrix over every combination, which `make coverage` skips.
   policy:
     name: Policy matrix
     runs-on: ubuntu-24.04

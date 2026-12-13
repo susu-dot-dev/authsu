@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,8 +40,39 @@ type testDB struct {
 
 // openDB returns an in-memory SQLite with the migrations up to and including
 // last applied ("" for all). One connection: every in-memory connection is its
-// own database.
+// own database. The migrations run once per distinct last for the whole test binary and each
+// database is a copy of the result, which is what makes a database per test affordable.
 func openDB(t *testing.T, last string) testDB {
+	t.Helper()
+
+	db := openMemory(t)
+
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatalf("conn: %v", err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	image := schemaImage(t, last)
+
+	err = conn.Raw(func(driverConn any) error {
+		restorer, ok := driverConn.(interface{ Deserialize(image []byte) error })
+		if !ok {
+			return fmt.Errorf("driver connection %T cannot deserialize", driverConn) //nolint:err113 // a test setup failure
+		}
+
+		return restorer.Deserialize(image)
+	})
+	if err != nil {
+		t.Fatalf("restore the migrated schema: %v", err)
+	}
+
+	return testDB{t: t, db: db, ids: eventIDs()}
+}
+
+// openMemory is an empty in-memory SQLite on one connection, closed with the test.
+func openMemory(t *testing.T) *sql.DB {
 	t.Helper()
 
 	db, err := sql.Open("sqlite", "file::memory:?_pragma=foreign_keys(1)")
@@ -52,7 +84,27 @@ func openDB(t *testing.T, last string) testDB {
 
 	db.SetMaxOpenConns(1)
 
-	d := testDB{t: t, db: db, ids: eventIDs()}
+	return db
+}
+
+// schemaImages holds the serialized database after the migrations up to each last, built on first use.
+var schemaImages = struct { //nolint:gochecknoglobals // a cache shared by every test of the package
+	lock   sync.Mutex
+	byLast map[string][]byte
+}{byLast: map[string][]byte{}}
+
+// schemaImage is the serialized database after the migrations up to and including last ("" for all).
+func schemaImage(t *testing.T, last string) []byte {
+	t.Helper()
+
+	schemaImages.lock.Lock()
+	defer schemaImages.lock.Unlock()
+
+	if image, ok := schemaImages.byLast[last]; ok {
+		return image
+	}
+
+	d := testDB{t: t, db: openMemory(t), ids: eventIDs()}
 
 	for _, path := range migrationPaths(t) {
 		if last != "" && filepath.Base(path) > last {
@@ -62,7 +114,37 @@ func openDB(t *testing.T, last string) testDB {
 		d.apply(path)
 	}
 
-	return d
+	conn, err := d.db.Conn(t.Context())
+	if err != nil {
+		t.Fatalf("conn: %v", err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	var image []byte
+
+	err = conn.Raw(func(driverConn any) error {
+		saver, ok := driverConn.(interface{ Serialize() ([]byte, error) })
+		if !ok {
+			return fmt.Errorf("driver connection %T cannot serialize", driverConn) //nolint:err113 // a test setup failure
+		}
+
+		var serializeErr error
+
+		image, serializeErr = saver.Serialize()
+		if serializeErr != nil {
+			return fmt.Errorf("serialize: %w", serializeErr)
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("serialize the migrated schema: %v", err)
+	}
+
+	schemaImages.byLast[last] = image
+
+	return image
 }
 
 func migrationPaths(t *testing.T) []string {
