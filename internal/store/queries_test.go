@@ -262,6 +262,9 @@ func TestQueriesAreFound(t *testing.T) {
 var mayDelete = map[string]string{
 	"agentLabelRemoveQuery": "agent_labels",
 
+	// A recovery removes the account's other passkeys, and the sessions they started go with them.
+	"deleteOtherCredentialsQuery": "credentials",
+
 	// A sandbox is the only organization ever deleted; an administrator row goes when its
 	// member is demoted.
 	"deleteSandboxQuery": "orgs",
@@ -715,6 +718,7 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 	ops := coreOperations(t)
 	maps.Copy(ops, approvalOperations(t))
 	maps.Copy(ops, pictureOperations(t))
+	maps.Copy(ops, recoveryOperations(t))
 
 	return ops
 }
@@ -996,6 +1000,34 @@ func pictureOperations(t *testing.T) map[string]func(*store.Store) {
 		"SetAgentPicture": func(s *store.Store) {
 			_, _ = s.SetAgentPicture(
 				ctx, "owner", agentID, "sprite:courier", farthest, anEvent(store.EventAgentPictureUpdate))
+		},
+	}
+}
+
+// recoveryOperations are the recovery operations, called with the worst values their callers can send.
+func recoveryOperations(t *testing.T) map[string]func(*store.Store) {
+	t.Helper()
+
+	ctx := context.Background()
+	farthest := time.Unix(input.MaxSafeInteger, 0)
+
+	return map[string]func(*store.Store){
+		"CreateRecoveryInvitation": func(s *store.Store) {
+			_, _ = s.CreateRecoveryInvitation(ctx, store.NewRecovery{
+				ID: "id", TokenHash: hashOf(1), TargetUserID: mustUserID(t, userID1),
+				ExpiresAt: invExpiry(t, now.Add(input.ExpiryHorizon).Unix(), now), CreatedBy: "admin",
+				CreatedAt: farthest, Audit: anEvent(store.EventRecoveryCreate),
+			})
+		},
+		"FindRecoveryAccount": func(s *store.Store) {
+			_, _, _ = s.FindRecoveryAccount(ctx, mustInvitationToken(t, 3), mustEmail(t, "ada@example.test"), farthest)
+		},
+		"RecoverAccount": func(s *store.Store) {
+			_ = s.RecoverAccount(ctx, store.NewRecoveredPasskey{
+				Token: mustInvitationToken(t, 3), Email: mustEmail(t, "ada@example.test"), UserID: userID1,
+				CredentialRowID: "row", CredentialID: []byte{1}, PublicKey: []byte{2}, Flags: 0xff, At: farthest,
+				Audit: anEvent(store.EventAccountRecover),
+			})
 		},
 	}
 }

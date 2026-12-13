@@ -462,7 +462,7 @@ func grantCreateSealsTheKey(t *testing.T, spec grantSpec, body string) {
 		}
 
 		token := rg.issueCalls[0].issued.Token
-		if response.Key.Token != "" || response.Key.Sealed == "" || strings.Contains(rec.Body.String(), token) {
+		if response.Key.Sealed == "" || strings.Contains(rec.Body.String(), token) {
 			t.Fatalf("key = %+v, want a sealed token only", response.Key)
 		}
 

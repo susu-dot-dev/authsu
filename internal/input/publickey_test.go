@@ -73,8 +73,8 @@ func TestPublicKeyRecipient(t *testing.T) {
 
 	var none input.PublicKey
 
-	if none.Present() || none.Recipient() != nil || none.String() != "" {
-		t.Errorf("the zero value is %v %v %q, want no key", none.Present(), none.Recipient(), none.String())
+	if none.Recipient() != nil || none.String() != "" {
+		t.Errorf("the zero value is %v %q, want no key", none.Recipient(), none.String())
 	}
 
 	wire := append([]byte{seal.SuiteX25519}, bytes.Repeat([]byte{7}, seal.KeyLen)...)
@@ -84,8 +84,8 @@ func TestPublicKeyRecipient(t *testing.T) {
 		t.Fatalf("ParsePublicKey: %v", err)
 	}
 
-	if !key.Present() || !bytes.Equal(key.Recipient(), wire) {
-		t.Errorf("Present = %v, Recipient = %x, want %x", key.Present(), key.Recipient(), wire)
+	if !bytes.Equal(key.Recipient(), wire) {
+		t.Errorf("Recipient = %x, want %x", key.Recipient(), wire)
 	}
 }
 

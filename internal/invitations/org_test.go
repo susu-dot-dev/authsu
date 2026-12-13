@@ -246,7 +246,7 @@ func TestCreateResponseShowsTheOrg(t *testing.T) {
 	want := `{"id":"` + newInvID + `","type":"member","label":"","numInvites":3,"uses":0,` +
 		`"status":"active","expiresAt":` + secs(now+3600) + `,"createdBy":"` + adminID + `","createdAt":` + secs(now) + `,` +
 		`"orgId":"` + namedOrg + `","orgRole":"admin",` +
-		`"code":"` + codeOf(sequence(0, secret.BodyBytes)) + `"}` + "\n"
+		`"sealed":"` + sealedOf(t, rec) + `"}` + "\n"
 
 	if rec.Code != http.StatusCreated || rec.Body.String() != want {
 		t.Errorf("response = %d\n%s\nwant\n%s", rec.Code, rec.Body.String(), want)

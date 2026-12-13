@@ -33,12 +33,11 @@ func gatedAgentRoutes() []gatedAgentRoute {
 	}
 }
 
-// presenter is one kind of credential: how it signs a request, and the body a create is sent with, because only a
-// session may be sent a secret unsealed.
+// presenter is one kind of credential: how it signs a request, and the body of the create it sends.
 type presenter struct {
 	name string
 	sign func(*rig) request
-	// createBody is the body of a create this credential sends.
+	// createBody is the body of a create this credential sends; the public key is added to it.
 	createBody string
 }
 
@@ -48,13 +47,13 @@ func presenters() []presenter {
 	return []presenter{
 		{name: "a session", createBody: bodyAssistant,
 			sign: func(rg *rig) request { return request{cookies: []*http.Cookie{rg.signIn(userA, roleMember)}} }},
-		{name: "a user key", createBody: withPublicKey(bodyAssistant),
+		{name: "a user key", createBody: bodyAssistant,
 			sign: func(rg *rig) request {
 				return request{authorization: rg.signInKey(keySpec{owner: userA, role: roleMember, scope: everything})}
 			}},
-		{name: "an agent's key", createBody: withPublicKey(bodyAssistant),
+		{name: "an agent's key", createBody: bodyAssistant,
 			sign: func(rg *rig) request { return request{authorization: agentCaller(rg, everything, everything)} }},
-		{name: "an OAuth token", createBody: withPublicKey(`{"name":"assistant","sandboxId":"` + sandboxMine + `"}`),
+		{name: "an OAuth token", createBody: `{"name":"assistant","sandboxId":"` + sandboxMine + `"}`,
 			sign: func(rg *rig) request {
 				return request{authorization: rg.signInGrant(grantSpec{
 					scope: tokenAll + " agent:update agent:revoke", noAgent: true, role: roleMember,
@@ -81,7 +80,7 @@ func TestEveryAgentWriteNeedsTheOwnersApproval(t *testing.T) {
 				req.method, req.target, req.body = route.method, route.target, route.body
 
 				if route.name == routeCreate {
-					req.body = who.createBody
+					req.body = withPublicKey(who.createBody)
 				}
 
 				rec := rg.serve(req)
@@ -227,7 +226,7 @@ func TestAnApprovalCoversTheAgentAsItWillBeCreated(t *testing.T) {
 		{"the key scopes", create(`{"name":"a","appScopes":["pages:read"],"keyScopes":["agent:read"]}`), false},
 		{"a label", create(`{"name":"a","appScopes":["pages:read"],"labels":["x"]}`), false},
 		{"a picture", create(`{"name":"a","appScopes":["pages:read"],"picture":"sprite:s"}`), false},
-		{"a sealed key", create(withPublicKey(`{"name":"a","appScopes":["pages:read"]}`)), false},
+		{"the public key", create(`{"name":"a","appScopes":["pages:read"],"publicKey":"` + otherKey() + `"}`), false},
 		{"the order of members", create(`{"appScopes":["pages:read"],"name":"a"}`), true},
 	})
 }

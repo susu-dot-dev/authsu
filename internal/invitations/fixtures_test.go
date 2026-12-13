@@ -59,6 +59,10 @@ const (
 	codeDuplicateField   = "duplicate_field"
 	codeInternal         = "internal"
 
+	codeEmptyBody    = "empty_body"
+	codeInvalidJSON  = "invalid_json"
+	codeTrailingData = "trailing_data"
+
 	garbage = "nope"
 	notJSON = "not JSON"
 
@@ -69,6 +73,8 @@ const (
 	opCreate = "create"
 	opUpdate = "update"
 	opRevoke = "revoke"
+	// opRecovery is the creation of a recovery invitation.
+	opRecovery = "recovery"
 )
 
 var (
@@ -138,6 +144,8 @@ type storeCall struct {
 	n       int64
 	now     time.Time
 	created store.NewInvitation
+	// recovery is what CreateRecoveryInvitation was given.
+	recovery store.NewRecovery
 	// audit is the event an update or a revoke was given.
 	audit store.Audit
 }
@@ -152,6 +160,8 @@ type fakeStore struct {
 	list []store.Invitation
 	// created, when set, replaces the echoed row.
 	created *store.Invitation
+	// recovered, when set, replaces the echoed row of a recovery.
+	recovered *store.Invitation
 	// got is what GetInvitation returns.
 	got store.Invitation
 	// updated and applied are what UpdateNumInvites returns.
@@ -195,6 +205,24 @@ func (f *fakeStore) CreateInvitation(_ context.Context, in store.NewInvitation) 
 	}
 
 	return out, nil
+}
+
+func (f *fakeStore) CreateRecoveryInvitation(_ context.Context, in store.NewRecovery) (store.Invitation, error) {
+	f.record(storeCall{op: opRecovery, recovery: in, audit: in.Audit})
+
+	if f.err != nil {
+		return store.Invitation{}, f.err
+	}
+
+	if f.recovered != nil {
+		return *f.recovered, nil
+	}
+
+	return store.Invitation{
+		ID: in.ID, Type: store.InvitationRecovery, Label: "", NumInvites: 1, Uses: 0,
+		ExpiresAt: in.ExpiresAt.Unix(), RevokedAt: nil, CreatedBy: &in.CreatedBy, CreatedAt: in.CreatedAt.Unix(),
+		OrgID: nil, OrgRole: nil, TargetUserID: new(in.TargetUserID.String()),
+	}, nil
 }
 
 func (f *fakeStore) UpdateNumInvites(
@@ -487,10 +515,17 @@ type request struct {
 	authorization string
 	// contentType defaults to application/json.
 	contentType string
+	// raw sends body as it is. Otherwise a create or recovery carries a publicKey, as every client's does, unless the
+	// body already names one; a test of the absence of the key, or of the body's exact shape, sets raw.
+	raw bool
 }
 
 func (h *harness) do(req request) *httptest.ResponseRecorder {
 	h.t.Helper()
+
+	if !req.raw {
+		req.body = sealedBody(req.method, req.target, req.body)
+	}
 
 	if h.handler == nil {
 		h.handler = h.build()
@@ -529,6 +564,37 @@ func (h *harness) asAdmin(method, target, body string) *httptest.ResponseRecorde
 	return h.do(request{method: method, target: target, body: body, cookie: h.admin(), contentType: ""})
 }
 
+// asAdminRaw is asAdmin with the body sent as it is.
+func (h *harness) asAdminRaw(method, target, body string) *httptest.ResponseRecorder {
+	h.t.Helper()
+
+	return h.do(request{method: method, target: target, body: body, cookie: h.admin(), contentType: "", raw: true})
+}
+
+// sealedBody is the body of a create or recovery with the public key such a request needs, unless it names one or
+// has no members to add it to.
+func sealedBody(method, target, body string) string {
+	creates := target == collectionPath || strings.HasSuffix(target, "/recovery")
+
+	if method != http.MethodPost || !creates || !strings.HasPrefix(body, "{") || strings.Contains(body, `"publicKey"`) {
+		return body
+	}
+
+	member := `"publicKey":"` + testPublicKey() + `"`
+	if strings.TrimSpace(body[1:]) == "}" {
+		return "{" + member + "}"
+	}
+
+	return "{" + member + "," + body[1:]
+}
+
+// testPublicKey is a public key as a client sends it.
+func testPublicKey() string {
+	key := append([]byte{seal.SuiteX25519}, bytes.Repeat([]byte{0x2a}, seal.KeyLen)...)
+
+	return base64.RawURLEncoding.EncodeToString(key)
+}
+
 // wantNoApprovals fails the test if the request just made looked up, made or used an approval: a request refused
 // before the gate, for its syntax, its size, its media type or who sent it, must cost no approval and make none.
 func (h *harness) wantNoApprovals() {
@@ -563,12 +629,12 @@ type wireInvitation struct {
 	CreatedAt  int64   `json:"createdAt"`
 	OrgID      *string `json:"orgId"`
 	OrgRole    *string `json:"orgRole"`
+	UserID     *string `json:"userId"`
 }
 
 type wireCreated struct {
 	wireInvitation
 
-	Code   string `json:"code"`
 	Sealed string `json:"sealed"`
 }
 
@@ -582,6 +648,20 @@ type wireError struct {
 		Message string         `json:"message"`
 		Data    map[string]any `json:"data"`
 	} `json:"error"`
+}
+
+// sealedOf is the sealed member of a created invitation's response, read without consuming the body.
+func sealedOf(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+
+	var out wireCreated
+
+	err := json.Unmarshal(rec.Body.Bytes(), &out)
+	if err != nil {
+		t.Fatalf("response %d %q is not the expected JSON: %v", rec.Code, rec.Body.String(), err)
+	}
+
+	return out.Sealed
 }
 
 func decode[T any](t *testing.T, rec *httptest.ResponseRecorder) T {

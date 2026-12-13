@@ -53,13 +53,7 @@ func (c credential) present(rg *rig, route keyRoute) *httptest.ResponseRecorder 
 
 	header, _ := rg.signInKey(c.spec)
 
-	body := route.body
-	if route.name == routeCreate {
-		// Only a session may be sent a secret unsealed.
-		body = withPublicKey(body)
-	}
-
-	return rg.withKey(header, route.method, route.target, body)
+	return rg.withKey(header, route.method, route.target, route.body)
 }
 
 // outcome is what a credential gets from a route: a status and, for a refusal,

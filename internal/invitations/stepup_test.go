@@ -21,7 +21,7 @@ const (
 	capSix  = `{"numInvites":6}`
 )
 
-// stepUpRequest is one of the three routes that need an approval, as a request of an administrator's session.
+// stepUpRequest is one of the routes that need an approval, as a request of an administrator's session.
 type stepUpRequest struct {
 	name           string
 	method, target string
@@ -45,6 +45,10 @@ func stepUpRequests() []stepUpRequest {
 		{
 			name: "revoke", method: http.MethodDelete, target: itemPath, op: opRevoke,
 			body: "", route: "DELETE /api/invitation/{id}",
+		},
+		{
+			name: "recovery", method: http.MethodPost, target: recoveryPath, op: opRecovery,
+			body: `{}`, route: "POST /api/user/{id}/recovery",
 		},
 	}
 }
@@ -487,8 +491,8 @@ func TestADefaultExpiryDoesNotMakeARetryMiss(t *testing.T) {
 	}
 }
 
-// TestTheConsentPageDescribesTheCreate: the stored description is valid JSON whatever the label holds, and says
-// whether the token is sealed to a key the administrator's CLI holds.
+// TestTheConsentPageDescribesTheCreate: the stored description is valid JSON whatever the label holds, and names the
+// key the token is sealed to.
 func TestTheConsentPageDescribesTheCreate(t *testing.T) {
 	t.Parallel()
 
@@ -496,8 +500,9 @@ func TestTheConsentPageDescribesTheCreate(t *testing.T) {
 	harn.approvals.none()
 
 	label := `has "quotes", a \ and {"nested":true}`
+	pair := newClientPair(t)
 	body := `{"type":"` + auth.InvitationAdmin + `","numInvites":3,"label":` + mustJSON(t, label) + `,"publicKey":"` +
-		newClientPair(t).public + `"}`
+		pair.public + `"}`
 
 	harn.do(request{
 		method: http.MethodPost, target: collectionPath, body: body,
@@ -516,8 +521,8 @@ func TestTheConsentPageDescribesTheCreate(t *testing.T) {
 	}
 
 	if details["label"] != label || details["type"] != auth.InvitationAdmin || details["numInvites"] != float64(3) ||
-		details["sealedToYourKey"] != true {
-		t.Errorf("details = %v, want the parsed values, the label as written and sealedToYourKey", details)
+		details["publicKey"] != pair.public {
+		t.Errorf("details = %v, want the parsed values, the label as written and the public key", details)
 	}
 }
 

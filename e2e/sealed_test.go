@@ -58,12 +58,13 @@ func TestACreateByAKeyIsSealedToTheRequestsPublicKey(t *testing.T) {
 	send(t, request{path: pathAgent, bearer: token}).expect(t, "the opened token as a bearer", http.StatusOK, "")
 }
 
-// TestACreateByAKeyNeedsAPublicKey: a refused key (absent or unsealable) must
-// leave no agent row behind, even when the refusal comes after the key was issued.
+// TestACreateNeedsAPublicKey: whatever the credential, a refused key (absent or unsealable) must leave no agent row
+// behind, even when the refusal comes after the key was issued.
 //
 //nolint:paralleltest,goconst // shares one database; the table repeats codes and bodies on purpose
-func TestACreateByAKeyNeedsAPublicKey(t *testing.T) {
+func TestACreateNeedsAPublicKey(t *testing.T) {
 	admin := newAdmin(t)
+	session := login(t, admin)
 	userKey := sbSeedKey(t, idN(sbKeyFam, 71), admin.userID, "", `["default:user"]`)
 
 	before := count(t, "agents")
@@ -79,13 +80,19 @@ func TestACreateByAKeyNeedsAPublicKey(t *testing.T) {
 			`{"name":"x","publicKey":"` + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)) + `"}`},
 		{"the low-order key", "invalid_public_key", `{"name":"x","publicKey":"` + lowOrderKey() + `"}`},
 	} {
-		got := send(t, request{
-			method: http.MethodPost, path: pathAgent, body: []byte(tc.body), bearer: userKey, noSeal: true,
-		})
-		got.expect(t, tc.name, http.StatusBadRequest, tc.code)
+		for who, credential := range map[string]request{
+			"a session": {token: session},
+			"a key":     {bearer: userKey},
+		} {
+			credential.method, credential.path, credential.body, credential.noSeal = http.MethodPost, pathAgent,
+				[]byte(tc.body), true
 
-		if strings.Contains(got.body, "susu_key_") {
-			t.Errorf("%s: the refusal holds a token: %s", tc.name, got.body)
+			got := send(t, credential)
+			got.expect(t, who+": "+tc.name, http.StatusBadRequest, tc.code)
+
+			if strings.Contains(got.body, "susu_key_") {
+				t.Errorf("%s, %s: the refusal holds a token: %s", who, tc.name, got.body)
+			}
 		}
 	}
 
@@ -94,23 +101,17 @@ func TestACreateByAKeyNeedsAPublicKey(t *testing.T) {
 	}
 }
 
-// TestASessionMayOmitThePublicKey: a session gets the plain token but may ask for a sealed one.
+// TestASessionIsSentItsSecretSealed: a browser session, like every other credential, gets only a sealed secret.
 //
 //nolint:paralleltest // shares one database
-func TestASessionMayOmitThePublicKey(t *testing.T) {
+func TestASessionIsSentItsSecretSealed(t *testing.T) {
 	admin := newAdmin(t)
 	session := login(t, admin)
-
-	plain := post(t, pathAgent, []byte(`{"name":"plain"}`), session)
-	plain.expect(t, "a session without a key", http.StatusCreated, "")
-
-	if !strings.Contains(plain.body, `"token":"susu_key_`) || strings.Contains(plain.body, `"sealed"`) {
-		t.Errorf("body %s, want the token and no sealed member", plain.body)
-	}
-
 	pair := newClientPair(t)
 
-	sealed := post(t, pathAgent, sealedBodyOf("sealed", pair.public), session)
+	sealed := send(t, request{
+		method: http.MethodPost, path: pathAgent, body: sealedBodyOf("sealed", pair.public), token: session, noSeal: true,
+	})
 	sealed.expect(t, "a session with a key", http.StatusCreated, "")
 
 	if strings.Contains(sealed.body, `"token"`) || !strings.Contains(sealed.body, `"sealed":"`) {

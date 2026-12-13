@@ -3,6 +3,7 @@ package app_test
 
 import (
 	"crypto/ecdh"
+	"crypto/hpke"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -47,7 +48,7 @@ type mcpResult struct {
 func invitationRow() []any {
 	return []any{
 		someID, "member", "workshop", int64(5), int64(2), int64(4_102_444_800), nil, adminID, int64(1_700_000_000),
-		nil, nil,
+		nil, nil, nil,
 	}
 }
 
@@ -91,6 +92,42 @@ func newPublicKey(t *testing.T) string {
 	}
 
 	return base64.RawURLEncoding.EncodeToString(append([]byte{1}, private.PublicKey().Bytes()...))
+}
+
+// clientKeyPair is the key pair a client makes for one request: public is the publicKey member's value.
+type clientKeyPair struct {
+	private hpke.PrivateKey
+	public  string
+}
+
+func newClientKeyPair(t *testing.T) clientKeyPair {
+	t.Helper()
+
+	private, err := hpke.DHKEM(ecdh.X25519()).GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+
+	wire := append([]byte{1}, private.PublicKey().Bytes()...)
+
+	return clientKeyPair{private: private, public: base64.RawURLEncoding.EncodeToString(wire)}
+}
+
+// open is what a client does with the sealed member of a response.
+func (c clientKeyPair) open(t *testing.T, sealed string) string {
+	t.Helper()
+
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(sealed)
+	if err != nil {
+		t.Fatalf("sealed %q: %v", sealed, err)
+	}
+
+	plain, err := hpke.Open(c.private, hpke.HKDFSHA256(), hpke.AES128GCM(), []byte("authsu secret v1"), raw[1:])
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	return string(plain)
 }
 
 // toolCase is a tool and what the database answers to the route it reaches.

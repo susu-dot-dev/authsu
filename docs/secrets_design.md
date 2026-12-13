@@ -34,9 +34,9 @@ A self-describing signed token was the alternative and buys nothing. Permissions
 
 What is given up is verification without authsu, deliberately. Another service may hold a token issued for it alone, but asks authsu what it means, so revocation reaches it on its next request ([oauth_design.md](oauth_design.md)).
 
-## A secret in a response is sealed for anything but a browser
+## A secret in a response is always sealed
 
-A response body is read by whatever the caller routes it through. For a model-driven client that is inference, whose logs someone else keeps. So a route that issues a secret to software returns it encrypted to a public key the request carries, and only the client's own key opens it. A browser session may omit the key, because a browser is not a model's tool.
+A response body is read by whatever the caller routes it through. For a model-driven client that is inference, whose logs someone else keeps. So a route that issues a secret to software returns it encrypted to a public key the request carries, and only the client's own key opens it. Every caller sends a key, a browser session included: a route that varied by credential would have to trust the credential to say who is reading the response, and a browser-driven page is as likely to be automated as any other client.
 
 The key is fresh per request and registered nowhere. This keeps a secret out of a log; it is not authentication, and a replayed response opens again, as plaintext would. A missing or unusable key is refused before anything is written, so a refusal never leaves a secret no one was given.
 

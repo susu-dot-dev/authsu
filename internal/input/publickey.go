@@ -40,9 +40,6 @@ func ParsePublicKey(raw string) (PublicKey, error) {
 	return PublicKey{raw: decoded, set: true}, nil
 }
 
-// Present reports whether the client sent a key.
-func (k PublicKey) Present() bool { return k.set }
-
 // Recipient returns what seal.Seal takes, or nil for the zero value.
 func (k PublicKey) Recipient() []byte {
 	if !k.set {

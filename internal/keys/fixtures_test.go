@@ -673,18 +673,41 @@ func (r *rig) serve(req request) *httptest.ResponseRecorder {
 	return rec
 }
 
-// as sends method target with body, signed in as cookie.
+// as sends method target with body, signed in as cookie. A create carries a publicKey, as every client's does,
+// unless the body already names one; a test of the absence of the key sends its request with serve.
 func (r *rig) as(cookie *http.Cookie, method, target, body string) *httptest.ResponseRecorder {
+	r.t.Helper()
+
+	return r.serve(request{
+		method: method, target: target, body: sealed(method, target, body), cookies: []*http.Cookie{cookie},
+	})
+}
+
+// asRaw sends body as it is, with no publicKey added, for a test whose point is the body's exact size or shape.
+func (r *rig) asRaw(cookie *http.Cookie, method, target, body string) *httptest.ResponseRecorder {
 	r.t.Helper()
 
 	return r.serve(request{method: method, target: target, body: body, cookies: []*http.Cookie{cookie}})
 }
 
-// withKey sends method target with body, authorized by header (an API key).
+// withKey sends method target with body, authorized by header (an API key), with a publicKey added as for as.
 func (r *rig) withKey(header, method, target, body string) *httptest.ResponseRecorder {
 	r.t.Helper()
 
-	return r.serve(request{method: method, target: target, body: body, authorization: header})
+	return r.serve(request{method: method, target: target, body: sealed(method, target, body), authorization: header})
+}
+
+// sealed is the body of a create with the public key every create needs, unless it names one or has no members to
+// add it to.
+func sealed(method, target, body string) string {
+	path, _, _ := strings.Cut(target, "?")
+
+	if method == http.MethodPost && path == collection && strings.HasPrefix(body, "{") &&
+		!strings.Contains(body, `"publicKey"`) {
+		return withPublicKey(body)
+	}
+
+	return body
 }
 
 // writes counts the calls to the store that change something.

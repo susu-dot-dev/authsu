@@ -947,8 +947,19 @@ func (r *rig) serve(req request) *httptest.ResponseRecorder {
 	return rec
 }
 
-// as sends method target with body, signed in as cookie.
+// as sends method target with body, signed in as cookie. A create carries a publicKey, as every client's does,
+// unless the body already names one; a test of the absence of the key, or of the body's exact shape, sends its
+// request with serve.
 func (r *rig) as(cookie *http.Cookie, method, target, body string) *httptest.ResponseRecorder {
+	r.t.Helper()
+
+	return r.serve(request{
+		method: method, target: target, body: sealed(method, target, body), cookies: []*http.Cookie{cookie},
+	})
+}
+
+// asRaw sends body as it is, with no publicKey added, for a test whose point is the body's exact size or shape.
+func (r *rig) asRaw(cookie *http.Cookie, method, target, body string) *httptest.ResponseRecorder {
 	r.t.Helper()
 
 	return r.serve(request{method: method, target: target, body: body, cookies: []*http.Cookie{cookie}})
@@ -1122,18 +1133,24 @@ func (r *rig) signInKey(spec keySpec) string {
 	return "Bearer " + issued.Token
 }
 
-// withKey sends method target with body, authorized by header (an API key). A
-// create made with a key carries a publicKey, as every client's does, unless the
-// body already names one: a response to a key is sealed, and a test of the
-// absence of the key sends its request with serve.
+// withKey sends method target with body, authorized by header (an API key), with a publicKey added as for as.
 func (r *rig) withKey(header, method, target, body string) *httptest.ResponseRecorder {
 	r.t.Helper()
 
-	if method == http.MethodPost && target == collection && !strings.Contains(body, `"publicKey"`) {
-		body = withPublicKey(body)
+	return r.serve(request{method: method, target: target, body: sealed(method, target, body), authorization: header})
+}
+
+// sealed is the body of a create with the public key every create needs, unless it names one or has no members to
+// add it to.
+func sealed(method, target, body string) string {
+	path, _, _ := strings.Cut(target, "?")
+
+	if method == http.MethodPost && path == collection && strings.HasPrefix(body, "{") &&
+		!strings.Contains(body, `"publicKey"`) {
+		return withPublicKey(body)
 	}
 
-	return r.serve(request{method: method, target: target, body: body, authorization: header})
+	return body
 }
 
 // clientKey is a public key as a client sends it, the suite byte and 32 bytes.
@@ -1141,6 +1158,12 @@ func clientKey() string {
 	key := bytes.Repeat([]byte{0x2a}, seal.KeyLen)
 
 	return base64.RawURLEncoding.EncodeToString(append([]byte{seal.SuiteX25519}, key...))
+}
+
+// otherKey is a public key other than clientKey.
+func otherKey() string {
+	return base64.RawURLEncoding.EncodeToString(
+		append([]byte{seal.SuiteX25519}, bytes.Repeat([]byte{0x2b}, seal.KeyLen)...))
 }
 
 // withPublicKey adds the publicKey member to a JSON object body.

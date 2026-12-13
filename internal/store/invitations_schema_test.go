@@ -102,7 +102,7 @@ func expiresAtBound() invitationBound {
 
 func typeBound() invitationBound {
 	return invitationBound{
-		name: "the first-run type fits the type column",
+		name: "the first-run and recovery types fit the type column",
 		pattern: `type TEXT NOT NULL CHECK \(typeof\(type\) = 'text' ` +
 			`AND length\(type\) BETWEEN (\d+) AND (\d+)\)`,
 		check: func(_ *testing.T, limits []int64) string {
@@ -111,10 +111,13 @@ func typeBound() invitationBound {
 					"; the schema allows " + strconv.FormatInt(limits[1], 10)
 			}
 
-			length := int64(len(store.InvitationFirstRun))
-			if length < limits[0] || length > limits[1] {
-				return "the first-run type is " + strconv.FormatInt(length, 10) + " characters; the schema allows " +
-					strconv.FormatInt(limits[0], 10) + " to " + strconv.FormatInt(limits[1], 10)
+			for _, kind := range []string{store.InvitationFirstRun, store.InvitationRecovery} {
+				length := int64(len(kind))
+				if length < limits[0] || length > limits[1] {
+					return "the " + kind + " type is " + strconv.FormatInt(length, 10) +
+						" characters; the schema allows " + strconv.FormatInt(limits[0], 10) + " to " +
+						strconv.FormatInt(limits[1], 10)
+				}
 			}
 
 			return ""

@@ -1026,8 +1026,10 @@ func TestAgentCreateWritesWhatTheSchemaAccepts(t *testing.T) {
 	h := newHarness(t, fullEnv(),
 		append(script, step{match: "INSERT INTO agents", results: createdAgentBatch(`["default:agent"]`), err: nil})...)
 
+	pair := newClientKeyPair(t)
 	rec := h.do(request{
 		method: http.MethodPost, path: "/api/agent", body: `{"name":"assistant"}`, cookies: []*http.Cookie{signedIn.cookie},
+		publicKey: pair.public,
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create agent = %d %s", rec.Code, rec.Body)
@@ -1035,7 +1037,7 @@ func TestAgentCreateWritesWhatTheSchemaAccepts(t *testing.T) {
 
 	var created struct {
 		Key struct {
-			Token     string `json:"token"`
+			Sealed    string `json:"sealed"`
 			ExpiresAt int64  `json:"expiresAt"`
 		} `json:"key"`
 	}
@@ -1045,14 +1047,16 @@ func TestAgentCreateWritesWhatTheSchemaAccepts(t *testing.T) {
 		t.Fatalf("body %q: %v", rec.Body, err)
 	}
 
-	checkAgentBatch(t, h.lastCall(), created.Key.Token, created.Key.ExpiresAt)
+	token := pair.open(t, created.Key.Sealed)
+
+	checkAgentBatch(t, h.lastCall(), token, created.Key.ExpiresAt)
 
 	// The agent's token is not a session: the cookie parser refuses it, so there is no read.
 	calls := h.exec.callCount()
 
 	rec = h.do(request{
 		method: http.MethodGet, path: pathUserInfo, noContentType: true,
-		cookies: []*http.Cookie{requestCookie(auth.CookieName, created.Key.Token)},
+		cookies: []*http.Cookie{requestCookie(auth.CookieName, token)},
 	})
 	if rec.Code != http.StatusUnauthorized || rec.Body.String() != bodyInvalidToken || h.exec.callCount() != calls {
 		t.Errorf("an api key as a session = %d %s after %d calls, want the one 401 with no read",
@@ -1073,8 +1077,11 @@ type bearerCreated struct {
 		Scopes []string `json:"scopes"`
 	} `json:"agent"`
 	Key struct {
-		Token  string   `json:"token"`
+		Sealed string   `json:"sealed"`
 		Scopes []string `json:"scopes"`
+
+		// Token is Sealed as the client opens it; it is not a member of the response.
+		Token string `json:"-"`
 	} `json:"key"`
 }
 
@@ -1087,8 +1094,10 @@ func createAgentForBearer(t *testing.T) (*harness, bearerCreated, []store.Statem
 	h := newHarness(t, fullEnv(),
 		append(script, step{match: "INSERT INTO agents", results: createdAgentBatch(`["default:agent"]`), err: nil})...)
 
+	pair := newClientKeyPair(t)
 	rec := h.do(request{
 		method: http.MethodPost, path: "/api/agent", body: `{"name":"assistant"}`, cookies: []*http.Cookie{signedIn.cookie},
+		publicKey: pair.public,
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create agent = %d %s", rec.Code, rec.Body)
@@ -1100,6 +1109,8 @@ func createAgentForBearer(t *testing.T) (*harness, bearerCreated, []store.Statem
 	if err != nil {
 		t.Fatalf("body %q: %v", rec.Body, err)
 	}
+
+	created.Key.Token = pair.open(t, created.Key.Sealed)
 
 	return h, created, h.lastCall()
 }

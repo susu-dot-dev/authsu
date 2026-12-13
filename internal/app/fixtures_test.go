@@ -264,11 +264,54 @@ type request struct {
 	cookies []*http.Cookie
 	// noContentType leaves out the JSON Content-Type the same-origin frontend sends.
 	noContentType bool
+	// raw sends body as it is. Otherwise a create that issues a secret carries a publicKey, as every client's does,
+	// unless the body already names one.
+	raw bool
+	// publicKey is the key such a create carries, when the test opens what comes back; otherwise a fresh one.
+	publicKey string
+}
+
+// issuesASecret is whether method path is a route whose response carries a secret sealed to the request's key.
+func issuesASecret(method, path string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+
+	switch path {
+	case keyPathCollection, agentPathCollection, invitationPathCollection:
+		return true
+	default:
+		return strings.HasSuffix(path, "/recovery")
+	}
+}
+
+// withKey adds the public key such a create needs to a JSON object body that does not name one.
+func withKey(t *testing.T, body, key string) string {
+	t.Helper()
+
+	if !strings.HasPrefix(body, "{") || strings.Contains(body, `"publicKey"`) {
+		return body
+	}
+
+	if key == "" {
+		key = newPublicKey(t)
+	}
+
+	member := `"publicKey":"` + key + `"`
+	if strings.TrimSpace(body[1:]) == "}" {
+		return "{" + member + "}"
+	}
+
+	return "{" + member + "," + body[1:]
 }
 
 // do sends req through the handler.
 func (h *harness) do(req request) *httptest.ResponseRecorder {
 	h.t.Helper()
+
+	if !req.raw && issuesASecret(req.method, req.path) {
+		req.body = withKey(h.t, req.body, req.publicKey)
+	}
 
 	httpReq := httptest.NewRequestWithContext(h.t.Context(), req.method, req.path, strings.NewReader(req.body))
 	if !req.noContentType {

@@ -1,6 +1,7 @@
 // Package registration implements passkey registration: turning an invitation
 // token into an account and its first passkey (begin and finish), advisory
-// pre-registration, and adding a passkey to a signed-in account. See
+// pre-registration, adding a passkey to a signed-in account, and recovering an
+// account with a recovery code. See
 // docs/registration_design.md and docs/first_run_design.md.
 package registration
 
@@ -56,6 +57,16 @@ type Store interface {
 	// store.ErrConflict when the registration cannot stand.
 	CreateAccount(ctx context.Context, account store.NewAccount) error
 
+	// FindRecoveryAccount returns the account a redeemable recovery code and its email name. It is advisory:
+	// RecoverAccount decides.
+	FindRecoveryAccount(
+		ctx context.Context, token input.InvitationToken, email input.Email, now time.Time,
+	) (store.RecoveryAccount, bool, error)
+
+	// RecoverAccount replaces the account's passkeys with the new one and uses the recovery up. It reports
+	// store.ErrConflict when the recovery cannot stand.
+	RecoverAccount(ctx context.Context, key store.NewRecoveredPasskey) error
+
 	// InvitationOffer returns what a redeemable invitation offers (its
 	// organization and role). It is advisory: CreateAccount decides.
 	InvitationOffer(
@@ -109,6 +120,14 @@ func Routes(deps Deps) []auth.Route {
 		{
 			Method: http.MethodPost, Path: PathFinish, MaxBody: MaxFinishBody,
 			Credential: auth.None, Handle: handle.finish,
+		},
+		{
+			Method: http.MethodPost, Path: PathRecoverBegin, MaxBody: MaxBeginBody,
+			Credential: auth.None, Handle: handle.recoverBegin,
+		},
+		{
+			Method: http.MethodPost, Path: PathRecoverFinish, MaxBody: MaxFinishBody,
+			Credential: auth.None, Handle: handle.recoverFinish,
 		},
 		{
 			Method: http.MethodPost, Path: PathEnrollBegin, MaxBody: MaxBeginBody,
