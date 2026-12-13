@@ -48,9 +48,6 @@ type presenter struct {
 
 func presenters() []presenter {
 	return []presenter{
-		{name: aSession, present: func(rg *rig) request {
-			return request{cookies: []*http.Cookie{rg.signIn(userA, roleMember)}}
-		}},
 		{name: "a user key", present: func(rg *rig) request {
 			header, _ := rg.signInKey(keySpec{owner: userA, role: roleMember, scope: everyScope()})
 
@@ -113,6 +110,34 @@ func TestEveryWriteNeedsTheOwnersApproval(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestASessionIsNotAskedForAnApproval: the person at a session creates, renames and revokes their own keys with no
+// approval, so nothing is asked, spent or recorded as authorising it, and the write is made.
+func TestASessionIsNotAskedForAnApproval(t *testing.T) {
+	t.Parallel()
+
+	for _, route := range gatedKeyRoutes() {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+
+			rg := newRig(t)
+			rg.seed(userA, stored(keyA1, nameCI, 1, nil))
+			rg.approvals.none()
+
+			rec := rg.as(rg.signIn(userA, roleMember), route.method, route.target, route.body)
+
+			if rec.Code >= http.StatusBadRequest {
+				t.Fatalf("response = %d %s, want the write to be made", rec.Code, rec.Body)
+			}
+
+			a := rg.approvals
+			if len(a.created) != 0 || len(a.matched) != 0 || len(a.redeemed) != 0 || rg.writes() != 1 {
+				t.Errorf("created %d, matched %d, used %d approvals and wrote %d times, want no approval touched and 1 write",
+					len(a.created), len(a.matched), len(a.redeemed), rg.writes())
+			}
+		})
 	}
 }
 
@@ -181,7 +206,7 @@ func TestAnApprovalIsAskedForAnyKeyOfTheOwner(t *testing.T) {
 			rg.seed(userA, row.key)
 			rg.approvals.none()
 
-			wantApprovalNeeded(t, rg.as(rg.signIn(userA, roleMember), route.method, route.target, route.body))
+			wantApprovalNeeded(t, rg.asAsker(route.method, route.target, route.body))
 
 			if len(rg.approvals.created) != 1 || rg.approvals.created[0].Target.ID() != keyA1 || rg.writes() != 0 {
 				t.Errorf("created %d approvals, %d writes; want one over %s and none", len(rg.approvals.created),
@@ -195,7 +220,7 @@ func TestAnApprovalIsAskedForAnyKeyOfTheOwner(t *testing.T) {
 			rg := newRig(t)
 			rg.seed(userA, row.key)
 
-			rec := rg.as(rg.signIn(userA, roleMember), route.method, route.target, route.body)
+			rec := rg.asAsker(route.method, route.target, route.body)
 
 			if rec.Code != row.approvedStatus {
 				t.Fatalf("response = %d %s, want %d", rec.Code, rec.Body, row.approvedStatus)
@@ -240,7 +265,7 @@ func TestAKeyThatIsNotTheOwnersIsNotFoundWhateverTheApproval(t *testing.T) {
 					rg.approvals.none()
 					rg.approvals.createErr = refusal.err
 
-					rec := rg.as(rg.signIn(userA, roleMember), route.method, itemPrefix+target.id, route.body)
+					rec := rg.asAsker(route.method, itemPrefix+target.id, route.body)
 
 					wantFailure(t, rg, rec, http.StatusNotFound, bodyNotFound, keys.CodeNotFound)
 
@@ -329,7 +354,7 @@ func TestAnApprovalCoversExactlyTheRequestAsked(t *testing.T) {
 		rg := newRig(t)
 		rg.seed(userA, stored(keyA1, nameCI, 1, nil))
 		rg.approvals.none()
-		rg.as(rg.signIn(userA, roleMember), method, target, body)
+		rg.asAsker(method, target, body)
 
 		if len(rg.approvals.matched) != 1 {
 			t.Fatalf("matched = %d approvals for %s %s %s, want one", len(rg.approvals.matched), method, target, body)
@@ -368,7 +393,7 @@ func TestAnApprovedWriteIsRecordedUnderItsApproval(t *testing.T) {
 			rg := newRig(t)
 			rg.seed(userA, stored(keyA1, nameCI, 1, nil))
 
-			rec := rg.as(rg.signIn(userA, roleMember), route.method, route.target, route.body)
+			rec := rg.asAsker(route.method, route.target, route.body)
 			if rec.Code >= http.StatusBadRequest {
 				t.Fatalf("response = %d %s", rec.Code, rec.Body)
 			}
@@ -653,8 +678,9 @@ func checkIssuable(
 ) {
 	t.Helper()
 
+	// A session is not asked for an approval, so it creates whether or not one is held.
 	want := http.StatusForbidden
-	if approved {
+	if approved || who.name == aSession {
 		want = http.StatusCreated
 	}
 
@@ -662,8 +688,12 @@ func checkIssuable(
 		t.Fatalf("response = %d %s, want %d", rec.Code, rec.Body, want)
 	}
 
-	if approved {
+	if approved || who.name == aSession {
 		checkIssuedWithin(t, rg, who, asked)
+
+		if who.name == aSession && len(rg.approvals.created) != 0 {
+			t.Errorf("a session asked for %d approvals, want none", len(rg.approvals.created))
+		}
 
 		return
 	}

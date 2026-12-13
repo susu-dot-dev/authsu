@@ -52,7 +52,7 @@ func TestAGatedRouteAsksForAnApprovalAtItsLevelAndOverItsTarget(t *testing.T) {
 			rg := newRig(t)
 			rg.approvals.none()
 
-			rec := rg.as(rg.signIn(userID, roleAdmin), route.method, route.target, route.body)
+			rec := rg.asOwner(route.method, route.target, route.body)
 
 			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"approval_needed"`) {
 				t.Fatalf("response = %d %s, want 403 approval_needed", rec.Code, rec.Body)
@@ -100,7 +100,7 @@ func TestAGatedRouteWithoutStandingIsTheRoutesOwnRefusal(t *testing.T) {
 				rg.approvals.none()
 				rg.approvals.createErr = tc.cause
 
-				rec := rg.as(rg.signIn(userID, roleAdmin), route.method, route.target, route.body)
+				rec := rg.asOwner(route.method, route.target, route.body)
 
 				if rec.Code != tc.status || len(rg.logged) != 1 || rg.logged[0].Code != tc.code {
 					t.Errorf("= %d, logged %v; want %d %q", rec.Code, rg.logged, tc.status, tc.code)
@@ -131,7 +131,7 @@ func TestAGatedRouteRunsOnceWithAnApprovalAndNamesItInTheEvent(t *testing.T) {
 			t.Parallel()
 
 			rg := newRig(t)
-			rg.as(rg.signIn(userID, roleAdmin), route.method, route.target, route.body)
+			rg.asOwner(route.method, route.target, route.body)
 
 			if len(rg.store.calls) != 1 || route.audited && !strings.Contains(rg.store.calls[0], "approval="+approvalID) {
 				t.Errorf("store calls = %q, want one naming approval %s", rg.store.calls, approvalID)
@@ -160,7 +160,7 @@ func hashOf(t *testing.T, req askedRequest) string {
 
 	rg := newRig(t)
 	rg.approvals.none()
-	rg.as(rg.signIn(userID, roleAdmin), req.method, req.target, req.body)
+	rg.asOwner(req.method, req.target, req.body)
 
 	if len(rg.approvals.matched) != 1 {
 		t.Fatalf("matched = %d approvals for %+v, want one", len(rg.approvals.matched), req)
@@ -228,7 +228,7 @@ func approvalOf(t *testing.T, route catalogRoute, target, body string) []byte {
 	rg := newRig(t)
 	rg.approvals.none()
 
-	rg.as(rg.signIn(userID, roleAdmin), route.method, target, body)
+	rg.asOwner(route.method, target, body)
 
 	if len(rg.approvals.matched) != 1 {
 		t.Fatalf("%s: matched = %d approvals, want one", route.name, len(rg.approvals.matched))
@@ -299,7 +299,7 @@ func TestAnApprovalIsSpentOnlyOnWhatItWasAskedFor(t *testing.T) {
 			rg := newRig(t)
 			rg.approvals.decided(approvalOf(t, routeNamed(tc.route), tc.target, tc.body))
 
-			rec := rg.as(rg.signIn(userID, roleAdmin), routeNamed(tc.other).method, tc.otherAt, tc.otherBody)
+			rec := rg.asOwner(routeNamed(tc.other).method, tc.otherAt, tc.otherBody)
 
 			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"approval_needed"`) {
 				t.Fatalf("response = %d %s, want 403 approval_needed", rec.Code, rec.Body)
@@ -327,7 +327,7 @@ func TestAnApprovalIsFoundByTheRequestItWasAskedFor(t *testing.T) {
 			rg := newRig(t)
 			rg.approvals.decided(approvalOf(t, route, route.target, route.body))
 
-			rg.as(rg.signIn(userID, roleAdmin), route.method, route.target, route.body)
+			rg.asOwner(route.method, route.target, route.body)
 
 			if len(rg.approvals.redeemed) != 1 || len(rg.store.calls) != 1 {
 				t.Errorf("redeemed %d approvals and made %d store calls, want one of each",
@@ -340,6 +340,8 @@ func TestAnApprovalIsFoundByTheRequestItWasAskedFor(t *testing.T) {
 // credential is one kind of credential, how it asks of a route, and what the route's declaration makes of it.
 type credential struct {
 	name string
+	// session is whether it is the person at a passkey session, whom a route may exempt from the approval.
+	session bool
 	// send is the request this credential makes of the route.
 	send func(r *rig, route catalogRoute) request
 	// refused is the refusal code when the credential is not enough for the route, "" when it is admitted.
@@ -360,7 +362,7 @@ func refusedWith(code string) func(catalogRoute) string {
 
 // sessionOf is a credential that is a passkey session of an account with the role.
 func sessionOf(name, role string, refused func(catalogRoute) string) credential {
-	return credential{name: name, refused: refused, send: func(r *rig, route catalogRoute) request {
+	return credential{name: name, session: true, refused: refused, send: func(r *rig, route catalogRoute) request {
 		req := asRoute(route)
 		req.cookies = []*http.Cookie{r.signIn(userID, role)}
 
@@ -435,6 +437,19 @@ func wantAdmitted(t *testing.T, rg *rig, rec *httptest.ResponseRecorder, route c
 	}
 }
 
+// wantNotAsked checks a request of a credential the route exempts: no approval is asked for or looked up, and the
+// request goes on to the store, which answers it successfully.
+func wantNotAsked(t *testing.T, rg *rig, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	if rec.Code >= http.StatusBadRequest || len(rg.store.calls) != 1 || len(rg.approvals.created) != 0 ||
+		len(rg.approvals.matched) != 0 || len(rg.approvals.redeemed) != 0 {
+		t.Errorf("= %d, store calls %q, approvals created %d, matched %d, used %d; want success, one store call, "+
+			"and none asked",
+			rec.Code, rg.store.calls, len(rg.approvals.created), len(rg.approvals.matched), len(rg.approvals.redeemed))
+	}
+}
+
 // wantTurnedAway checks a request the route's declaration refuses with code before any approval is asked for.
 func wantTurnedAway(t *testing.T, rg *rig, rec *httptest.ResponseRecorder, code string) {
 	t.Helper()
@@ -461,6 +476,12 @@ func TestEveryCredentialIsAdmittedToAGatedRouteAsDeclared(t *testing.T) {
 				rg.approvals.none()
 
 				rec := rg.serve(who.send(rg, route))
+
+				if who.session && route.sessionExempt && who.refused(route) == "" {
+					wantNotAsked(t, rg, rec)
+
+					return
+				}
 
 				wantCalls(t, rg.store.calls, nil)
 
@@ -496,7 +517,7 @@ func TestTheLargestLegitimateRequestStoresDetailsTheApprovalAccepts(t *testing.T
 			rg := newRig(t)
 			rg.approvals.none()
 
-			rec := rg.as(rg.signIn(userID, roleAdmin), route.method, route.target, body)
+			rec := rg.asOwner(route.method, route.target, body)
 
 			if rec.Code != http.StatusForbidden || len(rg.approvals.created) != 1 {
 				t.Fatalf("response = %d %.200s with %d approvals created, want 403 and one", rec.Code, rec.Body,

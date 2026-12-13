@@ -45,8 +45,6 @@ func presenters() []presenter {
 	everything := scope.List{scope.DefaultSession}
 
 	return []presenter{
-		{name: "a session", createBody: bodyAssistant,
-			sign: func(rg *rig) request { return request{cookies: []*http.Cookie{rg.signIn(userA, roleMember)}} }},
 		{name: "a user key", createBody: bodyAssistant,
 			sign: func(rg *rig) request {
 				return request{authorization: rg.signInKey(keySpec{owner: userA, role: roleMember, scope: everything})}
@@ -62,8 +60,36 @@ func presenters() []presenter {
 	}
 }
 
+// TestASessionIsNotAskedForAnApproval: the person at a session creates, changes and revokes their own agents with no
+// approval, so nothing is asked, looked up or spent, and the write is made.
+func TestASessionIsNotAskedForAnApproval(t *testing.T) {
+	t.Parallel()
+
+	for _, route := range gatedAgentRoutes() {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+
+			rg := sandboxRig(t)
+			rg.seed(userA, stored(agentA1, "alpha", 1, nil))
+			rg.approvals.none()
+
+			rec := rg.as(rg.signIn(userA, roleMember), route.method, route.target, route.body)
+
+			if rec.Code >= http.StatusBadRequest {
+				t.Fatalf("response = %d %s, want the write to be made", rec.Code, rec.Body)
+			}
+
+			a := rg.approvals
+			if len(a.created) != 0 || len(a.matched) != 0 || len(a.redeemed) != 0 || rg.writes() == 0 {
+				t.Errorf("created %d, matched %d, used %d approvals and wrote %d times, want none and a write",
+					len(a.created), len(a.matched), len(a.redeemed), rg.writes())
+			}
+		})
+	}
+}
+
 // TestEveryAgentWriteNeedsTheOwnersApproval: without an approval an agent route stores one at the user level, naming
-// the one agent it is about, and nothing is written, whoever asks: a session, a key, an agent or an OAuth token.
+// the one agent it is about, and nothing is written, whoever asks: a key, an agent or an OAuth token.
 func TestEveryAgentWriteNeedsTheOwnersApproval(t *testing.T) {
 	t.Parallel()
 
@@ -132,7 +158,7 @@ func TestAnOwnerWhoMayNotAskIsToldNoSuchAgent(t *testing.T) {
 			rg.approvals.none()
 			rg.approvals.createErr = store.ErrApprovalStanding
 
-			rec := rg.as(rg.signIn(userA, roleMember), route.method, route.target, route.body)
+			rec := rg.asAsker(route.method, route.target, route.body)
 
 			wantCode(t, rg, rec, http.StatusNotFound, codeNotFound)
 
@@ -160,7 +186,7 @@ func hashOf(t *testing.T, req askedRequest) string {
 	rg := newRig(t)
 	rg.seed(userA, stored(agentA1, "alpha", 1, nil), stored(agentA2, "beta", 2, nil))
 	rg.approvals.none()
-	rg.as(rg.signIn(userA, roleMember), req.method, req.target, req.body)
+	rg.asAsker(req.method, req.target, req.body)
 
 	if len(rg.approvals.matched) != 1 {
 		t.Fatalf("matched = %d approvals for %+v, want one", len(rg.approvals.matched), req)
@@ -298,6 +324,8 @@ type siblingCredential struct {
 	sign func(*rig) request
 	// confined is true for a credential the route's access refuses outright.
 	confined bool
+	// session is true for the person at a passkey session, who is not asked for an approval.
+	session bool
 }
 
 // siblingCredentials are the credentials of the who-may table, each holding the update and revoke scopes.
@@ -306,7 +334,7 @@ func siblingCredentials() []siblingCredential {
 	token := tokenAll + " agent:update agent:revoke"
 
 	return []siblingCredential{
-		{name: "a session", sign: func(rg *rig) request {
+		{name: "a session", session: true, sign: func(rg *rig) request {
 			return request{cookies: []*http.Cookie{rg.signIn(userA, roleMember)}}
 		}},
 		{name: "a user key", sign: func(rg *rig) request {
@@ -373,6 +401,8 @@ func TestWhoMayPatchOrRevokeAnAgentOnlyWithTheOwnersApproval(t *testing.T) {
 					switch {
 					case who.confined:
 						wantConfined(t, rg, rec)
+					case who.session:
+						wantDone(t, rg, rec, act.call)
 					case !approved:
 						wantAskedFor(t, rg, rec)
 					default:
@@ -482,7 +512,7 @@ func TestTheLargestLegitimateRequestStoresDetailsTheApprovalAccepts(t *testing.T
 			rg := sandboxRig(t)
 			rg.approvals.none()
 
-			rec := rg.as(rg.signIn(userA, roleMember), tc.method, tc.target, tc.body)
+			rec := rg.asAsker(tc.method, tc.target, tc.body)
 
 			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"approval_needed"`) {
 				t.Fatalf("response = %d %.300s, want 403 approval_needed", rec.Code, rec.Body)

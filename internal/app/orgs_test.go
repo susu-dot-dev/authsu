@@ -55,7 +55,7 @@ func TestOrgsActForTheCaller(t *testing.T) {
 			args: []any{someID, memberID, int64(0), admin}},
 		{name: "deleting a sandbox is one batch of four", role: roleMember, method: http.MethodDelete,
 			path:    "/api/org/" + someID,
-			results: []store.Result{{}, {}, {}, {}}, status: http.StatusNotFound, statements: 4, stepUp: true,
+			results: []store.Result{{}, {}, {}, {}}, status: http.StatusNotFound, statements: 4, stepUp: false,
 			args: []any{someID, memberID, int64(0), admin}},
 	}
 
@@ -134,7 +134,7 @@ func writeRoutes() []revokedCallerRoute {
 		{name: "rename an org", role: roleMember, method: http.MethodPatch, path: "/api/org/" + someID,
 			body: `{"name":"New"}`, statements: 3, notFound: "org_not_found", stepUp: true},
 		{name: "delete a sandbox", role: roleMember, method: http.MethodDelete, path: "/api/org/" + someID,
-			statements: 4, notFound: "org_not_found", stepUp: true},
+			statements: 4, notFound: "org_not_found", stepUp: false},
 		{name: "promote a member", role: roleMember, method: http.MethodPatch, path: "/api/member/" + someID,
 			body: `{"admin":true}`, statements: 4, notFound: "member_not_found", stepUp: true},
 		{name: "demote a member", role: roleMember, method: http.MethodPatch, path: "/api/member/" + someID,
@@ -325,6 +325,8 @@ type accessRoute struct {
 	statements   int
 	// stepUp is whether the route first finds an approval and uses it up, in two batches of their own.
 	stepUp bool
+	// sessionExempt is whether the person at a session is not asked, whoever else is.
+	sessionExempt bool
 }
 
 // TestDefaultUserKeysAndAgentsAtTheRevokingRoutes is the permission-confusion
@@ -336,11 +338,11 @@ func TestDefaultUserKeysAndAgentsAtTheRevokingRoutes(t *testing.T) {
 	t.Parallel()
 
 	routes := []accessRoute{
-		{"rename an org", http.MethodPatch, "/api/org/" + someID, `{"name":"New"}`, scope.OrgUpdate, 3, true},
-		{"delete a sandbox", http.MethodDelete, "/api/org/" + someID, "", scope.SandboxRevoke, 4, true},
-		{"set member admin", http.MethodPatch, "/api/member/" + someID, `{"admin":true}`, scope.MemberUpdate, 4, true},
-		{"revoke a member", http.MethodDelete, "/api/member/" + someID, "", scope.MemberRevoke, 6, true},
-		{"revoke a user", http.MethodDelete, "/api/user/" + someID, "", scope.UserRevoke, 6, true},
+		{"rename an org", http.MethodPatch, "/api/org/" + someID, `{"name":"New"}`, scope.OrgUpdate, 3, true, false},
+		{"delete a sandbox", http.MethodDelete, "/api/org/" + someID, "", scope.SandboxRevoke, 4, true, true},
+		{"set member admin", http.MethodPatch, "/api/member/" + someID, `{"admin":true}`, scope.MemberUpdate, 4, true, false},
+		{"revoke a member", http.MethodDelete, "/api/member/" + someID, "", scope.MemberRevoke, 6, true, false},
+		{"revoke a user", http.MethodDelete, "/api/user/" + someID, "", scope.UserRevoke, 6, true, false},
 	}
 
 	everything := []scope.Scope{
@@ -454,7 +456,8 @@ func checkAccess(t *testing.T, route accessRoute, cred credentialCase, role stri
 	if want.calls == 2 {
 		results := batchOf(route.statements)
 
-		if route.stepUp {
+		// The person at a session is not asked to approve deleting their own sandbox.
+		if route.stepUp && (cred.keyScope != "" || !route.sessionExempt) {
 			script = append(script, approvedSteps()...)
 			calls += len(approvedSteps())
 		}

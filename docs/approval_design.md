@@ -12,6 +12,8 @@ A person's session, key or agent can be stolen, or run by software the person no
 
 **Anyone can own an approval, and the standing it needs is part of the request.** Anything that widens authority needs a person's confirmation, not only what administrators do. The request says whether its owner must be any account, an administrator of the organization it acts in, or a platform administrator, and what it acts on. The owner must hold that standing when the approval is asked for, decided and used, so an approval at one level never covers a request at another. Nobody approves on another's behalf, since that proves nothing about the owner's intent.
 
+**A route declares who it does not ask, and the default is everyone.** An approval exists to stop software acting for a person without them, so the person at a passkey session is spared it where they act on their own things, and an agent, a key or a token never is. Declaring it on the route keeps the table of routes the one place that says who is confirmed, and trusting a first-party agent is one more declaration. It skips the confirmation and nothing else: the request is still parsed, and every bound on what a credential may issue still applies. Authentication boundaries, such as adding a passkey, and an administrator's reach over others stay asked of everyone, since a stolen session is exactly what they guard against.
+
 **Platform authority is declared by the route, never inferred from the credential.** A platform administrator reaches every organization only through routes made for it, so intent is visible in the request, the audit trail and the approval screen.
 
 **An approval covers exactly one request, by one credential.** A route describes the request once, as a value built from what it parsed, and that one text is both shown to the approver and hashed with the owner, the asking credential, the standing, the target and the route. What the person reads is what is bound, and a sibling agent sending the identical request must ask for its own. The asker and the decider differ on purpose: the asker is usually software that must not be able to approve. Binding the credential does not bind the machine; a stolen credential can still spend its own approval first, which is for revocation and the other layers to bound.
@@ -26,6 +28,7 @@ A person's session, key or agent can be stolen, or run by software the person no
 
 ## Accepted costs
 
+- A stolen session can make keys and agents and delete its owner's sandboxes without a confirmation.
 - A failed or lost attempt after its approval was used needs a new approval; there is no retry and no idempotency.
 - An OAuth access token is replaced on refresh, and its approval goes with it.
 - The pending limit per owner is a coarse guard against a stolen credential filling the table; it also lets a compromised agent lock its owner out of new approvals until the old ones expire.

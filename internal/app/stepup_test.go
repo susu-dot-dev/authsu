@@ -36,6 +36,39 @@ type gatedRoute struct {
 	change string
 	// unaudited is true for a route whose write records no event of its own, so it has none to name the approval.
 	unaudited bool
+	// sessionExempt is true for a route the person at a session is not asked to approve, so a request of its own
+	// kind is made with a key, which is.
+	sessionExempt bool
+}
+
+// credential is how the route's approval is asked for: the person at a session where the route asks sessions, and a
+// user's own key where it exempts them, as that is the credential the route always asks.
+type credential struct {
+	step    step
+	request request
+}
+
+// asking signs in as the asker the route's approval is asked of.
+func (r gatedRoute) asking(t *testing.T) credential {
+	t.Helper()
+
+	if !r.sessionExempt {
+		signedIn := newSession(t, r.asker())
+
+		return credential{
+			step:    signedIn.activeSessionStep(r.role),
+			request: request{method: r.method, path: r.path, body: r.body, cookies: []*http.Cookie{signedIn.cookie}},
+		}
+	}
+
+	key := newAPIKey(t)
+
+	return credential{
+		step: key.keyStep(r.asker(), r.role, "", "", `["`+r.scope+`"]`),
+		request: request{
+			method: r.method, path: r.path, body: r.body, headers: key.headers,
+		},
+	}
 }
 
 // asker is the account that asks for the route.
@@ -61,7 +94,22 @@ func gatedTools() []gatedRoute {
 }
 
 func gatedRoutes() []gatedRoute {
-	return slices.Concat(plainGatedRoutes(), platformGatedRoutes(), ownGatedRoutes())
+	routes := slices.Concat(plainGatedRoutes(), platformGatedRoutes(), ownGatedRoutes())
+
+	for i := range routes {
+		routes[i].sessionExempt = slices.Contains(sessionExemptNames(), routes[i].name)
+	}
+
+	return routes
+}
+
+// sessionExemptNames are the gated routes the person at a session is not asked to approve: acting on their own keys,
+// agents and sandboxes. Everything else is confirmed whoever asks, so that what they hold over other people is.
+func sessionExemptNames() []string {
+	return []string{
+		"issue a key", "rename a key", "revoke a key", "create an agent", "change an agent", "revoke an agent",
+		"delete a sandbox",
+	}
 }
 
 // plainGatedRoutes are the routes of invitations, accounts, organizations and members for the caller's own reach.
@@ -222,13 +270,11 @@ func TestAGatedRouteWithoutAnApprovalWritesNothing(t *testing.T) {
 			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				signedIn := newSession(t, route.asker())
-				script := append([]step{signedIn.activeSessionStep(route.role)}, tc.steps...)
+				asking := route.asking(t)
+				script := append([]step{asking.step}, tc.steps...)
 
 				h := newHarness(t, fullEnv(), script...)
-				rec := h.do(request{
-					method: route.method, path: route.path, body: route.body, cookies: []*http.Cookie{signedIn.cookie},
-				})
+				rec := h.do(asking.request)
 
 				id := approvalNeeded(t, rec.Code, rec.Body.String())
 				if tc.wantID != "" && id != tc.wantID {
@@ -248,6 +294,83 @@ func TestAGatedRouteWithoutAnApprovalWritesNothing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// exemptRoutes are the gated routes the person at a session is not asked to approve.
+func exemptRoutes() []gatedRoute {
+	var out []gatedRoute
+
+	for _, route := range gatedRoutes() {
+		if route.sessionExempt {
+			out = append(out, route)
+		}
+	}
+
+	return out
+}
+
+// sessionAnswer is the database's answer to the write of a route a session is exempt from. Each is scripted as the
+// mcp tests script the same write, so the handler reads back what it expects and answers.
+func sessionAnswer(t *testing.T, change string) []store.Result {
+	t.Helper()
+
+	switch change {
+	case "INSERT INTO secrets":
+		return createBatch()
+	case "UPDATE api_keys", "UPDATE secrets":
+		return writtenThenRead(2, keyReadRow())
+	case "INSERT INTO agents":
+		return createdAgentBatch(`["default:agent"]`)
+	case agentChange:
+		return writtenThenRead(2, agentReadRow())
+	case "UPDATE agents":
+		return []store.Result{
+			{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: [][]any{agentReadRow()}},
+			{Changes: 1, Rows: nil},
+		}
+	case sandboxDeletion:
+		return []store.Result{
+			{Changes: 1, Rows: [][]any{{someID, "sandbox", "Box", adminID, int64(4_102_444_800), int64(1_700_000_000)}}},
+			{Changes: 1, Rows: nil}, {}, callerStanding(),
+		}
+	}
+
+	t.Fatalf("no answer scripted for %q", change)
+
+	return nil
+}
+
+// TestASessionIsNotAskedForAnApprovalOnItsOwnRoutes: through the real wiring, the person at a session reaches the
+// change of a route that exempts them with no approval looked up, stored or used, and the change is sent to the
+// database. The database is scripted with the session and the change alone, so any approval query would fail it.
+func TestASessionIsNotAskedForAnApprovalOnItsOwnRoutes(t *testing.T) {
+	t.Parallel()
+
+	for _, route := range exemptRoutes() {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+
+			signedIn := newSession(t, route.asker())
+			change := step{match: route.change, results: sessionAnswer(t, route.change), err: nil}
+			h := newHarness(t, fullEnv(), signedIn.activeSessionStep(route.role), change)
+
+			rec := h.do(request{
+				method: route.method, path: route.path, body: route.body, cookies: []*http.Cookie{signedIn.cookie},
+			})
+
+			if rec.Code >= http.StatusBadRequest {
+				t.Errorf("status = %d %s, want the change made for a session", rec.Code, rec.Body)
+			}
+
+			if h.ran(matchApproval) || h.ran(redeemApproval) || h.ran(insertApproval) {
+				t.Errorf("an approval was looked up, used or stored for a session")
+			}
+
+			if !h.ran(route.change) {
+				t.Errorf("the change did not run for a session")
+			}
+		})
 	}
 }
 
@@ -351,7 +474,7 @@ func TestAnApprovedRequestNamesTheApprovalInTheEventOfItsChange(t *testing.T) {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
 
-			signedIn := newSession(t, route.asker())
+			asking := route.asking(t)
 			results := batchOf(7)
 			if route.change == agentChange {
 				// A change of an agent ends with a read of the agent as left, which must be a row.
@@ -360,10 +483,9 @@ func TestAnApprovedRequestNamesTheApprovalInTheEventOfItsChange(t *testing.T) {
 
 			change := step{match: route.change, results: results, err: nil}
 
-			h := newHarness(t, fullEnv(), append([]step{signedIn.activeSessionStep(route.role)},
-				append(approvedSteps(), change)...)...)
+			h := newHarness(t, fullEnv(), append([]step{asking.step}, append(approvedSteps(), change)...)...)
 
-			h.do(request{method: route.method, path: route.path, body: route.body, cookies: []*http.Cookie{signedIn.cookie}})
+			h.do(asking.request)
 
 			calls := h.allCalls()
 			if len(calls) != 4 {

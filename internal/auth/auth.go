@@ -464,7 +464,8 @@ func (r *router) handle(route Route, call *Call) result.Result[httpapi.Response]
 		return route.Handle(call)
 	}
 
-	return route.Approved.run(call, route.Method+" "+route.Path, route.Approved.level, *r.steps)
+	return route.Approved.run(
+		call, route.Method+" "+route.Path, route.Approved.level, *r.steps, route.Approved.exempts(call.Principal))
 }
 
 // newCall builds the Call for req. Its id is not parsed yet.

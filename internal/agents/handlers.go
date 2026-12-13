@@ -75,12 +75,12 @@ func Routes(deps Deps) []auth.Route {
 	return []auth.Route{
 		declare(http.MethodGet, collectionPath, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), deps.list),
 		gated(http.MethodPost, collectionPath, auth.Needs(scope.AgentCreate).InSandbox().FromOAuth(),
-			auth.WithApproval(auth.LevelUser(), deps.parseCreateRequest, refuseAgent, deps.create)),
+			auth.WithApproval(auth.LevelUser(), deps.parseCreateRequest, refuseAgent, deps.create).Except(auth.Sessions)),
 		declare(http.MethodGet, itemPath, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), deps.get),
 		gated(http.MethodPatch, itemPath, auth.Needs(scope.AgentUpdate).FromOAuth(),
-			auth.WithApproval(auth.LevelUser(), parsePatchRequest, refuseAgent, deps.patch)),
+			auth.WithApproval(auth.LevelUser(), parsePatchRequest, refuseAgent, deps.patch).Except(auth.Sessions)),
 		gated(http.MethodDelete, itemPath, auth.Needs(scope.AgentRevoke).FromOAuth(),
-			auth.WithApproval(auth.LevelUser(), parseRevokeRequest, refuseAgent, deps.revoke)),
+			auth.WithApproval(auth.LevelUser(), parseRevokeRequest, refuseAgent, deps.revoke).Except(auth.Sessions)),
 	}
 }
 

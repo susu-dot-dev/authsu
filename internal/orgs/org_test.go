@@ -283,8 +283,9 @@ func TestDeleteSandbox(t *testing.T) {
 	t.Parallel()
 
 	target := "/api/org/" + orgID
-	call := fmt.Sprintf("DeleteSandbox id=%s caller=%s override=false at=%d audit=%s target=%s approval=%s", orgID,
-		userID, now, store.EventOrgDelete, orgID, approvalID)
+	// The person at a session is not asked for an approval to delete their own sandbox, so the write names none.
+	call := fmt.Sprintf("DeleteSandbox id=%s caller=%s override=false at=%d audit=%s target=%s approval=", orgID,
+		userID, now, store.EventOrgDelete, orgID)
 
 	cases := []routeCase{
 		{name: "a sandbox is deleted", method: http.MethodDelete, target: target,

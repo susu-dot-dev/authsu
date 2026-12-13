@@ -21,16 +21,17 @@ func TestRouteDeclarations(t *testing.T) {
 	want := []struct {
 		method, path string
 		access       auth.Access
-		// gated is whether the route needs the owner's approval, at the user level.
-		gated   bool
-		maxBody int64
-		media   httpapi.Media
+		// gated is whether the route needs the owner's approval, at the user level. sessionExempt is whether the
+		// person at a session is not asked for it.
+		gated, sessionExempt bool
+		maxBody              int64
+		media                httpapi.Media
 	}{
-		{http.MethodGet, "/api/agent", auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), false, agents.MaxBody, 0},
-		{http.MethodPost, "/api/agent", auth.Needs(scope.AgentCreate).InSandbox().FromOAuth(), true, agents.MaxBody, 0},
-		{http.MethodGet, itemPattern, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), false, agents.MaxBody, 0},
-		{http.MethodPatch, itemPattern, auth.Needs(scope.AgentUpdate).FromOAuth(), true, agents.MaxBody, 0},
-		{http.MethodDelete, itemPattern, auth.Needs(scope.AgentRevoke).FromOAuth(), true, agents.MaxBody, 0},
+		{http.MethodGet, "/api/agent", auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), false, false, agents.MaxBody, 0},
+		{http.MethodPost, "/api/agent", auth.Needs(scope.AgentCreate).InSandbox().FromOAuth(), true, true, agents.MaxBody, 0},
+		{http.MethodGet, itemPattern, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), false, false, agents.MaxBody, 0},
+		{http.MethodPatch, itemPattern, auth.Needs(scope.AgentUpdate).FromOAuth(), true, true, agents.MaxBody, 0},
+		{http.MethodDelete, itemPattern, auth.Needs(scope.AgentRevoke).FromOAuth(), true, true, agents.MaxBody, 0},
 	}
 
 	routes := agents.Routes(newRig(t).deps())
@@ -50,7 +51,8 @@ func TestRouteDeclarations(t *testing.T) {
 				t.Fatalf("no route %s %s in %+v", expected.method, expected.path, routes)
 			}
 
-			checkDeclared(t, routes[at], expected.access, expected.gated, expected.maxBody, expected.media)
+			checkDeclared(t, routes[at], expected.access, expected.gated, expected.sessionExempt,
+				expected.maxBody, expected.media)
 		})
 	}
 }
@@ -59,7 +61,7 @@ func TestRouteDeclarations(t *testing.T) {
 //
 //nolint:cyclop // each check is one assertion about one route
 func checkDeclared(
-	t *testing.T, route auth.Route, access auth.Access, gated bool, maxBody int64, wantMedia httpapi.Media,
+	t *testing.T, route auth.Route, access auth.Access, gated, sessionExempt bool, maxBody int64, wantMedia httpapi.Media,
 ) {
 	t.Helper()
 
@@ -91,6 +93,10 @@ func checkDeclared(
 
 	if (route.Approved != nil) != gated || route.Approved != nil && route.Approved.Level() != "user" {
 		t.Errorf("gated = %t, want %t at the user level", route.Approved != nil, gated)
+	}
+
+	if gated && route.Approved.SessionExempt() != sessionExempt {
+		t.Errorf("SessionExempt = %t, want %t", route.Approved.SessionExempt(), sessionExempt)
 	}
 }
 

@@ -437,6 +437,54 @@ func (r *rig) serve(req request) *httptest.ResponseRecorder {
 	return rec
 }
 
+// asAsker sends the route as a credential the approval gate always asks: a user's own key holding the route's scope,
+// or an administrator's for a route of the platform copy. A test of the approval's mechanics presents it, since the
+// person at a session is not asked for a route they are exempt from.
+func (r *rig) asAsker(route catalogRoute, target, body string) *httptest.ResponseRecorder {
+	r.t.Helper()
+
+	role := roleMember
+	if route.admin {
+		role = roleAdmin
+	}
+
+	header := r.signInKey(keySpec{scope: scope.List{string(route.scope)}, role: role})
+
+	return r.serve(request{method: route.method, target: target, body: body, authorization: header})
+}
+
+// asOwner sends method target with body as the account that asks for it, the way the gate asks it. A route the person
+// at a session is exempt from is sent as a user's own key, which the gate always asks; every other is sent as the
+// session of an administrator.
+func (r *rig) asOwner(method, target, body string) *httptest.ResponseRecorder {
+	r.t.Helper()
+
+	if route, exempt := sessionExemptRoute(method, target); exempt {
+		return r.asAsker(route, target, body)
+	}
+
+	return r.as(r.signIn(userID, roleAdmin), method, target, body)
+}
+
+// sessionExemptRoute is the catalog route a request is for when the person at a session is exempt from it. A request
+// is for a route when it has its method and the shape of its path, whichever id the path names.
+func sessionExemptRoute(method, target string) (catalogRoute, bool) {
+	for _, route := range catalog() {
+		if route.sessionExempt && route.method == method && pathMatches(route.path, target) {
+			return route, true
+		}
+	}
+
+	return catalogRoute{}, false
+}
+
+// pathMatches is whether target is the pattern with its {id} wildcard filled in.
+func pathMatches(pattern, target string) bool {
+	prefix, _, _ := strings.Cut(pattern, "{id}")
+
+	return strings.HasPrefix(target, prefix) && !strings.Contains(target[len(prefix):], "/")
+}
+
 // as sends method target with body, signed in as cookie.
 func (r *rig) as(cookie *http.Cookie, method, target, body string) *httptest.ResponseRecorder {
 	r.t.Helper()

@@ -1022,9 +1022,8 @@ func TestAgentCreateWritesWhatTheSchemaAccepts(t *testing.T) {
 	t.Parallel()
 
 	signedIn := newSession(t, memberID)
-	script := append([]step{signedIn.activeSessionStep(roleMember)}, approvedSteps()...)
-	h := newHarness(t, fullEnv(),
-		append(script, step{match: "INSERT INTO agents", results: createdAgentBatch(`["default:agent"]`), err: nil})...)
+	h := newHarness(t, fullEnv(), signedIn.activeSessionStep(roleMember),
+		step{match: "INSERT INTO agents", results: createdAgentBatch(`["default:agent"]`), err: nil})
 
 	pair := newClientKeyPair(t)
 	rec := h.do(request{
@@ -1090,9 +1089,8 @@ func createAgentForBearer(t *testing.T) (*harness, bearerCreated, []store.Statem
 	t.Helper()
 
 	signedIn := newSession(t, memberID)
-	script := append([]step{signedIn.activeSessionStep(roleMember)}, approvedSteps()...)
-	h := newHarness(t, fullEnv(),
-		append(script, step{match: "INSERT INTO agents", results: createdAgentBatch(`["default:agent"]`), err: nil})...)
+	h := newHarness(t, fullEnv(), signedIn.activeSessionStep(roleMember),
+		step{match: "INSERT INTO agents", results: createdAgentBatch(`["default:agent"]`), err: nil})
 
 	pair := newClientKeyPair(t)
 	rec := h.do(request{
