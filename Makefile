@@ -75,8 +75,8 @@ test-policy: ## Policy matrix over every combination, not just every distinct si
 	POLICY_MATRIX=all go test -count=1 -run 'AgreeWithThePolicyModel' ./internal/store/
 
 .PHONY: coverage
-coverage: ## Unit tests + 100% coverage gate (honours // coverage:ignore: <reason>)
-	go test -covermode=atomic -coverprofile=$(COVER_OUT) ./...
+coverage: ## Unit tests (race detector on, policy matrix left to CI) + 100% coverage gate (honours // coverage:ignore: <reason>)
+	go test -short -race -covermode=atomic -coverprofile=$(COVER_OUT) ./...
 	go run ./scripts/covgate -profile $(COVER_OUT)
 
 .PHONY: coverage-html
@@ -179,7 +179,7 @@ clean: ## Remove build outputs
 # ---- aggregate --------------------------------------------------------------
 
 .PHONY: check
-check: check-tools fmt-check tidy-check vet lint test coverage ## Fast pre-commit gate (no wasm build, no e2e)
+check: check-tools fmt-check tidy-check vet lint coverage ## Fast pre-commit gate (no wasm build, no e2e)
 
 .PHONY: ci
 ci: check test-policy size test-e2e ## Everything CI runs

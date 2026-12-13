@@ -236,6 +236,7 @@ func pmSame(got, want error, actorRevoked bool) bool {
 // says it changes: the target when allowed, and nothing at all otherwise.
 func TestRevokeAgreesWithThePolicyModel(t *testing.T) {
 	t.Parallel()
+	pmSkipWhenShort(t)
 
 	worlds := pmWorlds()
 
@@ -289,6 +290,15 @@ func checkWorld(t *testing.T, db testDB, world pmWorld, byMember bool, seen map[
 // pmExhaustive is whether to run every world, even those that repeat a situation: set
 // POLICY_MATRIX=all. CI runs the default, which covers every distinct situation.
 func pmExhaustive() bool { return os.Getenv("POLICY_MATRIX") == "all" }
+
+// pmSkipWhenShort leaves the matrix to CI under -short, which is what the local gate runs.
+func pmSkipWhenShort(t *testing.T) {
+	t.Helper()
+
+	if testing.Short() {
+		t.Skip("the policy matrix runs in CI; run `make test-policy` to run it here")
+	}
+}
 
 // situation is everything the policy can depend on for one revocation, as a key: the actor's
 // and the target's traits, how they relate, whether the credential overrides, and whether another
@@ -386,6 +396,7 @@ func pmOrgError(want pmOrgOutcome) error {
 // organizations a lookup does.
 func TestOrganizationOperationsAgreeWithThePolicyModel(t *testing.T) {
 	t.Parallel()
+	pmSkipWhenShort(t)
 
 	worlds := pmWorlds()
 
@@ -500,6 +511,7 @@ func checkOrgList(t *testing.T, db testDB, world pmWorld, actor int, overrides b
 // world, and requires promoting and demoting to be refused as the model refuses an organization write.
 func TestPromotionAgreesWithThePolicyModel(t *testing.T) {
 	t.Parallel()
+	pmSkipWhenShort(t)
 
 	worlds := pmWorlds()
 
