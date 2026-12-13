@@ -14,6 +14,8 @@ const (
 	caseEmpty   = "empty"
 	caseAbsent  = "absent"
 	caseNull    = "null"
+	caseNone    = "none"
+	spriteCat   = "sprite:courier"
 	caseShort   = "short"
 	caseUpper   = "upper case"
 	caseTooLong = "too long"
@@ -23,13 +25,15 @@ func TestParsePictureValid(t *testing.T) {
 	t.Parallel()
 
 	valid := []string{
-		"sprite:courier",
+		spriteCat,
 		"sprite:" + strings.Repeat("a", input.MaxSpriteBytes),
 		"sprite:a_b-09",
 		"monogram:cobalt:AK",
 		"monogram:sumi-ink:A",
 		"monogram:" + strings.Repeat("t", input.MaxMonogramThemeBytes) + ":123",
 		"monogram:twilight:\u00e9",
+		input.LibraryPrefix + "01900000-0000-7000-8000-0000000c0101",
+		input.LibraryPrefix + "01234567-89ab-cdef-0123-456789abcdef",
 	}
 
 	for _, raw := range valid {
@@ -59,6 +63,14 @@ func TestParsePictureInvalid(t *testing.T) {
 		{caseTooLong, "sprite:" + strings.Repeat("a", input.MaxPictureBytes)},
 		{"unknown prefix", "emoji:smile"},
 		{"upload refused", "upload:0123456789abcdef0123456789abcdef"},
+		{"library without an id", "picture:"},
+		{"library with a token, not an id", "picture:0123456789abcdef0123456789abcdef"},
+		{"library with an upper-case id", "picture:01234567-89AB-CDEF-0123-456789ABCDEF"},
+		{"library with a short id", "picture:01234567-89ab-cdef-0123-456789abcde"},
+		{"library with a long id", "picture:01234567-89ab-cdef-0123-456789abcdef0"},
+		{"library with a path", "picture:../01234567-89ab-cdef-0123-4567"},
+		{"library with a trailing space", "picture:01234567-89ab-cdef-0123-456789abcdef "},
+		{"library prefix in the wrong case", "Picture:01234567-89ab-cdef-0123-456789abcdef"},
 		{"sprite empty", "sprite:"},
 		{"sprite too long", "sprite:" + strings.Repeat("a", input.MaxSpriteBytes+1)},
 		{"sprite uppercase", "sprite:Courier"},
@@ -215,9 +227,9 @@ func TestParsePictureToken(t *testing.T) {
 	}
 }
 
-// TestUploadsAreNeverClientSettable pins the server-issued prefix to what the
-// parser refuses: a descriptor media treats as an upload must not parse.
-func TestUploadsAreNeverClientSettable(t *testing.T) {
+// TestStoredObjectDescriptorsAreNeverClientSettable pins the descriptor a reader shows for an uploaded picture to what
+// the parser refuses: a client names a library picture by its id and never by the token its objects are stored under.
+func TestStoredObjectDescriptorsAreNeverClientSettable(t *testing.T) {
 	t.Parallel()
 
 	for _, raw := range []string{media.UploadPrefix + token, media.UploadPrefix, media.UploadPrefix + "x"} {
@@ -226,4 +238,121 @@ func TestUploadsAreNeverClientSettable(t *testing.T) {
 			t.Errorf("ParsePicture(%q) = %v, want %q", raw, err, input.CodeInvalidPicture)
 		}
 	}
+}
+
+const libraryPictureID = "01234567-89ab-cdef-0123-456789abcdef"
+
+// The stored shapes a descriptor takes: a library picture is its id in the one place and a built-in picture its
+// descriptor in the other, never both.
+func storedInLibrary() input.Stored { return input.Stored{Descriptor: "", LibraryID: libraryPictureID} }
+func storedBuiltIn() input.Stored   { return input.Stored{Descriptor: spriteCat, LibraryID: ""} }
+func storedNothing() input.Stored   { return input.Stored{Descriptor: "", LibraryID: ""} }
+
+// TestLibraryPicturePatchValues: a patch hands the store its value only when it sets one, and as the one shape.
+func TestLibraryPicturePatchValues(t *testing.T) {
+	t.Parallel()
+
+	library := input.LibraryPrefix + libraryPictureID
+	sprite := spriteCat
+
+	for _, tt := range []struct {
+		name    string
+		present bool
+		raw     *string
+		want    string
+		state   input.PatchState
+		stored  input.Stored
+	}{
+		{"set to a library picture", true, &library, library, input.PatchSet, storedInLibrary()},
+		{"set to a sprite", true, &sprite, sprite, input.PatchSet, storedBuiltIn()},
+		{caseNull, true, nil, "", input.PatchNull, storedNothing()},
+		{caseAbsent, false, &library, "", input.PatchAbsent, storedNothing()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			patch, err := input.ParsePicturePatch(tt.present, tt.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if patch.State() != tt.state || patch.Value() != tt.want {
+				t.Errorf("patch = (%v, %q), want (%v, %q)", patch.State(), patch.Value(), tt.state, tt.want)
+			}
+
+			if patch.Stored() != tt.stored {
+				t.Errorf("stored = %+v, want %+v", patch.Stored(), tt.stored)
+			}
+		})
+	}
+}
+
+// TestLibraryPictureValues: a library picture is held as exactly the descriptor the client sent, and handed to the
+// store as its id.
+func TestLibraryPictureValues(t *testing.T) {
+	t.Parallel()
+
+	library := input.LibraryPrefix + libraryPictureID
+	sprite := spriteCat
+
+	for _, tt := range []struct {
+		name   string
+		raw    *string
+		want   string
+		stored input.Stored
+	}{
+		{"a library picture", &library, library, storedInLibrary()},
+		{"a sprite", &sprite, sprite, storedBuiltIn()},
+		{caseNone, nil, "", storedNothing()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			parsed, err := input.ParseOptionalPicture(tt.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if parsed.String() != tt.want {
+				t.Errorf("String() = %q, want %q", parsed.String(), tt.want)
+			}
+
+			if parsed.Stored() != tt.stored {
+				t.Errorf("stored = %+v, want %+v", parsed.Stored(), tt.stored)
+			}
+		})
+	}
+}
+
+// FuzzParsePicture holds an accepted descriptor to its one spelling, and a refused one to the type's code.
+func FuzzParsePicture(f *testing.F) {
+	for _, seed := range []string{
+		"", spriteCat, "monogram:cobalt:AK", input.LibraryPrefix + "01234567-89ab-cdef-0123-456789abcdef",
+		media.UploadPrefix + token, "picture:", "picture:x",
+	} {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, raw string) {
+		got, err := input.ParsePicture(raw)
+		if err != nil {
+			if apierr.As(err).Code != input.CodeInvalidPicture {
+				t.Fatalf("code = %q for %q", apierr.As(err).Code, raw)
+			}
+
+			return
+		}
+
+		if got.String() != raw {
+			t.Fatalf("accepted %q but holds %q", raw, got.String())
+		}
+
+		if id, ok := strings.CutPrefix(raw, input.LibraryPrefix); ok && !input.CanonicalUUID(id) {
+			t.Fatalf("accepted a library picture whose id %q is not an id", id)
+		}
+
+		if strings.HasPrefix(raw, media.UploadPrefix) {
+			t.Fatalf("accepted the stored-object descriptor %q", raw)
+		}
+	})
 }

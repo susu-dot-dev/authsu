@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
-	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/scope"
@@ -38,15 +37,11 @@ type Store interface {
 	// store.ErrConflict.
 	CreateAgent(ctx context.Context, agent store.NewAgent) (store.CreatedAgent, error)
 	// PatchAgent applies a patch as one batch and returns the agent as the batch
-	// left it (a revoked agent is unchanged), or store.ErrNotFound or
-	// store.ErrConflict.
+	// left it (a revoked agent is unchanged), or store.ErrNotFound,
+	// store.ErrPictureNotFound or store.ErrConflict.
 	PatchAgent(
 		ctx context.Context, owner string, id input.ID, patch store.AgentPatch, now time.Time, audit store.Audit,
-	) (store.PatchedAgent, error)
-	// SetAgentPicture atomically replaces or clears an active agent's picture descriptor.
-	SetAgentPicture(
-		ctx context.Context, owner string, id input.ID, picture string, now time.Time, audit store.Audit,
-	) (store.PatchedAgent, error)
+	) (store.Agent, error)
 	// RevokeAgent revokes an agent and its keys, or returns store.ErrNotFound.
 	RevokeAgent(ctx context.Context, owner string, id input.ID, now time.Time, audit store.Audit) (store.Agent, error)
 }
@@ -67,15 +62,6 @@ type Deps struct {
 
 	// Seal seals the first key's token to the caller's public key.
 	Seal auth.Sealer
-
-	// Log records background picture cleanup failures.
-	Log httpapi.Logger
-
-	// Blobs stores uploaded agent picture variants.
-	Blobs media.BlobStore
-
-	// Images validates and resizes uploaded agent pictures.
-	Images media.ImageProcessor
 }
 
 // Status is derived from the row, never stored.

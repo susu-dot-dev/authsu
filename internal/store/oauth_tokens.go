@@ -99,7 +99,8 @@ const exchangedReturningRest = `,
   (SELECT g.auth_time FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS auth_time,
   (SELECT u.name FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS name,
   (SELECT u.email FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS email,
-  (SELECT u.picture FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS picture,
+  (SELECT ` + shownColleaguePicture + ` FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id
+   WHERE g.id = secrets.id) AS picture,
   (SELECT u.org_id FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id`
 
 const grantScopeReturning = `(SELECT g.scope FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS scope`

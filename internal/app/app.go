@@ -25,6 +25,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/oauth"
 	"github.com/susu-dot-dev/authsu/internal/orgs"
+	"github.com/susu-dot-dev/authsu/internal/pictures"
 	"github.com/susu-dot-dev/authsu/internal/profile"
 	"github.com/susu-dot-dev/authsu/internal/registration"
 	"github.com/susu-dot-dev/authsu/internal/result"
@@ -82,7 +83,7 @@ func NewHandler(platform Platform) http.Handler {
 		session.Routes(session.Deps{Store: db, Now: time.Now}),
 		agents.Routes(agents.Deps{
 			Store: db, Now: time.Now, NewID: newID, Entropy: rand.Reader, IssueAPIKey: auth.IssueAPIKey,
-			Seal: seal.Seal, Log: platform.Log, Blobs: platform.Blobs, Images: platform.Images,
+			Seal: seal.Seal,
 		}),
 		keys.Routes(keys.Deps{
 			Store: db, Now: time.Now, NewID: newID, Entropy: rand.Reader, IssueUserAPIKey: auth.IssueUserAPIKey,
@@ -90,12 +91,13 @@ func NewHandler(platform Platform) http.Handler {
 		}),
 		invitations.Routes(invitations.Deps{Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, Seal: seal.Seal}),
 		users.Routes(users.Deps{Store: db, Now: time.Now}),
-		profile.Routes(profile.Deps{
+		profile.Routes(profile.Deps{Store: db, Now: time.Now}),
+		pictures.Routes(pictures.Deps{
 			Store: db, Blobs: platform.Blobs, Images: platform.Images,
-			Now: time.Now, Entropy: rand.Reader, Log: platform.Log,
+			Now: time.Now, NewID: newID, Entropy: rand.Reader, Log: platform.Log,
 		}),
 		stepup.Routes(stepup.Deps{Store: db, Now: time.Now, Entropy: rand.Reader}),
-		orgs.Routes(orgs.Deps{Store: db, Now: time.Now, NewID: newID, Blobs: platform.Blobs, Log: platform.Log}),
+		orgs.Routes(orgs.Deps{Store: db, Now: time.Now, NewID: newID}),
 		oauth.Routes(oauth.Deps{
 			Store: db, Resources: audience.Select, Fetch: platform.Fetch, Now: time.Now, Entropy: rand.Reader,
 			NewID: newID, MaxAgents: agents.MaxAgentsPerUser, Log: platform.Log,

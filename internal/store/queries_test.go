@@ -240,8 +240,9 @@ func TestQueriesAreFound(t *testing.T) {
 		"grantRevokeQuery", "grantRevokeAccessQuery",
 		"rotateCodeQuery", "rotateRefreshQuery", "replaceAccessQuery", "insertAccessSecretQuery",
 		"insertAccessRowQuery", "introspectQuery", "resolveAPIAccessTokenQuery", "resolveAccessTokenQuery",
-		"userIdentityQuery", "getProfileQuery", "previousUserPictureQuery", "updateProfileQuery",
-		"agentPreviousPictureQuery", "agentPatchPictureQuery", "sandboxAgentPicturesQuery",
+		"userIdentityQuery", "getProfileQuery", "updateProfileQuery",
+		"agentPatchPictureQuery", "listPicturesQuery", "getPictureQuery", "insertPictureQuery",
+		"pictureStandingQuery", "deletePictureQuery",
 		"revokeRefreshTokenQuery", "revokeRefreshAccessQuery",
 		"revokeAccessTokenQuery", "supersedeGrantQuery", "supersedeAccessQuery",
 		"insertSandboxQuery", "insertCreatorAdminQuery", "callerStandingQuery", "getOrgQuery",
@@ -264,6 +265,10 @@ var mayDelete = map[string]string{
 
 	// A recovery removes the account's other passkeys, and the sessions they started go with them.
 	"deleteOtherCredentialsQuery": "credentials",
+
+	// A picture of the library is deleted for real: its objects go with it, and nothing refers to it, since the
+	// delete is refused while a profile or an agent shows it.
+	"deletePictureQuery": "pictures",
 
 	// A sandbox is the only organization ever deleted; an administrator row goes when its
 	// member is demoted.
@@ -994,12 +999,16 @@ func pictureOperations(t *testing.T) map[string]func(*store.Store) {
 		"UpdateProfile": func(s *store.Store) {
 			_, _ = s.UpdateProfile(ctx, "user-id", store.ProfilePatch{}, farthest, anEvent(store.EventProfileUpdate))
 		},
-		"SetUserPicture": func(s *store.Store) {
-			_, _ = s.SetUserPicture(ctx, "user-id", "sprite:courier", farthest, anEvent(store.EventProfileUpdate))
+		"ListPictures": func(s *store.Store) { _, _ = s.ListPictures(ctx, "owner", input.Cursor{}, input.PageLimit{}) },
+		"GetPicture":   func(s *store.Store) { _, _ = s.GetPicture(ctx, "owner", agentID) },
+		"CreatePicture": func(s *store.Store) {
+			_, _ = s.CreatePicture(ctx, store.NewPicture{
+				ID: "id", Owner: "owner", Token: "token", MaxHeld: 50, CreatedAt: farthest,
+				Audit: anEvent(store.EventPictureCreate),
+			})
 		},
-		"SetAgentPicture": func(s *store.Store) {
-			_, _ = s.SetAgentPicture(
-				ctx, "owner", agentID, "sprite:courier", farthest, anEvent(store.EventAgentPictureUpdate))
+		"DeletePicture": func(s *store.Store) {
+			_, _ = s.DeletePicture(ctx, "owner", agentID, farthest, anEvent(store.EventPictureDelete))
 		},
 	}
 }

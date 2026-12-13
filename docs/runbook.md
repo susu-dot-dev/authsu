@@ -93,10 +93,11 @@ Conventions for writing migrations are in [DATABASE.md](DATABASE.md). Applying t
 
 ## Pictures storage and resizing
 
-Uploaded profile pictures require an R2 bucket (`PICTURES`) and a Cloudflare Images binding (`IMAGES`), both declared in `wrangler.jsonc`:
+Uploaded pictures require an R2 bucket (`PICTURES`) and a Cloudflare Images binding (`IMAGES`), both declared in `wrangler.jsonc`:
 
 - **Production R2 bucket:** create `authsu-pictures` once before the first deploy that serves picture uploads (`npx wrangler r2 bucket create authsu-pictures`). Keep the bucket private with no public `r2.dev` or custom domain; the Worker serves variants through its own endpoints with immutable cache and security headers.
 - **Images binding:** Cloudflare Workers serves the `IMAGES` binding in production automatically once declared in `wrangler.jsonc`. Locally (`make dev` and e2e), Miniflare simulates both `PICTURES` and `IMAGES` in memory/local state.
+- **Existing uploads:** pictures uploaded before the picture library are not in it. Their owners keep seeing them but cannot list or delete them, and replacing one leaves its objects in the bucket (delete `pictures/<token>/` by hand if the space matters). Uploading the image again brings it into the library.
 
 ## Deploying
 

@@ -57,7 +57,7 @@ func readUser(r *row) User {
 
 // listUsersQuery never selects the user handle.
 const listUsersQuery = `
-SELECT id, role, invitation_id, name, email, picture, revoked_at, created_at
+SELECT id, role, invitation_id, name, email, ` + shownUserPicture + ` AS picture, revoked_at, created_at
 FROM users
 WHERE id < ?1
 ORDER BY id DESC
@@ -85,7 +85,7 @@ func (s *Store) ListUsers(ctx context.Context, cursor input.Cursor, limit input.
 }
 
 const getUserQuery = `
-SELECT id, role, invitation_id, name, email, picture, revoked_at, created_at
+SELECT id, role, invitation_id, name, email, ` + shownUserPicture + ` AS picture, revoked_at, created_at
 FROM users
 WHERE id = ?`
 
@@ -106,7 +106,7 @@ type Identity struct {
 // userIdentityQuery keeps the revocation condition in the read, so an account
 // revoked after its credential was resolved is not described.
 const userIdentityQuery = `
-SELECT name, email, picture
+SELECT name, email, ` + shownUserPicture + ` AS picture
 FROM users
 WHERE id = ? AND revoked_at IS NULL`
 
@@ -138,7 +138,7 @@ func readProfile(r *row) Profile {
 }
 
 const getProfileQuery = `
-SELECT id, org_id, role, name, email, picture
+SELECT id, org_id, role, name, email, ` + shownUserPicture + ` AS picture
 FROM users
 WHERE id = ? AND revoked_at IS NULL`
 
@@ -155,76 +155,43 @@ type ProfilePatch struct {
 	Picture input.PicturePatch
 }
 
-// ProfileUpdate is the updated profile and the picture value replaced by the write.
-type ProfileUpdate struct {
-	Profile         Profile
-	PreviousPicture string
-}
-
-const previousUserPictureQuery = `SELECT picture FROM users WHERE id = ?1`
-
+// updateProfileQuery sets the picture only when ?3 is 1: ?4 is its built-in descriptor and ?5 the id of a library
+// picture, one of them empty. A library picture must be the user's own, judged in the write (userPatchPicture), and
+// one that is not fails NOT NULL on users.picture, which pictureShape reads.
 const updateProfileQuery = `
 UPDATE users
 SET name = COALESCE(?2, name),
-    picture = CASE WHEN ?3 = 1 THEN ?4 ELSE picture END
+    picture = CASE WHEN ?3 = 1 THEN ` + userPatchPicture + ` ELSE picture END,
+    picture_id = CASE WHEN ?3 = 1 THEN ` + userPatchPictureID + ` ELSE picture_id END
 WHERE id = ?1 AND revoked_at IS NULL
-RETURNING id, org_id, role, name, email, picture`
+RETURNING id, org_id, role, name, email, ` + shownUserPicture + ` AS picture`
 
-// UpdateProfile atomically updates the active user's name and/or picture and
-// returns the updated profile along with the prior picture descriptor.
+// UpdateProfile atomically updates the active user's name and/or picture and returns the updated profile. It
+// returns ErrAccountRevoked for an account that is revoked or unknown and ErrPictureNotFound when the patch sets a
+// library picture that is not the user's.
 func (s *Store) UpdateProfile(
 	ctx context.Context, userID string, patch ProfilePatch, now time.Time, audit Audit,
-) (ProfileUpdate, error) {
-	return s.updateUserProfile(ctx, userID, patch.Name, patch.Picture.State(), patch.Picture.Value(), now, audit)
-}
-
-// SetUserPicture atomically sets or clears the active user's picture descriptor
-// (including server-issued upload:<token> descriptors).
-func (s *Store) SetUserPicture(
-	ctx context.Context, userID, picture string, now time.Time, audit Audit,
-) (ProfileUpdate, error) {
-	state := input.PatchNull
-	if picture != "" {
-		state = input.PatchSet
-	}
-
-	return s.updateUserProfile(ctx, userID, nil, state, picture, now, audit)
-}
-
-func (s *Store) updateUserProfile(
-	ctx context.Context, userID string, name *input.AccountName, picState input.PatchState, picVal string,
-	now time.Time, audit Audit,
-) (ProfileUpdate, error) {
+) (Profile, error) {
 	o := op{failed: CodeUserUpdateFailed, rejected: CodeUserUpdateRejected, description: usersDescription}
 
 	var nameArg any
-	if name != nil {
-		nameArg = name.String()
+	if patch.Name != nil {
+		nameArg = patch.Name.String()
 	}
 
 	changePic := int64(0)
-	if picState != input.PatchAbsent {
+	if patch.Picture.State() != input.PatchAbsent {
 		changePic = 1
 	}
 
-	return outcome(s.runChecked(ctx, o,
-		Read(previousUserPictureQuery, userID),
-		Write(updateProfileQuery, userID, nameArg, changePic, picVal).Audited(audit, now),
-	).Then(func(results []Result) (ProfileUpdate, error) {
-		prev, err := outcome(lookup(results[0].Rows, o, func(r *row) string { return r.text() }))
-		if err != nil {
-			return ProfileUpdate{}, err
-		}
+	descriptor, library := pictureArgs(patch.Picture.Stored())
 
-		updated, err := wroteOr(o, results[1].Rows, readProfile, func() (Profile, error) {
-			return Profile{}, ErrAccountRevoked
-		})
-		if err != nil {
-			return ProfileUpdate{}, err
-		}
-
-		return ProfileUpdate{Profile: updated, PreviousPicture: prev.value}, nil
-	}))
+	return outcome(result.Of(s.run(ctx, o,
+		Write(updateProfileQuery, userID, nameArg, changePic, descriptor, library).Audited(audit, now))).
+		MapErr(func(err error) error { return pictureShape(err, userPictureColumn) }).
+		Then(func(results []Result) (Profile, error) {
+			return wroteOr(o, results[0].Rows, readProfile, func() (Profile, error) { return Profile{}, ErrAccountRevoked })
+		}))
 }
 
 // The conditions of revoking an account, over tu (the account's row) with ?1 its id, ?2 the
@@ -271,7 +238,8 @@ const revokeUserQuery = `
 UPDATE users AS tu
 SET revoked_at = COALESCE(tu.revoked_at, ?5)
 WHERE tu.id = ?1 AND ` + revokeAllowed + `
-RETURNING id, role, invitation_id, name, email, picture, revoked_at, created_at`
+RETURNING id, role, invitation_id, name, email, ` + shownUserPicture + ` AS picture, revoked_at,
+          created_at`
 
 // revokeUserSecretsQuery revokes the account's sessions, keys (its agents' included),
 // grants and their access tokens. It must run before revokeUserQuery: afterwards a
@@ -293,7 +261,7 @@ WHERE id IN (SELECT id FROM sessions WHERE user_id = ?1
 // from it, and must run before revokeUserQuery for the same reason. See docs/agents_design.md.
 const revokeUserAgentsQuery = `
 UPDATE agents
-SET revoked_at = ?5
+SET revoked_at = ?5, picture_id = NULL
 WHERE user_id = ?1
   AND revoked_at IS NULL
   AND EXISTS (SELECT 1 FROM users tu WHERE tu.id = ?1 AND ` + revokeAllowed + `)`

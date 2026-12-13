@@ -633,17 +633,17 @@ func TestDeleteSandbox(t *testing.T) {
 			return store.Org{}, fmt.Errorf("delete sandbox: %w", err)
 		}
 
-		return gone.Org, nil
+		return gone, nil
 	}
 
 	expires := longAt
 
-	// The batch is the pictures read, the delete, the statement that records its event, the organization's standing
-	// and the caller's, so the raw results are five.
+	// The batch is the delete, the statement that records its event, the organization's standing and the caller's,
+	// so the raw results are four.
 	const (
-		raw        = 5
-		deleted    = 1
-		standingAt = 3
+		raw        = 4
+		deleted    = 0
+		standingAt = 2
 	)
 
 	refused := func(of []any, admin int64) outcome {
@@ -693,12 +693,6 @@ func TestDeleteSandbox(t *testing.T) {
 		checkNumberedStatements(t, fake,
 			wantStatement{
 				fragments: append([]string{
-					"SELECT picture FROM agents WHERE sandbox_id = ?1 AND picture <> ''",
-				}, administersFragments...),
-				args: append(sessionArgs(orgTestID), store.OrgKindSandbox),
-			},
-			wantStatement{
-				fragments: append([]string{
 					"DELETE FROM orgs WHERE id = ?1 AND kind = ?5 AND",
 					"RETURNING id, kind, name, created_by, expires_at, created_at",
 				}, administersFragments...),
@@ -712,7 +706,7 @@ func TestDeleteSandbox(t *testing.T) {
 			callerStandingStatement(),
 		)
 
-		if query := squash(fake.calls[0][1].Query); strings.Contains(query, "expires_at >") {
+		if query := squash(fake.calls[0][0].Query); strings.Contains(query, "expires_at >") {
 			t.Errorf("the delete is conditioned on the expiry: %q", query)
 		}
 	})

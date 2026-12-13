@@ -216,7 +216,8 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 				// The subject's identity columns, read in the same statement, for the ID token.
 				"(SELECT u.name FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS name",
 				"(SELECT u.email FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS email",
-				"(SELECT u.picture FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS picture",
+				"(SELECT " + shownColleaguePictureFragment + " FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id " +
+					"WHERE g.id = secrets.id) AS picture",
 				// The subject's organization, in the same statement, for the ID token's oid.
 				"(SELECT u.org_id FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id",
 			},

@@ -958,6 +958,13 @@ func refusals() map[string]refusedCase {
 			wantBody:   errorBody("agent_limit_reached", "the account has the most active agents it may have"),
 			wantLogged: "agent_limit_reached",
 		},
+		"a picture that is not the user's": {
+			kinds: []clientKind{ordinary},
+			setup: func(r *rig, _, _ string) { r.store.failure = store.ErrPictureNotFound },
+			agent: newAgent("A"), wantStatus: http.StatusNotFound,
+			wantBody:   errorBody("picture_not_found", "no such picture"),
+			wantLogged: "picture_not_found",
+		},
 		"another user's agent":             another,
 		"an agent that is revoked":         revoked,
 		"an agent that does not exist":     missing,
@@ -1215,5 +1222,15 @@ func TestConsentBodyBound(t *testing.T) {
 
 	if over.Code != http.StatusRequestEntityTooLarge || len(r.store.calls) != 0 {
 		t.Errorf("a body over the cap = %d %s, want 413", over.Code, over.Body)
+	}
+}
+
+// TestThePictureNotFoundCodeIsTheStores: every route that refuses a picture that is not the caller's answers with the
+// one code, so a client can match on it whichever route said it.
+func TestThePictureNotFoundCodeIsTheStores(t *testing.T) {
+	t.Parallel()
+
+	if oauth.CodePictureNotFound != store.CodePictureNotFound {
+		t.Errorf("oauth says %q, the store says %q", oauth.CodePictureNotFound, store.CodePictureNotFound)
 	}
 }

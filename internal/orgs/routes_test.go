@@ -9,9 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/auth"
-	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/orgs"
 	"github.com/susu-dot-dev/authsu/internal/scope"
@@ -110,7 +108,6 @@ func TestRouteDeclarations(t *testing.T) {
 
 	declared := orgs.Routes(orgs.Deps{
 		Store: &fakeStore{}, Now: time.Now, NewID: func() string { return newID },
-		Blobs: &fakeBlobs{}, Log: noOrgLog,
 	})
 
 	cases := catalog()
@@ -200,14 +197,9 @@ func TestRoutesRefuseMissingDependencies(t *testing.T) {
 		name string
 		deps orgs.Deps
 	}{
-		{name: "no store", deps: orgs.Deps{Store: nil, Now: time.Now, NewID: id, Blobs: &fakeBlobs{}, Log: noOrgLog}},
-		{name: "no clock", deps: orgs.Deps{Store: &fakeStore{}, Now: nil, NewID: id, Blobs: &fakeBlobs{}, Log: noOrgLog}},
-		{
-			name: "no id source",
-			deps: orgs.Deps{Store: &fakeStore{}, Now: time.Now, NewID: nil, Blobs: &fakeBlobs{}, Log: noOrgLog},
-		},
-		{name: "no blobs", deps: orgs.Deps{Store: &fakeStore{}, Now: time.Now, NewID: id, Blobs: nil, Log: noOrgLog}},
-		{name: "no log", deps: orgs.Deps{Store: &fakeStore{}, Now: time.Now, NewID: id, Blobs: &fakeBlobs{}, Log: nil}},
+		{name: "no store", deps: orgs.Deps{Store: nil, Now: time.Now, NewID: id}},
+		{name: "no clock", deps: orgs.Deps{Store: &fakeStore{}, Now: nil, NewID: id}},
+		{name: "no id source", deps: orgs.Deps{Store: &fakeStore{}, Now: time.Now, NewID: nil}},
 		{name: "nothing", deps: orgs.Deps{}},
 	}
 
@@ -225,8 +217,6 @@ func TestRoutesRefuseMissingDependencies(t *testing.T) {
 		})
 	}
 }
-
-func noOrgLog(httpapi.Request, *apierr.Error) {}
 
 // outcome is what the boundary must answer a credential, by route kind.
 type outcome struct {

@@ -8,9 +8,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -43,12 +41,11 @@ type OrgStore interface {
 	// RenameOrg renames one, or returns store.ErrNotFound, store.ErrNotAdmin or
 	// store.ErrExpired.
 	RenameOrg(ctx context.Context, id input.ID, name input.OrgName, by store.Caller, now time.Time) (store.Org, error)
-	// DeleteSandbox deletes a sandbox and returns it as it was along with any
-	// picture descriptors held by its agents, or returns store.ErrNotFound,
-	// store.ErrNotAdmin or store.ErrNotSandbox.
+	// DeleteSandbox deletes a sandbox and returns it as it was, or returns
+	// store.ErrNotFound, store.ErrNotAdmin or store.ErrNotSandbox.
 	DeleteSandbox(
 		ctx context.Context, id input.ID, by store.Caller, now time.Time, audit store.Audit,
-	) (store.DeletedSandbox, error)
+	) (store.Org, error)
 }
 
 // MemberStore is the part of Store that is about the members of an organization.
@@ -81,8 +78,4 @@ type Deps struct {
 
 	// NewID returns a fresh UUIDv7 in canonical text form.
 	NewID func() string
-
-	Blobs media.BlobStore
-
-	Log httpapi.Logger
 }

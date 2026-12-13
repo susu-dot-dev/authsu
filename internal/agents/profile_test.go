@@ -2,41 +2,31 @@
 package agents_test
 
 import (
-	"bytes"
-	"image"
-	"image/color"
-	"image/png"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/susu-dot-dev/authsu/internal/agents"
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/media"
-	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
 const (
-	testPicToken = "0123456789abcdef0123456789abcdef"
-	jsonNull     = "null"
+	libPic1  = "01890000-0000-7000-8000-0000000000b1"
+	libPic2  = "01890000-0000-7000-8000-0000000000b2"
+	libTok1  = "0123456789abcdef0123456789abcdef"
+	libTok2  = "fedcba9876543210fedcba9876543210"
+	jsonNull = "null"
 )
 
-func makeAgentTestPNG(t *testing.T) []byte {
-	t.Helper()
-
-	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
-	img.Set(0, 0, color.RGBA{R: 10, G: 20, B: 30, A: 255})
-
-	var buf bytes.Buffer
-
-	err := png.Encode(&buf, img)
-	if err != nil {
-		t.Fatal(err)
+// libraryOf gives owner's library one picture: id and its token.
+func (r *rig) libraryOf(owner string, pictures map[string]string) {
+	if r.store.library == nil {
+		r.store.library = map[string]map[string]string{}
 	}
 
-	return buf.Bytes()
+	r.store.library[owner] = pictures
 }
 
 func TestCreateWithPicture(t *testing.T) {
@@ -49,11 +39,17 @@ func TestCreateWithPicture(t *testing.T) {
 		{"null", `{"name":"a","picture":null}`, ""},
 		{"sprite", `{"name":"a","picture":"sprite:courier"}`, "sprite:courier"},
 		{"monogram", `{"name":"a","picture":"monogram:cobalt:AK"}`, "monogram:cobalt:AK"},
+		{
+			"a library picture is shown as its url", `{"name":"a","picture":"picture:` + libPic1 + `"}`,
+			"https://auth.example.com/picture/" + libTok1 + "/256",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			rg := newRig(t)
+			rg.libraryOf(userA, map[string]string{libPic1: libTok1})
+
 			rec := rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection, tc.body)
 			if rec.Code != http.StatusCreated {
 				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
@@ -69,13 +65,42 @@ func TestCreateWithPicture(t *testing.T) {
 			}
 		})
 	}
+}
 
-	for _, bad := range []string{`{"name":"a","picture":""}`, `{"name":"a","picture":"upload:abc"}`} {
-		rg := newRig(t)
-		rec := rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection, bad)
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("create %s status = %d, want 400", bad, rec.Code)
-		}
+// TestCreateRefusesWhatItCannotShow: a picture is a descriptor the parser knows, and a library picture is one of the
+// owner's own. Nothing is written, and no key is issued, for any other.
+func TestCreateRefusesWhatItCannotShow(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, picture string
+		status        int
+		code          string
+	}{
+		{"an empty string", ``, http.StatusBadRequest, input.CodeInvalidPicture},
+		{"the stored object's descriptor", `upload:` + libTok1, http.StatusBadRequest, input.CodeInvalidPicture},
+		{"a token for an id", `picture:` + libTok1, http.StatusBadRequest, input.CodeInvalidPicture},
+		{"another account's picture", `picture:` + libPic2, http.StatusNotFound, agents.CodePictureNotFound},
+		{"an unknown picture", `picture:01890000-0000-7000-8000-0000000000ff`, http.StatusNotFound,
+			agents.CodePictureNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rg := newRig(t)
+			rg.libraryOf(userA, map[string]string{libPic1: libTok1})
+			rg.libraryOf(userB, map[string]string{libPic2: libTok2})
+
+			rec := rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection,
+				`{"name":"a","picture":"`+tc.picture+`"}`)
+			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
+				t.Fatalf("status = %d, body = %s; want %d %s", rec.Code, rec.Body.String(), tc.status, tc.code)
+			}
+
+			if len(rg.store.rows) != 0 || len(rg.issueCalls) > 1 {
+				t.Errorf("rows = %d, keys issued = %d; a refused create writes nothing", len(rg.store.rows), len(rg.issueCalls))
+			}
+		})
 	}
 }
 
@@ -84,158 +109,77 @@ func TestPatchWithPicture(t *testing.T) {
 
 	rg := newRig(t)
 	cookie := rg.signIn(userA, roleMember)
-	row := stored(agentA1, "a", 1_700_000_000, nil)
-	row.Picture = media.UploadPrefix + testPicToken
-	rg.seed(userA, row)
-	rg.blobs.items[media.ObjectKey(testPicToken, 64)] = media.Object{Body: []byte("s")}
-	rg.blobs.items[media.ObjectKey(testPicToken, 256)] = media.Object{Body: []byte("l")}
+	rg.seed(userA, stored(agentA1, "a", 1_700_000_000, nil))
+	rg.libraryOf(userA, map[string]string{libPic1: libTok1})
+	rg.libraryOf(userB, map[string]string{libPic2: libTok2})
 
-	rec := rg.as(cookie, http.MethodPatch, itemPrefix+agentA1, `{"picture":"sprite:cat"}`)
-	if rec.Code != http.StatusOK || agentFrom(t, rec).Picture != "sprite:cat" || len(rg.blobs.deleted) != 2 {
-		t.Fatalf("patch sprite: code=%d deleted=%v", rec.Code, rg.blobs.deleted)
-	}
-
-	rec = rg.as(cookie, http.MethodPatch, itemPrefix+agentA1, `{"picture":null}`)
-	if rec.Code != http.StatusOK || agentFrom(t, rec).Picture != "" {
-		t.Fatalf("patch null: code=%d pic=%q", rec.Code, agentFrom(t, rec).Picture)
-	}
-
-	rec = rg.as(cookie, http.MethodPatch, itemPrefix+agentA1, `{"picture":"upload:abc"}`)
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("patch upload prefix status = %d, want 400", rec.Code)
-	}
-}
-
-func (r *rig) putImage(cookie *http.Cookie, target string, body []byte) *httptest.ResponseRecorder {
-	req := httptest.NewRequestWithContext(r.t.Context(), http.MethodPut, target, bytes.NewReader(body))
-	req.Header.Set("Content-Type", "image/png")
-
-	req.AddCookie(cookie)
-
-	rec := httptest.NewRecorder()
-	r.handler.ServeHTTP(rec, req)
-
-	return rec
-}
-
-func TestPutAgentPicture(t *testing.T) {
-	t.Parallel()
-
-	rg := newRig(t)
-	cookie := rg.signIn(userA, roleMember)
-	row := stored(agentA1, "a", 1_700_000_000, nil)
-	row.Picture = media.UploadPrefix + testPicToken
-	rg.seed(userA, row)
-	pngBytes := makeAgentTestPNG(t)
-
-	rec := rg.putImage(cookie, itemPrefix+agentA1+"/picture", pngBytes)
-	if rec.Code != http.StatusOK || !strings.Contains(agentFrom(t, rec).Picture, "/picture/") ||
-		len(rg.blobs.deleted) != 2 {
-		t.Fatalf("put picture: code=%d body=%s deleted=%v", rec.Code, rec.Body.String(), rg.blobs.deleted)
-	}
-
-	rec = rg.putImage(cookie, itemPrefix+agentA1+"/picture", []byte("bad"))
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("bad image status = %d, want 400", rec.Code)
-	}
-
-	rg.blobs.deleted = nil
-	rec = rg.putImage(cookie, itemPrefix+agentB1+"/picture", pngBytes)
-	if rec.Code != http.StatusNotFound || len(rg.blobs.deleted) != 2 {
-		t.Errorf("missing agent put: code=%d deleted=%v", rec.Code, rg.blobs.deleted)
-	}
-
-	revoked := stored(agentB1, "rev", 1_700_000_000, new(int64(1_700_000_050)))
-	rg.seed(userA, revoked)
-	rg.blobs.deleted = nil
-	rec = rg.putImage(cookie, itemPrefix+agentB1+"/picture", pngBytes)
-	if rec.Code != http.StatusConflict || len(rg.blobs.deleted) != 2 {
-		t.Errorf("revoked put: code=%d deleted=%v", rec.Code, rg.blobs.deleted)
-	}
-}
-
-// TestAgentPictureStoreDown pins that a store failure on either picture route is
-// answered as one, and that an upload which was stored first is taken back.
-func TestAgentPictureStoreDown(t *testing.T) {
-	t.Parallel()
-
-	down := apierr.New(apierr.Unavailable, "db_down", "down")
-	target := itemPrefix + agentA1 + "/picture"
-
-	tests := []struct {
-		name string
-		do   func(rg *rig, cookie *http.Cookie) *httptest.ResponseRecorder
-		// wantDeleted is how many objects must have been deleted: the two the failed upload stored, or none for a
-		// clear, which deletes only after the write succeeds.
-		wantDeleted int
+	for _, tc := range []struct {
+		name, body, want string
+		status           int
 	}{
-		{
-			"put", func(rg *rig, cookie *http.Cookie) *httptest.ResponseRecorder {
-				return rg.putImage(cookie, target, makeAgentTestPNG(t))
-			}, len(media.Sizes()),
-		},
-		{
-			"delete", func(rg *rig, cookie *http.Cookie) *httptest.ResponseRecorder {
-				return rg.as(cookie, http.MethodDelete, target, "")
-			}, 0,
-		},
+		{"a library picture", `{"picture":"picture:` + libPic1 + `"}`, "https://auth.example.com/picture/" + libTok1 + "/256",
+			http.StatusOK},
+		{"a sprite replaces it", `{"picture":"sprite:cat"}`, "sprite:cat", http.StatusOK},
+		{"null clears it", `{"picture":` + jsonNull + `}`, "", http.StatusOK},
+		{"another account's picture", `{"picture":"picture:` + libPic2 + `"}`, "", http.StatusNotFound},
+		{"the stored object's descriptor", `{"picture":"upload:` + libTok1 + `"}`, "", http.StatusBadRequest},
+	} {
+		rec := rg.as(cookie, http.MethodPatch, itemPrefix+agentA1, tc.body)
+		if rec.Code != tc.status {
+			t.Fatalf("%s: status = %d, body = %s", tc.name, rec.Code, rec.Body.String())
+		}
+
+		if tc.status == http.StatusOK && agentFrom(t, rec).Picture != tc.want {
+			t.Errorf("%s: picture = %q, want %q", tc.name, agentFrom(t, rec).Picture, tc.want)
+		}
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			rg := newRig(t)
-			cookie := rg.signIn(userA, roleMember)
-			row := stored(agentA1, "a", 1_700_000_000, nil)
-			row.Picture = media.UploadPrefix + testPicToken
-			rg.seed(userA, row)
-			rg.store.failures[methodPicture] = down
-
-			rec := tt.do(rg, cookie)
-			if rec.Code != http.StatusServiceUnavailable {
-				t.Errorf("status = %d, want 503: %s", rec.Code, rec.Body.String())
-			}
-
-			if len(rg.blobs.deleted) != tt.wantDeleted {
-				t.Errorf("deleted = %v, want %d objects", rg.blobs.deleted, tt.wantDeleted)
-			}
-
-			if len(rg.blobs.items) != 0 {
-				t.Errorf("%d objects left stored: a failed write must leave none", len(rg.blobs.items))
-			}
-
-			if got := rg.store.rows[0].agent.Picture; got != media.UploadPrefix+testPicToken {
-				t.Errorf("picture = %q, want the existing one untouched", got)
-			}
-		})
+	if got := rg.store.rows[0].agent.Picture; got != "" {
+		t.Errorf("stored picture = %q after refused attaches and a clear, want none", got)
 	}
 }
 
-func TestDeleteAgentPicture(t *testing.T) {
+// TestPatchOfARevokedAgentKeepsItsPicture: a revoked agent is final, picture included.
+func TestPatchOfARevokedAgentKeepsItsPicture(t *testing.T) {
+	t.Parallel()
+
+	rg := newRig(t)
+	rg.seed(userA, stored(agentA1, "gone", 1_700_000_000, new(int64(1_700_000_050))))
+	rg.libraryOf(userA, map[string]string{libPic1: libTok1})
+
+	rec := rg.as(rg.signIn(userA, roleMember), http.MethodPatch, itemPrefix+agentA1, `{"picture":"picture:`+libPic1+`"}`)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("status = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPatchWithPictureStoreFailure(t *testing.T) {
+	t.Parallel()
+
+	rg := newRig(t)
+	rg.seed(userA, stored(agentA1, "a", 1_700_000_000, nil))
+	rg.store.failures[methodPatch] = apierr.New(apierr.Unavailable, "db_down", "down")
+
+	rec := rg.as(rg.signIn(userA, roleMember), http.MethodPatch, itemPrefix+agentA1, `{"picture":"sprite:cat"}`)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestThePictureRoutesAreGone: an agent's picture is set by naming a library picture in a create or a patch, so no
+// route of its own remains.
+func TestThePictureRoutesAreGone(t *testing.T) {
 	t.Parallel()
 
 	rg := newRig(t)
 	cookie := rg.signIn(userA, roleMember)
-	row := stored(agentA1, "a", 1_700_000_000, nil)
-	row.Picture = media.UploadPrefix + testPicToken
-	rg.seed(userA, row)
+	rg.seed(userA, stored(agentA1, "a", 1_700_000_000, nil))
 
-	rec := rg.as(cookie, http.MethodDelete, itemPrefix+agentA1+"/picture", "")
-	if rec.Code != http.StatusOK || agentFrom(t, rec).Picture != "" || len(rg.blobs.deleted) != 2 {
-		t.Errorf("delete picture: code=%d deleted=%v", rec.Code, rg.blobs.deleted)
-	}
-
-	rec = rg.as(cookie, http.MethodDelete, itemPrefix+agentB1+"/picture", "")
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("delete missing status = %d, want 404", rec.Code)
-	}
-
-	revoked := stored(agentB1, "rev", 1_700_000_000, new(int64(1_700_000_050)))
-	rg.seed(userA, revoked)
-	rec = rg.as(cookie, http.MethodDelete, itemPrefix+agentB1+"/picture", "")
-	if rec.Code != http.StatusConflict {
-		t.Errorf("revoked delete status = %d, want 409", rec.Code)
+	for _, method := range []string{http.MethodPut, http.MethodDelete, http.MethodPost, http.MethodGet} {
+		rec := rg.as(cookie, method, itemPrefix+agentA1+"/picture", "")
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s /picture status = %d, want 404 or 405", method, rec.Code)
+		}
 	}
 }
 
@@ -253,18 +197,11 @@ func TestAgentBadConfig(t *testing.T) {
 		{http.MethodGet, collection, ""},
 		{http.MethodGet, itemPrefix + agentA1, ""},
 		{http.MethodPatch, itemPrefix + agentA1, `{"name":"b"}`},
-		{http.MethodDelete, itemPrefix + agentA1 + "/picture", ""},
+		{http.MethodPost, collection, `{"name":"b"}`},
 		{http.MethodDelete, itemPrefix + agentA1, ""},
 	} {
 		if r := rg.as(cookie, tc.method, tc.target, tc.body); r.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s %s bad config = %d, want 503", tc.method, tc.target, r.Code)
 		}
 	}
-
-	if r := rg.putImage(cookie, itemPrefix+agentA1+"/picture", makeAgentTestPNG(t)); r.Code != 503 {
-		t.Errorf("put bad config = %d, want 503", r.Code)
-	}
-
-	_ = store.EventAgentPictureUpdate
-	_ = input.PatchAbsent
 }

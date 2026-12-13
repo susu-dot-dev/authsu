@@ -386,7 +386,8 @@ func agentTools() []tool {
 				`"keyScopes":{"type":"array","items":{"type":"string"},"description":"What its key may do."},` +
 				`"appScopes":{"type":"array","items":{"type":"string"},"maxItems":16,` +
 				`"description":"The scopes of the app the agent is for."},` +
-				`"picture":{"type":"string","description":"A built-in picture: sprite:<name> or monogram:<theme>:<text>."},` +
+				`"picture":{"type":"string","description":"sprite:<name>, monogram:<theme>:<text> or picture:<id> of one of ` +
+				`the owner's uploaded pictures."},` +
 				`"sandboxId":{"type":"string","description":"The sandbox to confine the agent to."},` +
 				`"publicKey":{"type":"string",` +
 				`"description":"The output of susu keygen: 44 base64url characters. Fresh for each call."}` +
@@ -400,7 +401,8 @@ func agentTools() []tool {
 				"here, never added: a list naming a scope the agent does not already hold is refused, and only the " +
 				"owner signed in can widen one. This needs the account owner's approval.",
 			schema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `,` +
-				`"name":{"type":"string"},"picture":{"type":["string","null"],"description":"null clears it."},` +
+				`"name":{"type":"string"},"picture":{"type":["string","null"],` +
+				`"description":"sprite:<name>, monogram:<theme>:<text> or picture:<id>; null clears it."},` +
 				`"appScopes":{"type":"array","items":{"type":"string"},"maxItems":16},` +
 				`"addLabels":{"type":"array","items":{"type":"string"},"maxItems":20},` +
 				`"removeLabels":{"type":"array","items":{"type":"string"},"maxItems":20}},` +

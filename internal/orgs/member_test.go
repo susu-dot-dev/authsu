@@ -289,7 +289,9 @@ func TestDirectory(t *testing.T) {
 	}
 }
 
-func TestOrgPicturesCleanupAndBadConfig(t *testing.T) {
+// TestSandboxDeletionLeavesTheLibraryAlone: the agents of a sandbox only name pictures of their owner's library, so
+// deleting the sandbox removes no stored object, and the directory still shows a colleague's uploaded picture as a url.
+func TestSandboxDeletionLeavesTheLibraryAloneAndBadConfig(t *testing.T) {
 	t.Parallel()
 
 	rg := newRig(t)
@@ -297,10 +299,9 @@ func TestOrgPicturesCleanupAndBadConfig(t *testing.T) {
 	token := "0123456789abcdef0123456789abcdef"
 
 	rg.store.remove = reply[store.Org]{value: store.Org{ID: orgID, Kind: store.OrgKindSandbox, Name: "sb"}}
-	rg.store.removePics = []string{"upload:" + token}
 	del := rg.serve(request{method: http.MethodDelete, target: "/api/org/" + orgID, cookies: []*http.Cookie{cookie}})
-	if del.Code != http.StatusOK || len(rg.blobs.deleted) != 2 {
-		t.Fatalf("delete sandbox: code=%d deleted=%v", del.Code, rg.blobs.deleted)
+	if del.Code != http.StatusOK {
+		t.Fatalf("delete sandbox: code=%d body=%s", del.Code, del.Body.String())
 	}
 
 	rg.store.directoryRes = []store.DirectoryMember{{ID: otherID, Name: "Person", Picture: "upload:" + token}}

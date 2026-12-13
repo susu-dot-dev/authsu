@@ -396,7 +396,7 @@ func (s session) activeSessionRow(row []any) step {
 }
 
 // readProfile is the fragment of UserInfo's read of the account's identity.
-const readProfile = "SELECT name, email, picture"
+const readProfile = "SELECT name, email, COALESCE((SELECT 'upload:'"
 
 // profileStep is the answer to the identity read.
 func profileStep() step {
@@ -589,7 +589,7 @@ func batchOf(n int) []store.Result { return make([]store.Result, n) }
 // returns its stored scopes, sandbox and app scopes, as D1 sends them.
 func createdAgentBatch(scopes string) []store.Result {
 	return []store.Result{
-		{Changes: 1, Rows: [][]any{{scopes, nil, "[]"}}}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
+		{Changes: 1, Rows: [][]any{{scopes, nil, "[]", ""}}}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
 		{Changes: 1, Rows: nil},
 	}
 }
@@ -819,11 +819,6 @@ func writtenThenRead(written int, row []any) []store.Result {
 	}
 
 	return append(out, store.Result{Changes: 0, Rows: [][]any{row}})
-}
-
-// readWrittenThenRead is writtenThenRead for a batch that opens with the read of the picture the write replaces.
-func readWrittenThenRead(written int, row []any) []store.Result {
-	return append([]store.Result{{Changes: 0, Rows: [][]any{{""}}}}, writtenThenRead(written, row)...)
 }
 
 // createBatch is the batch of a create that writes three rows and answers with none of them.

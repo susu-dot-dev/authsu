@@ -456,8 +456,8 @@ func TestPatchAgentAppScopesOnTheRealSchema(t *testing.T) {
 				}
 			case err != nil:
 				t.Fatalf("PatchAgent: %v", err)
-			case got.Agent.AppScopes.JSON() != test.want:
-				t.Errorf("returned %q, want %q", got.Agent.AppScopes.JSON(), test.want)
+			case got.AppScopes.JSON() != test.want:
+				t.Errorf("returned %q, want %q", got.AppScopes.JSON(), test.want)
 			}
 
 			var stored string
@@ -555,7 +555,8 @@ func TestAppScopesBoundIsOneRule(t *testing.T) {
 	for _, name := range []string{"insertAgentQuery", "insertAgentByAgentQuery"} {
 		text := squash(queries[name])
 
-		if !strings.Contains(text, ", ?7, "+rule+" FROM users u") {
+		// picture_id is the column before app_scopes, so its value is what precedes the bound.
+		if !strings.Contains(text, "NULLIF(?"+libraryIDPlaceholder(name)+", ''), "+rule+" FROM users u") {
 			t.Errorf("%s does not write the bound as the value of app_scopes, the last column:\n%s", name, text)
 		}
 
@@ -631,4 +632,13 @@ func TestNarrowOnlyPatchNeverWidensAppScopes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// libraryIDPlaceholder is the number of the library picture's placeholder in the named agent insert.
+func libraryIDPlaceholder(query string) string {
+	if query == "insertAgentByAgentQuery" {
+		return "10"
+	}
+
+	return "12"
 }
