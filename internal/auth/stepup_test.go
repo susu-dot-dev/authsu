@@ -41,6 +41,8 @@ func errNotYours(error) error {
 
 // probe is a gated route: what its parse returns, and what its handler was given.
 type probe struct {
+	// exempt are the callers the gate does not ask.
+	exempt []auth.Exemption
 	// parseErr fails the parse, and subject is what the approval covers.
 	parseErr error
 	subject  auth.Subject
@@ -64,7 +66,7 @@ func (p *probe) route(access auth.Access) auth.Route {
 			p.events = append(p.events, call.Audit(store.EventKeyCreate))
 
 			return result.Ok(httpapi.JSON(http.StatusOK, map[string]bool{"ok": true}))
-		})
+		}).Except(p.exempt...)
 
 	return auth.Route{
 		Method: http.MethodGet, Path: stepUpPath, MaxBody: 0, Credential: auth.Authenticated, Access: access,

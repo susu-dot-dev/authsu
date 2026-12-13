@@ -520,8 +520,7 @@ func TestAnApprovalOfALifetimeCoversExactlyThoseDays(t *testing.T) {
 		rg := newRig(t)
 		rg.approvals.none()
 
-		rec := rg.as(rg.signIn(userA, roleMember), http.MethodPost, collection,
-			fmt.Sprintf(`{"name":"a","lifetimeDays":%d}`, days))
+		rec := rg.asBundleAsker(http.MethodPost, collection, fmt.Sprintf(`{"name":"a","lifetimeDays":%d}`, days))
 
 		wantApprovalNeeded(t, rec)
 
@@ -530,7 +529,7 @@ func TestAnApprovalOfALifetimeCoversExactlyThoseDays(t *testing.T) {
 				days, len(rg.approvals.created), len(rg.approvals.matched))
 		}
 
-		want := fmt.Sprintf(`{"action":"issue an API key","name":"a","scopes":["default:user"],"lifetimeDays":%d,`+
+		want := fmt.Sprintf(`{"action":"issue an API key","name":"a","scopes":["default:session"],"lifetimeDays":%d,`+
 			`"publicKey":%q}`, days, clientKey())
 		if got := rg.approvals.created[0].Details.String(); got != want {
 			t.Fatalf("%d days: details = %s, want %s", days, got, want)
@@ -551,7 +550,7 @@ func TestAnApprovalOfALifetimeCoversExactlyThoseDays(t *testing.T) {
 	// The default, named or not, is the same request as its explicit days.
 	byDefault := newRig(t)
 	byDefault.approvals.none()
-	byDefault.as(byDefault.signIn(userA, roleMember), http.MethodPost, collection, `{"name":"a"}`)
+	byDefault.asBundleAsker(http.MethodPost, collection, `{"name":"a"}`)
 
 	if got := hashes[string(byDefault.approvals.created[0].RequestHash.Bytes())]; got != input.DefaultKeyLifetimeDays {
 		t.Errorf("the default lifetime has the hash of %d days, want %d", got, input.DefaultKeyLifetimeDays)

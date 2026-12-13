@@ -36,6 +36,8 @@ type catalogRoute struct {
 	level string
 	// audited is true for a gated route whose write records the approval that allowed it.
 	audited bool
+	// sessionExempt is true for a gated route the person at a session is not asked to approve: it acts on their own.
+	sessionExempt bool
 }
 
 const (
@@ -58,7 +60,8 @@ func plainCatalog() []catalogRoute {
 			body: `{"name":"New"}`, scope: scope.OrgUpdate, grant: true, limit: bodyCap,
 			level: input.ApprovalLevelOrgAdmin},
 		{name: "delete sandbox", method: http.MethodDelete, path: "/api/org/{id}", target: "/api/org/" + orgID,
-			scope: scope.SandboxRevoke, grant: true, limit: smallCap, level: input.ApprovalLevelUser, audited: true},
+			scope: scope.SandboxRevoke, grant: true, limit: smallCap, level: input.ApprovalLevelUser, audited: true,
+			sessionExempt: true},
 		{name: "directory", method: http.MethodPost, path: "/api/org/{id}/directory",
 			target: "/api/org/" + orgID + "/directory",
 			body:   `{"query":"Pe"}`, scope: scope.DirectoryRead, grant: true, limit: smallCap},
@@ -89,6 +92,7 @@ func adminCatalog() []catalogRoute {
 		admin.path = "/api/admin" + strings.TrimPrefix(plain.path, "/api")
 		admin.target = "/api/admin" + strings.TrimPrefix(plain.target, "/api")
 		admin.admin = true
+		admin.sessionExempt = false
 
 		if plain.level != "" {
 			admin.level = input.ApprovalLevelPlatformAdmin
@@ -175,6 +179,10 @@ func checkGate(t *testing.T, got auth.Route, tc catalogRoute) {
 	if (got.Approved != nil) != (tc.level != "") || (got.Handle != nil) == (got.Approved != nil) {
 		t.Errorf("gated = %t with a handler = %t, want gated = %t and exactly one of the two",
 			got.Approved != nil, got.Handle != nil, tc.level != "")
+	}
+
+	if got.Approved != nil && got.Approved.SessionExempt() != tc.sessionExempt {
+		t.Errorf("SessionExempt = %t, want %t", got.Approved.SessionExempt(), tc.sessionExempt)
 	}
 
 	if got.Approved != nil && got.Approved.Level() != tc.level {

@@ -52,12 +52,12 @@ func Routes(deps Deps) []auth.Route {
 	return []auth.Route{
 		declare(http.MethodGet, collectionPath, auth.Needs(scope.KeyRead).FromOAuth(), deps.list),
 		gated(http.MethodPost, collectionPath, auth.Needs(scope.KeyCreate).FromOAuth(),
-			auth.WithApproval(auth.LevelUser(), deps.parseCreateRequest, refuseKey, deps.create)),
+			auth.WithApproval(auth.LevelUser(), deps.parseCreateRequest, refuseKey, deps.create).Except(auth.Sessions)),
 		declare(http.MethodGet, itemPath, auth.Needs(scope.KeyRead).FromOAuth(), deps.get),
 		gated(http.MethodPatch, itemPath, auth.Needs(scope.KeyUpdate).FromOAuth(),
-			auth.WithApproval(auth.LevelUser(), parsePatchRequest, refuseKey, deps.patch)),
+			auth.WithApproval(auth.LevelUser(), parsePatchRequest, refuseKey, deps.patch).Except(auth.Sessions)),
 		gated(http.MethodDelete, itemPath, auth.Needs(scope.KeyRevoke).FromOAuth(),
-			auth.WithApproval(auth.LevelUser(), parseRevokeRequest, refuseKey, deps.revoke)),
+			auth.WithApproval(auth.LevelUser(), parseRevokeRequest, refuseKey, deps.revoke).Except(auth.Sessions)),
 	}
 }
 

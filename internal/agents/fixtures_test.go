@@ -744,12 +744,26 @@ func newRig(t *testing.T) *rig {
 const firstSessionID = "00000000-0000-7000-8000-000000005001"
 
 // eventFor is the audit event an agent route is expected to write: in the owner's history, made with
-// the session the request was signed in with, naming the agent it acted on, and with what the connection showed.
+// the session the request was signed in with, naming the agent it acted on, and with what the connection showed. A
+// session is not asked for an approval, so the event names none.
 func eventFor(kind, target, session string) store.Audit {
 	return store.Audit{
 		Type: kind, UserID: userA, CredentialKind: auth.KindSession, SecretID: session, TargetID: target,
-		ApprovalID: approvalID, Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
+		Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
 	}
+}
+
+// asAsker sends method target with body as a credential the approval gate asks: a user's own key holding every
+// scope. It is what a test of the approval's mechanics presents, since the person at a session is not asked.
+func (r *rig) asAsker(method, target, body string) *httptest.ResponseRecorder {
+	r.t.Helper()
+
+	everything := scope.List{scope.DefaultSession}
+
+	return r.serve(request{
+		method: method, target: target, body: sealed(method, target, body),
+		authorization: r.signInKey(keySpec{owner: userA, role: roleMember, scope: everything}),
+	})
 }
 
 func (r *rig) newID() string {

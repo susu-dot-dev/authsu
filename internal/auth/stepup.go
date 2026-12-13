@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
@@ -111,11 +112,38 @@ type Subject any
 // with WithApproval and declare it as the route's Approved.
 type Gate struct {
 	level Level
-	run   func(call *Call, pattern string, level Level, gate stepUps) result.Result[httpapi.Response]
+	// exempt are the callers the route does not ask: it is the route's own declaration, so reading the route table
+	// says who is confirmed and who is not.
+	exempt []Exemption
+	run    func(call *Call, pattern string, level Level, gate stepUps, skip bool) result.Result[httpapi.Response]
+}
+
+// Exemption is a kind of caller a gate does not ask for an approval. It never widens what the caller may do: the
+// route's access and every bound on what a credential issues apply to an exempt caller as to any other.
+type Exemption func(Principal) bool
+
+// Sessions exempts the person at a passkey session, with no agent acting. A person needs no confirmation to act on
+// their own things; the credentials they hand to software are the ones that are asked.
+func Sessions(who Principal) bool { return who.Kind == KindSession && who.AgentID == "" }
+
+// Except returns a copy of g that does not ask callers any of the exemptions admits. A gate with none asks everyone.
+func (g *Gate) Except(exemptions ...Exemption) *Gate {
+	copied := *g
+	copied.exempt = append(slices.Clone(g.exempt), exemptions...)
+
+	return &copied
 }
 
 // Level is the name of the standing the route's approval needs, for a test or a client that describes the route.
 func (g *Gate) Level() string { return g.level.v.String() }
+
+// SessionExempt is whether the gate does not ask the person at a passkey session, for a test that describes the route.
+func (g *Gate) SessionExempt() bool { return g.exempts(Principal{Kind: KindSession, AgentID: ""}) }
+
+// exempts reports whether the gate does not ask who.
+func (g *Gate) exempts(who Principal) bool {
+	return slices.ContainsFunc(g.exempt, func(exempt Exemption) bool { return exempt(who) })
+}
 
 // Asked is what a gated route's parse returns besides the value its handler needs: the subject the approval
 // covers and the target the request acts on.
@@ -132,11 +160,17 @@ func WithApproval[T any](
 	refuse func(error) error,
 	handle func(*Call, T) result.Result[httpapi.Response],
 ) *Gate {
-	return &Gate{level: level, run: func(
-		call *Call, pattern string, level Level, gate stepUps,
+	return &Gate{level: level, exempt: nil, run: func(
+		call *Call, pattern string, level Level, gate stepUps, skip bool,
 	) result.Result[httpapi.Response] {
 		return result.Of(parseRequest(parse, call)).
-			Check(func(p parsedRequest[T]) error { return gate.require(call, pattern, level, p.asked, refuse) }).
+			Check(func(p parsedRequest[T]) error {
+				if skip {
+					return nil
+				}
+
+				return gate.require(call, pattern, level, p.asked, refuse)
+			}).
 			Then(func(p parsedRequest[T]) (httpapi.Response, error) { return handle(call, p.value).Get() })
 	}}
 }

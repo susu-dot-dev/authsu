@@ -25,14 +25,15 @@ func TestRouteDeclarations(t *testing.T) {
 	want := []struct {
 		method, path string
 		access       auth.Access
-		// gated is whether the route needs the owner's approval, at the user level.
-		gated bool
+		// gated is whether the route needs the owner's approval, at the user level. sessionExempt is whether the
+		// person at a session is not asked for it.
+		gated, sessionExempt bool
 	}{
-		{http.MethodGet, collection, auth.Needs(scope.KeyRead).FromOAuth(), false},
-		{http.MethodPost, collection, auth.Needs(scope.KeyCreate).FromOAuth(), true},
-		{http.MethodGet, itemPattern, auth.Needs(scope.KeyRead).FromOAuth(), false},
-		{http.MethodPatch, itemPattern, auth.Needs(scope.KeyUpdate).FromOAuth(), true},
-		{http.MethodDelete, itemPattern, auth.Needs(scope.KeyRevoke).FromOAuth(), true},
+		{http.MethodGet, collection, auth.Needs(scope.KeyRead).FromOAuth(), false, false},
+		{http.MethodPost, collection, auth.Needs(scope.KeyCreate).FromOAuth(), true, true},
+		{http.MethodGet, itemPattern, auth.Needs(scope.KeyRead).FromOAuth(), false, false},
+		{http.MethodPatch, itemPattern, auth.Needs(scope.KeyUpdate).FromOAuth(), true, true},
+		{http.MethodDelete, itemPattern, auth.Needs(scope.KeyRevoke).FromOAuth(), true, true},
 	}
 
 	routes := keys.Routes(newRig(t).deps())
@@ -74,6 +75,10 @@ func TestRouteDeclarations(t *testing.T) {
 			gated := route.Approved != nil
 			if gated != expected.gated || gated && route.Approved.Level() != input.ApprovalLevelUser {
 				t.Errorf("gated = %t, want %t at the user level", route.Approved != nil, expected.gated)
+			}
+
+			if gated && route.Approved.SessionExempt() != expected.sessionExempt {
+				t.Errorf("SessionExempt = %t, want %t", route.Approved.SessionExempt(), expected.sessionExempt)
 			}
 		})
 	}

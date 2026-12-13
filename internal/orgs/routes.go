@@ -126,7 +126,7 @@ func (d scoped) routes(sandboxLevel, memberLevel auth.Level, paths orgPaths, adm
 		gated(http.MethodPatch, paths.item, maxBody, needs(scope.OrgUpdate),
 			auth.WithApproval(memberLevel, parseRenameOrg, d.refuseOrg, d.renameOrg)),
 		gated(http.MethodDelete, paths.item, maxSmallBody, needs(scope.SandboxRevoke),
-			auth.WithApproval(sandboxLevel, parseDeleteSandbox, d.refuseOrg, d.deleteSandbox)),
+			d.deleteGate(sandboxLevel)),
 		declare(http.MethodPost, paths.directory, maxSmallBody, needs(scope.DirectoryRead), d.directory),
 		declare(http.MethodGet, paths.members, maxSmallBody, needs(scope.MemberRead), d.listMembers),
 		gated(http.MethodPatch, paths.member, maxSmallBody, needs(scope.MemberUpdate),
@@ -141,6 +141,17 @@ func (d scoped) routes(sandboxLevel, memberLevel auth.Level, paths orgPaths, adm
 	}
 
 	return routes
+}
+
+// deleteGate is the approval of deleting a sandbox. At the user level the sandbox is the caller's own, since its
+// creator is its only administrator, so the person at a session is not asked; the platform copy deletes another's.
+func (d scoped) deleteGate(level auth.Level) *auth.Gate {
+	gate := auth.WithApproval(level, parseDeleteSandbox, d.refuseOrg, d.deleteSandbox)
+	if gate.Level() != input.ApprovalLevelUser {
+		return gate
+	}
+
+	return gate.Except(auth.Sessions)
 }
 
 // refuseOrg and refuseMember answer a caller without the standing to ask for an approval as the route's own write

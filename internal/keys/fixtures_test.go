@@ -460,11 +460,12 @@ func (r *rig) newID() string {
 }
 
 // eventFor is the audit event a key route is expected to write: in the owner's history, made with the
-// session the request was signed in with, naming the key it acted on, and with what the connection showed.
+// session the request was signed in with, naming the key it acted on, and with what the connection showed. A session
+// is not asked for an approval, so the event names none.
 func eventFor(kind, target, session string) store.Audit {
 	return store.Audit{
 		Type: kind, UserID: userA, CredentialKind: auth.KindSession, SecretID: session, TargetID: target,
-		ApprovalID: approvalID, Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
+		Client: input.ParseClient(input.ClientFacts{IP: "192.0.2.1:1234"}),
 	}
 }
 
@@ -681,6 +682,35 @@ func (r *rig) as(cookie *http.Cookie, method, target, body string) *httptest.Res
 	return r.serve(request{
 		method: method, target: target, body: sealed(method, target, body), cookies: []*http.Cookie{cookie},
 	})
+}
+
+// askerScopes is what the asking key holds, written out: a key may only issue scopes it holds as written, so a
+// bundle's name would not cover a request that names one of its scopes.
+func askerScopes() scope.List {
+	return scope.List{
+		scope.DefaultSession, string(scope.KeyRead), string(scope.KeyCreate), string(scope.KeyUpdate),
+		string(scope.KeyRevoke),
+	}
+}
+
+// asAsker sends method target with body as a credential the approval gate asks: a user's own key. It is what a test of
+// the approval's mechanics presents, since the person at a session is not asked.
+func (r *rig) asAsker(method, target, body string) *httptest.ResponseRecorder {
+	r.t.Helper()
+
+	header, _ := r.signInKey(keySpec{owner: userA, role: roleMember, scope: askerScopes()})
+
+	return r.withKey(header, method, target, body)
+}
+
+// asBundleAsker is asAsker for a key that holds only the session bundle, so a request that names no scopes is issued
+// exactly that bundle.
+func (r *rig) asBundleAsker(method, target, body string) *httptest.ResponseRecorder {
+	r.t.Helper()
+
+	header, _ := r.signInKey(keySpec{owner: userA, role: roleMember, scope: everyScope()})
+
+	return r.withKey(header, method, target, body)
 }
 
 // asRaw sends body as it is, with no publicKey added, for a test whose point is the body's exact size or shape.

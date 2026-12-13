@@ -48,8 +48,8 @@ func createKeyAs(t *testing.T, body string) (createdKey, []store.Statement) {
 	t.Helper()
 
 	signedIn := newSession(t, memberID)
-	script := append([]step{signedIn.activeSessionStep(roleMember)}, approvedSteps()...)
-	h := newHarness(t, fullEnv(), append(script, step{match: "INSERT INTO secrets", results: batchOf(3), err: nil})...)
+	h := newHarness(t, fullEnv(), signedIn.activeSessionStep(roleMember),
+		step{match: "INSERT INTO secrets", results: batchOf(3), err: nil})
 
 	pair := newClientKeyPair(t)
 	rec := h.do(request{
@@ -205,8 +205,8 @@ func TestKeyRevokeSparesThePresentedKey(t *testing.T) {
 	revokedRow := []any{target, "ci", `["default:user"]`, int64(4_102_444_800), int64(1_700_000_000), int64(1_600_000_000)}
 	results := []store.Result{{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 0, Rows: [][]any{revokedRow}}}
 
-	script := append([]step{signedIn.activeSessionStep(roleMember)}, approvedSteps()...)
-	h := newHarness(t, fullEnv(), append(script, step{match: "UPDATE secrets", results: results, err: nil})...)
+	h := newHarness(t, fullEnv(), signedIn.activeSessionStep(roleMember),
+		step{match: "UPDATE secrets", results: results, err: nil})
 
 	rec := h.do(request{
 		method: http.MethodDelete, path: keyPathCollection + "/" + target, cookies: []*http.Cookie{signedIn.cookie},

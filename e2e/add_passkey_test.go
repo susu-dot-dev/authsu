@@ -11,6 +11,9 @@ import (
 const (
 	pathAddPasskeyBegin  = "/api/account/passkeys/begin"
 	pathAddPasskeyFinish = "/api/account/passkeys/finish"
+
+	// memberExpectedUser is the member of a begin that names the account the person believes they are signed in as.
+	memberExpectedUser = "expectedUserId"
 )
 
 // accountJSON reads only the response fields the account client uses.
@@ -39,7 +42,7 @@ func TestAddPasskeyFromAccount(t *testing.T) {
 	accountJSON(t, invite, &invitation)
 	other := registerWithCode(t, invitation.Code, "Admin")
 
-	beginBody := mustJSON(t, map[string]string{"expectedUserId": original.userID})
+	beginBody := mustJSON(t, map[string]string{memberExpectedUser: original.userID})
 	post(t, pathAddPasskeyBegin, beginBody, login(t, other)).
 		expect(t, "different signed-in account", http.StatusConflict, "account_changed")
 	begin := post(t, pathAddPasskeyBegin, beginBody, session)
@@ -100,7 +103,7 @@ func TestSchemaOneCredentialPerEnrollment(t *testing.T) {
 func TestAddPasskeyRequiresSameRecentSession(t *testing.T) {
 	account := newAdmin(t)
 	first := login(t, account)
-	beginBody := mustJSON(t, map[string]string{"expectedUserId": account.userID})
+	beginBody := mustJSON(t, map[string]string{memberExpectedUser: account.userID})
 	begin := post(t, pathAddPasskeyBegin, beginBody, first)
 	begin.expect(t, "start enrollment", http.StatusOK, "")
 
