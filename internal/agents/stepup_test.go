@@ -202,7 +202,8 @@ func TestAnApprovalCoversExactlyTheChangeAsked(t *testing.T) {
 		{"the other app scope alone", patch(agentA1, `{"appScopes":["pages:read"]}`), false},
 		{"a label added", patch(agentA1, `{"name":"x","addLabels":["a"]}`), false},
 		{"a label removed", patch(agentA1, `{"name":"x","removeLabels":["a"]}`), false},
-		{"a profile", patch(agentA1, `{"name":"x","profile":{"sprite":"s"}}`), false},
+		{"a picture", patch(agentA1, `{"name":"x","picture":"sprite:s"}`), false},
+		{"a cleared picture", patch(agentA1, `{"name":"x","picture":null}`), false},
 		{"the method", askedRequest{http.MethodDelete, itemPrefix + agentA1, ""}, false},
 		{"the order of members", patch(agentA1, `{"name":"x"}`), true},
 	})
@@ -225,7 +226,7 @@ func TestAnApprovalCoversTheAgentAsItWillBeCreated(t *testing.T) {
 		{"the scopes", create(`{"name":"a","appScopes":["pages:read"],"scopes":["agent:read"]}`), false},
 		{"the key scopes", create(`{"name":"a","appScopes":["pages:read"],"keyScopes":["agent:read"]}`), false},
 		{"a label", create(`{"name":"a","appScopes":["pages:read"],"labels":["x"]}`), false},
-		{"a profile", create(`{"name":"a","appScopes":["pages:read"],"profile":{"sprite":"s"}}`), false},
+		{"a picture", create(`{"name":"a","appScopes":["pages:read"],"picture":"sprite:s"}`), false},
 		{"a sealed key", create(withPublicKey(`{"name":"a","appScopes":["pages:read"]}`)), false},
 		{"the order of members", create(`{"appScopes":["pages:read"],"name":"a"}`), true},
 	})
@@ -417,7 +418,7 @@ func worstLabels(prefix string) []string {
 func worstAppScopes() []string { return audience.AllAppScopes().Claim() }
 
 // worstRequests are the largest legitimate requests of the gated routes: the longest name of the characters that grow
-// most under JSON escaping, the most labels, every scope and app scope, the longest profile and a sealed-to key.
+// most under JSON escaping, the most labels, every scope and app scope, the longest picture and a sealed-to key.
 func worstRequests(t *testing.T) []struct{ name, method, target, body string } {
 	t.Helper()
 
@@ -426,7 +427,7 @@ func worstRequests(t *testing.T) []struct{ name, method, target, body string } {
 		everyScope = append(everyScope, string(s))
 	}
 
-	profile := map[string]string{"sprite": strings.Repeat("a", input.MaxSpriteBytes)}
+	picture := "sprite:" + strings.Repeat("a", input.MaxSpriteBytes)
 
 	marshal := func(v any) string {
 		out, err := json.Marshal(v)
@@ -440,10 +441,10 @@ func worstRequests(t *testing.T) []struct{ name, method, target, body string } {
 	return []struct{ name, method, target, body string }{
 		{"create", http.MethodPost, collection, marshal(map[string]any{
 			"name": worstName(), "labels": worstLabels("a"), "scopes": everyScope, "keyScopes": everyScope,
-			"appScopes": worstAppScopes(), "profile": profile, "publicKey": clientKey(), "sandboxId": sandboxMine,
+			"appScopes": worstAppScopes(), "picture": picture, "publicKey": clientKey(), "sandboxId": sandboxMine,
 		})},
 		{"patch", http.MethodPatch, itemPrefix + agentA1, marshal(map[string]any{
-			"name": worstName(), "profile": profile, "appScopes": worstAppScopes(),
+			"name": worstName(), "picture": picture, "appScopes": worstAppScopes(),
 			"addLabels": worstLabels("a"), "removeLabels": worstLabels("b"),
 		})},
 		{"revoke", http.MethodDelete, itemPrefix + agentA1, ""},

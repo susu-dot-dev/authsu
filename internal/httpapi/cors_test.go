@@ -99,7 +99,8 @@ func TestCORSPreflightRefusesWhatTheAPIDoesNotUse(t *testing.T) {
 			method: http.MethodPatch, headers: lowerCT,
 			wantMethods: http.MethodPatch, wantHeader: contentType,
 		},
-		"put": {method: http.MethodPut, headers: "", wantMethods: "", wantHeader: contentType},
+		"put":   {method: http.MethodPut, headers: "", wantMethods: http.MethodPut, wantHeader: contentType},
+		"trace": {method: http.MethodTrace, headers: "", wantMethods: "", wantHeader: contentType},
 		"authorization header": {
 			method: http.MethodPost, headers: "content-type, authorization",
 			wantMethods: http.MethodPost, wantHeader: "",
@@ -261,5 +262,25 @@ func TestCORSBareOptionsIsNotAPreflight(t *testing.T) {
 
 	if got := rec.Header().Get(allowMethods); got != "" {
 		t.Errorf("Allow-Methods = %q, want none", got)
+	}
+}
+
+func TestCORSPublicMatch(t *testing.T) {
+	t.Parallel()
+
+	handler := httpapi.CORS(func() string { return uiOrigin }, httpapi.CORSPaths{
+		PublicMatch: func(path string) bool { return path == "/picture/abc/256" },
+	}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/picture/abc/256", nil)
+	req.Header.Set(originName, "https://other.example")
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("Allow-Origin = %q, want *", got)
 	}
 }

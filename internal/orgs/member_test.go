@@ -3,14 +3,15 @@ package orgs_test
 
 import (
 	"fmt"
-	"github.com/susu-dot-dev/authsu/internal/scope"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/orgs"
+	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -285,5 +286,55 @@ func TestDirectory(t *testing.T) {
 				t.Error("invalid selector reached store")
 			}
 		})
+	}
+}
+
+func TestOrgPicturesCleanupAndBadConfig(t *testing.T) {
+	t.Parallel()
+
+	rg := newRig(t)
+	cookie := rg.signIn(userID, roleMember)
+	token := "0123456789abcdef0123456789abcdef"
+
+	rg.store.remove = reply[store.Org]{value: store.Org{ID: orgID, Kind: store.OrgKindSandbox, Name: "sb"}}
+	rg.store.removePics = []string{"upload:" + token}
+	del := rg.serve(request{method: http.MethodDelete, target: "/api/org/" + orgID, cookies: []*http.Cookie{cookie}})
+	if del.Code != http.StatusOK || len(rg.blobs.deleted) != 2 {
+		t.Fatalf("delete sandbox: code=%d deleted=%v", del.Code, rg.blobs.deleted)
+	}
+
+	rg.store.directoryRes = []store.DirectoryMember{{ID: otherID, Name: "Person", Picture: "upload:" + token}}
+	dir := rg.serve(request{
+		method: http.MethodPost, target: "/api/org/" + orgID + "/directory",
+		body: `{"query":"Pe"}`, cookies: []*http.Cookie{cookie},
+	})
+	wantURL := "https://auth.example.com/picture/" + token + "/256"
+	if dir.Code != http.StatusOK || !strings.Contains(dir.Body.String(), wantURL) {
+		t.Fatalf("directory picture: code=%d body=%s", dir.Code, dir.Body.String())
+	}
+
+	rg.env[config.VarAPIOrigin] = "not-a-url"
+	cookies := []*http.Cookie{cookie}
+	for _, req := range []request{
+		{method: http.MethodPost, target: "/api/org/" + orgID + "/directory", body: `{"query":"Pe"}`, cookies: cookies},
+		{method: http.MethodGet, target: "/api/org/" + orgID + "/member", cookies: cookies},
+	} {
+		if r := rg.serve(req); r.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s %s bad config = %d, want 503", req.method, req.target, r.Code)
+		}
+	}
+
+	rg.store.setAdmin = reply[store.Member]{value: storedMember(otherID, true)}
+	if r := rg.serve(request{
+		method: http.MethodPatch, target: "/api/member/" + otherID, body: `{"admin":true}`, cookies: cookies,
+	}); r.Code != http.StatusOK {
+		t.Errorf("PATCH member with bad config = %d, want 200", r.Code)
+	}
+
+	rg.store.revokeMember = reply[store.Member]{value: storedMember(otherID, false)}
+	if r := rg.serve(request{
+		method: http.MethodDelete, target: "/api/member/" + otherID, cookies: cookies,
+	}); r.Code != http.StatusOK {
+		t.Errorf("DELETE member with bad config = %d, want 200", r.Code)
 	}
 }

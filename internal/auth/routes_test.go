@@ -144,7 +144,8 @@ func routeProblems() map[string]struct {
 		"Access names no such scope": {
 			spoiled(func(r *auth.Route) { r.Access = auth.Needs("nope:read") }), "scope that does not exist",
 		},
-		"Media not known":             {withMedia(2), saysMedia},
+		"Media not known":             {withMedia(3), saysMedia},
+		"an image on a GET":           {spoiled(func(r *auth.Route) { r.Media = httpapi.MediaImage }), saysNoBody},
 		"Errors not known":            {withErrors(3), saysErrors},
 		"a form on an Authenticated":  {withForm(auth.Authenticated, http.MethodPost), saysForm},
 		"a form PATCH, Authenticated": {withForm(auth.Authenticated, http.MethodPatch), saysForm},

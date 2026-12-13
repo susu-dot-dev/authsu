@@ -3,6 +3,8 @@ package store_test
 import (
 	"regexp"
 	"testing"
+
+	"github.com/susu-dot-dev/authsu/internal/input"
 )
 
 func userSchemaBounds() []bound {
@@ -15,6 +17,24 @@ func userSchemaBounds() []bound {
 		{name: "users.revoked_at is a nullable integer",
 			pattern: `CREATE TABLE users \(.*?revoked_at INTEGER, created_at INTEGER NOT NULL,`,
 			lowest:  0, highest: 0, exact: false},
+
+		{name: "users.name bytes",
+			pattern: `ALTER TABLE users ADD COLUMN name TEXT NOT NULL DEFAULT '' ` +
+				`CHECK \(typeof\(name\) = 'text' AND instr\(name, char\(0\)\) = 0 ` +
+				`AND length\(cast\(name AS BLOB\)\) <= (\d+)\)`,
+			lowest: input.MaxAccountNameBytes, highest: input.MaxAccountNameBytes, exact: true},
+
+		{name: "users.email bytes",
+			pattern: `ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT '' ` +
+				`CHECK \(typeof\(email\) = 'text' AND instr\(email, char\(0\)\) = 0 ` +
+				`AND length\(cast\(email AS BLOB\)\) <= (\d+)\)`,
+			lowest: input.MaxEmailBytes, highest: 256, exact: false},
+
+		{name: "users.picture bytes",
+			pattern: `ALTER TABLE users ADD COLUMN picture TEXT NOT NULL DEFAULT '' ` +
+				`CHECK \(typeof\(picture\) = 'text' AND instr\(picture, char\(0\)\) = 0 ` +
+				`AND length\(cast\(picture AS BLOB\)\) <= (\d+)\)`,
+			lowest: input.MaxPictureBytes, highest: input.MaxPictureBytes, exact: true},
 	}
 }
 

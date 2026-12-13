@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -42,7 +43,7 @@ type agentChoice struct {
 type newAgentBody struct {
 	Name *string `json:"name"`
 
-	Profile *profileBody `json:"profile"`
+	Picture *string `json:"picture"`
 
 	// The maxitems tags make the decoder refuse an oversized array before
 	// allocating it; the parsers check the bound again.
@@ -50,10 +51,6 @@ type newAgentBody struct {
 
 	// AppScopes is apart from Scopes and not bounded by what the grant asks for.
 	AppScopes *[]string `json:"appScopes" maxitems:"16"`
-}
-
-type profileBody struct {
-	Sprite *string `json:"sprite"`
 }
 
 // ConsentResponse carries where the UI sends the browser: the client's redirect
@@ -74,7 +71,7 @@ type answer struct {
 
 type chosenAgent struct {
 	name      input.AgentName
-	profile   input.AgentProfile
+	picture   input.Picture
 	scopes    scope.List
 	appScopes input.AppScopeList
 }
@@ -167,10 +164,14 @@ func parseNewAgent(body newAgentBody) result.Result[chosenAgent] {
 	return result.Of(input.ParseAgentName(*body.Name)).
 		Map(func(name input.AgentName) chosenAgent { return chosenAgent{name: name} }).
 		Then(func(agent chosenAgent) (chosenAgent, error) {
-			profile, err := parseProfile(body.Profile)
-			agent.profile = profile
+			picture, err := input.ParseOptionalPicture(body.Picture)
+			if err != nil {
+				return chosenAgent{}, fmt.Errorf("parse agent picture: %w", err)
+			}
 
-			return agent, err
+			agent.picture = picture
+
+			return agent, nil
 		}).
 		Then(func(agent chosenAgent) (chosenAgent, error) {
 			scopes, err := parseAgentScopes(body.Scopes)
@@ -191,16 +192,6 @@ func deref(list *[]string) []string {
 	}
 
 	return *list
-}
-
-func parseProfile(body *profileBody) (input.AgentProfile, error) {
-	var sprite *string
-	if body != nil {
-		sprite = body.Sprite
-	}
-
-	//nolint:wrapcheck // the parser's error is already the classified client error
-	return input.ParseAgentProfile(sprite)
 }
 
 // parseAgentScopes defaults absent scopes; an explicit [] is an agent with none.
@@ -308,7 +299,7 @@ func (d Deps) create(
 			NewAgent: &store.GrantAgent{
 				Name: chosen.newAgent.name, Scopes: scope.Unbounded(chosen.newAgent.scopes),
 				AppScopes: chosen.newAgent.appScopes.AppScopes(),
-				Profile:   chosen.newAgent.profile, MaxActive: d.MaxAgents,
+				Picture:   chosen.newAgent.picture, MaxActive: d.MaxAgents,
 			},
 		}))
 	default:

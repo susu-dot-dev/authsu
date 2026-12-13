@@ -71,7 +71,7 @@ const (
 	memberChallenge      = "challenge"
 	memberInvitationCode = "invitationCode"
 	memberName           = "name"
-	memberProfile        = "profile"
+	memberPicture        = "picture"
 	memberNew            = "new"
 	memberScopes         = "scopes"
 	memberAppScopes      = "appScopes"
@@ -1016,8 +1016,8 @@ func seedUsers(t *testing.T, invitation string, n int) {
 func seedUser(t *testing.T, id, role string) {
 	t.Helper()
 
-	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at) "+
-		"VALUES (?, randomblob(16), ?, (SELECT id FROM invitations LIMIT 1), '{\"name\":\"seeded\"}', strftime('%s','now'))",
+	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at) "+
+		"VALUES (?, randomblob(16), ?, (SELECT id FROM invitations LIMIT 1), 'seeded', strftime('%s','now'))",
 		id, role)
 }
 
@@ -1025,13 +1025,13 @@ func seedUser(t *testing.T, id, role string) {
 func seedUserOwn(t *testing.T, id, role, org string) {
 	t.Helper()
 
-	seedAccountIn(t, org, "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at) "+
-		"VALUES (?, randomblob(16), ?, (SELECT id FROM invitations LIMIT 1), '{\"name\":\"seeded\"}', strftime('%s','now'))",
+	seedAccountIn(t, org, "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at) "+
+		"VALUES (?, randomblob(16), ?, (SELECT id FROM invitations LIMIT 1), 'seeded', strftime('%s','now'))",
 		id, role)
 }
 
-const insertUserIn = "INSERT INTO users (id, user_handle, role, invitation_id, profile, org_id, created_at) " +
-	"VALUES (?, randomblob(16), ?, (SELECT id FROM invitations LIMIT 1), '{\"name\":\"seeded\"}', ?, strftime('%s','now'))"
+const insertUserIn = "INSERT INTO users (id, user_handle, role, invitation_id, name, org_id, created_at) " +
+	"VALUES (?, randomblob(16), ?, (SELECT id FROM invitations LIMIT 1), 'seeded', ?, strftime('%s','now'))"
 
 func seedUserIn(t *testing.T, id, role, org string) {
 	t.Helper()
@@ -1332,7 +1332,7 @@ func appScopeNames() []string {
 
 func newAgentChoiceWith(name, sprite string, scopes []string) map[string]any {
 	return map[string]any{memberNew: map[string]any{
-		memberName: name, memberProfile: map[string]any{"sprite": sprite}, memberScopes: scopes,
+		memberName: name, memberPicture: "sprite:" + sprite, memberScopes: scopes,
 		memberAppScopes: appScopeNames(),
 	}}
 }

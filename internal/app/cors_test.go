@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/susu-dot-dev/authsu/internal/mcp"
+	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/oauth"
 )
 
@@ -354,7 +355,7 @@ func TestCORSPolicySetsMatchTheRoutes(t *testing.T) {
 			split = append(split, route.path)
 		}
 
-		if route.public && !slices.Contains(public, route.path) {
+		if route.public && !media.PublicPicturePath(route.path) && !slices.Contains(public, route.path) {
 			public = append(public, route.path)
 		}
 

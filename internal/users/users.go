@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
-	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -43,8 +42,6 @@ type Deps struct {
 	Store Store
 	// Now is the clock, read once per revocation.
 	Now func() time.Time
-	// Log records an account whose stored profile is not a JSON object.
-	Log httpapi.Logger
 }
 
 // Routes returns the account routes. It panics when a dependency is missing.
@@ -57,11 +54,7 @@ func Routes(deps Deps) []auth.Route {
 		panic("users: Deps.Now is required")
 	}
 
-	if deps.Log == nil {
-		panic("users: Deps.Log is required")
-	}
-
-	api := handlers{store: deps.Store, now: deps.Now, log: deps.Log}
+	api := handlers{store: deps.Store, now: deps.Now}
 
 	return []auth.Route{
 		{

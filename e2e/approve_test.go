@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -139,19 +140,21 @@ var gatedPrefixes = []string{ //nolint:gochecknoglobals // the table of gated co
 
 // gatedRoute reports whether the request is one of the routes whose changes need an approval.
 func gatedRoute(r request) bool {
-	switch {
-	case r.method == http.MethodPost && (r.path == pathInvitation || r.path == pathKey || r.path == pathAgent ||
-		r.path == pathAddPasskeyFinish):
-		return true
-	case r.method == http.MethodPatch || r.method == http.MethodDelete:
-		for _, prefix := range gatedPrefixes {
-			if strings.HasPrefix(r.path, prefix+"/") {
-				return true
-			}
-		}
+	if r.method == http.MethodPost {
+		return r.path == pathInvitation || r.path == pathKey || r.path == pathAgent || r.path == pathAddPasskeyFinish
 	}
 
-	return false
+	return changesAnItem(r)
+}
+
+// changesAnItem reports whether the request changes, ends or uploads to an item of a gated collection. An upload
+// is a PUT, which only an agent's picture has.
+func changesAnItem(r request) bool {
+	if r.method != http.MethodPatch && r.method != http.MethodDelete && r.method != http.MethodPut {
+		return false
+	}
+
+	return slices.ContainsFunc(gatedPrefixes, func(prefix string) bool { return strings.HasPrefix(r.path, prefix+"/") })
 }
 
 // approverOf is the passkey of the account whose credential made the request: its session, its key or its access

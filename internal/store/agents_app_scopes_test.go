@@ -189,7 +189,7 @@ func (d testDB) holdsFirstPartyGone() {
 		d.t.Errorf("%d first_party columns are left on agents", got)
 	}
 
-	want := "id,user_id,name,scopes,revoked_at,created_at,sandbox_id,sandbox_kind,profile,app_scopes"
+	want := "id,user_id,name,scopes,revoked_at,created_at,sandbox_id,sandbox_kind,app_scopes,picture"
 
 	var got string
 
@@ -314,11 +314,11 @@ func TestCreateAgentWritesNoAppScopes(t *testing.T) {
 
 			name := mustAgentName(t, "made by "+test.name)
 
-			profile := mustAgentProfile(t, "pixel-cat_2")
+			picture := mustPicture(t, "sprite:pixel-cat_2")
 
 			result, err := db.store().CreateAgent(t.Context(), store.NewAgent{
 				ID: created, Owner: sqOwner, Name: name, Scopes: issuedOf("agent:read"), KeyScope: issuedOf(),
-				CreatedBy: test.createdBy, Profile: profile, MaxActive: 25,
+				CreatedBy: test.createdBy, Picture: picture, MaxActive: 25,
 				KeyID: sqOther, KeyHash: hashOf(91), KeyExpiresAt: farFuture, CreatedAt: now,
 				Audit: anEvent(store.EventAgentCreate),
 			})
@@ -326,18 +326,18 @@ func TestCreateAgentWritesNoAppScopes(t *testing.T) {
 				t.Fatalf("CreateAgent: %v", err)
 			}
 
-			var gotName, gotScopes, gotApp, gotProfile string
+			var gotName, gotScopes, gotApp, gotPicture string
 
 			err = db.db.QueryRowContext(t.Context(),
-				"SELECT name, scopes, app_scopes, profile FROM agents WHERE id = ?", created).
-				Scan(&gotName, &gotScopes, &gotApp, &gotProfile)
+				"SELECT name, scopes, app_scopes, picture FROM agents WHERE id = ?", created).
+				Scan(&gotName, &gotScopes, &gotApp, &gotPicture)
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			if gotApp != "[]" || gotName != name.String() || gotScopes != result.Scopes || gotProfile != profile.JSON() {
-				t.Errorf("row = name %q scopes %q app_scopes %q profile %q; want %q, %q, [], %q",
-					gotName, gotScopes, gotApp, gotProfile, name.String(), result.Scopes, profile.JSON())
+			if gotApp != "[]" || gotName != name.String() || gotScopes != result.Scopes || gotPicture != picture.String() {
+				t.Errorf("row = name %q scopes %q app_scopes %q picture %q; want %q, %q, [], %q",
+					gotName, gotScopes, gotApp, gotPicture, name.String(), result.Scopes, picture.String())
 			}
 
 			read, err := db.store().GetAgent(t.Context(), store.OwnAgents(sqOwner), mustIDOf(t, created))

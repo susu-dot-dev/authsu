@@ -91,6 +91,13 @@ Conventions for writing migrations are in [DATABASE.md](DATABASE.md). Applying t
 - **Iterating on an unmerged migration.** Wrangler records applied migrations by filename in `d1_migrations` and never re-runs or re-checks one, so editing a migration that is already applied to a database is silently ignored there. Do that iteration against the local database (`make db-reset`, then `make migrate-local`), never a remote one. A migration that has been committed is append-only, and the fix is a new migration.
 - The `database_id` in `wrangler.jsonc` is an identifier, not a secret.
 
+## Pictures storage and resizing
+
+Uploaded profile pictures require an R2 bucket (`PICTURES`) and a Cloudflare Images binding (`IMAGES`), both declared in `wrangler.jsonc`:
+
+- **Production R2 bucket:** create `authsu-pictures` once before the first deploy that serves picture uploads (`npx wrangler r2 bucket create authsu-pictures`). Keep the bucket private with no public `r2.dev` or custom domain; the Worker serves variants through its own endpoints with immutable cache and security headers.
+- **Images binding:** Cloudflare Workers serves the `IMAGES` binding in production automatically once declared in `wrangler.jsonc`. Locally (`make dev` and e2e), Miniflare simulates both `PICTURES` and `IMAGES` in memory/local state.
+
 ## Deploying
 
 Two paths, both running the same `npx wrangler deploy`.

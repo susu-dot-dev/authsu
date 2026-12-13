@@ -93,7 +93,7 @@ func plainGatedRoutes() []gatedRoute {
 		},
 		{
 			name: "delete a sandbox", method: http.MethodDelete, path: "/api/org/" + someID, scope: scopeSandboxRevoke,
-			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, role: roleMember, change: "DELETE FROM orgs",
+			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, role: roleMember, change: sandboxPictures,
 		},
 	}
 }
@@ -116,7 +116,7 @@ func platformGatedRoutes() []gatedRoute {
 		},
 		{
 			name: "platform: delete a sandbox", method: http.MethodDelete, path: "/api/admin/org/" + someID,
-			scope: scopeSandboxRevoke, role: roleAdmin, change: "DELETE FROM orgs",
+			scope: scopeSandboxRevoke, role: roleAdmin, change: sandboxPictures,
 		},
 	}
 }
@@ -142,7 +142,7 @@ func ownGatedRoutes() []gatedRoute {
 		},
 		{
 			name: "change an agent", method: http.MethodPatch, path: "/api/agent/" + someID, body: `{"name":"renamed"}`,
-			scope: "agent:update", role: roleMember, change: "UPDATE agents",
+			scope: "agent:update", role: roleMember, change: previousPicture,
 		},
 		{
 			name: "revoke an agent", method: http.MethodDelete, path: "/api/agent/" + someID, scope: "agent:revoke",
@@ -352,7 +352,7 @@ func TestAnApprovedRequestNamesTheApprovalInTheEventOfItsChange(t *testing.T) {
 			t.Parallel()
 
 			signedIn := newSession(t, route.asker())
-			change := step{match: route.change, results: batchOf(6), err: nil}
+			change := step{match: route.change, results: batchOf(7), err: nil}
 
 			h := newHarness(t, fullEnv(), append([]step{signedIn.activeSessionStep(route.role)},
 				append(approvedSteps(), change)...)...)

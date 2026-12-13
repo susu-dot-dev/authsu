@@ -159,6 +159,10 @@ func withoutColumn(body, column string) string {
 			if depth == 0 {
 				return body[:declaration[0]] + body[i+1:]
 			}
+		case ';':
+			if depth == 0 {
+				return body
+			}
 		}
 	}
 
@@ -194,7 +198,7 @@ func worstEmail(t *testing.T) input.Email {
 	return mustEmail(t, local+domain.String())
 }
 
-func worstNewAccount(t *testing.T) (string, string) {
+func worstNewAccount(t *testing.T) (string, string, string) {
 	t.Helper()
 
 	// The longest transport list webauthn allows, of the longest entries, made of characters
@@ -221,10 +225,11 @@ func worstNewAccount(t *testing.T) (string, string) {
 
 	statements := fake.calls[0]
 
-	profile, _ := statements[2].Args[3].(string)
+	name, _ := statements[2].Args[3].(string)
+	email, _ := statements[2].Args[4].(string)
 	metadata, _ := statements[5].Args[5].(string)
 
-	return profile, metadata
+	return name, email, metadata
 }
 
 // secretHashCheck: a BLOB, since length() counts a TEXT value in characters.
@@ -241,7 +246,7 @@ func schemaBounds(t *testing.T) []bound {
 func coreBounds(t *testing.T) []bound {
 	t.Helper()
 
-	profile, metadata := worstNewAccount(t)
+	_, _, metadata := worstNewAccount(t)
 
 	return []bound{
 
@@ -254,8 +259,6 @@ func coreBounds(t *testing.T) []bound {
 			pattern: `CHECK \(typeof\(label\) = 'text' AND instr\(label, char\(0\)\) = 0 ` +
 				`AND length\(cast\(label AS BLOB\)\) <= (\d+)\)`,
 			lowest: 0, highest: input.MaxInvitationLabelRunes * utf8.UTFMax, exact: false},
-		{name: "profile JSON of the longest escaped name and the longest email",
-			pattern: `length\(profile\) <= (\d+)`, lowest: 0, highest: len(profile), exact: false},
 
 		{name: "invitation token hash", pattern: secretHashCheck,
 			lowest: len(mustInvitationToken(t, 1).Hash()), highest: len(mustInvitationToken(t, 1).Hash()), exact: true},
@@ -359,11 +362,14 @@ func (b bound) violation(limits []int) string {
 func TestSchemaBoundsAreMeaningful(t *testing.T) {
 	t.Parallel()
 
-	profile, metadata := worstNewAccount(t)
+	name, email, metadata := worstNewAccount(t)
 
-	if want := len(`{"name":"","email":""}`) + input.MaxAccountNameBytes*len(`\u003c`) +
-		input.MaxEmailBytes; len(profile) != want {
-		t.Errorf("worst-case profile is %d bytes, want %d", len(profile), want)
+	if len(name) != input.MaxAccountNameBytes {
+		t.Errorf("worst-case name is %d bytes, want %d", len(name), input.MaxAccountNameBytes)
+	}
+
+	if len(email) != input.MaxEmailBytes {
+		t.Errorf("worst-case email is %d bytes, want %d", len(email), input.MaxEmailBytes)
 	}
 
 	if len(metadata) < webauthn.MaxTransports*32 {

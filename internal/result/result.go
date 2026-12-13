@@ -80,3 +80,17 @@ func (r Result[T]) MapErr(next func(error) error) Result[T] {
 
 	return r
 }
+
+// Found adapts a lookup that returns (value, found, error), for a port whose
+// absence is an answer rather than a failure. When nothing was found the Result
+// fails with missing.
+func Found[T any](value T, found bool, err error, missing error) Result[T] {
+	switch {
+	case err != nil:
+		return Fail[T](err)
+	case !found:
+		return Fail[T](missing)
+	default:
+		return Ok(value)
+	}
+}

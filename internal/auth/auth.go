@@ -5,7 +5,7 @@
 // A feature declares its endpoints as Routes and hands them to Handler, which
 // checks the request shape, resolves the credential (a session cookie, or an API
 // key or OAuth access token as a bearer token), applies the route's Access and
-// parses the {id} wildcard before calling Handle. A 401 means the credential is
+// parses the {id} or {token} wildcard before calling Handle. A 401 means the credential is
 // not valid; a 403 means it is valid and the caller may not do this. The
 // boundary never writes. See docs/permissions_design.md.
 package auth
@@ -94,7 +94,7 @@ type Route struct {
 	// Method is the HTTP method.
 	Method string
 	// Path is the ServeMux pattern without a method. It has at most one
-	// wildcard, named "id", parsed as an input.ID before Handle.
+	// wildcard, named "id" or "token", parsed before Handle.
 	Path string
 	// MaxBody caps the request body in bytes; zero means httpapi.DefaultMaxBody, the most allowed.
 	MaxBody int64
@@ -118,17 +118,19 @@ type Route struct {
 	Approved *Gate
 }
 
-// Call is what a route's Handle sees: the request, the verified caller, and the path id.
+// Call is what a route's Handle sees: the request, the verified caller, and the path wildcard.
 type Call struct {
-	// Request is the HTTP request; use ID for the parsed path value.
+	// Request is the HTTP request; use ID or Token for the parsed path value.
 	Request httpapi.Request
 	// Principal is the verified caller; the zero value for a None route.
 	Principal Principal
 	// Getenv reads a deploy-time secret or variable, per request.
 	Getenv func(string) string
 
-	id    input.ID
-	hasID bool
+	id       input.ID
+	hasID    bool
+	token    input.PictureToken
+	hasToken bool
 
 	cfg       config.Config
 	cfgErr    error
@@ -149,6 +151,16 @@ func (c *Call) ID() input.ID {
 	}
 
 	return c.id
+}
+
+// Token returns the parsed value of the route's {token} wildcard. It panics on
+// a route without one.
+func (c *Call) Token() input.PictureToken {
+	if !c.hasToken {
+		panic("auth: route has no {token} wildcard")
+	}
+
+	return c.token
 }
 
 // Config returns the deployment configuration, loaded once per request. A
@@ -330,17 +342,23 @@ func handlerProblem(route Route) string {
 	return ""
 }
 
+func validMedia(m httpapi.Media) bool {
+	return m == httpapi.MediaJSON || m == httpapi.MediaForm || m == httpapi.MediaImage
+}
+
 // mediaProblem describes what is wrong with a route's Media or Errors, or returns "".
 func mediaProblem(route Route) string {
 	switch {
-	case route.Media != httpapi.MediaJSON && route.Media != httpapi.MediaForm:
-		return "Media must be httpapi.MediaJSON or httpapi.MediaForm"
+	case !validMedia(route.Media):
+		return "Media must be httpapi.MediaJSON, httpapi.MediaForm or httpapi.MediaImage"
 	case !slices.Contains(errorFormats(), route.Errors):
 		return "Errors must be httpapi.ErrorsAPI, httpapi.ErrorsOAuth or httpapi.ErrorsBearer"
+	case route.Media == httpapi.MediaImage && safeMethod(route.Method):
+		return "a GET or HEAD has no body, so Media does not apply"
 	case route.Media != httpapi.MediaForm:
 	case route.Credential != None && route.Credential != IdentifiedBearer:
 		return "a form Media is no CSRF defence, so the route must be None or IdentifiedBearer"
-	case route.Method == http.MethodGet || route.Method == http.MethodHead:
+	case safeMethod(route.Method):
 		return "a GET or HEAD has no body, so Media does not apply"
 	}
 
@@ -399,10 +417,10 @@ func wildcardNames(path string) ([]string, string) {
 			return nil, "a wildcard must be a whole {id} segment"
 		case name == "$":
 			continue
-		case name != "id":
-			return nil, "the only wildcard a path may have is {id}"
+		case name != "id" && name != "token":
+			return nil, "the only wildcard a path may have is {id} or {token}"
 		case len(names) > 0:
-			return nil, "a path may have only one {id} wildcard"
+			return nil, "a path may have only one {id} or {token} wildcard"
 		}
 
 		names = append(names, name)
@@ -428,7 +446,7 @@ func (r *router) handler(route Route, wildcards []string) httpapi.Handler {
 
 		checked := r.authenticate(route.Credential, call).
 			Check(func(call *Call) error { return route.access(call.Principal) }).
-			Then(func(call *Call) (*Call, error) { return call, call.parseID(wildcards) }).
+			Then(func(call *Call) (*Call, error) { return call, call.parseWildcard(wildcards) }).
 			MapErr(func(err error) error { return route.challenged(r.getenv, err) })
 
 		call, err := checked.Get()
@@ -458,13 +476,27 @@ func (r *router) newCall(req httpapi.Request) *Call {
 	}
 }
 
-// parseID parses the route's {id} wildcard, if it has one, as an input.ID.
-func (c *Call) parseID(wildcards []string) error {
+// parseWildcard parses the route's {id} or {token} wildcard, if it has one.
+func (c *Call) parseWildcard(wildcards []string) error {
 	if len(wildcards) == 0 {
 		return nil
 	}
 
-	id, err := input.ParseID(c.Request.PathValues[wildcards[0]])
+	name := wildcards[0]
+	raw := c.Request.PathValues[name]
+
+	if name == "token" {
+		tok, err := input.ParsePictureToken(raw)
+		if err != nil {
+			return err //nolint:wrapcheck // the parser's error is already the classified client error
+		}
+
+		c.token, c.hasToken = tok, true
+
+		return nil
+	}
+
+	id, err := input.ParseID(raw)
 	if err != nil {
 		return err //nolint:wrapcheck // the parser's error is already the classified client error
 	}

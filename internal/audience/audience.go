@@ -199,6 +199,7 @@ func authScopes() []scope.Scope {
 	return []scope.Scope{
 		scope.AgentRead, scope.AgentCreate, scope.AgentUpdate, scope.AgentRevoke,
 		scope.KeyRead, scope.KeyCreate, scope.KeyUpdate, scope.KeyRevoke,
+		scope.ProfileRead, scope.ProfileUpdate,
 		scope.GrantRead, scope.GrantRevoke,
 		scope.OrgRead, scope.SandboxCreate, scope.OrgUpdate, scope.SandboxRevoke,
 		scope.DirectoryRead, scope.MemberRead, scope.MemberUpdate, scope.MemberRevoke,

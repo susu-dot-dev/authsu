@@ -212,6 +212,28 @@ func mustName(tb testing.TB, raw string) input.AccountName {
 	return name
 }
 
+func mustPicture(tb testing.TB, raw string) input.Picture {
+	tb.Helper()
+
+	pic, err := input.ParsePicture(raw)
+	if err != nil {
+		tb.Fatalf("parse picture %q: %v", raw, err)
+	}
+
+	return pic
+}
+
+func mustPicturePatch(tb testing.TB, raw *string) input.PicturePatch {
+	tb.Helper()
+
+	patch, err := input.ParsePicturePatch(true, raw)
+	if err != nil {
+		tb.Fatalf("parse picture patch: %v", err)
+	}
+
+	return patch
+}
+
 // defectResults returns every way the returned rows can fail to be the one valid
 // row. kinds names each column: "text", "integer", "optText" or "optInteger". The
 // platform reports integers as int64, so a whole float64 is still a defect.

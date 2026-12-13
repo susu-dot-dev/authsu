@@ -3,8 +3,7 @@ package input
 // Bounds for the display-text types, each within the schema CHECK it names.
 const (
 	// MaxAccountNameBytes bounds AccountName in bytes. Must fit within
-	// `length(profile) <= 1024` on users.profile (migration 0001) after six-fold
-	// JSON escaping, leaving room for MaxEmailBytes.
+	// `length(cast(name AS BLOB)) <= 128` on users.name (migration 0011).
 	MaxAccountNameBytes = 128
 
 	// MaxAgentNameRunes bounds AgentName in runes. Must fit within

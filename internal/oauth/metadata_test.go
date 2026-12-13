@@ -60,7 +60,8 @@ func openIDMetadata(issuer string, scopes ...string) map[string]any {
 		"subject_types_supported":               strs("public"),
 		"id_token_signing_alg_values_supported": strs("RS256"),
 		"claims_supported": strs(
-			"iss", "sub", "aud", "iat", "exp", "auth_time", "nonce", "act", "oid", "name", "email", "email_verified"),
+			"iss", "sub", "aud", "iat", "exp", "auth_time", "nonce", "act", "oid",
+			"name", "picture", "email", "email_verified"),
 	})
 
 	return doc
@@ -90,7 +91,7 @@ func TestDiscoveryDocuments(t *testing.T) {
 		"openid", "profile", "email",
 		"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write",
 		"agent:read", "agent:create", "agent:update", "agent:revoke",
-		"key:read", "key:create", "key:update", "key:revoke",
+		"key:read", "key:create", "key:update", "key:revoke", "profile:read", "profile:update",
 		"grant:read", "grant:revoke",
 		"org:read", "sandbox:create", "org:update", "sandbox:revoke",
 		"directory:read", "member:read", "member:update", "member:revoke",

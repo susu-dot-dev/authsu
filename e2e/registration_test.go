@@ -182,8 +182,9 @@ func TestRegistrationStoresEveryColumn(t *testing.T) {
 		"id":                  out.UserID,
 		"role":                "admin",
 		"typeof(role)":        "text",
-		"profile":             `{"name":"Alice","email":"alice@example.com"}`,
-		"typeof(profile)":     "text",
+		"name":                "Alice",
+		"email":               "alice@example.com",
+		"picture":             "",
 		"typeof(user_handle)": "blob",
 		"hex(user_handle)":    strings.ToUpper(hex.EncodeToString(handle)),
 		"length(user_handle)": "32",
@@ -832,12 +833,21 @@ func TestRegistrationNames(t *testing.T) {
 				t.Fatalf("finish = %d %s, want 201 (a valid name must never be a 4xx/5xx)", got.status, got.body)
 			}
 
-			if profile := scalar(t, "SELECT profile FROM users"); profile != tt.wantProfile {
-				t.Errorf("users.profile = %q, want %q", profile, tt.wantProfile)
+			var want struct {
+				Name  string `json:"name"`
+				Email string `json:"email"`
+			}
+			err = json.Unmarshal([]byte(tt.wantProfile), &want)
+			if err != nil {
+				t.Fatalf("unmarshal wantProfile: %v", err)
 			}
 
-			if length := scalar(t, "SELECT length(profile) FROM users"); length == "" {
-				t.Error("no profile length")
+			if gotName := scalar(t, "SELECT name FROM users"); gotName != want.Name {
+				t.Errorf("users.name = %q, want %q", gotName, want.Name)
+			}
+
+			if gotEmail := scalar(t, "SELECT email FROM users"); gotEmail != want.Email {
+				t.Errorf("users.email = %q, want %q", gotEmail, want.Email)
 			}
 
 			expectCount(t, "users", "1")
@@ -920,21 +930,13 @@ func TestRegistrationWorstCaseNameFitsTheProfileCheck(t *testing.T) {
 			got := post(t, pathRegisterEnd, newAuthenticator().finishBody(t, options, firstRunSecret, name), "")
 			got.expect(t, "finish with the worst-case name", http.StatusCreated, "")
 
-			length := scalar(t, "SELECT length(profile) FROM users")
-			t.Logf("profile length = %s bytes for %d bytes of %q", length, len(name), char)
-
-			// The profile round-trips to the exact name.
-			var profile struct {
-				Name string `json:"name"`
+			gotName := scalar(t, "SELECT name FROM users")
+			if gotName != name {
+				t.Errorf("users.name = %q, want %q", gotName, name)
 			}
 
-			err := json.Unmarshal([]byte(scalar(t, "SELECT profile FROM users")), &profile)
-			if err != nil || profile.Name != name {
-				t.Errorf("profile name = %q (%v), want %q", profile.Name, err, name)
-			}
-
-			if scalar(t, "SELECT length(profile) <= 1024 FROM users") != "1" {
-				t.Errorf("profile length %s exceeds the CHECK", length)
+			if scalar(t, "SELECT length(cast(name AS BLOB)) <= 128 FROM users") != "1" {
+				t.Errorf("name length exceeds the CHECK")
 			}
 		})
 	}
@@ -1021,18 +1023,10 @@ func TestRegistrationEmails(t *testing.T) {
 				newAuthenticator().finishBodyFor(t, options, firstRunSecret, "Alice", tt.email), "")
 			finish.expect(t, "finish", http.StatusCreated, "")
 
-			var profile struct {
-				Name  string `json:"name"`
-				Email string `json:"email"`
-			}
-
-			err := json.Unmarshal([]byte(scalar(t, "SELECT profile FROM users")), &profile)
-			if err != nil || profile.Email != tt.email || profile.Name != "Alice" {
-				t.Errorf("profile = %+v (%v), want the name Alice and the email %q", profile, err, tt.email)
-			}
-
-			if scalar(t, "SELECT length(profile) <= 1024 FROM users") != "1" {
-				t.Errorf("profile length %s exceeds the CHECK", scalar(t, "SELECT length(profile) FROM users"))
+			gotName := scalar(t, "SELECT name FROM users")
+			gotEmail := scalar(t, "SELECT email FROM users")
+			if gotEmail != tt.email || gotName != "Alice" {
+				t.Errorf("identity = (%q, %q), want (Alice, %q)", gotName, gotEmail, tt.email)
 			}
 
 			expectCount(t, "users", "1")
@@ -1116,21 +1110,10 @@ func TestRegistrationWorstCaseProfileFitsTheCheck(t *testing.T) {
 	post(t, pathRegisterEnd, newAuthenticator().finishBodyFor(t, options, firstRunSecret, name, email), "").
 		expect(t, "finish with the worst-case profile", http.StatusCreated, "")
 
-	length := scalar(t, "SELECT length(profile) FROM users")
-	t.Logf("profile length = %s bytes", length)
-
-	if scalar(t, "SELECT length(profile) <= 1024 FROM users") != "1" {
-		t.Errorf("profile length %s exceeds the CHECK", length)
-	}
-
-	var profile struct {
-		Name  string `json:"name"`
-		Email string `json:"email"`
-	}
-
-	err := json.Unmarshal([]byte(scalar(t, "SELECT profile FROM users")), &profile)
-	if err != nil || profile.Name != name || profile.Email != email {
-		t.Errorf("profile = %+v (%v), want the name and the email as sent", profile, err)
+	gotName := scalar(t, "SELECT name FROM users")
+	gotEmail := scalar(t, "SELECT email FROM users")
+	if gotName != name || gotEmail != email {
+		t.Errorf("identity = (%q, %q), want (%q, %q)", gotName, gotEmail, name, email)
 	}
 }
 
@@ -2303,8 +2286,8 @@ func TestRegistrationBatchConstraints(t *testing.T) {
 	user := scalar(t, "SELECT id FROM users")
 	otherUser := "00000000-0000-7000-8000-00000000e301"
 
-	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at) "+
-		"VALUES (?, randomblob(32), 'e2e_none', (SELECT id FROM invitations), '{}', 0)", otherUser)
+	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, created_at) "+
+		"VALUES (?, randomblob(32), 'e2e_none', (SELECT id FROM invitations), 0)", otherUser)
 
 	existingID := scalar(t, "SELECT hex(credential_id) FROM credentials")
 	existingKey := scalar(t, "SELECT hex(public_key) FROM credentials")
@@ -2335,21 +2318,21 @@ func TestRegistrationBatchConstraints(t *testing.T) {
 			[]any{idN("0c00", 8), randomBytes(32), otherUser, randomBytes(1025)}, true},
 		{"a credential id stored as TEXT", insertCredential,
 			[]any{idN("0c00", 9), "text-credential-id", otherUser, randomBytes(77)}, true},
-		{"a user handle shared with another account", "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at, org_id) " +
-			"VALUES (?, (SELECT user_handle FROM users LIMIT 1), 'e2e_none', (SELECT id FROM invitations), '{}', 0, (SELECT id FROM orgs LIMIT 1))",
+		{"a user handle shared with another account", "INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) " +
+			"VALUES (?, (SELECT user_handle FROM users LIMIT 1), 'e2e_none', (SELECT id FROM invitations), 0, (SELECT id FROM orgs LIMIT 1))",
 			[]any{idN("0c00", 10)}, true},
-		{"a user handle of 65 bytes", "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at, org_id) " +
-			"VALUES (?, randomblob(65), 'e2e_none', (SELECT id FROM invitations), '{}', 0, (SELECT id FROM orgs LIMIT 1))", []any{idN("0c00", 11)}, true},
-		{"a profile of 1025 bytes", "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at, org_id) " +
-			"VALUES (?, randomblob(32), 'e2e_none', (SELECT id FROM invitations), '{\"name\":\"" + strings.Repeat("a", 1025-10) + "\"}', 0, (SELECT id FROM orgs LIMIT 1))",
+		{"a user handle of 65 bytes", "INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) " +
+			"VALUES (?, randomblob(65), 'e2e_none', (SELECT id FROM invitations), 0, (SELECT id FROM orgs LIMIT 1))", []any{idN("0c00", 11)}, true},
+		{"a name of 129 bytes", "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at, org_id) " +
+			"VALUES (?, randomblob(32), 'e2e_none', (SELECT id FROM invitations), '" + strings.Repeat("a", 129) + "', 0, (SELECT id FROM orgs LIMIT 1))",
 			[]any{idN("0c00", 12)}, true},
-		{"a profile of 1024 bytes", "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at, org_id) " +
-			"VALUES (?, randomblob(32), 'e2e_none', (SELECT id FROM invitations), '{\"name\":\"" + strings.Repeat("a", 1024-11) + "\"}', 0, (SELECT id FROM orgs LIMIT 1))",
+		{"a name of 128 bytes", "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at, org_id) " +
+			"VALUES (?, randomblob(32), 'e2e_none', (SELECT id FROM invitations), '" + strings.Repeat("a", 128) + "', 0, (SELECT id FROM orgs LIMIT 1))",
 			[]any{idN("0c00", 13)}, false},
-		{"a user for no invitation", "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at, org_id) " +
-			"VALUES (?, randomblob(32), 'e2e_none', NULL, '{}', 0, (SELECT id FROM orgs LIMIT 1))", []any{idN("0c00", 14)}, true},
-		{"a user for an unknown invitation", "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at, org_id) " +
-			"VALUES (?, randomblob(32), 'e2e_none', '" + idMissing + "', '{}', 0, (SELECT id FROM orgs LIMIT 1))", []any{idN("0c00", 15)}, true},
+		{"a user for no invitation", "INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) " +
+			"VALUES (?, randomblob(32), 'e2e_none', NULL, 0, (SELECT id FROM orgs LIMIT 1))", []any{idN("0c00", 14)}, true},
+		{"a user for an unknown invitation", "INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) " +
+			"VALUES (?, randomblob(32), 'e2e_none', '" + idMissing + "', 0, (SELECT id FROM orgs LIMIT 1))", []any{idN("0c00", 15)}, true},
 	}
 
 	for _, tt := range tests {

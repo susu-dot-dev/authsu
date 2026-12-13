@@ -209,7 +209,7 @@ func TestServeRoutesRefusesAnUnknownDeclaration(t *testing.T) {
 
 	ok := respond(httpapi.JSON(http.StatusOK, 1))
 	tests := map[string]httpapi.MethodRoute{
-		"unknown media":  {Handler: ok, MaxBody: 0, Media: 2, Errors: httpapi.ErrorsAPI},
+		"unknown media":  {Handler: ok, MaxBody: 0, Media: 3, Errors: httpapi.ErrorsAPI},
 		"unknown errors": {Handler: ok, MaxBody: 0, Media: httpapi.MediaJSON, Errors: 3},
 	}
 
@@ -225,5 +225,123 @@ func TestServeRoutesRefusesAnUnknownDeclaration(t *testing.T) {
 
 			serveRoute(http.MethodPost, route)
 		})
+	}
+}
+
+func imageHandler() http.Handler {
+	return httpapi.ServeRoutes(func(httpapi.Request, *apierr.Error) {}, nil, map[string]httpapi.MethodRoute{
+		http.MethodPut: {
+			Handler: func(req httpapi.Request) result.Result[httpapi.Response] {
+				return result.Ok(httpapi.JSON(http.StatusOK, map[string]string{"ct": req.ContentType}))
+			},
+			Media: httpapi.MediaImage,
+		},
+		http.MethodGet: {
+			Handler: func(httpapi.Request) result.Result[httpapi.Response] {
+				return result.Ok(httpapi.Bytes(http.StatusOK, "image/webp", []byte("RIFF")).
+					WithHeaders(map[string]string{"Cache-Control": "public, max-age=31536000, immutable"}))
+			},
+		},
+		http.MethodHead: {
+			Handler: func(httpapi.Request) result.Result[httpapi.Response] {
+				return result.Ok(httpapi.Bytes(http.StatusOK, "image/webp", []byte("RIFF")))
+			},
+		},
+	})
+}
+
+func putImage(t *testing.T, contentType string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/x", strings.NewReader("data"))
+	req.Header.Set("Content-Type", contentType)
+
+	rec := httptest.NewRecorder()
+	imageHandler().ServeHTTP(rec, req)
+
+	return rec
+}
+
+func TestMediaImageAcceptsEveryListedType(t *testing.T) {
+	t.Parallel()
+
+	for _, ct := range httpapi.ImageTypes() {
+		rec := putImage(t, ct)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), ct) {
+			t.Errorf("PUT %s: status=%d body=%s", ct, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestMediaImageRefusalNamesEveryListedType(t *testing.T) {
+	t.Parallel()
+
+	rec := putImage(t, "image/svg+xml")
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("PUT svg: status=%d, want 415", rec.Code)
+	}
+
+	if want := "image/png, image/jpeg, or image/webp"; !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("PUT svg: body %q does not name %q", rec.Body.String(), want)
+	}
+}
+
+func TestMediaBinaryResponse(t *testing.T) {
+	t.Parallel()
+
+	handler := imageHandler()
+
+	get := httptest.NewRecorder()
+	handler.ServeHTTP(get, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", nil))
+
+	if get.Header().Get("Content-Type") != "image/webp" ||
+		get.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" ||
+		get.Body.String() != "RIFF" {
+		t.Errorf("GET binary: ct=%q cc=%q body=%q",
+			get.Header().Get("Content-Type"), get.Header().Get("Cache-Control"), get.Body.String())
+	}
+
+	head := httptest.NewRecorder()
+	handler.ServeHTTP(head, httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/x", nil))
+
+	if head.Code != http.StatusOK || head.Body.Len() != 0 {
+		t.Errorf("HEAD binary: status=%d body=%q", head.Code, head.Body.String())
+	}
+}
+
+func TestNullableDecode(t *testing.T) {
+	t.Parallel()
+
+	type body struct {
+		Picture httpapi.Nullable[string] `json:"picture"`
+	}
+
+	tests := []struct {
+		name        string
+		raw         string
+		wantPresent bool
+		wantVal     string
+	}{
+		{"absent", `{}`, false, ""},
+		{"null", `{"picture":null}`, true, ""},
+		{"set", `{"picture":"sprite:courier"}`, true, "sprite:courier"},
+	}
+
+	for _, tt := range tests {
+		got, err := httpapi.DecodeBody[body]([]byte(tt.raw)).Get()
+		if err != nil || got.Picture.Present() != tt.wantPresent {
+			t.Fatalf("%s: got=%+v err=%v", tt.name, got, err)
+		}
+
+		if tt.wantVal != "" && (got.Picture.Value() == nil || *got.Picture.Value() != tt.wantVal) {
+			t.Fatalf("%s: value=%v, want %q", tt.name, got.Picture.Value(), tt.wantVal)
+		}
+	}
+
+	for _, raw := range []string{`{"picture":123}`, `{"picture":{"foo":1}}`} {
+		_, err := httpapi.DecodeBody[body]([]byte(raw)).Get()
+		if err == nil || apierr.As(err).Code != "invalid_field_type" {
+			t.Errorf("%s: err = %v, want code invalid_field_type", raw, err)
+		}
 	}
 }

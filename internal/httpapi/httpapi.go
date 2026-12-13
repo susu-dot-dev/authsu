@@ -52,6 +52,9 @@ type Request struct {
 	PathValues map[string]string
 	// Body is the raw request body, read up to the route's limit.
 	Body []byte
+	// ContentType is the lower-cased bare media type when a single Content-Type
+	// header was sent, or "".
+	ContentType string
 	// Cookies are the request's cookies.
 	Cookies []*http.Cookie
 	// Authorization holds every value of the Authorization header, in order, so a
@@ -121,6 +124,12 @@ type Response struct {
 	Status int
 	// Body is marshalled to JSON. Nil means no body.
 	Body any
+	// RawBody, when hasRaw is true, is written verbatim with ContentType.
+	RawBody     []byte
+	ContentType string
+	hasRaw      bool
+	// Headers are optional response headers applied before writing the status.
+	Headers map[string]string
 	// Location is where a redirect points. It is set exactly when Status is 302
 	// or 303, and must be printable ASCII with no spaces; the boundary neither
 	// parses nor rewrites it.
@@ -141,10 +150,69 @@ func JSON(status int, body any) Response {
 	return Response{Status: status, Body: body, Cookies: nil, Location: ""}
 }
 
+// Bytes returns a successful Response carrying raw binary bytes and ContentType.
+func Bytes(status int, contentType string, data []byte) Response {
+	return Response{Status: status, RawBody: data, ContentType: contentType, hasRaw: true}
+}
+
 // Redirect returns a redirect Response. status must be 302 or 303; this is
 // checked when the response is sent.
 func Redirect(status int, location string) Response {
 	return Response{Status: status, Body: nil, Cookies: nil, Location: location}
+}
+
+// WithHeaders returns r with additional response headers merged in.
+func (r Response) WithHeaders(headers map[string]string) Response {
+	merged := maps.Clone(r.Headers)
+	if merged == nil {
+		merged = make(map[string]string, len(headers))
+	}
+
+	maps.Copy(merged, headers)
+	r.Headers = merged
+
+	return r
+}
+
+// Nullable represents an optional JSON field whose presence and explicit null
+// value are both preserved (for RFC 7396 PATCH payloads).
+type Nullable[T any] struct {
+	present bool
+	value   *T
+}
+
+type nullableValue interface {
+	nullableType() reflect.Type
+}
+
+func (Nullable[T]) nullableType() reflect.Type { return reflect.TypeFor[T]() }
+
+// Present reports whether the field appeared in the JSON object.
+func (n Nullable[T]) Present() bool { return n.present }
+
+// Value returns the decoded pointer, or nil when absent or null.
+func (n Nullable[T]) Value() *T { return n.value }
+
+// UnmarshalJSON records presence and decodes either null or a T.
+func (n *Nullable[T]) UnmarshalJSON(data []byte) error {
+	n.present = true
+
+	if string(bytes.TrimSpace(data)) == "null" {
+		n.value = nil
+
+		return nil
+	}
+
+	var decoded T
+
+	err := json.Unmarshal(data, &decoded)
+	if err != nil {
+		return err //nolint:wrapcheck // decodeError classifies json errors uniformly
+	}
+
+	n.value = &decoded
+
+	return nil
 }
 
 // WithCookies returns r that also sets cookies.
@@ -225,15 +293,34 @@ const (
 	// MediaForm is application/x-www-form-urlencoded, for the standard OAuth
 	// endpoints. It is CORS-safelisted, so it gives no CSRF defence.
 	MediaForm
+	// MediaImage is image/png, image/jpeg, or image/webp for binary image uploads.
+	MediaImage
 )
+
+// ImageTypes are the media types an image upload may carry, and the only place
+// they are listed: the boundary admits exactly these, and the media package
+// accepts exactly these.
+func ImageTypes() []string { return []string{"image/png", "image/jpeg", "image/webp"} }
+
+// imageTypesText is ImageTypes as the sentence a refusal quotes: "a, b, or c".
+func imageTypesText() string {
+	types := ImageTypes()
+
+	return strings.Join(types[:len(types)-1], ", ") + ", or " + types[len(types)-1]
+}
 
 // mediaType is the Content-Type value a route of media requires.
 func (m Media) mediaType() string {
-	if m == MediaForm {
+	switch m {
+	case MediaForm:
 		return formMediaType
+	case MediaImage:
+		return imageTypesText()
+	case MediaJSON:
+		fallthrough
+	default:
+		return jsonMediaType
 	}
-
-	return jsonMediaType
 }
 
 // ErrorFormat is how a route's failures are written.
@@ -289,7 +376,7 @@ func ServeRoutes(logger Logger, wildcards []string, routes map[string]MethodRout
 
 	for _, method := range methods {
 		route := routes[method]
-		if route.Media > MediaForm || route.Errors > ErrorsBearer {
+		if route.Media > MediaImage || route.Errors > ErrorsBearer {
 			panic(fmt.Sprintf("httpapi: route %s has an unknown Media or ErrorFormat", method))
 		}
 
@@ -327,6 +414,7 @@ func serveWith(
 	return http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store")
 
+		contentTypes := req.Header.Values("Content-Type")
 		request := Request{
 			Method:        req.Method,
 			Path:          req.URL.Path,
@@ -335,6 +423,7 @@ func serveWith(
 			RawQuery:      req.URL.RawQuery,
 			PathValues:    pathValues(req, wildcards),
 			Body:          nil,
+			ContentType:   bareMediaType(contentTypes),
 			Cookies:       req.Cookies(),
 			Authorization: req.Header.Values("Authorization"),
 			Client: Client{
@@ -354,7 +443,7 @@ func serveWith(
 			writer.Header().Set("Pragma", "no-cache")
 		}
 
-		failure := precheck(request, req.Header.Values("Content-Type"), rule, known)
+		failure := precheck(request, contentTypes, rule, known)
 		if failure != nil {
 			if !known {
 				writer.Header().Set("Allow", strings.Join(methods, ", "))
@@ -452,7 +541,7 @@ func panicError(recovered any) *apierr.Error {
 func write(writer http.ResponseWriter, logger Logger, req Request, format ErrorFormat, res result.Result[Response]) {
 	resp, err := res.Get()
 	if err == nil {
-		err = send(writer, resp)
+		err = send(writer, req.Method == http.MethodHead, resp)
 		if err == nil {
 			return
 		}
@@ -508,24 +597,52 @@ func marshalFailure(failure *apierr.Error, format ErrorFormat) ([]byte, error) {
 
 // send encodes and writes a successful response. It writes nothing when
 // encoding fails, so the caller can still send an error response.
-func send(writer http.ResponseWriter, resp Response) error {
+func send(writer http.ResponseWriter, headOnly bool, resp Response) error {
 	err := checkStatus(resp)
 	if err != nil {
 		return err
 	}
 
-	var data []byte
+	data, err := encodeBody(writer, resp)
+	if err != nil {
+		return err
+	}
 
-	if resp.Body != nil {
-		var err error
+	writeHeaders(writer, resp)
+	writer.WriteHeader(resp.Status)
 
-		data, err = json.Marshal(resp.Body)
-		if err != nil {
-			return apierr.Wrap(err, apierr.Internal, "marshal_failed", "internal error")
+	if !headOnly && len(data) > 0 {
+		_, _ = writer.Write(data)
+	}
+
+	return nil
+}
+
+func encodeBody(writer http.ResponseWriter, resp Response) ([]byte, error) {
+	switch {
+	case resp.hasRaw:
+		if resp.ContentType != "" {
+			writer.Header().Set("Content-Type", resp.ContentType)
 		}
 
-		data = append(data, '\n')
+		return resp.RawBody, nil
+	case resp.Body != nil:
+		data, err := json.Marshal(resp.Body)
+		if err != nil {
+			return nil, apierr.Wrap(err, apierr.Internal, "marshal_failed", "internal error")
+		}
+
 		writer.Header().Set("Content-Type", "application/json")
+
+		return append(data, '\n'), nil
+	default:
+		return nil, nil
+	}
+}
+
+func writeHeaders(writer http.ResponseWriter, resp Response) {
+	for name, value := range resp.Headers {
+		writer.Header().Set(name, value)
 	}
 
 	if resp.Location != "" {
@@ -535,11 +652,6 @@ func send(writer http.ResponseWriter, resp Response) error {
 	for _, cookie := range resp.Cookies {
 		http.SetCookie(writer, cookie)
 	}
-
-	writer.WriteHeader(resp.Status)
-	_, _ = writer.Write(data)
-
-	return nil
 }
 
 // errInvalidRedirect is the cause when a handler returns an invalid Location.
@@ -607,16 +719,22 @@ const (
 )
 
 // hasMediaType reports whether values, a request's Content-Type header lines,
-// are exactly one line naming media's type, optionally with charset=utf-8. For
-// JSON this is the CSRF defence: application/json is not CORS-safelisted, so
-// another site cannot make a browser deliver it.
+// are exactly one line naming media's type. For JSON and images this is the
+// CSRF defence: neither is CORS-safelisted, so another site cannot make a
+// browser deliver it.
 func hasMediaType(values []string, media Media) bool {
 	if len(values) != 1 {
 		return false
 	}
 
 	mediaType, params, hasParams := strings.Cut(values[0], ";")
-	if !strings.EqualFold(strings.TrimSpace(mediaType), media.mediaType()) {
+	trimmed := strings.ToLower(strings.TrimSpace(mediaType))
+
+	if media == MediaImage {
+		return !hasParams && slices.Contains(ImageTypes(), trimmed)
+	}
+
+	if trimmed != media.mediaType() {
 		return false
 	}
 
@@ -631,4 +749,14 @@ func hasMediaType(values []string, media Media) bool {
 	}
 
 	return true
+}
+
+func bareMediaType(values []string) string {
+	if len(values) != 1 {
+		return ""
+	}
+
+	mediaType, _, _ := strings.Cut(values[0], ";")
+
+	return strings.ToLower(strings.TrimSpace(mediaType))
 }

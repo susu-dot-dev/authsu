@@ -17,8 +17,10 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/auth"
+	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
+	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/orgs"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -112,6 +114,8 @@ type fakeStore struct {
 	list         reply[store.OrgPage]
 	rename       reply[store.Org]
 	remove       reply[store.Org]
+	removePics   []string
+	directoryRes []store.DirectoryMember
 	members      reply[store.MemberPage]
 	setAdmin     reply[store.Member]
 	revokeMember reply[store.Member]
@@ -160,17 +164,22 @@ func (f *fakeStore) RenameOrg(
 
 func (f *fakeStore) DeleteSandbox(
 	_ context.Context, id input.ID, by store.Caller, now time.Time, audit store.Audit,
-) (store.Org, error) {
+) (store.DeletedSandbox, error) {
 	f.recordf("DeleteSandbox id=%s %s at=%d audit=%s target=%s approval=%s", id, actorText(by), now.Unix(), audit.Type,
 		audit.TargetID, audit.ApprovalID)
 
-	return f.remove.value, f.remove.err
+	return store.DeletedSandbox{Org: f.remove.value, Pictures: f.removePics}, f.remove.err
 }
 
 func (f *fakeStore) Directory(
 	_ context.Context, org input.ID, by store.Caller, pick input.DirectoryLookup,
 ) ([]store.DirectoryMember, error) {
 	f.recordf("Directory org=%s %s query=%s member=%s", org, actorText(by), pick.Query(), pick.MemberID())
+
+	if f.directoryRes != nil {
+		return f.directoryRes, nil
+	}
+
 	return []store.DirectoryMember{{ID: otherID, Name: "Person"}}, nil
 }
 
@@ -282,11 +291,41 @@ type rig struct {
 	signs  int
 	// logged records every error the boundary turned into a response.
 	logged  []*apierr.Error
+	blobs   *fakeBlobs
+	env     map[string]string
 	handler http.Handler
+}
+
+type fakeBlobs struct {
+	deleted []string
+}
+
+func (f *fakeBlobs) Get(_ context.Context, _ string) (media.Object, bool, error) {
+	return media.Object{}, false, nil
+}
+
+func (f *fakeBlobs) Head(_ context.Context, _ string) (media.Object, bool, error) {
+	return media.Object{}, false, nil
+}
+
+func (f *fakeBlobs) Put(_ context.Context, _ string, _ []byte, _, _ string) error {
+	return nil
+}
+
+func (f *fakeBlobs) Delete(_ context.Context, keys ...string) error {
+	f.deleted = append(f.deleted, keys...)
+
+	return nil
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+
+	env := map[string]string{
+		config.SecretHMAC:   "orgs-test-secret-0123456789ABCDEFGHIJKLMNO",
+		config.VarAPIOrigin: "https://auth.example.com",
+		config.VarUIOrigin:  "https://example.com",
+	}
 
 	rg := &rig{
 		t:     t,
@@ -296,16 +335,22 @@ func newRig(t *testing.T) *rig {
 			grants: map[string]store.ActiveOAuthAccess{},
 		},
 		signer:    &sequence{},
+		blobs:     &fakeBlobs{},
+		env:       env,
 		approvals: approvedApprovals(),
 	}
 
 	rg.handler = auth.Handler(orgs.Routes(orgs.Deps{
-		Store: rg.store, Now: func() time.Time { return clockAt }, NewID: func() string { return newID },
+		Store: rg.store,
+		Now:   func() time.Time { return clockAt },
+		NewID: func() string { return newID },
+		Blobs: rg.blobs,
+		Log:   func(_ httpapi.Request, failure *apierr.Error) { rg.logged = append(rg.logged, failure) },
 	}), auth.Deps{
 		Credentials: rg.creds,
 		Resources:   audience.Select,
 		Now:         func() time.Time { return clockAt },
-		Getenv:      func(string) string { return "" },
+		Getenv:      func(name string) string { return rg.env[name] },
 		Log:         func(_ httpapi.Request, failure *apierr.Error) { rg.logged = append(rg.logged, failure) },
 		StepUp:      auth.StepUpDeps{Approvals: rg.approvals, NewID: func() string { return "" }},
 	})

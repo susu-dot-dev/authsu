@@ -22,9 +22,10 @@ const (
 
 // Member is a user of a standard organization as it is shown to those who may see it.
 type Member struct {
-	// Name is set only in a roster read by an active directory-permitted member
-	// of the organization, for an active account with a shareable name.
-	Name string
+	// Name and Picture are set only in a roster read by an active
+	// directory-permitted member of the organization, for an active account.
+	Name    string
+	Picture string
 
 	ID string
 
@@ -79,7 +80,10 @@ SELECT u.id AS id, u.org_id AS org_id,
        u.revoked_at AS revoked_at, u.created_at AS created_at,
        CASE WHEN u.revoked_at IS NULL AND EXISTS (
          SELECT 1 FROM users reader WHERE reader.id = ?7 AND reader.org_id = u.org_id AND reader.revoked_at IS NULL
-       ) AND ` + visibleProfileName + ` THEN ` + profileName + ` ELSE '' END AS name
+       ) AND ` + visibleProfileName + ` THEN ` + profileName + ` ELSE '' END AS name,
+       CASE WHEN u.revoked_at IS NULL AND EXISTS (
+         SELECT 1 FROM users reader WHERE reader.id = ?7 AND reader.org_id = u.org_id AND reader.revoked_at IS NULL
+       ) THEN u.picture ELSE '' END AS picture
 FROM users u
 WHERE u.org_id = ?1 AND u.id < ?5 AND ` + callerSeesOrg + `
 ORDER BY u.id DESC
@@ -127,6 +131,8 @@ func (s *Store) ListMembers(
 func readListedMember(r *row) Member {
 	member := readMember(r)
 	member.Name = r.text()
+	member.Picture = r.text()
+
 	return member
 }
 

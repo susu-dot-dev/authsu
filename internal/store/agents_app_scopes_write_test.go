@@ -456,8 +456,8 @@ func TestPatchAgentAppScopesOnTheRealSchema(t *testing.T) {
 				}
 			case err != nil:
 				t.Fatalf("PatchAgent: %v", err)
-			case got.AppScopes.JSON() != test.want:
-				t.Errorf("returned %q, want %q", got.AppScopes.JSON(), test.want)
+			case got.Agent.AppScopes.JSON() != test.want:
+				t.Errorf("returned %q, want %q", got.Agent.AppScopes.JSON(), test.want)
 			}
 
 			var stored string

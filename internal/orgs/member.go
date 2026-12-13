@@ -2,6 +2,7 @@ package orgs
 
 import (
 	"github.com/susu-dot-dev/authsu/internal/auth"
+	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/result"
@@ -19,23 +20,26 @@ type MemberListResponse struct {
 }
 
 func (d scoped) listMembers(call *auth.Call) result.Result[httpapi.Response] {
-	return parsePage(call.Request.Query).
-		Then(func(p page) (store.MemberPage, error) {
-			return d.Store.ListMembers(
-				call.Request.Context, call.ID(), d.caller(call), p.cursor, p.limit,
-				call.Principal.Authority().Permits(scope.DirectoryRead) == auth.Permitted)
-		}).
-		MapErr(asOrg).
-		Map(func(stored store.MemberPage) MemberListResponse {
-			out := MemberListResponse{Members: make([]Member, 0, len(stored.Members)), Next: stored.Next}
+	return result.Of(call.Config()).Then(func(cfg config.Config) (httpapi.Response, error) {
+		return parsePage(call.Request.Query).
+			Then(func(p page) (store.MemberPage, error) {
+				return d.Store.ListMembers(
+					call.Request.Context, call.ID(), d.caller(call), p.cursor, p.limit,
+					call.Principal.Authority().Permits(scope.DirectoryRead) == auth.Permitted)
+			}).
+			MapErr(asOrg).
+			Map(func(stored store.MemberPage) MemberListResponse {
+				out := MemberListResponse{Members: make([]Member, 0, len(stored.Members)), Next: stored.Next}
 
-			for _, member := range stored.Members {
-				out.Members = append(out.Members, presentMember(member))
-			}
+				for _, member := range stored.Members {
+					out.Members = append(out.Members, presentMember(cfg.API.String, member))
+				}
 
-			return out
-		}).
-		Map(ok)
+				return out
+			}).
+			Map(ok).
+			Get()
+	})
 }
 
 type setAdminBody struct {
@@ -80,7 +84,7 @@ func (d scoped) setMemberAdmin(call *auth.Call, admin input.OrgAdmin) result.Res
 	return result.Of(d.Store.SetMemberAdmin(
 		call.Request.Context, call.ID(), admin.Admin(), d.caller(call), d.Now(), event)).
 		MapErr(asMember).
-		Map(func(stored store.Member) httpapi.Response { return ok(presentMember(stored)) })
+		Map(func(stored store.Member) httpapi.Response { return ok(presentMember("", stored)) })
 }
 
 // revokeMemberSubject is what an approval of revoking a member covers.
@@ -106,5 +110,5 @@ func (d scoped) revokeMember(call *auth.Call, id input.ID) result.Result[httpapi
 
 	return result.Of(d.Store.RevokeMember(call.Request.Context, id, d.caller(call), now, event)).
 		MapErr(asMember).
-		Map(func(stored store.Member) httpapi.Response { return ok(presentMember(stored)) })
+		Map(func(stored store.Member) httpapi.Response { return ok(presentMember("", stored)) })
 }

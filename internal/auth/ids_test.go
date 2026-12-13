@@ -170,3 +170,33 @@ func TestTheIDReachesTheRoute(t *testing.T) {
 		t.Errorf("ID() = %q, want %q", got, itemID)
 	}
 }
+
+func TestTokenWildcard(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	routes := []auth.Route{{
+		Method: http.MethodGet, Path: "/picture/{token}/256",
+		Credential: auth.None, Handle: r.record("picture"),
+	}}
+
+	tok := "0123456789abcdef0123456789abcdef"
+
+	rec := r.serve(routes, request{target: "/picture/" + tok + "/256"})
+	if rec.Code != http.StatusOK || len(r.handled) != 1 || r.handled[0].Token().String() != tok {
+		t.Fatalf("valid token: status=%d handled=%d", rec.Code, len(r.handled))
+	}
+
+	badRec := r.serve(routes, request{target: "/picture/not-a-token/256"})
+	if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), input.CodeInvalidPictureToken) {
+		t.Fatalf("invalid token: status=%d body=%s", badRec.Code, badRec.Body.String())
+	}
+
+	// Call.Token() panics on a route without {token}.
+	msg, panicked := panicOf(func() {
+		(&auth.Call{}).Token()
+	})
+	if !panicked || !strings.Contains(msg, "{token}") {
+		t.Errorf("panicked=%v msg=%q", panicked, msg)
+	}
+}

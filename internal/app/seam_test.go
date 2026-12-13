@@ -407,7 +407,7 @@ func TestSessionReadIsScoped(t *testing.T) {
 func TestRolesAtTheRoutes(t *testing.T) {
 	t.Parallel()
 
-	userRow := []any{memberID, roleMember, someID, `{"name":"Mia"}`, nil, int64(1_700_000_000)}
+	userRow := []any{memberID, roleMember, someID, "Mia", "", "", nil, int64(1_700_000_000)}
 
 	tests := map[string]struct {
 		role       string
@@ -421,7 +421,7 @@ func TestRolesAtTheRoutes(t *testing.T) {
 		"admin lists users": {
 			role: roleAdmin, method: http.MethodGet, path: "/api/user",
 			after:      []step{{match: "FROM users", results: rows(userRow), err: nil}},
-			wantStatus: http.StatusOK, wantBody: `"profile":{"name":"Mia"}`,
+			wantStatus: http.StatusOK, wantBody: `"name":"Mia"`,
 		},
 		"member lists users": {
 			role: roleMember, method: http.MethodGet, path: "/api/user",

@@ -83,7 +83,7 @@ func oauthWorstGrant(t *testing.T, farthest time.Time) store.AgentGrant {
 		GrantRequest: oauthWorstRequest(t, farthest), AgentID: "agent",
 		NewAgent: &store.GrantAgent{
 			Name: agentWorstName(t), MaxActive: 1 << 30,
-			Profile: mustAgentProfile(t, strings.Repeat("a", input.MaxSpriteBytes)),
+			Picture: mustPicture(t, "sprite:"+strings.Repeat("a", input.MaxSpriteBytes)),
 		},
 	}
 }

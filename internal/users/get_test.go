@@ -4,12 +4,13 @@ package users_test
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-//nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestGet(t *testing.T) {
 	t.Parallel()
 
@@ -21,27 +22,24 @@ func TestGet(t *testing.T) {
 	admin := userRow(targetID)
 	admin.Role = roleAdmin
 
-	badProfile := userRow(targetID)
-	badProfile.Profile = "not json"
-
 	cases := []outcomeCase{
 		{
 			name:    "an active account",
 			program: func(f *fakeStore) { f.got = userRow(targetID) },
-			status:  http.StatusOK, body: userJSON(targetID, roleMember, profileAda, "active", nil, "1700000000") + "\n",
+			status:  http.StatusOK, body: userJSON(targetID, roleMember, nameAda, "active", nil, "1700000000") + "\n",
 			logged: "", calls: calls,
 		},
 		{
 			name:    "an administrator",
 			program: func(f *fakeStore) { f.got = admin },
-			status:  http.StatusOK, body: userJSON(targetID, roleAdmin, profileAda, "active", nil, "1700000000") + "\n",
+			status:  http.StatusOK, body: userJSON(targetID, roleAdmin, nameAda, "active", nil, "1700000000") + "\n",
 			logged: "", calls: calls,
 		},
 		{
 			name:    "a revoked account is shown, with its time",
 			program: func(f *fakeStore) { f.got = revoked },
 			status:  http.StatusOK,
-			body:    userJSON(targetID, roleMember, profileAda, "revoked", revoked.RevokedAt, "1700000000") + "\n",
+			body:    userJSON(targetID, roleMember, nameAda, "revoked", revoked.RevokedAt, "1700000000") + "\n",
 			logged:  "", calls: calls,
 		},
 		{
@@ -71,12 +69,6 @@ func TestGet(t *testing.T) {
 			program: func(f *fakeStore) { f.getErr = errIO },
 			status:  http.StatusInternalServerError, body: internalBody, logged: "internal", calls: calls,
 		},
-		{
-			name:    "a malformed profile is logged and served as an empty object",
-			program: func(f *fakeStore) { f.got = badProfile },
-			status:  http.StatusOK, body: userJSON(targetID, roleMember, `{}`, "active", nil, "1700000000") + "\n",
-			logged: "user_profile_invalid", calls: calls,
-		},
 	}
 
 	runOutcomes(t, routeNamed(opGet), cases)
@@ -91,14 +83,11 @@ func TestSelf(t *testing.T) {
 	admin := userRow(adminID)
 	admin.Role = roleAdmin
 
-	badProfile := admin
-	badProfile.Profile = "not json"
-
 	cases := []outcomeCase{
 		{
 			name:    "the caller's own account",
 			program: func(f *fakeStore) { f.got = admin },
-			status:  http.StatusOK, body: userJSON(adminID, roleAdmin, profileAda, "active", nil, "1700000000") + "\n",
+			status:  http.StatusOK, body: userJSON(adminID, roleAdmin, nameAda, "active", nil, "1700000000") + "\n",
 			logged: "", calls: calls,
 		},
 		{
@@ -116,12 +105,6 @@ func TestSelf(t *testing.T) {
 			name:    "an unclassified failure is a bare 500",
 			program: func(f *fakeStore) { f.getErr = errIO },
 			status:  http.StatusInternalServerError, body: internalBody, logged: "internal", calls: calls,
-		},
-		{
-			name:    "a malformed profile is logged and served as an empty object",
-			program: func(f *fakeStore) { f.got = badProfile },
-			status:  http.StatusOK, body: userJSON(adminID, roleAdmin, `{}`, "active", nil, "1700000000") + "\n",
-			logged: "user_profile_invalid", calls: calls,
 		},
 	}
 
@@ -168,77 +151,36 @@ func TestSelfWithAnIDThatIsNotOne(t *testing.T) {
 	wantCalls(t, rg.store.calls, nil)
 }
 
-// TestProfile: a profile that is not one JSON object is logged, naming the account, and served as
-// {}.
-//
-//nolint:funlen // the case table is the test; splitting it would only scatter the cases
-func TestProfile(t *testing.T) {
+func TestPictureURLAndBadConfig(t *testing.T) {
 	t.Parallel()
-
-	cases := []struct {
-		name    string
-		profile string
-		// want is "" when the profile is logged and replaced by {}.
-		want string
-	}{
-		{name: "an empty object", profile: `{}`, want: `{}`},
-		{name: "a name", profile: profileAda, want: profileAda},
-		{name: "nested values", profile: `{"a":[1,{"b":null}],"c":{"d":"e"}}`, want: `{"a":[1,{"b":null}],"c":{"d":"e"}}`},
-		{name: "whitespace around the object is dropped", profile: " \n{ \"a\" : 1 }\t\n", want: `{"a":1}`},
-		{name: "non-ASCII text", profile: `{"name":"Ада 🙂"}`, want: `{"name":"Ада 🙂"}`},
-		{name: "empty text", profile: ``, want: ""},
-		{name: "blank text", profile: ` `, want: ""},
-		{name: "null", profile: `null`, want: ""},
-		{name: "an array", profile: `[]`, want: ""},
-		{name: "a string", profile: `"Ada"`, want: ""},
-		{name: "a number", profile: `1`, want: ""},
-		{name: "a boolean", profile: `true`, want: ""},
-		{name: "text that is not JSON", profile: `Ada`, want: ""},
-		{name: "a truncated object", profile: `{"name":`, want: ""},
-		{name: "an unterminated string", profile: `{"name":"Ada`, want: ""},
-		{name: "single quotes", profile: `{'name':'Ada'}`, want: ""},
-		{name: "a trailing comma", profile: `{"name":"Ada",}`, want: ""},
-		{name: "two objects", profile: `{} {}`, want: ""},
-		{name: "an extra closing brace", profile: `{"a":1}}`, want: ""},
-		{name: "text after the object", profile: `{"a":1} x`, want: ""},
-		{name: "a leading BOM", profile: "\ufeff{}", want: ""},
-		{name: "invalid UTF-8", profile: "{\"name\":\"\xff\"}", want: ""},
-	}
 
 	for _, rt := range routes() {
 		t.Run(rt.name, func(t *testing.T) {
 			t.Parallel()
 
-			for _, tc := range cases {
-				t.Run(tc.name, func(t *testing.T) {
-					t.Parallel()
+			rg := newRig(t)
+			cookie := rg.signIn(adminID, roleAdmin)
 
-					rg := newRig(t)
-					cookie := rg.signIn(adminID, roleAdmin)
+			stored := userRow(targetID)
+			stored.Email = "ada@example.com"
+			stored.Picture = "upload:0123456789abcdef0123456789abcdef"
+			rg.store.users, rg.store.got, rg.store.revoked = store.UserPage{Users: []store.User{stored}}, stored, stored
 
-					stored := userRow(targetID)
-					stored.Profile = tc.profile
-					rg.store.users, rg.store.got, rg.store.revoked = store.UserPage{Users: []store.User{stored}}, stored, stored
-					rg.store.revoked.RevokedAt = new(int64(1_700_000_050))
+			rec := rg.as(cookie, rt.method, rt.target)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
 
-					rec := rg.as(cookie, rt.method, rt.target)
+			wantURL := "https://auth.example.com/picture/0123456789abcdef0123456789abcdef/256"
+			if !strings.Contains(rec.Body.String(), wantURL) {
+				t.Errorf("body = %s, want picture URL %s", rec.Body.String(), wantURL)
+			}
 
-					logged, want := "", tc.want
-					if want == "" {
-						logged, want = "user_profile_invalid", `{}`
-					}
+			rg.env[config.VarAPIOrigin] = "not-a-url"
 
-					body := userJSON(targetID, roleMember, want, "active", nil, "1700000000")
-
-					switch rt.op {
-					case opList:
-						body = `{"users":[` + body + `]}`
-					case opRevoke:
-						body = userJSON(targetID, roleMember, want, "revoked", new(int64(1_700_000_050)), "1700000000")
-					}
-
-					wantResponse(t, rg, rec, http.StatusOK, body+"\n", logged)
-				})
+			bad := rg.as(cookie, rt.method, rt.target)
+			if bad.Code != http.StatusServiceUnavailable {
+				t.Errorf("bad config status = %d, want 503", bad.Code)
 			}
 		})
 	}

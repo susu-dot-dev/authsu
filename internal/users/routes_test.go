@@ -5,9 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/auth"
-	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/users"
 )
@@ -34,7 +32,7 @@ func TestRouteDeclarations(t *testing.T) {
 		},
 	}
 
-	declared := users.Routes(users.Deps{Store: &fakeStore{}, Now: time.Now, Log: noLog})
+	declared := users.Routes(users.Deps{Store: &fakeStore{}, Now: time.Now})
 
 	if len(declared) != len(cases) {
 		t.Fatalf("Routes declares %d routes, want %d", len(declared), len(cases))
@@ -84,10 +82,9 @@ func TestRoutesRefuseMissingDependencies(t *testing.T) {
 		name string
 		deps users.Deps
 	}{
-		{name: "no store", deps: users.Deps{Store: nil, Now: time.Now, Log: noLog}},
-		{name: "no clock", deps: users.Deps{Store: &fakeStore{}, Now: nil, Log: noLog}},
-		{name: "no log", deps: users.Deps{Store: &fakeStore{}, Now: time.Now, Log: nil}},
-		{name: "nothing", deps: users.Deps{Store: nil, Now: nil, Log: nil}},
+		{name: "no store", deps: users.Deps{Store: nil, Now: time.Now}},
+		{name: "no clock", deps: users.Deps{Store: &fakeStore{}, Now: nil}},
+		{name: "nothing", deps: users.Deps{Store: nil, Now: nil}},
 	}
 
 	for _, tc := range cases {
@@ -104,5 +101,3 @@ func TestRoutesRefuseMissingDependencies(t *testing.T) {
 		})
 	}
 }
-
-func noLog(httpapi.Request, *apierr.Error) {}

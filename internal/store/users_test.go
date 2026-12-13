@@ -39,7 +39,7 @@ func mustUserID(tb testing.TB, raw string) input.ID {
 }
 
 func userRowOf(id, role string, revokedAt any, createdAt int64) []any {
-	return row(id, role, "inv-1", `{"name":"Ada"}`, revokedAt, createdAt)
+	return row(id, role, "inv-1", "Ada", "ada@example.com", "sprite:courier", revokedAt, createdAt)
 }
 
 func activeUserRow() []any { return userRowOf(userID1, userAdminRole, nil, 1_700_000_000) }
@@ -59,14 +59,16 @@ func userDefects() []struct {
 		{name: "role is NULL", row: with(activeUserRow(), 1, nil)},
 		{name: "role is a blob", row: with(activeUserRow(), 1, []byte("admin"))},
 		{name: "invitation id is NULL", row: with(activeUserRow(), 2, nil)},
-		{name: "profile is NULL", row: with(activeUserRow(), 3, nil)},
-		{name: "profile is a blob", row: with(activeUserRow(), 3, []byte("{}"))},
-		{name: "revoked_at is a float", row: with(activeUserRow(), 4, 1.7e9)},
-		{name: "revoked_at is text", row: with(activeUserRow(), 4, "now")},
-		{name: "created_at is NULL", row: with(activeUserRow(), 5, nil)},
-		{name: "created_at is a float", row: with(activeUserRow(), 5, 1.7e9)},
-		{name: "created_at is text", row: with(activeUserRow(), 5, "yesterday")},
-		{name: "a column too few", row: activeUserRow()[:5]},
+		{name: "name is NULL", row: with(activeUserRow(), 3, nil)},
+		{name: "name is a blob", row: with(activeUserRow(), 3, []byte("Ada"))},
+		{name: "email is NULL", row: with(activeUserRow(), 4, nil)},
+		{name: "picture is NULL", row: with(activeUserRow(), 5, nil)},
+		{name: "revoked_at is a float", row: with(activeUserRow(), 6, 1.7e9)},
+		{name: "revoked_at is text", row: with(activeUserRow(), 6, "now")},
+		{name: "created_at is NULL", row: with(activeUserRow(), 7, nil)},
+		{name: "created_at is a float", row: with(activeUserRow(), 7, 1.7e9)},
+		{name: "created_at is text", row: with(activeUserRow(), 7, "yesterday")},
+		{name: "a column too few", row: activeUserRow()[:7]},
 		{name: "a column too many", row: append(activeUserRow(), "extra")},
 		{name: "an empty row", row: row()},
 	}
@@ -133,7 +135,7 @@ func checkNumbering(t *testing.T, at int, query string, args int) {
 	}
 }
 
-const userColumns = "id, role, invitation_id, profile, revoked_at, created_at"
+const userColumns = "id, role, invitation_id, name, email, picture, revoked_at, created_at"
 
 func listUsers(t *testing.T, s *store.Store, limit string) (store.UserPage, error) {
 	t.Helper()
@@ -152,12 +154,14 @@ func TestListUsersDecoding(t *testing.T) {
 	revokedAt := int64(1_700_000_050)
 
 	active := store.User{
-		ID: userID1, Role: userAdminRole, InvitationID: "inv-1", Profile: `{"name":"Ada"}`, RevokedAt: nil,
-		CreatedAt: 1_700_000_000,
+		ID: userID1, Role: userAdminRole, InvitationID: "inv-1",
+		Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
+		RevokedAt: nil, CreatedAt: 1_700_000_000,
 	}
 	revoked := store.User{
-		ID: userID2, Role: "member", InvitationID: "inv-1", Profile: `{"name":"Ada"}`, RevokedAt: &revokedAt,
-		CreatedAt: 1_699_999_000,
+		ID: userID2, Role: "member", InvitationID: "inv-1",
+		Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
+		RevokedAt: &revokedAt, CreatedAt: 1_699_999_000,
 	}
 
 	tests := []struct {
@@ -295,10 +299,12 @@ func TestGetUserOutcomes(t *testing.T) {
 		defect   bool
 	}{
 		{name: "an active account", rows: [][]any{activeUserRow()},
-			want: store.User{ID: userID1, Role: userAdminRole, InvitationID: "inv-1", Profile: `{"name":"Ada"}`,
+			want: store.User{ID: userID1, Role: userAdminRole, InvitationID: "inv-1",
+				Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
 				RevokedAt: nil, CreatedAt: 1_700_000_000}},
 		{name: "a revoked account is still found", rows: [][]any{revokedUserRow()},
-			want: store.User{ID: userID2, Role: "member", InvitationID: "inv-1", Profile: `{"name":"Ada"}`,
+			want: store.User{ID: userID2, Role: "member", InvitationID: "inv-1",
+				Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
 				RevokedAt: &revokedAt, CreatedAt: 1_699_999_000}},
 		{name: "no such account", rows: nil, notFound: true},
 		{name: "an empty result", rows: [][]any{}, notFound: true},
@@ -386,23 +392,23 @@ func TestGetUserFailures(t *testing.T) {
 }
 
 // The statement requires the account not to be revoked, so a revoked account has no row.
-func TestUserProfile(t *testing.T) {
+func TestUserIdentity(t *testing.T) {
 	t.Parallel()
 
-	const profile = `{"name":"Ada","email":"ada@example.com"}`
+	want := store.Identity{Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier"}
 
 	t.Run("an account", func(t *testing.T) {
 		t.Parallel()
 
-		fake := newFake(returning(row(profile)))
+		fake := newFake(returning(row(want.Name, want.Email, want.Picture)))
 
-		got, found, err := fake.store().UserProfile(context.Background(), userID1)
-		if err != nil || !found || got != profile {
-			t.Errorf("got %q, %v, %v; want the profile", got, found, err)
+		got, found, err := fake.store().UserIdentity(context.Background(), userID1)
+		if err != nil || !found || got != want {
+			t.Errorf("got %+v, %v, %v; want %+v", got, found, err, want)
 		}
 
 		checkStatements(t, fake, wantStatement{
-			fragments: []string{"SELECT profile FROM users WHERE id = ? AND revoked_at IS NULL"},
+			fragments: []string{"SELECT name, email, picture FROM users WHERE id = ? AND revoked_at IS NULL"},
 			args:      []any{userID1},
 		})
 	})
@@ -410,36 +416,37 @@ func TestUserProfile(t *testing.T) {
 	t.Run("no row is no account", func(t *testing.T) {
 		t.Parallel()
 
-		got, found, err := newFake(returning()).store().UserProfile(context.Background(), userID1)
-		if err != nil || found || got != "" {
-			t.Errorf("got %q, %v, %v; want nothing, not found, no error", got, found, err)
+		got, found, err := newFake(returning()).store().UserIdentity(context.Background(), userID1)
+		if err != nil || found || got != (store.Identity{}) {
+			t.Errorf("got %+v, %v, %v; want empty, not found, no error", got, found, err)
 		}
 	})
 
-	for name, rows := range defectResults(row(profile), "text") {
+	for name, rows := range defectResults(row(want.Name, want.Email, want.Picture), "text", "text", "text") {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			got, found, err := newFake(returning(rows...)).store().UserProfile(context.Background(), userID1)
+			got, found, err := newFake(returning(rows...)).store().UserIdentity(context.Background(), userID1)
 
 			checkErr(t, err, defectOf(store.CodeUserLookupRejected))
 
-			if found || got != "" {
-				t.Errorf("a defective row returned %q, %v", got, found)
+			if found || got != (store.Identity{}) {
+				t.Errorf("a defective row returned %+v, %v", got, found)
 			}
 		})
 	}
 }
 
-func TestUserProfileFailures(t *testing.T) {
+func TestUserIdentityFailures(t *testing.T) {
 	t.Parallel()
 
 	runFailures(t, 1, store.CodeUserLookupFailed, store.CodeUserLookupRejected, usersDescription,
-		func(s *store.Store) error { return lastErr2(s.UserProfile(context.Background(), userID1)) })
+		func(s *store.Store) error { return lastErr2(s.UserIdentity(context.Background(), userID1)) })
 }
 
 func memberUser(revokedAt *int64) store.User {
-	return store.User{ID: userID2, Role: "member", InvitationID: "inv-1", Profile: `{"name":"Ada"}`,
+	return store.User{ID: userID2, Role: "member", InvitationID: "inv-1",
+		Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
 		RevokedAt: revokedAt, CreatedAt: 1_699_999_000}
 }
 
@@ -490,7 +497,8 @@ func TestRevokeUserOutcomes(t *testing.T) {
 			want: memberUser(&justNow)},
 		{name: "this call revoked an administrator who is not the last",
 			out: revokeBatch(standingOf(userID2, nil, 1, 1, 1), userRowOf(userID2, userAdminRole, justNow, 1_700_000_000)),
-			want: store.User{ID: userID2, Role: userAdminRole, InvitationID: "inv-1", Profile: `{"name":"Ada"}`,
+			want: store.User{ID: userID2, Role: userAdminRole, InvitationID: "inv-1",
+				Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
 				RevokedAt: &justNow, CreatedAt: 1_700_000_000}},
 		{name: "already revoked keeps the earlier time",
 			out:  revokeBatch(standingOf(userID2, earlier, 0, 1, 1), revokedUserRow()),
@@ -526,7 +534,8 @@ func TestRevokeUserOutcomes(t *testing.T) {
 			out: revokeBatch(standingOf(userID1, nil, 0, 1, 0)), err: store.ErrSelfRevoke},
 		{name: "a platform administrator revoking themself, another remaining",
 			out: revokeBatch(standingOf(userID1, nil, 1, 1, 1), userRowOf(userID1, userAdminRole, justNow, 1)),
-			want: store.User{ID: userID1, Role: userAdminRole, InvitationID: "inv-1", Profile: `{"name":"Ada"}`,
+			want: store.User{ID: userID1, Role: userAdminRole, InvitationID: "inv-1",
+				Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
 				RevokedAt: &justNow, CreatedAt: 1},
 		},
 		{name: "the sole platform administrator revoking themself",

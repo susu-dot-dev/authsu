@@ -346,7 +346,9 @@ func signIDToken(
 
 	claims := idClaims{
 		identityClaims: newIdentityClaims(
-			grant.UserID, grant.AgentID, grant.OrgID, scopes.Resource(), grant.Profile),
+			grant.UserID, grant.AgentID, grant.OrgID, tc.cfg.API.String, scopes.Resource(),
+			store.Identity{Name: grant.Name, Email: grant.Email, Picture: grant.Picture},
+		),
 		Issuer:   tc.cfg.API.String,
 		Audience: grant.ClientID,
 		IssuedAt: tc.now.Unix(), Expires: tc.now.Add(IDTokenLifetime).Unix(), AuthTime: grant.AuthTime.Unix(),

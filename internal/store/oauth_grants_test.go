@@ -656,7 +656,7 @@ func agentGrantCases(t *testing.T) []agentGrantCase {
 	withAgent.ID, withAgent.AgentID = grantIDAt(7), grantNewAgent
 	withAgent.NewAgent = &store.GrantAgent{
 		Name: mustAgentName(t, "ボット 🤖"), MaxActive: 25, Scopes: issuedOf("agent:read", "org:read"),
-		Profile: mustAgentProfile(t, "courier"), AppScopes: appScopesNamed("mcp:write", "pages:read"),
+		Picture: mustPicture(t, "sprite:courier"), AppScopes: appScopesNamed("mcp:write", "pages:read"),
 	}
 	withAgent.Nonce = &nonce
 	withAgent.ClientName = "デプロイ 🔑"
@@ -735,7 +735,7 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 			args: []any{
 				grant.AgentID, grant.NewAgent.Name.String(), grant.NewAgent.Scopes.JSON(),
 				grant.CreatedAt.Unix(), grant.Owner, int64(grant.NewAgent.MaxActive),
-				grant.NewAgent.Profile.JSON(), grant.NewAgent.AppScopes.JSON(), nil, nil, store.OrgKindSandbox,
+				grant.NewAgent.Picture.String(), grant.NewAgent.AppScopes.JSON(), nil, nil, store.OrgKindSandbox,
 			},
 		})
 	}

@@ -233,48 +233,34 @@ func TestSchemaSecretsAreBounded(t *testing.T) {
 	})
 }
 
-// TestSchemaUserProfileIsBounded: the profile CHECK backstops the parsers' bounds,
-// counting characters rather than bytes and accepting only JSON stored as text.
+// TestSchemaUserProfileIsBounded: the name/email/picture CHECKs backstop the parsers' bounds.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaUserProfileIsBounded(t *testing.T) {
 	schemaWorld(t)
 
-	const insert = "INSERT INTO users (id, user_handle, role, invitation_id, profile, created_at, org_id) " +
-		"VALUES (?, randomblob(16), 'member', ?, ?, 1, (SELECT id FROM orgs LIMIT 1))"
-
-	padded := func(filler string, n int) string {
-		const syntax = len(`{"name":""}`)
-
-		return `{"name":"` + strings.Repeat(filler, n-syntax) + `"}`
-	}
-
-	// A 128-byte name of angle brackets (each escaped to six bytes) and a 200-byte email.
-	worst := `{"name":"` + strings.Repeat(`\u003c`, 128) + `","email":"` + strings.Repeat("e", 200) + `"}`
+	const insert = "INSERT INTO users (id, user_handle, role, invitation_id, name, email, picture, created_at, org_id) " +
+		"VALUES (?, randomblob(16), 'member', ?, ?, ?, ?, 1, (SELECT id FROM orgs LIMIT 1))"
 
 	tests := []struct {
-		name    string
-		profile any
-		want    bool // refused
+		name          string
+		uName, uEmail any
+		uPicture      any
+		want          bool // refused
 	}{
-		{"the worst case the parsers allow", worst, false},
-		{"1024 characters", padded("a", 1024), false},
-		{"1025 characters", padded("a", 1025), true},
-		{"1024 two-byte characters (2048 bytes)", padded("\u00e9", 1024), false},
-		{"1025 two-byte characters", padded("\u00e9", 1025), true},
-		{"1024 four-byte characters (4096 bytes)", padded("\U0001f600", 1024), false},
-		{"1025 four-byte characters", padded("\U0001f600", 1025), true},
-		{"the default", "{}", false},
-		{"not JSON", `{"name":`, true},
-		{"empty", "", true},
-		{"a NUL then valid JSON", "\x00{}", true},
-		{"JSON stored as a BLOB", []byte(`{"name":"a"}`), true},
-		{"no profile at all", nil, true},
+		{"the worst case the parsers allow", strings.Repeat("a", 128), strings.Repeat("e", 254), "sprite:" + strings.Repeat("s", 63), false},
+		{"name over 128 bytes", strings.Repeat("a", 129), "", "", true},
+		{"email over 256 bytes", "a", strings.Repeat("e", 257), "", true},
+		{"picture over 256 bytes", "a", "", strings.Repeat("p", 257), true},
+		{"nul in name", "a\x00b", "", "", true},
+		{"nul in picture", "a", "", "a\x00b", true},
+		{"blob name", []byte("a"), "", "", true},
+		{"null name", nil, "", "", true},
 	}
 
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := refused(t, insert, idN("0f70", i+1), idInvitationA, tt.profile)
+			got := refused(t, insert, idN("0f70", i+1), idInvitationA, tt.uName, tt.uEmail, tt.uPicture)
 			if got != tt.want {
 				t.Errorf("refused = %v, want %v", got, tt.want)
 			}

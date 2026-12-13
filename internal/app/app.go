@@ -22,8 +22,10 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/keys"
 	"github.com/susu-dot-dev/authsu/internal/login"
 	"github.com/susu-dot-dev/authsu/internal/mcp"
+	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/oauth"
 	"github.com/susu-dot-dev/authsu/internal/orgs"
+	"github.com/susu-dot-dev/authsu/internal/profile"
 	"github.com/susu-dot-dev/authsu/internal/registration"
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/seal"
@@ -49,6 +51,10 @@ type Platform struct {
 	// Edge reads what Cloudflare reports of a request's connection, by the httpapi.Edge names. It returns nil
 	// when there is nothing to report. Only the Worker can read it.
 	Edge httpapi.EdgeReader
+	// Blobs stores uploaded picture variants (R2 in production).
+	Blobs media.BlobStore
+	// Images validates and resizes uploaded images (Cloudflare Images in production).
+	Images media.ImageProcessor
 }
 
 // NewHandler returns the Worker's HTTP handler, built from platform. It panics
@@ -57,6 +63,7 @@ func NewHandler(platform Platform) http.Handler {
 	for name, missing := range map[string]bool{
 		"Exec": platform.Exec == nil, "Getenv": platform.Getenv == nil, "Log": platform.Log == nil,
 		"Fetch": platform.Fetch == nil, "Edge": platform.Edge == nil,
+		"Blobs": platform.Blobs == nil, "Images": platform.Images == nil,
 	} {
 		if missing {
 			panic("app: Platform." + name + " is required")
@@ -75,16 +82,20 @@ func NewHandler(platform Platform) http.Handler {
 		session.Routes(session.Deps{Store: db, Now: time.Now}),
 		agents.Routes(agents.Deps{
 			Store: db, Now: time.Now, NewID: newID, Entropy: rand.Reader, IssueAPIKey: auth.IssueAPIKey,
-			Seal: seal.Seal, Log: platform.Log,
+			Seal: seal.Seal, Log: platform.Log, Blobs: platform.Blobs, Images: platform.Images,
 		}),
 		keys.Routes(keys.Deps{
 			Store: db, Now: time.Now, NewID: newID, Entropy: rand.Reader, IssueUserAPIKey: auth.IssueUserAPIKey,
 			Seal: seal.Seal,
 		}),
 		invitations.Routes(invitations.Deps{Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, Seal: seal.Seal}),
-		users.Routes(users.Deps{Store: db, Now: time.Now, Log: platform.Log}),
+		users.Routes(users.Deps{Store: db, Now: time.Now}),
+		profile.Routes(profile.Deps{
+			Store: db, Blobs: platform.Blobs, Images: platform.Images,
+			Now: time.Now, Entropy: rand.Reader, Log: platform.Log,
+		}),
 		stepup.Routes(stepup.Deps{Store: db, Now: time.Now, Entropy: rand.Reader}),
-		orgs.Routes(orgs.Deps{Store: db, Now: time.Now, NewID: newID}),
+		orgs.Routes(orgs.Deps{Store: db, Now: time.Now, NewID: newID, Blobs: platform.Blobs, Log: platform.Log}),
 		oauth.Routes(oauth.Deps{
 			Store: db, Resources: audience.Select, Fetch: platform.Fetch, Now: time.Now, Entropy: rand.Reader,
 			NewID: newID, MaxAgents: agents.MaxAgentsPerUser, Log: platform.Log,
@@ -106,7 +117,8 @@ func NewHandler(platform Platform) http.Handler {
 	// CORS is outermost so a preflight is answered before routing, which would
 	// otherwise answer OPTIONS with 405.
 	paths := httpapi.CORSPaths{
-		Public: slices.Concat(oauth.PublicPaths(), mcp.PublicPaths()), None: oauth.NoCORSPaths(), Split: oauth.SplitPaths(),
+		Public: slices.Concat(oauth.PublicPaths(), mcp.PublicPaths()), PublicMatch: media.PublicPicturePath,
+		None: oauth.NoCORSPaths(), Split: oauth.SplitPaths(),
 	}
 
 	return withEdge(platform.Edge, httpapi.CORS(func() string { return allowedOrigin(platform.Getenv) }, paths, handler))

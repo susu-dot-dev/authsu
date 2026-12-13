@@ -10,6 +10,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
+	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -70,6 +71,7 @@ type scoped struct {
 func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{
 		"Store": deps.Store == nil, "Now": deps.Now == nil, "NewID": deps.NewID == nil,
+		"Blobs": deps.Blobs == nil, "Log": deps.Log == nil,
 	} {
 		if missing {
 			panic("orgs: Deps." + name + " is required")
@@ -221,6 +223,9 @@ type Member struct {
 	// Name is present for active, same-organization directory profiles with a display name.
 	Name string `json:"name,omitempty"`
 
+	// Picture is present for active, same-organization directory profiles with a picture.
+	Picture string `json:"picture,omitempty"`
+
 	ID string `json:"id"`
 
 	OrgID string `json:"orgId"`
@@ -242,15 +247,16 @@ const (
 	memberRevoked = "revoked"
 )
 
-func presentMember(stored store.Member) Member {
+func presentMember(apiOrigin string, stored store.Member) Member {
 	status := memberActive
 	if stored.RevokedAt != nil {
 		status = memberRevoked
 	}
 
 	return Member{
-		Name: stored.Name,
-		ID:   stored.ID, OrgID: stored.OrgID, Admin: stored.Admin && stored.RevokedAt == nil, Status: status,
+		Name:    stored.Name,
+		Picture: media.FormatURL(apiOrigin, stored.Picture),
+		ID:      stored.ID, OrgID: stored.OrgID, Admin: stored.Admin && stored.RevokedAt == nil, Status: status,
 		CreatedAt: stored.CreatedAt,
 		RevokedAt: stored.RevokedAt,
 	}

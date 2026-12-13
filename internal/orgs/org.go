@@ -7,6 +7,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/input"
+	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -130,8 +131,10 @@ func (d scoped) deleteSandbox(call *auth.Call, id input.ID) result.Result[httpap
 
 	return result.Of(d.Store.DeleteSandbox(call.Request.Context, id, d.caller(call), now, event)).
 		MapErr(asOrg).
-		Map(func(stored store.Org) httpapi.Response {
-			deleted := presentOrg(stored, now)
+		Map(func(gone store.DeletedSandbox) httpapi.Response {
+			media.Pictures{Blobs: d.Blobs, Log: d.Log}.Cleanup(call.Request, gone.Pictures...)
+
+			deleted := presentOrg(gone.Org, now)
 			deleted.Status = StatusDeleted
 
 			return ok(deleted)

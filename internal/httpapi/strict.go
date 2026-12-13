@@ -196,11 +196,23 @@ func elemType(t reflect.Type) reflect.Type {
 }
 
 func indirect(t reflect.Type) reflect.Type {
-	for t != nil && t.Kind() == reflect.Pointer {
-		t = t.Elem()
+	for t != nil {
+		switch {
+		case t.Kind() == reflect.Pointer:
+			t = t.Elem()
+		case t.Kind() == reflect.Struct:
+			v, ok := reflect.TypeAssert[nullableValue](reflect.Zero(t))
+			if !ok {
+				return t
+			}
+
+			t = v.nullableType()
+		default:
+			return t
+		}
 	}
 
-	return t
+	return nil
 }
 
 // jsonName is the member name encoding/json uses for field.

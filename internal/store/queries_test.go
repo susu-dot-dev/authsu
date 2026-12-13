@@ -240,7 +240,8 @@ func TestQueriesAreFound(t *testing.T) {
 		"grantRevokeQuery", "grantRevokeAccessQuery",
 		"rotateCodeQuery", "rotateRefreshQuery", "replaceAccessQuery", "insertAccessSecretQuery",
 		"insertAccessRowQuery", "introspectQuery", "resolveAPIAccessTokenQuery", "resolveAccessTokenQuery",
-		"userProfileQuery",
+		"userIdentityQuery", "getProfileQuery", "previousUserPictureQuery", "updateProfileQuery",
+		"agentPreviousPictureQuery", "agentPatchPictureQuery", "sandboxAgentPicturesQuery",
 		"revokeRefreshTokenQuery", "revokeRefreshAccessQuery",
 		"revokeAccessTokenQuery", "supersedeGrantQuery", "supersedeAccessQuery",
 		"insertSandboxQuery", "insertCreatorAdminQuery", "callerStandingQuery", "getOrgQuery",
@@ -713,6 +714,7 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 
 	ops := coreOperations(t)
 	maps.Copy(ops, approvalOperations(t))
+	maps.Copy(ops, pictureOperations(t))
 
 	return ops
 }
@@ -867,9 +869,6 @@ func coreOperations(t *testing.T) map[string]func(*store.Store) {
 		"ResolveAccessToken": func(s *store.Store) {
 			_, _, _ = s.ResolveAccessToken(ctx, mustAccessToken(t, 3), farthest)
 		},
-		"UserProfile": func(s *store.Store) {
-			_, _, _ = s.UserProfile(ctx, "user-id")
-		},
 		"CreateExchangedToken": func(s *store.Store) {
 			_ = s.CreateExchangedToken(ctx, store.ExchangedToken{
 				Subject: mustAccessToken(t, 3), SubjectResource: appIdentifiers(t), Resource: mustAuthResourceID(t),
@@ -973,6 +972,31 @@ func TestEveryArgumentIsPortable(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// pictureOperations are the operations on the identity and picture columns, called with the worst values their callers
+// can send.
+func pictureOperations(t *testing.T) map[string]func(*store.Store) {
+	t.Helper()
+
+	ctx := context.Background()
+	agentID := mustAgentID(t)
+	farthest := time.Unix(input.MaxSafeInteger, 0)
+
+	return map[string]func(*store.Store){
+		"UserIdentity": func(s *store.Store) { _, _, _ = s.UserIdentity(ctx, "user-id") },
+		"GetProfile":   func(s *store.Store) { _, _, _ = s.GetProfile(ctx, "user-id") },
+		"UpdateProfile": func(s *store.Store) {
+			_, _ = s.UpdateProfile(ctx, "user-id", store.ProfilePatch{}, farthest, anEvent(store.EventProfileUpdate))
+		},
+		"SetUserPicture": func(s *store.Store) {
+			_, _ = s.SetUserPicture(ctx, "user-id", "sprite:courier", farthest, anEvent(store.EventProfileUpdate))
+		},
+		"SetAgentPicture": func(s *store.Store) {
+			_, _ = s.SetAgentPicture(
+				ctx, "owner", agentID, "sprite:courier", farthest, anEvent(store.EventAgentPictureUpdate))
+		},
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 
 	"github.com/susu-dot-dev/authsu/internal/agents"
 	"github.com/susu-dot-dev/authsu/internal/auth"
+	"github.com/susu-dot-dev/authsu/internal/httpapi"
+	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 )
 
@@ -17,17 +19,26 @@ import (
 func TestRouteDeclarations(t *testing.T) {
 	t.Parallel()
 
+	const picturePattern = "/api/agent/{id}/picture"
+
 	want := []struct {
 		method, path string
 		access       auth.Access
 		// gated is whether the route needs the owner's approval, at the user level.
-		gated bool
+		gated   bool
+		maxBody int64
+		media   httpapi.Media
 	}{
-		{http.MethodGet, "/api/agent", auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), false},
-		{http.MethodPost, "/api/agent", auth.Needs(scope.AgentCreate).InSandbox().FromOAuth(), true},
-		{http.MethodGet, itemPattern, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), false},
-		{http.MethodPatch, itemPattern, auth.Needs(scope.AgentUpdate).FromOAuth(), true},
-		{http.MethodDelete, itemPattern, auth.Needs(scope.AgentRevoke).FromOAuth(), true},
+		{http.MethodGet, "/api/agent", auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), false, agents.MaxBody, 0},
+		{http.MethodPost, "/api/agent", auth.Needs(scope.AgentCreate).InSandbox().FromOAuth(), true, agents.MaxBody, 0},
+		{http.MethodGet, itemPattern, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), false, agents.MaxBody, 0},
+		{http.MethodPatch, itemPattern, auth.Needs(scope.AgentUpdate).FromOAuth(), true, agents.MaxBody, 0},
+		{
+			http.MethodPut, picturePattern, auth.Needs(scope.AgentUpdate).FromOAuth(), true,
+			media.MaxUploadBytes, httpapi.MediaImage,
+		},
+		{http.MethodDelete, picturePattern, auth.Needs(scope.AgentUpdate).FromOAuth(), true, agents.MaxBody, 0},
+		{http.MethodDelete, itemPattern, auth.Needs(scope.AgentRevoke).FromOAuth(), true, agents.MaxBody, 0},
 	}
 
 	routes := agents.Routes(newRig(t).deps())
@@ -47,7 +58,7 @@ func TestRouteDeclarations(t *testing.T) {
 				t.Fatalf("no route %s %s in %+v", expected.method, expected.path, routes)
 			}
 
-			checkDeclared(t, routes[at], expected.access, expected.gated)
+			checkDeclared(t, routes[at], expected.access, expected.gated, expected.maxBody, expected.media)
 		})
 	}
 }
@@ -55,7 +66,9 @@ func TestRouteDeclarations(t *testing.T) {
 // checkDeclared checks one agent route's credential, access, cap and handler.
 //
 //nolint:cyclop // each check is one assertion about one route
-func checkDeclared(t *testing.T, route auth.Route, access auth.Access, gated bool) {
+func checkDeclared(
+	t *testing.T, route auth.Route, access auth.Access, gated bool, maxBody int64, wantMedia httpapi.Media,
+) {
 	t.Helper()
 
 	if route.Credential != auth.Authenticated {
@@ -79,9 +92,9 @@ func checkDeclared(t *testing.T, route auth.Route, access auth.Access, gated boo
 			"gated by the owner's approval instead of refused", route.Access.OAuthOK, route.Access.NoAgents)
 	}
 
-	if route.MaxBody != agents.MaxBody || (route.Handle == nil) == (route.Approved == nil) {
-		t.Errorf("MaxBody = %d (want %d), exactly one of Handle and Approved is declared: %t",
-			route.MaxBody, agents.MaxBody, (route.Handle == nil) != (route.Approved == nil))
+	if route.MaxBody != maxBody || route.Media != wantMedia || (route.Handle == nil) == (route.Approved == nil) {
+		t.Errorf("MaxBody = %d (want %d), Media = %v (want %v), exactly one of Handle and Approved is declared: %t",
+			route.MaxBody, maxBody, route.Media, wantMedia, (route.Handle == nil) != (route.Approved == nil))
 	}
 
 	if (route.Approved != nil) != gated || route.Approved != nil && route.Approved.Level() != "user" {
@@ -106,6 +119,8 @@ func TestRoutesPanicOnAMissingDependency(t *testing.T) {
 		{name: "key issuing", without: func(d *agents.Deps) { d.IssueAPIKey = nil }, mention: "IssueAPIKey"},
 		{name: "sealing", without: func(d *agents.Deps) { d.Seal = nil }, mention: "Seal"},
 		{name: "log", without: func(d *agents.Deps) { d.Log = nil }, mention: "Log"},
+		{name: "blobs", without: func(d *agents.Deps) { d.Blobs = nil }, mention: "Blobs"},
+		{name: "images", without: func(d *agents.Deps) { d.Images = nil }, mention: "Images"},
 	}
 
 	for _, tt := range tests {

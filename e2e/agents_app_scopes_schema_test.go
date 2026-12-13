@@ -133,7 +133,7 @@ func TestSchemaAgentsHaveNoFirstPartyRemnants(t *testing.T) {
 		t.Errorf("%s objects of the schema still name first_party", got)
 	}
 
-	want := "id,user_id,name,scopes,revoked_at,created_at,sandbox_id,sandbox_kind,profile,app_scopes"
+	want := "id,user_id,name,scopes,revoked_at,created_at,sandbox_id,sandbox_kind,app_scopes,picture"
 	if got := scalar(t, "SELECT group_concat(name) FROM pragma_table_info('agents')"); got != want {
 		t.Errorf("agents has the columns %s, want %s", got, want)
 	}

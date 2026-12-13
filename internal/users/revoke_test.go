@@ -23,22 +23,19 @@ func TestRevoke(t *testing.T) {
 	earlier := userRow(targetID)
 	earlier.RevokedAt = new(clockAt.Unix() - 500)
 
-	badProfile := justNow
-	badProfile.Profile = "{"
-
 	cases := []outcomeCase{
 		{
 			name:    "revokes the account and returns it as the write left it",
 			program: func(f *fakeStore) { f.revoked = justNow },
 			status:  http.StatusOK,
-			body:    userJSON(targetID, roleMember, profileAda, "revoked", justNow.RevokedAt, "1700000000") + "\n",
+			body:    userJSON(targetID, roleMember, nameAda, "revoked", justNow.RevokedAt, "1700000000") + "\n",
 			logged:  "", calls: calls,
 		},
 		{
 			name:    "revoking twice succeeds and reports the first time",
 			program: func(f *fakeStore) { f.revoked = earlier },
 			status:  http.StatusOK,
-			body:    userJSON(targetID, roleMember, profileAda, "revoked", earlier.RevokedAt, "1700000000") + "\n",
+			body:    userJSON(targetID, roleMember, nameAda, "revoked", earlier.RevokedAt, "1700000000") + "\n",
 			logged:  "", calls: calls,
 		},
 		{
@@ -103,13 +100,6 @@ func TestRevoke(t *testing.T) {
 			program: func(f *fakeStore) { f.revokeErr = errIO },
 			status:  http.StatusInternalServerError, body: internalBody, logged: "internal", calls: calls,
 		},
-		{
-			name:    "a malformed profile on the revoked row is logged, and the revocation is still reported as done",
-			program: func(f *fakeStore) { f.revoked = badProfile },
-			status:  http.StatusOK,
-			body:    userJSON(targetID, roleMember, `{}`, "revoked", badProfile.RevokedAt, "1700000000") + "\n",
-			logged:  "user_profile_invalid", calls: calls,
-		},
 	}
 
 	runOutcomes(t, routeNamed(opRevoke), cases)
@@ -132,7 +122,7 @@ func TestRevokeYourself(t *testing.T) {
 			name:    "another active administrator remains",
 			program: func(f *fakeStore) { f.revoked = self },
 			status:  http.StatusOK,
-			body:    userJSON(adminID, roleAdmin, profileAda, "revoked", self.RevokedAt, "1700000000") + "\n",
+			body:    userJSON(adminID, roleAdmin, nameAda, "revoked", self.RevokedAt, "1700000000") + "\n",
 			logged:  "", calls: []storeCall{revokeCall(adminID)},
 		},
 		{

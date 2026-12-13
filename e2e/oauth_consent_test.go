@@ -207,7 +207,7 @@ func TestOAuthConsentRefusals(t *testing.T) {
 			{"an empty agent name", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":""}}}`, 400, "invalid_agent_name"},
 			{"a new agent with no name", `{"request":` + quoted + `,"approve":true,"agent":{"new":{}}}`, 400, codeInvalidConsent},
 			{"a new agent that is a string", `{"request":` + quoted + `,"approve":true,"agent":{"new":"a"}}`, 400, "invalid_field_type"},
-			{"a bad sprite", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"a","profile":{"sprite":"Cat"}}}}`, 400, "invalid_agent_profile"},
+			{"a bad sprite", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"a","picture":"sprite:Cat"}}}`, 400, "invalid_picture"},
 			{"an unknown scope", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"a","scopes":["nope"]}}}`, 400, "invalid_scope"},
 			{"an agent name of 257 characters", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"` + strings.Repeat("a", 257) + `"}}}`, 400, "invalid_agent_name"},
 			{"an unknown member", `{"request":` + quoted + `,"approve":true,"agent":{"new":{"name":"a"}},"scope":"x"}`, 400, codeUnknownField},
@@ -298,9 +298,9 @@ func TestOAuthConsentNewAgentChoices(t *testing.T) {
 		want   string
 	}{
 		{"a profile and scopes", newAgentChoiceWith("chosen", "courier", []string{"agent:read", "org:read"}),
-			`chosen|["agent:read","org:read"]|{"sprite":"courier"}`},
-		{"only a name", newAgentChoice("plain"), `plain|["default:agent"]|{}`},
-		{"an explicit empty list", newAgentChoiceWith("bare", "courier", []string{}), `bare|[]|{"sprite":"courier"}`},
+			`chosen|["agent:read","org:read"]|sprite:courier`},
+		{"only a name", newAgentChoice("plain"), `plain|["default:agent"]|`},
+		{"an explicit empty list", newAgentChoiceWith("bare", "courier", []string{}), `bare|[]|sprite:courier`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			holder := newOAuthHolder(t)
@@ -308,7 +308,7 @@ func TestOAuthConsentNewAgentChoices(t *testing.T) {
 
 			consent(t, holder.session, pending, true, tt.choice).expect(t, tt.name, http.StatusOK, "")
 
-			if got := scalar(t, "SELECT name||'|'||scopes||'|'||profile FROM agents WHERE user_id = ?", holder.userID); got != tt.want {
+			if got := scalar(t, "SELECT name||'|'||scopes||'|'||picture FROM agents WHERE user_id = ?", holder.userID); got != tt.want {
 				t.Errorf("stored agent = %s, want %s", got, tt.want)
 			}
 

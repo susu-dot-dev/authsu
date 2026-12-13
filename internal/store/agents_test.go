@@ -40,11 +40,11 @@ func agentIDAt(n int) string { return fmt.Sprintf("01900000-0000-7000-8000-%012d
 
 func agentRowAt(n int) []any {
 	return row(agentIDAt(n), "agent "+strconv.Itoa(n), `["default:agent"]`, nil, int64(1_700_000_000+n), "[]", nil,
-		"{}", "[]")
+		"", "[]")
 }
 
 func agentRow() []any {
-	return row(agentTarget, "build bot", `["default:agent"]`, nil, int64(1_700_000_000), "[]", nil, "{}", "[]")
+	return row(agentTarget, "build bot", `["default:agent"]`, nil, int64(1_700_000_000), "[]", nil, "", "[]")
 }
 
 func agentRevokedRow() []any { return with(agentRow(), 3, int64(1_700_000_100)) }
@@ -58,28 +58,6 @@ func mustAgentName(tb testing.TB, raw string) input.AgentName {
 	}
 
 	return name
-}
-
-func mustAgentProfile(tb testing.TB, sprite string) input.AgentProfile {
-	tb.Helper()
-
-	profile, err := input.ParseAgentProfile(&sprite)
-	if err != nil {
-		tb.Fatalf("parse sprite %q: %v", sprite, err)
-	}
-
-	return profile
-}
-
-func mustAgentProfilePatch(tb testing.TB, members map[string]*string) input.AgentProfilePatch {
-	tb.Helper()
-
-	patch, err := input.ParseAgentProfilePatch(members)
-	if err != nil {
-		tb.Fatalf("parse profile patch %v: %v", members, err)
-	}
-
-	return patch
 }
 
 func mustAgentSandboxID(tb testing.TB, raw string) input.SandboxID {
@@ -244,9 +222,11 @@ func agentReadOps(t *testing.T) []agentOp {
 
 			outcome: func(rows ...[]any) outcome { return patchRead(1, rows...) },
 			call: func(s *store.Store) ([]store.Agent, error) {
-				return single(s.PatchAgent(ctx, agentOwner, id, store.AgentPatch{
+				patched, err := s.PatchAgent(ctx, agentOwner, id, store.AgentPatch{
 					Name: &name, Labels: mustAgentLabelPatch(t, nil, nil), MaxLabels: input.MaxLabelsPerAgent,
-				}, now, anEvent(store.EventAgentUpdate)))
+				}, now, anEvent(store.EventAgentUpdate))
+
+				return single(patched.Agent, err)
 			},
 		},
 		{
@@ -303,7 +283,7 @@ func agentDecodingAppScopeCases() []agentDecodingCase {
 
 	for i, c := range cases {
 		want := store.Agent{
-			ID: agentTarget, Profile: "{}", Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil,
+			ID: agentTarget, Picture: "", Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil,
 			CreatedAt: 1_700_000_000, Labels: []string{}, AppScopes: appScopesNamed(c.want...),
 		}
 
@@ -324,14 +304,14 @@ func appScopesNamed(names ...string) audience.AppScopes {
 
 func agentDecodingProfileCases() []agentDecodingCase {
 	return []agentDecodingCase{
-		{name: "a profile is kept as the text the database gave", row: with(agentRow(), 7, `{"sprite":"cat"}`),
+		{name: "a picture is kept as the text the database gave", row: with(agentRow(), 7, "sprite:cat"),
 			want: store.Agent{
-				ID: agentTarget, Profile: `{"sprite":"cat"}`, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil,
+				ID: agentTarget, Picture: "sprite:cat", Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil,
 				CreatedAt: 1_700_000_000, Labels: []string{},
 			}},
-		{name: "a profile that is not an object is not judged here", row: with(agentRow(), 7, `[1]`),
+		{name: "a monogram picture is kept as stored", row: with(agentRow(), 7, "monogram:cobalt:AI"),
 			want: store.Agent{
-				ID: agentTarget, Profile: `[1]`, Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil,
+				ID: agentTarget, Picture: "monogram:cobalt:AI", Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil,
 				CreatedAt: 1_700_000_000, Labels: []string{},
 			}},
 	}
@@ -342,44 +322,44 @@ func agentDecodingBaseCases() []agentDecodingCase {
 
 	return []agentDecodingCase{
 		{name: "an active agent", row: agentRow(), want: store.Agent{
-			ID: agentTarget, Profile: "{}",
+			ID: agentTarget, Picture: "",
 			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{},
 		}},
 		{name: "a revoked agent", row: agentRevokedRow(), want: store.Agent{
-			ID: agentTarget, Profile: "{}",
+			ID: agentTarget, Picture: "",
 			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
 			Labels: []string{},
 		}},
 		{name: "a multibyte name is kept as is", row: with(agentRow(), 1, "ビルド・ボット 🤖"), want: store.Agent{
-			ID: agentTarget, Profile: "{}",
+			ID: agentTarget, Picture: "",
 			Name: "ビルド・ボット 🤖", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{},
 		}},
 		{name: "one label", row: with(agentRow(), 5, `["prod"]`), want: store.Agent{
-			ID: agentTarget, Profile: "{}",
+			ID: agentTarget, Picture: "",
 			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{"prod"},
 		}},
 		{name: "labels are kept in the order the database gave them",
 			row: with(agentRow(), 5, `["a","b.c","d-e","f_g","0"]`), want: store.Agent{
-				ID: agentTarget, Profile: "{}",
+				ID: agentTarget, Picture: "",
 				Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 				Labels: []string{"a", "b.c", "d-e", "f_g", "0"},
 			}},
 		{name: "labels with whitespace in the JSON", row: with(agentRow(), 5, ` [ "a" , "b" ] `), want: store.Agent{
-			ID: agentTarget, Profile: "{}",
+			ID: agentTarget, Picture: "",
 			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{"a", "b"},
 		}},
 		{name: "an agent in a sandbox", row: with(agentRow(), 6, agentSandbox), want: store.Agent{
-			ID: agentTarget, Profile: "{}",
+			ID: agentTarget, Picture: "",
 			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{}, SandboxID: new(agentSandbox),
 		}},
 		{name: "a revoked agent in a sandbox, with labels",
 			row: with(with(agentRevokedRow(), 6, agentSandbox), 5, `["a"]`), want: store.Agent{
-				ID: agentTarget, Profile: "{}",
+				ID: agentTarget, Picture: "",
 				Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
 				Labels: []string{"a"}, SandboxID: new(agentSandbox),
 			}},
@@ -742,7 +722,7 @@ func TestGetAgentStatement(t *testing.T) {
 			checkBatch(t, fake, wantStatement{
 				fragments: []string{
 					"SELECT id, name, scopes, revoked_at, created_at,",
-					"sandbox_id, profile, app_scopes FROM agents",
+					"sandbox_id, picture, app_scopes FROM agents",
 					"WHERE id = ?1 AND user_id = ?2 AND " + reachSQL("?3", "?4", "?5"),
 				},
 				args: []any{agentTarget, agentOwner, test.mode, test.confinedTo, store.OrgKindSandbox},
@@ -834,7 +814,7 @@ func createAgentCases(t *testing.T) []createAgentCase {
 			Audit: agentCreateEvent,
 			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: issuedOf("default:agent"),
 			KeyScope: issuedOf("agent:read"), MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
-			KeyExpiresAt: expires, CreatedAt: now, Profile: mustAgentProfile(t, "pixel-cat_2"),
+			KeyExpiresAt: expires, CreatedAt: now, Picture: mustPicture(t, "sprite:pixel-cat_2"),
 		}},
 		{name: "in a sandbox", agent: store.NewAgent{
 			Audit: agentCreateEvent,
@@ -894,7 +874,7 @@ const appScopesBoundFragment = "CASE WHEN ?9 IS NULL OR NOT EXISTS (SELECT 1 FRO
 
 func agentInsertFragments() []string {
 	return []string{
-		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, sandbox_kind, profile, app_scopes)",
+		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, sandbox_kind, picture, app_scopes)",
 		// The sandbox and app scopes conditions are column values: each is NULL, a NOT NULL failure
 		// naming its own column, when its condition does not hold.
 		"SELECT ?1, u.id, ?2, ?3, ?4, ?10, CASE WHEN ?10 IS NULL THEN ?11 ELSE " +
@@ -926,7 +906,7 @@ func createAgentWant(test createAgentCase) []wantStatement {
 			fragments: agentInsertFragments(),
 			args: []any{
 				agent.ID, agent.Name.String(), agent.Scopes.JSON(), agent.CreatedAt.Unix(),
-				agent.Owner, int64(agent.MaxActive), agent.Profile.JSON(), agent.AppScopes.JSON(), nil,
+				agent.Owner, int64(agent.MaxActive), agent.Picture.String(), agent.AppScopes.JSON(), nil,
 				sandbox, store.OrgKindSandbox,
 			},
 		},
@@ -1106,7 +1086,7 @@ func TestCreateAgentWithLabelsFailures(t *testing.T) {
 
 func agentByAgentInsertFragments() []string {
 	return []string{
-		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, profile, app_scopes)",
+		"INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id, picture, app_scopes)",
 
 		"SELECT ?1, u.id, ?2, c.scopes, ?4, c.sandbox_id, ?7, " + appScopesBoundFragment + " FROM users u",
 
@@ -1133,7 +1113,7 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 		Scopes: issuedOf("user:read"), KeyScope: issuedOf("default:agent"), CreatedBy: agentCursorID,
 		Sandbox: mustAgentSandboxID(t, agentOtherSandbox),
 
-		Profile:   mustAgentProfile(t, "pixel-cat"),
+		Picture:   mustPicture(t, "sprite:pixel-cat"),
 		AppScopes: appScopesNamed("pages:read"), AppScopesBoundBy: agentCursorID,
 		MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1), KeyExpiresAt: expires, CreatedAt: now,
 		Audit: agentCreateEvent,
@@ -1157,7 +1137,7 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 			fragments: agentByAgentInsertFragments(),
 			args: []any{
 				agent.ID, agent.Name.String(), agent.CreatedBy, agent.CreatedAt.Unix(), agent.Owner, int64(agent.MaxActive),
-				agent.Profile.JSON(), agent.AppScopes.JSON(), agent.AppScopesBoundBy,
+				agent.Picture.String(), agent.AppScopes.JSON(), agent.AppScopesBoundBy,
 			},
 		},
 		wantEvent(agentCreateEvent, agent.CreatedAt),
@@ -1442,10 +1422,12 @@ func labelsJSON(labels ...string) string {
 }
 
 func patchRead(writes int, rows ...[]any) outcome {
-	// The event that records the patch follows the first write, and the read comes last.
+	// The picture the patch replaces is read first, the event that records the patch follows the first write, and
+	// the read of the agent comes last.
 	events := min(writes, 1)
-	results := make([]store.Result, writes+events+1)
-	results[writes+events] = store.Result{Changes: 0, Rows: rows}
+	results := make([]store.Result, 1+writes+events+1)
+	results[0] = store.Result{Rows: [][]any{row("")}}
+	results[1+writes+events] = store.Result{Changes: 0, Rows: rows}
 
 	return outcome{results: results, err: nil}
 }
@@ -1464,17 +1446,17 @@ func TestPatchAgentOutcomes(t *testing.T) {
 		err  error
 	}{
 		{name: "patched, no labels", rows: [][]any{with(agentRow(), 1, "renamed")}, want: store.Agent{
-			ID: agentTarget, Profile: "{}",
+			ID: agentTarget, Picture: "",
 			Name: "renamed", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{},
 		}},
 		{name: "patched, with labels", rows: [][]any{with(agentRow(), 5, labelsJSON("a", "b"))}, want: store.Agent{
-			ID: agentTarget, Profile: "{}",
+			ID: agentTarget, Picture: "",
 			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: nil, CreatedAt: 1_700_000_000,
 			Labels: []string{"a", "b"},
 		}},
 		{name: "revoked comes back as it is and says so", rows: [][]any{agentRevokedRow()}, want: store.Agent{
-			ID: agentTarget, Profile: "{}",
+			ID: agentTarget, Picture: "",
 			Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
 			Labels: []string{},
 		}},
@@ -1495,8 +1477,8 @@ func TestPatchAgentOutcomes(t *testing.T) {
 				t.Fatalf("error = %v, want %v", err, test.err)
 			}
 
-			if !reflect.DeepEqual(got, test.want) {
-				t.Errorf("agent = %+v, want %+v", got, test.want)
+			if !reflect.DeepEqual(got.Agent, test.want) {
+				t.Errorf("agent = %+v, want %+v", got.Agent, test.want)
 			}
 		})
 	}
@@ -1514,16 +1496,22 @@ func patchRename(name input.AgentName) wantStatement {
 	}
 }
 
-func patchProfile(profile input.AgentProfilePatch) wantStatement {
+func patchPrevPictureStatement() wantStatement {
+	return wantStatement{
+		fragments: []string{"SELECT picture FROM agents WHERE id = ?1 AND user_id = ?2"},
+		args:      []any{agentTarget, agentOwner},
+	}
+}
+
+func patchPicture(picture input.PicturePatch) wantStatement {
 	return wantStatement{
 		fragments: []string{
 			"UPDATE agents",
-
-			"SET profile = json_patch(profile, ?1)",
+			"SET picture = ?1",
 			// A revoked agent is final.
 			"WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
 		},
-		args: []any{profile.JSON(), agentTarget, agentOwner},
+		args: []any{picture.Value(), agentTarget, agentOwner},
 	}
 }
 
@@ -1547,7 +1535,7 @@ func patchReadStatement() wantStatement {
 		fragments: []string{
 			"SELECT id, name, scopes, revoked_at, created_at,",
 			agentLabelsColumn,
-			"sandbox_id, profile, app_scopes FROM agents WHERE id = ?1 AND user_id = ?2",
+			"sandbox_id, picture, app_scopes FROM agents WHERE id = ?1 AND user_id = ?2",
 		},
 		args: []any{agentTarget, agentOwner},
 	}
@@ -1590,7 +1578,8 @@ func TestPatchAgentStatements(t *testing.T) {
 	none := mustAgentLabelPatch(t, nil, nil)
 	read := patchReadStatement()
 	ev := wantEventIfChanged(anEvent(store.EventAgentUpdate), now)
-	sprite := mustAgentProfilePatch(t, map[string]*string{"sprite": new("pixel-cat")})
+	prev := patchPrevPictureStatement()
+	sprite := mustPicturePatch(t, new("sprite:pixel-cat"))
 	some, cleared := appScopesNamed("mcp:write", "pages:read"), audience.NoAppScopes()
 
 	tests := []struct {
@@ -1601,52 +1590,53 @@ func TestPatchAgentStatements(t *testing.T) {
 		{
 			name:  "app scopes alone",
 			patch: store.AgentPatch{AppScopes: &some, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{patchAppScopes(some, 0), ev, read},
+			want:  []wantStatement{prev, patchAppScopes(some, 0), ev, read},
 		},
 		{
 			name:  "app scopes by a caller that may only narrow bind the bound",
 			patch: store.AgentPatch{AppScopes: &some, Labels: none, MaxLabels: 20, NarrowOnly: true},
-			want:  []wantStatement{patchAppScopes(some, 1), ev, read},
+			want:  []wantStatement{prev, patchAppScopes(some, 1), ev, read},
 		},
 		{
 			name:  "an empty list clears them, and is a write",
 			patch: store.AgentPatch{AppScopes: &cleared, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{patchAppScopes(cleared, 0), ev, read},
+			want:  []wantStatement{prev, patchAppScopes(cleared, 0), ev, read},
 		},
 		{
 			name:  "absent app scopes are not written",
 			patch: store.AgentPatch{Name: &name, AppScopes: nil, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{patchRename(name), ev, read},
+			want:  []wantStatement{prev, patchRename(name), ev, read},
 		},
 		{
 			name:  "nothing but the read",
 			patch: store.AgentPatch{Name: nil, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{read},
+			want:  []wantStatement{prev, read},
 		},
 		{
 			name:  "a rename",
 			patch: store.AgentPatch{Name: &name, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{patchRename(name), ev, read},
+			want:  []wantStatement{prev, patchRename(name), ev, read},
 		},
 		{
 			name:  "one addition",
 			patch: store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, []string{"a"}, nil), MaxLabels: 20},
-			want:  []wantStatement{patchAddition("a", 20), ev, read},
+			want:  []wantStatement{prev, patchAddition("a", 20), ev, read},
 		},
 		{
 			name:  "one removal",
 			patch: store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, nil, []string{"a"}), MaxLabels: 20},
-			want:  []wantStatement{patchRemoval("a"), ev, read},
+			want:  []wantStatement{prev, patchRemoval("a"), ev, read},
 		},
 		{
-			name: "everything: rename, profile, app scopes, removals in order, additions in order, read",
+			name: "everything: rename, picture, app scopes, removals in order, additions in order, read",
 			patch: store.AgentPatch{
-				Name: &name, Profile: &sprite, AppScopes: &some,
+				Name: &name, Picture: sprite, AppScopes: &some,
 				Labels:    mustAgentLabelPatch(t, []string{"z", "b"}, []string{"y", "c"}),
 				MaxLabels: 7, NarrowOnly: true,
 			},
 			want: []wantStatement{
-				patchRename(name), ev, patchProfile(sprite), patchAppScopes(some, 1), patchRemoval("y"), patchRemoval("c"),
+				prev, patchRename(name), ev, patchPicture(sprite), patchAppScopes(some, 1), patchRemoval("y"),
+				patchRemoval("c"),
 				patchAddition("z", 7), patchAddition("b", 7), read,
 			},
 		},
@@ -1656,8 +1646,9 @@ func TestPatchAgentStatements(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			// Every statement but the event and the read is a write; a patch with none has no event either.
-			fake := newFake(patchRead(max(len(test.want)-2, 0), agentRow()))
+			// Every statement but the picture read, the event and the agent read is a write; a patch with none has no
+			// event either.
+			fake := newFake(patchRead(max(len(test.want)-3, 0), agentRow()))
 
 			_, err := fake.store().PatchAgent(
 				context.Background(), agentOwner, mustAgentID(t), test.patch, now, anEvent(store.EventAgentUpdate))
@@ -1668,14 +1659,12 @@ func TestPatchAgentStatements(t *testing.T) {
 	}
 }
 
-// An empty patch is a write too, which changes nothing.
-func TestPatchAgentProfileStatement(t *testing.T) {
+func TestPatchAgentPictureStatement(t *testing.T) {
 	t.Parallel()
 
-	for name, profile := range map[string]input.AgentProfilePatch{
-		"a sprite":                  mustAgentProfilePatch(t, map[string]*string{"sprite": new("pixel-cat")}),
-		"a null sprite removes it":  mustAgentProfilePatch(t, map[string]*string{"sprite": nil}),
-		"an empty patch is a no-op": {},
+	for name, pic := range map[string]input.PicturePatch{
+		"a sprite":                 mustPicturePatch(t, new("sprite:pixel-cat")),
+		"a null picture clears it": mustPicturePatch(t, nil),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1683,12 +1672,12 @@ func TestPatchAgentProfileStatement(t *testing.T) {
 			fake := newFake(patchRead(1, agentRow()))
 
 			_, err := fake.store().PatchAgent(context.Background(), agentOwner, mustAgentID(t), store.AgentPatch{
-				Name: nil, Profile: &profile, Labels: mustAgentLabelPatch(t, nil, nil), MaxLabels: 20,
+				Name: nil, Picture: pic, Labels: mustAgentLabelPatch(t, nil, nil), MaxLabels: 20,
 			}, now, anEvent(store.EventAgentUpdate))
 			checkErr(t, err, nil)
 
-			checkBatch(t, fake, patchProfile(profile), wantEventIfChanged(anEvent(store.EventAgentUpdate), now),
-				patchReadStatement())
+			checkBatch(t, fake, patchPrevPictureStatement(), patchPicture(pic),
+				wantEventIfChanged(anEvent(store.EventAgentUpdate), now), patchReadStatement())
 		})
 	}
 }
@@ -1719,7 +1708,7 @@ func TestPatchAgentFailures(t *testing.T) {
 
 	patch := store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, []string{"a"}, nil), MaxLabels: 20}
 
-	for _, f := range infraFailures(3, store.CodeAgentUpdateFailed, store.CodeAgentUpdateRejected, agentsUnavailable) {
+	for _, f := range infraFailures(4, store.CodeAgentUpdateFailed, store.CodeAgentUpdateRejected, agentsUnavailable) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -1771,7 +1760,7 @@ func TestPatchAgentDefects(t *testing.T) {
 
 			checkErr(t, err, defectOf(store.CodeAgentUpdateRejected))
 
-			if got.ID != "" {
+			if got.Agent.ID != "" {
 				t.Errorf("a defective result returned %+v", got)
 			}
 		})
@@ -1825,7 +1814,7 @@ func TestRevokeAgent(t *testing.T) {
 
 	revokedAt := int64(1_700_000_100)
 	revoked := store.Agent{
-		ID: agentTarget, Profile: "{}",
+		ID: agentTarget, Picture: "",
 		Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
 		Labels: []string{},
 	}

@@ -53,9 +53,9 @@ func TestOrgsActForTheCaller(t *testing.T) {
 			path:    "/api/member/" + someID,
 			results: []store.Result{{}, {}, {}, {}, {}, {}}, status: http.StatusNotFound, statements: 6, stepUp: true,
 			args: []any{someID, memberID, int64(0), admin}},
-		{name: "deleting a sandbox is one batch of four", role: roleMember, method: http.MethodDelete,
+		{name: "deleting a sandbox is one batch of five", role: roleMember, method: http.MethodDelete,
 			path:    "/api/org/" + someID,
-			results: []store.Result{{}, {}, {}, {}}, status: http.StatusNotFound, statements: 4, stepUp: true,
+			results: []store.Result{{}, {}, {}, {}, {}}, status: http.StatusNotFound, statements: 5, stepUp: true,
 			args: []any{someID, memberID, int64(0), admin}},
 	}
 
@@ -134,7 +134,7 @@ func writeRoutes() []revokedCallerRoute {
 		{name: "rename an org", role: roleMember, method: http.MethodPatch, path: "/api/org/" + someID,
 			body: `{"name":"New"}`, statements: 3, notFound: "org_not_found", stepUp: true},
 		{name: "delete a sandbox", role: roleMember, method: http.MethodDelete, path: "/api/org/" + someID,
-			statements: 4, notFound: "org_not_found", stepUp: true},
+			statements: 5, notFound: "org_not_found", stepUp: true},
 		{name: "promote a member", role: roleMember, method: http.MethodPatch, path: "/api/member/" + someID,
 			body: `{"admin":true}`, statements: 4, notFound: "member_not_found", stepUp: true},
 		{name: "demote a member", role: roleMember, method: http.MethodPatch, path: "/api/member/" + someID,
@@ -142,7 +142,7 @@ func writeRoutes() []revokedCallerRoute {
 		{name: "revoke a member", role: roleMember, method: http.MethodDelete, path: "/api/member/" + someID,
 			statements: 6, notFound: "member_not_found", stepUp: true},
 		{name: "platform: delete a sandbox", role: roleAdmin, method: http.MethodDelete,
-			path: "/api/admin/org/" + someID, statements: 4, notFound: "org_not_found", stepUp: true},
+			path: "/api/admin/org/" + someID, statements: 5, notFound: "org_not_found", stepUp: true},
 		{name: "platform: promote a member", role: roleAdmin, method: http.MethodPatch,
 			path: "/api/admin/member/" + someID, body: `{"admin":true}`, statements: 4, notFound: "member_not_found",
 			stepUp: true},
@@ -337,7 +337,7 @@ func TestDefaultUserKeysAndAgentsAtTheRevokingRoutes(t *testing.T) {
 
 	routes := []accessRoute{
 		{"rename an org", http.MethodPatch, "/api/org/" + someID, `{"name":"New"}`, scope.OrgUpdate, 3, true},
-		{"delete a sandbox", http.MethodDelete, "/api/org/" + someID, "", scope.SandboxRevoke, 4, true},
+		{"delete a sandbox", http.MethodDelete, "/api/org/" + someID, "", scope.SandboxRevoke, 5, true},
 		{"set member admin", http.MethodPatch, "/api/member/" + someID, `{"admin":true}`, scope.MemberUpdate, 4, true},
 		{"revoke a member", http.MethodDelete, "/api/member/" + someID, "", scope.MemberRevoke, 6, true},
 		{"revoke a user", http.MethodDelete, "/api/user/" + someID, "", scope.UserRevoke, 6, true},
@@ -525,7 +525,7 @@ func TestOnlyAPlatformRouteReachesEveryOrganization(t *testing.T) {
 		{name: "rename an organization", scope: "org:update", method: http.MethodPatch, path: "/api/org/" + someID,
 			body: `{"name":"New"}`, results: []store.Result{{}, {}, {}}, override: 2, stepUp: true},
 		{name: "delete a sandbox", scope: "sandbox:revoke", method: http.MethodDelete, path: "/api/org/" + someID,
-			results: []store.Result{{}, {}, {}, {}}, override: 2, stepUp: true},
+			results: []store.Result{{}, {}, {}, {}, {}}, override: 2, stepUp: true},
 		{name: "list members", scope: "member:read", method: http.MethodGet, path: "/api/org/" + someID + "/member",
 			results: []store.Result{{}, {}}, override: 2},
 		{name: "set a member's admin", scope: "member:update", method: http.MethodPatch, path: "/api/member/" + someID,
