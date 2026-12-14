@@ -694,6 +694,45 @@ func TestTokenCodeOfAnotherResource(t *testing.T) {
 	wantTokens(t, r.postForm(oauth.PathToken, codeForm(code)))
 }
 
+// TestTokenLogsTheResourceItRefused: the client is told only that its resource is not one of ours, so
+// the log is where to see what it sent, quoted and bounded, for either grant type.
+func TestTokenLogsTheResourceItRefused(t *testing.T) {
+	t.Parallel()
+
+	forms := map[string]url.Values{
+		"authorization_code": codeForm(tokenOf2(secret.TagOAuthCode)),
+		"refresh_token":      refreshForm(tokenOf2(secret.TagOAuthRefresh)),
+	}
+
+	resources := map[string]struct{ sent, logged string }{
+		"a trailing slash": {resourceURL + "/", `"` + resourceURL + `/"`},
+		"another host":     {"https://other.example/mcp", `"https://other.example/mcp"`},
+		"a line break":     {resourceURL + "\nforged=1", `"` + resourceURL + `\nforged=1"`},
+		"a very long one": {
+			"https://" + strings.Repeat("a", 1000), `"https://` + strings.Repeat("a", 248) + `"`,
+		},
+	}
+
+	for grantType, form := range forms {
+		for name, tt := range resources {
+			t.Run(grantType+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				r := newRig(t)
+
+				values := maps.Clone(form)
+				values.Set("resource", tt.sent)
+
+				wantOAuthError(t, r.postForm(oauth.PathToken, values), http.StatusBadRequest, oauthTarget)
+
+				if len(r.logged) != 1 || !strings.Contains(r.logged[0].Error(), "resource "+tt.logged) {
+					t.Errorf("logged %v, want one failure naming resource %s", r.logged, tt.logged)
+				}
+			})
+		}
+	}
+}
+
 // refusedRefresh is a refresh of a live token that asks for more than the grant
 // allows.
 type refusedRefresh struct {

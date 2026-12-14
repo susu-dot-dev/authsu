@@ -228,7 +228,7 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 		{
 			fragments: []string{
 				// The same grant and secret conditions, only the resource unjudged.
-				"SELECT (?8 IS NULL OR g.resource = ?8) AS resource_ok, 1 AS scope_ok " + grantConditions,
+				"SELECT (?8 IS NULL OR g.resource = ?8) AS resource_ok, 1 AS scope_ok, g.resource AS resource " + grantConditions,
 				"AND g.id IN (SELECT id FROM secrets WHERE " + secretConditions + ")",
 			},
 			args: conditions,
@@ -409,11 +409,13 @@ func TestRotationOutcomes(t *testing.T) {
 		want      error
 	}{
 		{name: "no live grant of the client", diagnosis: nil, want: store.ErrInvalidGrant},
-		{name: "the resource is not the grant's", diagnosis: [][]any{row(int64(0), int64(1))}, want: store.ErrInvalidTarget},
-		{name: "the scope is not within the grant's", diagnosis: [][]any{row(int64(1), int64(0))},
+		{name: "the resource is not the grant's", diagnosis: [][]any{row(int64(0), int64(1), oauthAppResource)},
+			want: store.ErrInvalidTarget},
+		{name: "the scope is not within the grant's", diagnosis: [][]any{row(int64(1), int64(0), oauthAppResource)},
 			want: store.ErrInvalidScope},
-		{name: "the resource before the scope", diagnosis: [][]any{row(int64(0), int64(0))}, want: store.ErrInvalidTarget},
-		{name: "nothing wrong the diagnosis can see", diagnosis: [][]any{row(int64(1), int64(1))},
+		{name: "the resource before the scope", diagnosis: [][]any{row(int64(0), int64(0), oauthAppResource)},
+			want: store.ErrInvalidTarget},
+		{name: "nothing wrong the diagnosis can see", diagnosis: [][]any{row(int64(1), int64(1), oauthAppResource)},
 			want: store.ErrInvalidGrant},
 	}
 
@@ -433,6 +435,39 @@ func TestRotationOutcomes(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestRotationTargetRefusalNamesBothResources: an ErrInvalidTarget carries the resource the request named
+// and the one the grant holds, which is all the log has to go on, and still is an ErrInvalidTarget.
+func TestRotationTargetRefusalNamesBothResources(t *testing.T) {
+	t.Parallel()
+
+	const granted = "https://app.susu.dev/mcp"
+
+	for name, call := range rotationCalls(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFake(tokensRefused(call.statements, row(int64(0), int64(1), granted)))
+
+			_, err := call.call(fake.store())
+
+			mismatch, ok := errors.AsType[store.TargetMismatchError](err)
+			if !ok || !errors.Is(err, store.ErrInvalidTarget) {
+				t.Fatalf("error = %v, want a TargetMismatchError that is ErrInvalidTarget", err)
+			}
+
+			if mismatch.Granted != granted {
+				t.Errorf("granted = %q, want %q", mismatch.Granted, granted)
+			}
+
+			for _, want := range []string{mismatch.Requested, granted} {
+				if !strings.Contains(err.Error(), fmt.Sprintf("%q", want)) {
+					t.Errorf("error %q does not name %q", err, want)
+				}
+			}
+		})
 	}
 }
 
@@ -478,7 +513,7 @@ func TestRotationDefects(t *testing.T) {
 			})
 		}
 
-		for defect, rows := range defectResults(row(int64(1), int64(1)), "boolean", "boolean") {
+		for defect, rows := range defectResults(row(int64(1), int64(1), oauthAppResource), "boolean", "boolean", "text") {
 			t.Run(name+"/diagnosis/"+defect, func(t *testing.T) {
 				t.Parallel()
 
@@ -590,7 +625,8 @@ func TestRefreshStatements(t *testing.T) {
 				},
 				{
 					fragments: []string{
-						"SELECT (?6 IS NULL OR g.resource = ?6) AS resource_ok, " + within + " AS scope_ok " + grantConditions,
+						"SELECT (?6 IS NULL OR g.resource = ?6) AS resource_ok, " + within +
+							" AS scope_ok, g.resource AS resource " + grantConditions,
 						"AND g.id IN (SELECT id FROM secrets WHERE " + secretConditions + ")",
 					},
 					args: conditions,
