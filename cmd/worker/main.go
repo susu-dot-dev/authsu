@@ -89,8 +89,8 @@ func outbound() fetch.Doer {
 // logError writes the full detail of a failed request, cause included, to the
 // Worker's log. The code comes first so a search or alert can key on it.
 func logError(req httpapi.Request, failure *apierr.Error) {
-	log.Printf("request failed: code=%s status=%d method=%s path=%s err=%v",
-		failure.Code, failure.Kind.Status(), req.Method, req.Path, failure)
+	log.Printf("request failed: code=%s status=%d method=%s path=%s ray=%s ua=%q err=%v",
+		failure.Code, failure.Kind.Status(), req.Method, req.Path, req.Client.Ray, req.Client.UserAgent, failure)
 }
 
 // batch returns the database port: D1's batch call, which runs every statement

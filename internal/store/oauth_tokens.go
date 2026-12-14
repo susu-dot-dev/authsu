@@ -40,6 +40,21 @@ var (
 	ErrInvalidTarget = errors.New("the requested resource is not the grant's resource")
 )
 
+// TargetMismatchError is the ErrInvalidTarget of a rotation, saying which resource was
+// asked for and which the grant holds, for the log. Neither is a secret: both are
+// identifiers of the deployment's table, or a client's value for one.
+type TargetMismatchError struct {
+	Requested string
+	Granted   string
+}
+
+func (m TargetMismatchError) Error() string {
+	return fmt.Sprintf("%v: requested %q, grant is for %q", ErrInvalidTarget, m.Requested, m.Granted)
+}
+
+// Unwrap makes a TargetMismatchError an ErrInvalidTarget.
+func (TargetMismatchError) Unwrap() error { return ErrInvalidTarget }
+
 // NewTokens is what a grant is rotated to; the store records only the hashes.
 type NewTokens struct {
 	RefreshHash      []byte
@@ -146,7 +161,7 @@ WHERE ` + codeSecretConditions + `
 // diagnoseCodeQuery runs after rotateCodeQuery in the same batch. A row means the
 // code is live and right and only the resource differs.
 const diagnoseCodeQuery = `
-SELECT (?8 IS NULL OR g.resource = ?8) AS resource_ok, 1 AS scope_ok
+SELECT (?8 IS NULL OR g.resource = ?8) AS resource_ok, 1 AS scope_ok, g.resource AS resource
 ` + codeGrantConditions + `
   AND g.id IN (SELECT id FROM secrets WHERE ` + codeSecretConditions + `)`
 
@@ -179,7 +194,7 @@ WHERE ` + refreshSecretConditions + `
 
 // diagnoseRefreshQuery is diagnoseCodeQuery for a refresh.
 const diagnoseRefreshQuery = `
-SELECT (?6 IS NULL OR g.resource = ?6) AS resource_ok, ` + scopeWithinGrant + ` AS scope_ok
+SELECT (?6 IS NULL OR g.resource = ?6) AS resource_ok, ` + scopeWithinGrant + ` AS scope_ok, g.resource AS resource
 ` + refreshGrantConditions + `
   AND g.id IN (SELECT id FROM secrets WHERE ` + refreshSecretConditions + `)`
 
@@ -335,7 +350,16 @@ func (s *Store) ExchangeCode(ctx context.Context, exchange CodeExchange, now tim
 
 	return s.rotate(ctx, o, rotationOf{
 		rotate: rotate, diagnose: diagnose, scope: nil, after: supersedeStatements(tokens, now, exchange.Resources),
-	}, tokens, now)
+	}, tokens, now, requestedResource(exchange.Resource))
+}
+
+// requestedResource is the resource a request named, for the log; "" when it named none.
+func requestedResource(target *input.ResourceID) string {
+	if target == nil {
+		return ""
+	}
+
+	return target.String()
 }
 
 func resourceArg(target *input.ResourceID) any {
@@ -379,7 +403,8 @@ func (s *Store) Refresh(ctx context.Context, exchange RefreshExchange, now time.
 		scope, tokens.RefreshHash, tokens.RefreshExpiresAt.Unix())}
 	diagnose := Statement{Query: diagnoseRefreshQuery, Args: conditions}
 
-	return s.rotate(ctx, o, rotationOf{rotate: rotate, diagnose: diagnose, scope: scope, after: nil}, tokens, now)
+	return s.rotate(ctx, o, rotationOf{rotate: rotate, diagnose: diagnose, scope: scope, after: nil}, tokens, now,
+		requestedResource(exchange.Resource))
 }
 
 // scopeArgs are a requested scope's names as a JSON array and its text; with no
@@ -410,7 +435,7 @@ type rotationOf struct {
 // rotate runs a rotation, its diagnosis and the access token statements as one
 // batch, and reads the grant off the rotation's row.
 func (s *Store) rotate(
-	ctx context.Context, o op, r rotationOf, tokens NewTokens, now time.Time,
+	ctx context.Context, o op, r rotationOf, tokens NewTokens, now time.Time, requested string,
 ) (Exchanged, error) {
 	statements := append([]Statement{r.rotate, r.diagnose}, accessStatements(tokens, r.scope, now)...)
 	statements = append(statements, r.after...)
@@ -430,24 +455,27 @@ func (s *Store) rotate(
 		return Exchanged{}, err
 	}
 
-	return Exchanged{}, why.refusal(found)
+	return Exchanged{}, why.refusal(found, requested)
 }
 
 type diagnosis struct {
 	resourceOK bool
 	scopeOK    bool
+
+	// resource is the grant's, for the log of a refusal.
+	resource string
 }
 
 func readDiagnosis(r *row) diagnosis {
-	return diagnosis{resourceOK: r.boolean(), scopeOK: r.boolean()}
+	return diagnosis{resourceOK: r.boolean(), scopeOK: r.boolean(), resource: r.text()}
 }
 
 // refusal is the error of a rotation that matched nothing; found is whether the
-// diagnosis found the live grant.
-func (d diagnosis) refusal(found bool) error {
+// diagnosis found the live grant, and requested the resource the request named.
+func (d diagnosis) refusal(found bool, requested string) error {
 	switch {
 	case found && !d.resourceOK:
-		return ErrInvalidTarget
+		return TargetMismatchError{Requested: requested, Granted: d.resource}
 	case found && !d.scopeOK:
 		return ErrInvalidScope
 	default:

@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -117,7 +118,24 @@ func target(params httpapi.Params, table audience.Table) result.Result[*input.Re
 
 	return result.Of(optional(raw, func(text string) (input.ResourceID, error) {
 		return input.ParseResourceID(text, table)
-	})).MapErr(refusing(oauthInvalidTarget))
+	})).MapErr(refusingResource(raw))
+}
+
+// maxLoggedResource bounds how much of a client's resource the log keeps.
+const maxLoggedResource = 256
+
+// refusingResource is refusing(oauthInvalidTarget) with the resource the client
+// sent in the cause, quoted and cut to a bound, because the response says only that
+// it was not one of ours and the log is the only place to see what it was.
+func refusingResource(raw string) func(error) error {
+	logged := raw
+	if len(logged) > maxLoggedResource {
+		logged = logged[:maxLoggedResource]
+	}
+
+	return func(cause error) error {
+		return failure(oauthInvalidTarget, fmt.Errorf("resource %q: %w", logged, cause))
+	}
 }
 
 // identifiersOf is every identifier of the resource id names, id's first.
