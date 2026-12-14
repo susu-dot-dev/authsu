@@ -117,7 +117,7 @@ func TestOAuthRaceSameCode(t *testing.T) {
 			t.Errorf("round %d: the winner's refresh token = %+v, want the live secret of grant %s", round, secret, grant)
 		}
 
-		expectCount(t, "oauth_access_tokens_v3 WHERE grant_id = ?", "1", grant)
+		expectCount(t, "oauth_access_tokens_v4 WHERE grant_id = ?", "1", grant)
 		expectCount(t, "secrets WHERE kind = ?", strconv.Itoa(round+1), kindOAuthAccess)
 		expectNoOrphanSecrets(t)
 
@@ -159,7 +159,7 @@ func TestOAuthRaceSameRefreshToken(t *testing.T) {
 
 		issued.a.refresh(t, current.RefreshToken).expectOAuth(t, "the replaced refresh token", http.StatusBadRequest, "invalid_grant")
 
-		expectCount(t, "oauth_access_tokens_v3 WHERE grant_id = ?", "1", issued.grant)
+		expectCount(t, "oauth_access_tokens_v4 WHERE grant_id = ?", "1", issued.grant)
 		expectCount(t, "secrets WHERE kind = ?", "1", kindOAuthAccess)
 		expectCount(t, "secrets WHERE kind = ?", "1", kindOAuthGrant)
 		expectNoOrphanSecrets(t)
@@ -226,7 +226,7 @@ func TestOAuthRaceConsentSubmittedTwice(t *testing.T) {
 			expectCount(t, tableOAuthGrants, strconv.Itoa(round+1))
 			expectCount(t, "secrets WHERE kind = ?", strconv.Itoa(round+1), kindOAuthGrant)
 
-			expectCount(t, "agents WHERE id != ? AND id NOT IN (SELECT agent_id FROM oauth_grants_v3)", "0", idAgentA)
+			expectCount(t, "agents WHERE id != ? AND id NOT IN (SELECT agent_id FROM oauth_grants_v4)", "0", idAgentA)
 			expectNoOrphanSecrets(t)
 		}
 	})
@@ -315,7 +315,7 @@ func TestOAuthRaceConsentAgentLimit(t *testing.T) {
 
 			expectCount(t, tableOAuthGrants, strconv.Itoa(granted))
 			expectCount(t, "secrets WHERE kind = ?", strconv.Itoa(granted), kindOAuthGrant)
-			expectCount(t, "agents WHERE id IN (SELECT agent_id FROM oauth_grants_v3)", strconv.Itoa(granted))
+			expectCount(t, "agents WHERE id IN (SELECT agent_id FROM oauth_grants_v4)", strconv.Itoa(granted))
 			expectNoOrphanSecrets(t)
 		})
 	}
@@ -331,7 +331,7 @@ func TestOAuthRaceAgentRevoked(t *testing.T) {
 	t.Run("between consent and exchange", func(t *testing.T) {
 		client := newOAuthClient(t)
 		a := approve(t, client, holder.session, newAgentChoice("revoked early"))
-		agent := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", idOfToken(t, a.code))
+		agent := scalar(t, "SELECT agent_id FROM oauth_grants_v4 WHERE id = ?", idOfToken(t, a.code))
 
 		del(t, pathAgent+"/"+agent, holder.session).expect(t, "revoke the agent", http.StatusOK, "")
 		a.exchange(t).expectOAuth(t, "the exchange for a revoked agent's grant", http.StatusBadRequest, "invalid_grant")
@@ -342,7 +342,7 @@ func TestOAuthRaceAgentRevoked(t *testing.T) {
 		for round := range oaRaceRounds {
 			client := newOAuthClient(t)
 			a := approve(t, client, holder.session, newAgentChoice("revoked during "+strconv.Itoa(round)))
-			agent := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", idOfToken(t, a.code))
+			agent := scalar(t, "SELECT agent_id FROM oauth_grants_v4 WHERE id = ?", idOfToken(t, a.code))
 
 			replies := oaRace(2, func(i int) reply {
 				if i == 0 {
@@ -371,7 +371,7 @@ func TestOAuthRaceAgentRevoked(t *testing.T) {
 	t.Run("while a refresh runs", func(t *testing.T) {
 		for round := range oaRaceRounds {
 			issued := oaIssue(t, holder.session, newAgentChoice("revoked during refresh "+strconv.Itoa(round)))
-			agent := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", issued.grant)
+			agent := scalar(t, "SELECT agent_id FROM oauth_grants_v4 WHERE id = ?", issued.grant)
 
 			replies := oaRace(3, func(i int) reply {
 				if i < 2 {
@@ -622,7 +622,7 @@ func TestOAuthRaceIntrospectionDuringARefresh(t *testing.T) {
 			t.Errorf("round %d: the new access token is not active", round)
 		}
 
-		expectCount(t, "oauth_access_tokens_v3 WHERE grant_id = ?", "1", issued.grant)
+		expectCount(t, "oauth_access_tokens_v4 WHERE grant_id = ?", "1", issued.grant)
 		expectNoOrphanSecrets(t)
 	}
 }
@@ -704,7 +704,7 @@ func TestOAuthRaceClientRevocationDuringUse(t *testing.T) {
 			}
 
 			expectInactive(t, "the access token that was revoked", issued.tokens.AccessToken)
-			expectCount(t, "oauth_access_tokens_v3 WHERE grant_id = ?", "1", issued.grant)
+			expectCount(t, "oauth_access_tokens_v4 WHERE grant_id = ?", "1", issued.grant)
 			expectNoOrphanSecrets(t)
 		}
 	})
@@ -778,7 +778,7 @@ func TestOAuthRaceRefreshesAskingForDifferentScopes(t *testing.T) {
 		}
 
 		expectInactive(t, "the replaced access token", issued.tokens.AccessToken)
-		expectCount(t, "oauth_access_tokens_v3 WHERE grant_id = ?", "1", issued.grant)
+		expectCount(t, "oauth_access_tokens_v4 WHERE grant_id = ?", "1", issued.grant)
 		expectNoOrphanSecrets(t)
 	}
 

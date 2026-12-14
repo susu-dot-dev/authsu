@@ -129,8 +129,7 @@ func (h *handlers) resourceMetadata(
 }
 
 // toolScopes are the scopes the tools need that an access token may hold: what the
-// metadata advertises, so a harness that asks for all of it stays within the
-// bounds of an authorization request.
+// metadata advertises, which a harness asks for all at once (TestAdvertisedScopesAreOneAuthorizationRequest).
 func toolScopes() []scope.Scope {
 	return []scope.Scope{
 		scope.InvitationRead, scope.InvitationCreate, scope.InvitationUpdate, scope.InvitationRevoke,

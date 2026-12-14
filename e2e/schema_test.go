@@ -432,7 +432,7 @@ func oauthSchemaWorld(t *testing.T) {
 	seedAgent(t, idAgentA, idUserB, "bot")
 }
 
-const insertOAuthGrant = "INSERT INTO oauth_grants_v3 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
+const insertOAuthGrant = "INSERT INTO oauth_grants_v4 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
 	"redirect_uri, resource, scope, code_challenge, nonce, auth_time, granted_from) " +
 	"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
@@ -461,11 +461,11 @@ func seedOAuthAccess(t *testing.T, id, grant string) {
 	t.Helper()
 
 	seedSecret(t, id, kindOAuthAccess, newToken("at"))
-	seed(t, "INSERT INTO oauth_access_tokens_v3 (id, grant_id, scope, resource) VALUES (?, ?, ?, ?)",
+	seed(t, "INSERT INTO oauth_access_tokens_v4 (id, grant_id, scope, resource) VALUES (?, ?, ?, ?)",
 		id, grant, "mcp:read", "https://auth.susu.dev/mcp")
 }
 
-// TestSchemaOAuthGrants: the CHECKs of oauth_grants_v3, each at its bound and one past
+// TestSchemaOAuthGrants: the CHECKs of oauth_grants_v4, each at its bound and one past
 // it. Free text is bounded in bytes and refuses NUL (length() on TEXT stops at one).
 //
 //nolint:paralleltest // shares one database
@@ -505,23 +505,29 @@ func TestSchemaOAuthGrants(t *testing.T) {
 		{"a well-formed grant", oauthGrantArgs(func([]any) {}), false},
 		{"no nonce", text(nonce, nil), false},
 		{"a client_id of 512 bytes", text(clientID, strings.Repeat("a", 512)), false},
-		{"a client_id of 513 bytes", text(clientID, strings.Repeat("a", 513)), true},
+		{"a client_id at the guard, 4096 bytes", text(clientID, strings.Repeat("a", 4096)), false},
+		{"a client_id past the guard, 4097 bytes", text(clientID, strings.Repeat("a", 4097)), true},
 		{"an empty client_id", text(clientID, ""), true},
 		{"a client_id of a NUL then megabytes", text(clientID, "a\x00"+strings.Repeat("b", 4096)), true},
 		{"a client_id that is a blob", text(clientID, []byte("https://client.example/app")), true},
 		{"no client_id", text(clientID, nil), true},
 		{"a client_name of 128 bytes", text(clientName, strings.Repeat("a", 128)), false},
-		{"a client_name of 128 two-byte letters is 256 bytes", text(clientName, strings.Repeat("é", 128)), true},
-		{"a client_name of 129 bytes", text(clientName, strings.Repeat("a", 129)), true},
+		{"a client_name of 128 two-byte letters is 256 bytes", text(clientName, strings.Repeat("é", 128)), false},
+		{"a client_name at the guard, 1024 bytes", text(clientName, strings.Repeat("a", 1024)), false},
+		{"a client_name past the guard, 1025 bytes", text(clientName, strings.Repeat("a", 1025)), true},
 		{"an empty client_name", text(clientName, ""), true},
 		{"a redirect_uri of 512 bytes", text(redirect, strings.Repeat("a", 512)), false},
-		{"a redirect_uri of 513 bytes", text(redirect, strings.Repeat("a", 513)), true},
+		{"a redirect_uri at the guard, 4096 bytes", text(redirect, strings.Repeat("a", 4096)), false},
+		{"a redirect_uri past the guard, 4097 bytes", text(redirect, strings.Repeat("a", 4097)), true},
 		{"a redirect_uri holding NUL", text(redirect, "https://a\x00.example"), true},
 		{"a resource of 128 bytes", text(resourceColumn, strings.Repeat("a", 128)), false},
-		{"a resource of 129 bytes", text(resourceColumn, strings.Repeat("a", 129)), true},
+		{"a resource at the guard, 1024 bytes", text(resourceColumn, strings.Repeat("a", 1024)), false},
+		{"a resource past the guard, 1025 bytes", text(resourceColumn, strings.Repeat("a", 1025)), true},
 		{"an empty resource", text(resourceColumn, ""), true},
 		{"a scope of 256 bytes", text(scope, strings.Repeat("a", 256)), false},
-		{"a scope of 257 bytes", text(scope, strings.Repeat("a", 257)), true},
+		{"a scope of 258 bytes, the twenty a client is told about", text(scope, strings.Repeat("a", 258)), false},
+		{"a scope at the guard, 8192 bytes", text(scope, strings.Repeat("a", 8192)), false},
+		{"a scope past the guard, 8193 bytes", text(scope, strings.Repeat("a", 8193)), true},
 		{"an empty scope", text(scope, ""), true},
 		{"only a NUL as the scope", text(scope, "\x00"), true},
 		{"a challenge of 43 characters", text(challenge, strings.Repeat("c", 43)), false},
@@ -529,7 +535,8 @@ func TestSchemaOAuthGrants(t *testing.T) {
 		{"a challenge of 44 characters", text(challenge, strings.Repeat("c", 44)), true},
 		{"no challenge", text(challenge, nil), true},
 		{"a nonce of 128 bytes", text(nonce, strings.Repeat("n", 128)), false},
-		{"a nonce of 129 bytes", text(nonce, strings.Repeat("n", 129)), true},
+		{"a nonce at the guard, 1024 bytes", text(nonce, strings.Repeat("n", 1024)), false},
+		{"a nonce past the guard, 1025 bytes", text(nonce, strings.Repeat("n", 1025)), true},
 		{"an empty nonce", text(nonce, ""), true},
 		{"a nonce holding NUL", text(nonce, "a\x00b"), true},
 		{"no session time", text(authTime, nil), true},
@@ -596,7 +603,7 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 	seedOAuthGrant(t, other)
 	seedOAuthAccess(t, idN("0f60", 3), grant)
 
-	const insert = "INSERT INTO oauth_access_tokens_v3 (id, kind, grant_id, scope, resource, exchanged) " +
+	const insert = "INSERT INTO oauth_access_tokens_v4 (id, kind, grant_id, scope, resource, exchanged) " +
 		"VALUES (?, ?, ?, ?, ?, ?)"
 
 	const resource = "https://app.susu.dev"
@@ -646,9 +653,11 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 			want bool
 		}{
 			{"a scope of 256 bytes", scope(strings.Repeat("s", 256)), false},
-			{"a scope of 257 bytes", scope(strings.Repeat("s", 257)), true},
-			{"a scope of 256 bytes that are 128 characters", scope(strings.Repeat("\u00e9", 128)), false},
-			{"a scope of 258 bytes that are 129 characters", scope(strings.Repeat("\u00e9", 129)), true},
+			{"a scope of 258 bytes, the twenty a client is told about", scope(strings.Repeat("s", 258)), false},
+			{"a scope at the guard, 8192 bytes", scope(strings.Repeat("s", 8192)), false},
+			{"a scope past the guard, 8193 bytes", scope(strings.Repeat("s", 8193)), true},
+			{"a scope at the guard that is 4096 characters", scope(strings.Repeat("\u00e9", 4096)), false},
+			{"a scope past the guard that is 4097 characters", scope(strings.Repeat("\u00e9", 4097)), true},
 			{"an empty scope", scope(""), true},
 			{"a scope with a NUL", scope("mcp:read\x00"), true},
 			{"no scope", scope(nil), true},
@@ -663,7 +672,8 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 			want bool
 		}{
 			{"a resource of 128 bytes", target(strings.Repeat("r", 128)), false},
-			{"a resource of 129 bytes", target(strings.Repeat("r", 129)), true},
+			{"a resource at the guard, 1024 bytes", target(strings.Repeat("r", 1024)), false},
+			{"a resource past the guard, 1025 bytes", target(strings.Repeat("r", 1025)), true},
 			{"an empty resource", target(""), true},
 			{"a resource with a NUL", target("https://a\x00.example"), true},
 			{"no resource", target(nil), true},
@@ -682,8 +692,8 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 	t.Run("deleting the access token's secret keeps the grant", func(t *testing.T) {
 		seed(t, "DELETE FROM secrets WHERE id = ?", idN("0f60", 3))
 
-		expectCount(t, "oauth_access_tokens_v3 WHERE id = ?", "0", idN("0f60", 3))
-		expectCount(t, "oauth_grants_v3 WHERE id = ?", "1", grant)
+		expectCount(t, "oauth_access_tokens_v4 WHERE id = ?", "0", idN("0f60", 3))
+		expectCount(t, "oauth_grants_v4 WHERE id = ?", "1", grant)
 		expectCount(t, "secrets WHERE id = ?", "1", grant)
 		expectNoOrphanSecrets(t)
 	})
@@ -692,7 +702,7 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 	t.Run("deleting the access token's row alone leaves an inert secret", func(t *testing.T) {
 		seedOAuthAccess(t, idN("0f60", 5), grant)
 
-		seed(t, "DELETE FROM oauth_access_tokens_v3 WHERE id = ?", idN("0f60", 5))
+		seed(t, "DELETE FROM oauth_access_tokens_v4 WHERE id = ?", idN("0f60", 5))
 
 		expectCount(t, "secrets WHERE id = ?", "1", idN("0f60", 5))
 		expectCount(t, "secrets WHERE id = ?", "1", grant)
@@ -704,13 +714,13 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 	t.Run("deleting a grant deletes its access token and both secrets", func(t *testing.T) {
 		seedOAuthAccess(t, idN("0f60", 6), grant)
 
-		seed(t, "DELETE FROM oauth_grants_v3 WHERE id = ?", grant)
+		seed(t, "DELETE FROM oauth_grants_v4 WHERE id = ?", grant)
 
 		for _, id := range []string{grant, idN("0f60", 6)} {
 			expectCount(t, "secrets WHERE id = ?", "0", id)
 		}
 
-		expectCount(t, "oauth_access_tokens_v3 WHERE grant_id = ?", "0", grant)
+		expectCount(t, "oauth_access_tokens_v4 WHERE grant_id = ?", "0", grant)
 		expectCount(t, "secrets WHERE id = ?", "1", other)
 		expectNoOrphanSecrets(t)
 	})
@@ -720,7 +730,7 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 
 		seed(t, "DELETE FROM secrets WHERE id = ?", other)
 
-		expectCount(t, "oauth_grants_v3 WHERE id = ?", "0", other)
+		expectCount(t, "oauth_grants_v4 WHERE id = ?", "0", other)
 		expectCount(t, "secrets WHERE id = ?", "0", idN("0f60", 7))
 		expectNoOrphanSecrets(t)
 	})
@@ -780,7 +790,7 @@ func TestSchemaOAuthDeletionCascades(t *testing.T) {
 			expectCount(t, "secrets WHERE id = ?", "0", id)
 		}
 
-		expectCount(t, "oauth_grants_v3 WHERE user_id = ?", "0", idUserB)
+		expectCount(t, "oauth_grants_v4 WHERE user_id = ?", "0", idUserB)
 
 		for _, id := range bystander {
 			expectCount(t, "secrets WHERE id = ?", "1", id)
@@ -803,25 +813,25 @@ func TestSchemaAccessTokensAreFoundByGrantWithoutAScan(t *testing.T) {
 		placeholders int
 	}{
 		{"the delete trigger of a grant finds its access tokens",
-			"SELECT id FROM oauth_access_tokens_v3 WHERE grant_id = ?", 1},
+			"SELECT id FROM oauth_access_tokens_v4 WHERE grant_id = ?", 1},
 		{"the key from a token to its grant finds its children",
-			"SELECT 1 FROM oauth_access_tokens_v3 WHERE grant_id = ? LIMIT 1", 1},
+			"SELECT 1 FROM oauth_access_tokens_v4 WHERE grant_id = ? LIMIT 1", 1},
 		{"an account's tokens, to revoke them",
-			"SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id WHERE g.user_id = ?", 1},
+			"SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id WHERE g.user_id = ?", 1},
 		{"an agent's tokens, to revoke them",
-			"SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
+			"SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id " +
 				"WHERE g.agent_id = ? AND g.user_id = ?", 2},
 		{"a grant's tokens, to revoke them",
-			"SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
+			"SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id " +
 				"WHERE g.id = ? AND g.user_id = ?", 2},
 		{"the older grants' tokens a code exchange supersedes",
-			"SELECT t.id FROM oauth_access_tokens_v3 t WHERE t.grant_id IN (SELECT id FROM oauth_grants_v3 WHERE user_id = ?)", 1},
+			"SELECT t.id FROM oauth_access_tokens_v4 t WHERE t.grant_id IN (SELECT id FROM oauth_grants_v4 WHERE user_id = ?)", 1},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			for _, line := range planOf(t, test.query, test.placeholders) {
-				if strings.HasPrefix(line, "SCAN oauth_access_tokens_v3") || strings.HasPrefix(line, "SCAN t") {
+				if strings.HasPrefix(line, "SCAN oauth_access_tokens_v4") || strings.HasPrefix(line, "SCAN t") {
 					t.Errorf("the plan reads every access token: %s", line)
 				}
 			}

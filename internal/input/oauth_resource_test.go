@@ -278,7 +278,13 @@ func authScopeCases() []scopeCase {
 		{"one scope", "org:read", true, true, "org:read", false},
 		{"several, in the written order", "agent:read org:read sandbox:create", true, true,
 			"agent:read org:read sandbox:create", false},
-		{"every own scope is more than a request may name", strings.Join(wantAuthNames(), " "), true, false, "", false},
+		{"every own scope may be named at once", strings.Join(wantAuthNames(), " "), true, true,
+			strings.Join(wantAuthNames(), " "), false},
+		{"every own scope and the protocol words", "openid profile email offline_access " + strings.Join(wantAuthNames(), " "),
+			true, true, "openid profile email " + strings.Join(wantAuthNames(), " "), true},
+		{"the scopes a client is told about, as one request", strings.Join(advertisedAuthNames(), " ") + " offline_access",
+			true, true, strings.Join(advertisedAuthNames(), " "), false},
+		{"a scope text one byte over the bound", strings.Repeat("a", input.MaxOAuthScopeBytes+1), true, false, "", false},
 		{"openid and the claims", "openid profile email", true, true, "openid profile email", true},
 		{"openid and a scope", "openid directory:read", true, true, "openid directory:read", true},
 		{"offline_access is dropped", "org:read offline_access", true, true, "org:read", false},
@@ -295,6 +301,16 @@ func authScopeCases() []scopeCase {
 		{"upper case", "Org:read", true, false, "", false},
 		{"two spaces", "org:read  agent:read", true, false, "", false},
 		{"offline_access alone", "offline_access", true, true, "", false},
+	}
+}
+
+// advertisedAuthNames are the scopes the protected resource metadata advertises, which a client asks for
+// together: they must fit a request.
+func advertisedAuthNames() []string {
+	return []string{
+		"invitation:read", "invitation:create", "invitation:update", "invitation:revoke", "user:read", "user:revoke",
+		"org:read", "org:update", "sandbox:revoke", "member:read", "member:update", "member:revoke",
+		"key:read", "key:create", "key:update", "key:revoke", "agent:read", "agent:create", "agent:update", "agent:revoke",
 	}
 }
 

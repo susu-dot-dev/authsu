@@ -674,7 +674,7 @@ func TestACreatedGrantAgentMustShowItsOwnersPicture(t *testing.T) {
 			}
 
 			agents := d.count("SELECT count(*) FROM agents WHERE id = ?", grant.AgentID)
-			grants := d.count("SELECT count(*) FROM oauth_grants_v3 WHERE id = ?", grant.ID)
+			grants := d.count("SELECT count(*) FROM oauth_grants_v4 WHERE id = ?", grant.ID)
 
 			if tc.wantErr != nil && (agents != 0 || grants != 0) {
 				t.Errorf("a refused consent left %d agents and %d grants", agents, grants)

@@ -155,7 +155,7 @@ func TestOAuthSupersedeScopedToUserClientAndResource(t *testing.T) {
 	// Stands in for a grant of another resource.
 	elsewhere := consentFor(t, client, holder.session, agentChoiceID(idAgentA))
 	elsewhereID := idOfToken(t, elsewhere.code)
-	seed(t, "UPDATE oauth_grants_v3 SET resource = ?, scope = ? WHERE id = ?", oauthAuthResource, "profile", elsewhereID)
+	seed(t, "UPDATE oauth_grants_v4 SET resource = ?, scope = ? WHERE id = ?", oauthAuthResource, "profile", elsewhereID)
 
 	newest.mustExchange(t)
 
@@ -224,7 +224,7 @@ func TestOAuthSupersedeFailedExchangeEndsNothing(t *testing.T) {
 		{name: "a revoked agent", spoil: func(t *testing.T, _ oauthHolder, newer approved) url.Values {
 			t.Helper()
 
-			seed(t, "UPDATE agents SET revoked_at = strftime('%s','now') WHERE id = (SELECT agent_id FROM oauth_grants_v3 WHERE id = ?)",
+			seed(t, "UPDATE agents SET revoked_at = strftime('%s','now') WHERE id = (SELECT agent_id FROM oauth_grants_v4 WHERE id = ?)",
 				idOfToken(t, newer.code))
 
 			return newer.codeForm()
@@ -409,7 +409,7 @@ func TestOAuthSupersedeFirstPartyLogins(t *testing.T) {
 		t.Errorf("the new login's grant has revoked_at %s", got)
 	}
 
-	if got := scalar(t, "SELECT count(*) FROM oauth_grants_v3 WHERE id IN (?, ?) AND agent_id IS NOT NULL", firstID, secondID); got != "0" {
+	if got := scalar(t, "SELECT count(*) FROM oauth_grants_v4 WHERE id IN (?, ?) AND agent_id IS NOT NULL", firstID, secondID); got != "0" {
 		t.Error("a login is held by an agent")
 	}
 

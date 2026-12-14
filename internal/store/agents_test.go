@@ -1815,8 +1815,8 @@ func revokeStatements() []wantStatement {
 				"UPDATE secrets",
 				"SET revoked_at = ?1",
 				"WHERE id IN (SELECT id FROM api_keys WHERE agent_id = ?2 AND user_id = ?3 " +
-					"UNION ALL SELECT id FROM oauth_grants_v3 WHERE agent_id = ?2 AND user_id = ?3 " +
-					"UNION ALL SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
+					"UNION ALL SELECT id FROM oauth_grants_v4 WHERE agent_id = ?2 AND user_id = ?3 " +
+					"UNION ALL SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id " +
 					"WHERE g.agent_id = ?2 AND g.user_id = ?3)",
 
 				"AND (revoked_at IS NULL OR revoked_at > ?1)",

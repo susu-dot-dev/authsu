@@ -222,8 +222,8 @@ func TestOAuthWidestAuthorizeRequest(t *testing.T) {
 	for column, want := range map[string]string{
 		"client_id": longID, "redirect_uri": longRedirect, "client_name": longName, "nonce": query.Get(paramNonce),
 	} {
-		if got := scalar(t, "SELECT "+column+" FROM oauth_grants_v3 WHERE id = ?", grant); got != want {
-			t.Errorf("oauth_grants_v3.%s = %d bytes, want the %d that were sent", column, len(got), len(want))
+		if got := scalar(t, "SELECT "+column+" FROM oauth_grants_v4 WHERE id = ?", grant); got != want {
+			t.Errorf("oauth_grants_v4.%s = %d bytes, want the %d that were sent", column, len(got), len(want))
 		}
 	}
 
@@ -262,7 +262,7 @@ func TestOAuthRefreshAfterTheAccessSecretIsSwept(t *testing.T) {
 			access := mustSecretOf(t, issued.tokens.AccessToken)
 
 			seed(t, "DELETE FROM secrets WHERE id = ?", access.id)
-			expectCount(t, "oauth_access_tokens_v3 WHERE grant_id = ?", "0", issued.grant)
+			expectCount(t, "oauth_access_tokens_v4 WHERE grant_id = ?", "0", issued.grant)
 			expectInactive(t, "the access token whose secret was swept", issued.tokens.AccessToken)
 
 			form := issued.a.refreshForm(issued.tokens.RefreshToken)
@@ -288,7 +288,7 @@ func TestOAuthRefreshAfterTheAccessSecretIsSwept(t *testing.T) {
 
 			expectInactive(t, "the swept access token", issued.tokens.AccessToken)
 
-			expectCount(t, "oauth_access_tokens_v3 WHERE grant_id = ?", "1", issued.grant)
+			expectCount(t, "oauth_access_tokens_v4 WHERE grant_id = ?", "1", issued.grant)
 			expectCount(t, "secrets WHERE id = ?", "1", issued.grant)
 			expectNoOrphanSecrets(t)
 

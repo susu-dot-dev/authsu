@@ -910,7 +910,7 @@ func TestSandboxAgentCannotHoldAnOAuthGrant(t *testing.T) {
 	consent(t, holder.session, refusedPending, true, agentChoiceID(ordinary)).
 		expect(t, "an ordinary agent", http.StatusOK, "")
 	expectCount(t, tableOAuthGrants, "1")
-	expectCount(t, "oauth_grants_v3 WHERE agent_id = ?", "0", inSandbox)
+	expectCount(t, "oauth_grants_v4 WHERE agent_id = ?", "0", inSandbox)
 
 	_, createPending := oaPending(t)
 	consent(t, holder.session, createPending, true, newAgentChoice("made by consent")).
@@ -940,7 +940,7 @@ func TestSandboxAgentsAreRefusedAnOAuthGrantAfterTheFact(t *testing.T) {
 
 	t.Run("exchange", func(t *testing.T) {
 		a := approve(t, newOAuthClient(t), holder.session, newAgentChoice("exchanged in a sandbox"))
-		agent := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", idOfToken(t, a.code))
+		agent := scalar(t, "SELECT agent_id FROM oauth_grants_v4 WHERE id = ?", idOfToken(t, a.code))
 
 		enter(agent)
 		a.exchange(t).expectOAuth(t, "the exchange of a sandbox agent's code", http.StatusBadRequest, "invalid_grant")
@@ -952,7 +952,7 @@ func TestSandboxAgentsAreRefusedAnOAuthGrantAfterTheFact(t *testing.T) {
 
 	t.Run("refresh and introspection", func(t *testing.T) {
 		issued := oaIssue(t, holder.session, newAgentChoice("refreshed in a sandbox"))
-		agent := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", issued.grant)
+		agent := scalar(t, "SELECT agent_id FROM oauth_grants_v4 WHERE id = ?", issued.grant)
 
 		if got, _ := introspect(t, issued.tokens.AccessToken); !got.Active {
 			t.Fatal("the access token of an ordinary agent is not active")

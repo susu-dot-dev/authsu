@@ -465,7 +465,7 @@ func newAccessToken(t *testing.T) accessToken {
 // readAccessToken is the fragment of the lookup of an access token as a credential of the API.
 //
 //nolint:gosec // SQL naming the access token table, not a credential
-const readAccessToken = "JOIN oauth_access_tokens_v3 t"
+const readAccessToken = "JOIN oauth_access_tokens_v4 t"
 
 // tokenStep is the answer to the access token lookup of the auth boundary: the user, their role,
 // the agent that holds the grant and its list (both empty for a grant the user holds), and the

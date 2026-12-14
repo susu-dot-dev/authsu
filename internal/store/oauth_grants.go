@@ -136,7 +136,7 @@ type AgentGrant struct {
 // NULL in column order, so a revoked account is reported before an untrusted
 // client. granted_from is UNIQUE, the replay guard.
 const insertUserGrantQuery = `
-INSERT INTO oauth_grants_v3 (id, kind, user_id, held_by, agent_id, client_id, client_name, redirect_uri, resource,
+INSERT INTO oauth_grants_v4 (id, kind, user_id, held_by, agent_id, client_id, client_name, redirect_uri, resource,
                           scope, code_challenge, nonce, auth_time, granted_from)
 SELECT ?1, ?2,
        (SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL),
@@ -154,7 +154,7 @@ SELECT ?1, ?2,
 // SQLite checks NOT NULL before CHECK, so a revoked account is reported as the
 // account and not the missing agent.
 const insertAgentGrantQuery = `
-INSERT INTO oauth_grants_v3 (id, kind, user_id, held_by, agent_id, client_id, client_name, redirect_uri, resource,
+INSERT INTO oauth_grants_v4 (id, kind, user_id, held_by, agent_id, client_id, client_name, redirect_uri, resource,
                           scope, code_challenge, nonce, auth_time, granted_from)
 SELECT ?1, ?2,
        (SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL),
@@ -240,10 +240,10 @@ type refusal struct {
 
 func userGrantRefusals() []refusal {
 	return []refusal{
-		{"oauth_grants_v3.user_id", ErrUserInactive},
-		{"oauth_grants_v3.client_id", ErrClientNotTrusted},
-		{"oauth_grants_v3.auth_time", ErrSessionInactive},
-		{"oauth_grants_v3.granted_from", ErrGrantReplayed},
+		{"oauth_grants_v4.user_id", ErrUserInactive},
+		{"oauth_grants_v4.client_id", ErrClientNotTrusted},
+		{"oauth_grants_v4.auth_time", ErrSessionInactive},
+		{"oauth_grants_v4.granted_from", ErrGrantReplayed},
 	}
 }
 
@@ -255,10 +255,10 @@ func agentGrantRefusals(newAgent bool) []refusal {
 
 	return []refusal{
 		{agentPictureColumn, ErrPictureNotFound},
-		{"oauth_grants_v3.user_id", ErrUserInactive},
-		{"oauth_grants_v3.auth_time", ErrSessionInactive},
+		{"oauth_grants_v4.user_id", ErrUserInactive},
+		{"oauth_grants_v4.auth_time", ErrSessionInactive},
 		{grantHeldByConstraint, missingAgent},
-		{"oauth_grants_v3.granted_from", ErrGrantReplayed},
+		{"oauth_grants_v4.granted_from", ErrGrantReplayed},
 	}
 }
 
@@ -321,7 +321,7 @@ const grantListQuery = `
 SELECT g.id AS id, g.agent_id AS agent_id, a.name AS agent_name, g.client_id AS client_id,
        g.client_name AS client_name, g.resource AS resource, g.scope AS scope,
        s.expires_at AS expires_at, s.revoked_at AS revoked_at, s.created_at AS created_at
-FROM oauth_grants_v3 g
+FROM oauth_grants_v4 g
 JOIN secrets s ON s.id = g.id AND s.kind = g.kind
 LEFT JOIN agents a ON a.id = g.agent_id
 WHERE g.user_id = ?1 AND g.id < ?2
@@ -369,7 +369,7 @@ const grantGetQuery = `
 SELECT g.id AS id, g.agent_id AS agent_id, a.name AS agent_name, g.client_id AS client_id,
        g.client_name AS client_name, g.resource AS resource, g.scope AS scope,
        s.expires_at AS expires_at, s.revoked_at AS revoked_at, s.created_at AS created_at
-FROM oauth_grants_v3 g
+FROM oauth_grants_v4 g
 JOIN secrets s ON s.id = g.id AND s.kind = g.kind
 LEFT JOIN agents a ON a.id = g.agent_id
 WHERE g.id = ?1 AND g.user_id = ?2`
@@ -389,7 +389,7 @@ UPDATE secrets
 SET revoked_at = ?1
 WHERE id = ?2
   AND (revoked_at IS NULL OR revoked_at > ?1)
-  AND id IN (SELECT g.id FROM oauth_grants_v3 g
+  AND id IN (SELECT g.id FROM oauth_grants_v4 g
              WHERE g.id = ?2 AND g.user_id = ?3)`
 
 // grantRevokeAccessQuery revokes the grant's access token secret in the same
@@ -398,8 +398,8 @@ const grantRevokeAccessQuery = `
 UPDATE secrets
 SET revoked_at = ?1
 WHERE (revoked_at IS NULL OR revoked_at > ?1)
-  AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t
-             JOIN oauth_grants_v3 g ON g.id = t.grant_id
+  AND id IN (SELECT t.id FROM oauth_access_tokens_v4 t
+             JOIN oauth_grants_v4 g ON g.id = t.grant_id
              WHERE g.id = ?2 AND g.user_id = ?3)`
 
 // RevokeGrant revokes one of the user's grants and its access token as of now and

@@ -9,17 +9,17 @@ import (
 )
 
 const (
-	// MaxResourceBytes bounds a resource URI. Must match
-	// `length(cast(resource AS BLOB)) BETWEEN 1 AND 128` on oauth_grants_v3.resource.
+	// MaxResourceBytes bounds a resource URI; the guard on oauth_grants_v4.resource is wider.
 	// The parser does not test it; TestResourceTablesFitTheirBounds does.
 	MaxResourceBytes = 128
 
-	// MaxOAuthScopeBytes bounds the stored, space-joined OAuthScopes. Must match
-	// `length(cast(scope AS BLOB)) BETWEEN 1 AND 256` on oauth_grants_v3.scope.
-	MaxOAuthScopeBytes = 256
+	// MaxOAuthScopeBytes bounds the stored, space-joined OAuthScopes. It is what the sealed pending
+	// request can carry (TestPendingRequestFitsItsPayload), and must fit within the guard on
+	// oauth_grants_v4.scope.
+	MaxOAuthScopeBytes = 512
 
 	// MaxOAuthScopeEntries bounds the names of one OAuthScopes; no schema CHECK applies.
-	MaxOAuthScopeEntries = 16
+	MaxOAuthScopeEntries = 40
 )
 
 // The two protocol words a client sends that no resource defines.
@@ -38,9 +38,11 @@ const (
 )
 
 const (
-	descInvalidResource   = "resource must be the exact URI of a resource this server issues tokens for"
-	descInvalidOAuthScope = "scope must be 1 to 256 characters of known scope names, each given once and " +
-		"separated by a single space, at most 16 of them"
+	descInvalidResource = "resource must be the exact URI of a resource this server issues tokens for"
+
+	// The numbers are MaxOAuthScopeBytes and MaxOAuthScopeEntries (TestBoundsAreWhatTheRequestsAreToCarry).
+	descInvalidOAuthScope = "scope must be 1 to 512 characters of known scope names, each given once and " +
+		"separated by a single space, at most 40 of them"
 )
 
 // ResourceID is the identifier (RFC 8707) of a resource server in the deployment's table.
@@ -119,7 +121,7 @@ func scopesOf(names []string) OAuthScopes {
 }
 
 // String returns the space-joined names in order, the form stored in
-// oauth_grants_v3.scope.
+// oauth_grants_v4.scope.
 func (s OAuthScopes) String() string { return s.v }
 
 // OpenID reports whether openid was asked for.

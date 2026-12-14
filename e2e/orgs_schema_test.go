@@ -649,8 +649,8 @@ func TestSchemaDeletingASandbox(t *testing.T) {
 		for _, id := range gone {
 			expectCount(t, "secrets WHERE id = ?", "0", id)
 			expectCount(t, "agents WHERE id = ?", "0", id)
-			expectCount(t, "oauth_grants_v3 WHERE id = ?", "0", id)
-			expectCount(t, "oauth_access_tokens_v3 WHERE id = ?", "0", id)
+			expectCount(t, "oauth_grants_v4 WHERE id = ?", "0", id)
+			expectCount(t, "oauth_access_tokens_v4 WHERE id = ?", "0", id)
 			expectCount(t, "api_keys WHERE id = ?", "0", id)
 		}
 
@@ -664,8 +664,8 @@ func TestSchemaDeletingASandbox(t *testing.T) {
 
 		expectCount(t, "agents WHERE id IN (?, ?, ?)", "3", idN(famAgent, 3), idN(famAgent, 4), idN(famAgent, 5))
 		expectCount(t, "agent_labels WHERE agent_id IN (?, ?, ?)", "6", idN(famAgent, 3), idN(famAgent, 4), idN(famAgent, 5))
-		expectCount(t, "oauth_grants_v3", "3")
-		expectCount(t, "oauth_access_tokens_v3", "3")
+		expectCount(t, "oauth_grants_v4", "3")
+		expectCount(t, "oauth_access_tokens_v4", "3")
 		expectCount(t, "api_keys", "4")
 
 		expectCount(t, "users WHERE id = ?", "1", idUserB)

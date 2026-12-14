@@ -71,7 +71,7 @@ func agentHeldTokenAt(t *testing.T, session, resource, tokenScopes string, agent
 	expectToken(t, code, tagOAuthCode)
 
 	// Read before the exchange, which spends the code.
-	agent := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", idOfToken(t, code))
+	agent := scalar(t, "SELECT agent_id FROM oauth_grants_v4 WHERE id = ?", idOfToken(t, code))
 
 	issued := mustTokens(t, (approved{client: client, pkce: pair, query: query, code: code}).exchange(t))
 	expectToken(t, issued.AccessToken, tagOAuthAccess)
@@ -544,7 +544,7 @@ func grantLivenessCases() []grantLiveness {
 		dead("the user is revoked", "UPDATE users SET revoked_at = 5 WHERE id = ?", "user"),
 		agentDead("the agent is revoked", "UPDATE agents SET revoked_at = 5 WHERE id = ?", "agent"),
 		agentDead("the agent is in a sandbox", "UPDATE agents SET sandbox_id = ? WHERE id = ?", "sandbox", "agent"),
-		dead("the token is for another resource", "UPDATE oauth_access_tokens_v3 SET resource = '"+oauthResource+"' WHERE grant_id = ?", "grant"),
+		dead("the token is for another resource", "UPDATE oauth_access_tokens_v4 SET resource = '"+oauthResource+"' WHERE grant_id = ?", "grant"),
 		{name: "the user was demoted from administrator", update: "UPDATE users SET role = '" + roleMember + "' WHERE id = ?",
 			args: []string{"user"}, status: http.StatusOK},
 		{name: "the token of an MCP resource, live at its own resource", mcp: true,
@@ -590,11 +590,11 @@ func grantLivenessCase(t *testing.T, client *oauthClient, test grantLiveness, ag
 		token = grantToken(t, client, holder.session, grantScopesAsked)
 	}
 
-	grant := scalar(t, "SELECT id FROM oauth_grants_v3 WHERE user_id = ? ORDER BY id DESC LIMIT 1", holder.userID)
+	grant := scalar(t, "SELECT id FROM oauth_grants_v4 WHERE user_id = ? ORDER BY id DESC LIMIT 1", holder.userID)
 	world := map[string]string{
 		"grant": grant, "user": holder.userID,
-		"agent":  scalar(t, "SELECT ifnull(agent_id, '') FROM oauth_grants_v3 WHERE id = ?", grant),
-		"access": scalar(t, "SELECT id FROM oauth_access_tokens_v3 WHERE grant_id = ?", grant),
+		"agent":  scalar(t, "SELECT ifnull(agent_id, '') FROM oauth_grants_v4 WHERE id = ?", grant),
+		"access": scalar(t, "SELECT id FROM oauth_access_tokens_v4 WHERE grant_id = ?", grant),
 	}
 
 	if test.mcp {

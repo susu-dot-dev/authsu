@@ -457,8 +457,8 @@ func TestRevokeSecretStaysWithinTheUsersSecrets(t *testing.T) {
 
 		scoped := strings.Contains(text, "id IN (SELECT id FROM sessions") ||
 			strings.Contains(text, "id IN (SELECT id FROM api_keys") ||
-			strings.Contains(text, "id IN (SELECT g.id FROM oauth_grants_v3 g") ||
-			strings.Contains(text, "id IN (SELECT t.id FROM oauth_access_tokens_v3 t") ||
+			strings.Contains(text, "id IN (SELECT g.id FROM oauth_grants_v4 g") ||
+			strings.Contains(text, "id IN (SELECT t.id FROM oauth_access_tokens_v4 t") ||
 			strings.Contains(text, "WHERE id = ?2 AND kind = ?3") ||
 			strings.Contains(text, "WHERE kind = ?2 AND revoked_at IS NULL AND id IN (SELECT i.id FROM invitations i "+
 				"WHERE i.target_user_id = ?3")
