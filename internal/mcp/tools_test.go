@@ -168,6 +168,52 @@ func TestToolsAreListed(t *testing.T) {
 	}
 }
 
+// TestSecretToolsShareOneDeliveryInstruction pins that every tool taking a publicKey tells the model the same steps,
+// and that they name the ID susu save prints, not a blob.
+func TestSecretToolsShareOneDeliveryInstruction(t *testing.T) {
+	t.Parallel()
+
+	rec := newHarness(t).post(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+
+	var got struct {
+		Result struct {
+			Tools []listedTool `json:"tools"`
+		} `json:"result"`
+	}
+
+	err := json.Unmarshal(rec.Body.Bytes(), &got)
+	if err != nil {
+		t.Fatalf("response is not JSON: %v", err)
+	}
+
+	var sealed []string
+
+	for _, tool := range got.Result.Tools {
+		if strings.Contains(strings.ToLower(tool.Description), "blob") {
+			t.Errorf("%s mentions a blob: %s", tool.Name, tool.Description)
+		}
+
+		props, _ := tool.InputSchema["properties"].(map[string]any)
+		if _, takesKey := props["publicKey"]; !takesKey {
+			continue
+		}
+
+		sealed = append(sealed, tool.Name)
+
+		for _, step := range []string{
+			"`susu keygen`", "`sealed` field", "`susu save <publicKey> <sealed>`", "`susu decrypt <ID>`",
+		} {
+			if !strings.Contains(tool.Description, step) {
+				t.Errorf("%s description lacks %s: %s", tool.Name, step, tool.Description)
+			}
+		}
+	}
+
+	if want := []string{"create_invitation", "create_key", "create_agent"}; !slices.Equal(sealed, want) {
+		t.Errorf("tools taking a publicKey = %v, want %v", sealed, want)
+	}
+}
+
 // TestToolCallsBecomeTheRoutesRequest is the record of which route each tool
 // reaches, with the caller's own Authorization header.
 //
