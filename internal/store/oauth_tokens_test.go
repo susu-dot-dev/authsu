@@ -793,7 +793,7 @@ func TestResolveGrant(t *testing.T) {
 	t.Parallel()
 
 	token := mustAccessToken(t, 3)
-	login := mustAuthResourceID(t)
+	login := authIdentifiers(t)
 
 	fake := newFake(returning(resolveGrantRow()))
 
@@ -829,19 +829,16 @@ func TestResolveGrant(t *testing.T) {
 			"WHERE s.hash = ?1 AND s.kind = ?2",
 			"AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3",
 			"AND gs.kind = ?5 AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3",
-			// The TOKEN's own resource must be the Auth resource: a token of another
-			// resource, the App resource's included, has no row.
+			// The TOKEN's own resource must be an identifier of the Auth resource: a token of
+			// another resource, the App resource's included, has no row.
 			"AND u.revoked_at IS NULL AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL)) " +
-				"AND t.resource = ?4",
+				"AND t.resource IN (SELECT j.value FROM json_each(?4) j)",
 		},
 		args: []any{
-			token.Hash(), store.KindOAuthAccess, now.Unix(), oauthAuthResource, store.KindOAuthGrant,
+			token.Hash(), store.KindOAuthAccess, now.Unix(), `["` + oauthAuthResource + `","` + oauthAuthMCP + `"]`,
+			store.KindOAuthGrant,
 		},
 	})
-
-	if strings.Contains(squash(fake.calls[0][0].Query), "IN (") {
-		t.Error("resolution accepts a set of resources")
-	}
 
 	if strings.Contains(squash(fake.calls[0][0].Query), "s.hash AS") {
 		t.Error("resolution selects the token's hash")
@@ -889,7 +886,7 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 		{"resolution", "resolveAPIAccessTokenQuery",
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
 				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id",
-			" AND t.resource = ?4"},
+			anyOfAudience},
 		// UserInfo's read has no condition on the resource.
 		{"the read of any resource", "resolveAccessTokenQuery",
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
@@ -939,7 +936,7 @@ func TestResolveGrantOutcomes(t *testing.T) {
 	t.Parallel()
 
 	call := func(fake *fakeExec) (store.ActiveOAuthAccess, bool, error) {
-		return fake.store().ResolveAPIAccessToken(context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), now)
+		return fake.store().ResolveAPIAccessToken(context.Background(), mustAccessToken(t, 3), authIdentifiers(t), now)
 	}
 
 	t.Run("no row", func(t *testing.T) {
@@ -987,7 +984,7 @@ func TestResolveGrantOfAGrantTheUserHolds(t *testing.T) {
 	fake := newFake(returning(row))
 
 	token := mustAccessToken(t, 3)
-	got, found, err := fake.store().ResolveAPIAccessToken(context.Background(), token, mustAuthResourceID(t), now)
+	got, found, err := fake.store().ResolveAPIAccessToken(context.Background(), token, authIdentifiers(t), now)
 	checkErr(t, err, nil)
 
 	want := store.ActiveOAuthAccess{
@@ -1124,7 +1121,7 @@ func TestResolveGrantFailures(t *testing.T) {
 
 	runFailures(t, 1, store.CodeSessionVerifyFailed, store.CodeSessionVerifyRejected, sessionsDescription,
 		func(s *store.Store) error {
-			return lastErr2(s.ResolveAPIAccessToken(context.Background(), mustAccessToken(t, 3), mustAuthResourceID(t), now))
+			return lastErr2(s.ResolveAPIAccessToken(context.Background(), mustAccessToken(t, 3), authIdentifiers(t), now))
 		})
 }
 
@@ -1345,7 +1342,7 @@ func TestResolveGrantExpiryBoundary(t *testing.T) {
 	t.Parallel()
 
 	token := mustAccessToken(t, 3)
-	login := mustAuthResourceID(t)
+	login := authIdentifiers(t)
 
 	for _, at := range []time.Time{now, now.Add(time.Second), now.Add(500 * time.Millisecond), now.Add(-time.Second)} {
 		fake := newFake(returning())

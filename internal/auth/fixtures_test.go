@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -97,8 +98,10 @@ type credentialCall struct {
 	kind  string
 	token string
 	now   time.Time
-	// resource is the resource a grant was asked for, "" for other reads.
-	resource string
+	// resource is the first identifier of the resource a grant was asked for, "" for other reads;
+	// identifiers is every one of them.
+	resource    string
+	identifiers []string
 }
 
 // fakeCredentials is the credential store: active sessions and keys by token, as
@@ -161,12 +164,17 @@ func (f *fakeCredentials) ResolveAPIKey(
 	return row, found, nil
 }
 
-// ResolveAPIAccessToken answers for an active access token whose resource is exactly the one asked about.
+// ResolveAPIAccessToken answers for an active access token whose resource is one of the identifiers asked about.
 func (f *fakeCredentials) ResolveAPIAccessToken(
-	ctx context.Context, token input.AccessToken, login input.ResourceID, now time.Time,
+	ctx context.Context, token input.AccessToken, login []input.ResourceID, now time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
+	identifiers := make([]string, len(login))
+	for i, id := range login {
+		identifiers[i] = id.String()
+	}
+
 	f.calls = append(f.calls, credentialCall{
-		kind: auth.KindOAuthAccess, token: token.String(), now: now, resource: login.String(),
+		kind: auth.KindOAuthAccess, token: token.String(), now: now, resource: identifiers[0], identifiers: identifiers,
 	})
 
 	err := f.failure(ctx)
@@ -175,7 +183,7 @@ func (f *fakeCredentials) ResolveAPIAccessToken(
 	}
 
 	held, found := f.grants[token.String()]
-	if !found || held.resource != login.String() {
+	if !found || !slices.Contains(identifiers, held.resource) {
 		return store.ActiveOAuthAccess{}, false, nil
 	}
 

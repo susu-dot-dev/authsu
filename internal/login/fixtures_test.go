@@ -165,7 +165,7 @@ func (c noCredentials) ResolveAPIKey(
 }
 
 func (c noCredentials) ResolveAPIAccessToken(
-	context.Context, input.AccessToken, input.ResourceID, time.Time,
+	context.Context, input.AccessToken, []input.ResourceID, time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
 	c.t.Error("an open route resolved an access token")
 

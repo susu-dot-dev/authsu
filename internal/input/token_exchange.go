@@ -62,10 +62,13 @@ const CodeInvalidExchangeAudience = "invalid_exchange_audience"
 
 const descInvalidExchangeAudience = "audience must be exactly the URI of this server's own API"
 
-// ParseExchangeAudience accepts exactly the identifier of the table's Auth resource.
+// ParseExchangeAudience accepts exactly the origin identifier of the table's Auth
+// resource, the audience every exchanged token is issued for. Its MCP endpoint
+// names the same resource but is refused, so a client is never told a token
+// is bound to an identifier it is not.
 func ParseExchangeAudience(raw string, table audience.Table) (ExchangeAudience, error) {
 	parsed, err := table.Parse(raw)
-	if err != nil || !parsed.IsAuth() {
+	if err != nil || parsed != table.Auth() {
 		return ExchangeAudience{}, refuse(CodeInvalidExchangeAudience, descInvalidExchangeAudience)
 	}
 

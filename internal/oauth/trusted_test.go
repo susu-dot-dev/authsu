@@ -30,8 +30,9 @@ const (
 
 	// authResourceURL and appResourceURL are the two resources of the table under
 	// test.
-	authResourceURL = audience.ProductionAuth
-	appResourceURL  = audience.ProductionApp
+	authResourceURL    = audience.ProductionAuth
+	authMCPResourceURL = audience.ProductionAuthMCP
+	appResourceURL     = audience.ProductionApp
 
 	codeInvalidConsent = "invalid_consent"
 	codeAgentLimit     = "agent_limit_reached"
@@ -933,7 +934,7 @@ func TestResourceIsExact(t *testing.T) {
 		for _, target := range []string{
 			appResourceURL + "/", appResourceURL + "/oidc", "https://APP.susu.dev", "https://app.susu.dev:443",
 			"http://app.susu.dev", audience.DevelopmentApp, "https://app.susu.dev.evil.com", "app.susu.dev",
-			authResourceURL + "/", "auth.susu.dev", authResourceURL + "/mcp", mcpResourceURL + "/", mcpResourceURL + "/x", appResourceURL + "/MCP",
+			authResourceURL + "/", "auth.susu.dev", authResourceURL + "/mcp/", authResourceURL + "/MCP", mcpResourceURL + "/", mcpResourceURL + "/x", appResourceURL + "/MCP",
 			"https://APP.susu.dev/mcp", "https://app.susu.dev:443/mcp", audience.DevelopmentMCP, "",
 		} {
 			t.Run(kind.name+": "+target, func(t *testing.T) {

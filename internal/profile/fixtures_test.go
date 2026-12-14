@@ -99,7 +99,7 @@ func (c *fakeCreds) ResolveAPIKey(
 }
 
 func (c *fakeCreds) ResolveAPIAccessToken(
-	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
+	_ context.Context, token input.AccessToken, _ []input.ResourceID, _ time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
 	row, found := c.grants[token.String()]
 

@@ -86,48 +86,76 @@ func mcpTool(t *testing.T, key, tool, arguments string) toolOutcome {
 	return result
 }
 
-// mcpChallenge is the WWW-Authenticate value of a 401 at /mcp: it names the shard's own origin.
+// mcpChallenge is the WWW-Authenticate value of a 401 at /mcp: it names the endpoint's own metadata
+// document, under the shard's own origin.
 func mcpChallenge() string {
-	return `Bearer resource_metadata="` + target.apiOrigin + `/.well-known/oauth-protected-resource"`
+	return `Bearer resource_metadata="` + target.apiOrigin + `/.well-known/oauth-protected-resource/mcp"`
 }
 
-// TestMCPResourceMetadata: the document a client reads to find the authorization server, over the
-// real Worker, from any origin and with no credential. The resource is the audience of every token
-// the endpoint takes, and the authorization server is the Worker's own origin, which issues them.
+// TestMCPResourceMetadata: the documents a client reads to find the authorization server, over the
+// real Worker, from any origin and with no credential. Each names as its resource the identifier of
+// the API it was asked for (RFC 9728 section 3.3): the origin at the root, the endpoint's address at
+// the endpoint's path. The authorization server is the Worker's own origin, which issues the tokens.
 //
 //nolint:paralleltest // shares one database
 func TestMCPResourceMetadata(t *testing.T) {
-	got := send(t, request{
-		path: "/.well-known/oauth-protected-resource", headers: map[string]string{"Origin": "https://harness.example"},
-	})
-	got.expect(t, "GET the resource metadata", http.StatusOK, "")
+	for path, resource := range map[string]string{
+		"/.well-known/oauth-protected-resource":     oauthAuthResource,
+		"/.well-known/oauth-protected-resource/mcp": oauthAuthResource + "/mcp",
+	} {
+		got := send(t, request{path: path, headers: map[string]string{"Origin": "https://harness.example"}})
+		got.expect(t, "GET the resource metadata at "+path, http.StatusOK, "")
 
-	//nolint:tagliatelle // RFC 9728 names the members, in snake case
-	var doc struct {
-		Resource             string   `json:"resource"`
-		AuthorizationServers []string `json:"authorization_servers"`
-		ScopesSupported      []string `json:"scopes_supported"`
-		BearerMethods        []string `json:"bearer_methods_supported"`
+		//nolint:tagliatelle // RFC 9728 names the members, in snake case
+		var doc struct {
+			Resource             string   `json:"resource"`
+			AuthorizationServers []string `json:"authorization_servers"`
+			ScopesSupported      []string `json:"scopes_supported"`
+			BearerMethods        []string `json:"bearer_methods_supported"`
+		}
+
+		err := json.Unmarshal([]byte(got.body), &doc)
+		if err != nil || doc.Resource != resource || len(doc.AuthorizationServers) != 1 ||
+			doc.AuthorizationServers[0] != target.apiOrigin || len(doc.BearerMethods) != 1 || doc.BearerMethods[0] != "header" ||
+			!slices.Contains(doc.ScopesSupported, "invitation:read") || slices.Contains(doc.ScopesSupported, "pages:read") {
+			t.Errorf("%s = %s (%v), want %s as resource and the Worker as its authorization server", path, got.body, err, resource)
+		}
+
+		if got.header.Get("Access-Control-Allow-Origin") != "*" || got.header.Get("Access-Control-Allow-Credentials") != "" {
+			t.Errorf("%s CORS = %v, want any origin and no credentials", path, got.header)
+		}
+
+		// The authorization server the document names is the issuer of the tokens its resource is
+		// the audience of, so a client that follows it asks for exactly that.
+		metadata := send(t, request{path: "/.well-known/oauth-authorization-server"})
+		metadata.expect(t, "GET the authorization server metadata", http.StatusOK, "")
+
+		if !strings.Contains(metadata.body, `"issuer":"`+doc.AuthorizationServers[0]+`"`) {
+			t.Errorf("the authorization server %s is not the issuer of %s", doc.AuthorizationServers[0], metadata.body)
+		}
 	}
+}
 
-	err := json.Unmarshal([]byte(got.body), &doc)
-	if err != nil || doc.Resource != oauthAuthResource || len(doc.AuthorizationServers) != 1 ||
-		doc.AuthorizationServers[0] != target.apiOrigin || len(doc.BearerMethods) != 1 || doc.BearerMethods[0] != "header" ||
-		!slices.Contains(doc.ScopesSupported, "invitation:read") || slices.Contains(doc.ScopesSupported, "pages:read") {
-		t.Errorf("document = %s (%v), want the audience as resource and the Worker as its authorization server", got.body, err)
-	}
+// TestMCPAcceptsATokenForEitherIdentifier: a harness configured with the endpoint's address is told by
+// the metadata to name that address as the resource, and a token bound to it is a credential at the
+// endpoint exactly as one bound to the origin is.
+//
+//nolint:paralleltest // shares one database
+func TestMCPAcceptsATokenForEitherIdentifier(t *testing.T) {
+	holder := newOAuthHolder(t)
 
-	if got.header.Get("Access-Control-Allow-Origin") != "*" || got.header.Get("Access-Control-Allow-Credentials") != "" {
-		t.Errorf("CORS = %v, want any origin and no credentials", got.header)
-	}
+	for _, resource := range []string{oauthAuthResource, oauthAuthResource + "/mcp"} {
+		token, _ := agentHeldTokenAt(t, holder.session, resource, "openid user:read", []string{"user:read"})
 
-	// The resource the document names is the audience a token is issued for, so a client that
-	// follows it asks the authorization server for exactly that.
-	metadata := send(t, request{path: "/.well-known/oauth-authorization-server"})
-	metadata.expect(t, "GET the authorization server metadata", http.StatusOK, "")
+		opened := mcpRPC(t, token, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+		if opened.Error != nil {
+			t.Errorf("initialize with a token for %s = %+v", resource, opened)
+		}
 
-	if !strings.Contains(metadata.body, `"issuer":"`+doc.AuthorizationServers[0]+`"`) {
-		t.Errorf("the authorization server %s is not the issuer of %s", doc.AuthorizationServers[0], metadata.body)
+		me := mcpTool(t, token, "get_user", `{"id":"me"}`)
+		if me.IsError {
+			t.Errorf("get_user me with a token for %s = %+v", resource, me)
+		}
 	}
 }
 

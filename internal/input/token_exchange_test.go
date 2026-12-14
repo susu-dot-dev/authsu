@@ -68,7 +68,7 @@ func TestParseExchangeAudience(t *testing.T) {
 		same("a bare host", "auth.susu.dev", false),
 		same("the old bare app host", "app.susu.dev", false),
 		same("a trailing slash", prodAuth+"/", false),
-		same("a path", prodAuth+"/mcp", false),
+		same("the auth MCP endpoint, never the audience issued", prodAuth+"/mcp", false),
 		same("upper case", "HTTPS://AUTH.SUSU.DEV", false),
 		same("a trailing dot", prodAuth+".", false),
 		same("a trailing space", prodAuth+" ", false),

@@ -125,7 +125,7 @@ func (c *deadCredentials) ResolveAPIKey(
 }
 
 func (c *deadCredentials) ResolveAPIAccessToken(
-	context.Context, input.AccessToken, input.ResourceID, time.Time,
+	context.Context, input.AccessToken, []input.ResourceID, time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
 	c.calls++
 

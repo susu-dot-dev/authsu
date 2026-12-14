@@ -163,7 +163,7 @@ func (f *fakeCredentials) ResolveAPIKey(
 }
 
 func (f *fakeCredentials) ResolveAPIAccessToken(
-	_ context.Context, token input.AccessToken, _ input.ResourceID, now time.Time,
+	_ context.Context, token input.AccessToken, _ []input.ResourceID, now time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
 	f.calls = append(f.calls, resolveCall{kind: auth.KindOAuthAccess, hash: string(token.Hash()), now: now})
 

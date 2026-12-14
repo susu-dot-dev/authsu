@@ -987,11 +987,16 @@ func (f *fakeCredentials) ResolveAPIKey(
 }
 
 // ResolveAPIAccessToken models store.ResolveAPIAccessToken: live tokens of the Auth resource
-// only.
+// only, bound to any of its identifiers.
 func (f *fakeCredentials) ResolveAPIAccessToken(
-	ctx context.Context, token input.AccessToken, own input.ResourceID, now time.Time,
+	ctx context.Context, token input.AccessToken, own []input.ResourceID, now time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
-	return f.resolve(ctx, token, own.String(), now)
+	identifiers := make([]string, len(own))
+	for i, id := range own {
+		identifiers[i] = id.String()
+	}
+
+	return f.resolve(ctx, token, identifiers, now)
 }
 
 // ResolveAccessToken is the contract of store.ResolveAccessToken over the fake
@@ -999,17 +1004,17 @@ func (f *fakeCredentials) ResolveAPIAccessToken(
 func (f *fakeCredentials) ResolveAccessToken(
 	ctx context.Context, token input.AccessToken, now time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
-	return f.resolve(ctx, token, "", now)
+	return f.resolve(ctx, token, nil, now)
 }
 
-// resolve finds the live access token of the hash, for the resource when one is
-// named and for any when it is "".
+// resolve finds the live access token of the hash, for one of the identifiers when any
+// are named and for any resource when there are none.
 func (f *fakeCredentials) resolve(
-	_ context.Context, token input.AccessToken, resource string, now time.Time,
+	_ context.Context, token input.AccessToken, identifiers []string, now time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
 	for _, g := range f.grants.rows {
 		held, found := f.grants.liveToken(g, token.Hash(), now)
-		if !found || (resource != "" && held.resource != resource) {
+		if !found || (len(identifiers) > 0 && !slices.Contains(identifiers, held.resource)) {
 			continue
 		}
 

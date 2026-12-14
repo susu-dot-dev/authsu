@@ -31,23 +31,23 @@ func TestSelect(t *testing.T) {
 				wantAuth, wantApp, wantMCP = devAuth, devApp, devMCP
 			}
 
-			if table.Auth().String() != wantAuth || table.App().String() != wantApp ||
-				table.AppMCP().String() != wantMCP {
-				t.Errorf("identifiers = %q, %q, %q; want %q, %q, %q",
-					table.Auth(), table.App(), table.AppMCP(), wantAuth, wantApp, wantMCP)
+			if table.Auth().String() != wantAuth || table.AuthMCP().String() != wantAuth+"/mcp" ||
+				table.App().String() != wantApp || table.AppMCP().String() != wantMCP {
+				t.Errorf("identifiers = %q, %q, %q, %q; want %q, %q, %q, %q",
+					table.Auth(), table.AuthMCP(), table.App(), table.AppMCP(), wantAuth, wantAuth+"/mcp", wantApp, wantMCP)
 			}
 
-			if got := table.Resources(); len(got) != 3 || got[0] != table.Auth() || got[1] != table.App() ||
-				got[2] != table.AppMCP() {
-				t.Errorf("Resources = %v, want Auth, App, then the App's MCP endpoint", got)
+			if got := table.Resources(); len(got) != 4 || got[0] != table.Auth() || got[1] != table.AuthMCP() ||
+				got[2] != table.App() || got[3] != table.AppMCP() {
+				t.Errorf("Resources = %v, want each resource's origin then its MCP endpoint, Auth's first", got)
 			}
 		})
 	}
 }
 
 // TestIdentifiersAreAbsoluteURIs: every identifier is an absolute URI (RFC 8707) with no
-// query, fragment or userinfo and no trailing slash. Only the App's MCP endpoint has a path,
-// and it is exactly the App's origin and /mcp.
+// query, fragment or userinfo and no trailing slash. Only an MCP endpoint has a path,
+// and it is exactly its resource's origin and /mcp.
 func TestIdentifiersAreAbsoluteURIs(t *testing.T) {
 	t.Parallel()
 
@@ -57,7 +57,7 @@ func TestIdentifiersAreAbsoluteURIs(t *testing.T) {
 		for _, r := range table.Resources() {
 			u, err := url.Parse(r.String())
 			wantPath := ""
-			if r == table.AppMCP() {
+			if r == table.AppMCP() || r == table.AuthMCP() {
 				wantPath = "/mcp"
 			}
 
@@ -114,7 +114,7 @@ func TestZeroTable(t *testing.T) {
 	}
 
 	if table.Development() || table.Auth() != (audience.Resource{}) || table.App() != (audience.Resource{}) ||
-		table.AppMCP() != (audience.Resource{}) || len(table.Resources()) != 0 || table.Resources() == nil {
+		table.AppMCP() != (audience.Resource{}) || table.AuthMCP() != (audience.Resource{}) || len(table.Resources()) != 0 || table.Resources() == nil {
 		t.Errorf("the zero table = %v, %v, %v", table.Development(), table.Auth(), table.Resources())
 	}
 
@@ -731,7 +731,8 @@ func TestIdentifiers(t *testing.T) {
 		}{
 			"the App's origin":       {table.App(), []audience.Resource{table.App(), table.AppMCP()}},
 			"the App's MCP endpoint": {table.AppMCP(), []audience.Resource{table.AppMCP(), table.App()}},
-			"Auth":                   {table.Auth(), []audience.Resource{table.Auth()}},
+			"Auth's origin":          {table.Auth(), []audience.Resource{table.Auth(), table.AuthMCP()}},
+			"Auth's MCP endpoint":    {table.AuthMCP(), []audience.Resource{table.AuthMCP(), table.Auth()}},
 			"the zero resource":      {audience.Resource{}, []audience.Resource{}},
 			"another table's App":    {foreign.App(), []audience.Resource{}},
 		}

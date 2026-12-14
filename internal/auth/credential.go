@@ -28,9 +28,9 @@ type CredentialReader interface {
 	// ResolveAPIKey returns the API key the token names, with its account and any agent.
 	ResolveAPIKey(ctx context.Context, token input.APIKeyToken, now time.Time) (store.ActiveAPIKey, bool, error)
 	// ResolveAPIAccessToken returns the OAuth access token the token names, if
-	// it is active and issued for exactly the Auth resource.
+	// it is active and issued for one of the identifiers of the Auth resource.
 	ResolveAPIAccessToken(
-		ctx context.Context, token input.AccessToken, auth input.ResourceID, now time.Time,
+		ctx context.Context, token input.AccessToken, auth []input.ResourceID, now time.Time,
 	) (store.ActiveOAuthAccess, bool, error)
 	// ResolveAccessToken returns the OAuth access token the token names, if it
 	// is active, whichever resource it is for. UserInfo uses it.
@@ -215,13 +215,13 @@ func resolveAPIKey(token input.APIKeyToken) resolver {
 }
 
 // resolveOAuthAccess resolves token as an OAuth access token at authsu's own
-// API. Only a token issued for exactly the Auth resource is found; any other
-// is answered as a token that does not exist, so a refusal does not reveal that
-// it is live. See docs/oauth_design.md.
+// API. Only a token issued for an identifier of the Auth resource is found; any
+// other is answered as a token that does not exist, so a refusal does not reveal
+// that it is live. See docs/oauth_design.md.
 func resolveOAuthAccess(token input.AccessToken) resolver {
 	return func(call *Call, r *router) result.Result[Principal] {
 		return authResource(r.resources(call.Getenv(config.VarAPIOrigin))).
-			Then(func(own input.ResourceID) (Principal, error) {
+			Then(func(own []input.ResourceID) (Principal, error) {
 				active, found, err := r.creds.ResolveAPIAccessToken(call.Request.Context, token, own, r.now())
 
 				return resolved(oauthPrincipal(active), found, err).Get()
@@ -229,21 +229,27 @@ func resolveOAuthAccess(token input.AccessToken) resolver {
 	}
 }
 
-// authResource finds the Auth resource of table and parses its identifier as a
-// resource id. An empty table has none, which is a refusal.
-func authResource(table audience.Table) result.Result[input.ResourceID] {
-	own := table.Auth()
-	if own == (audience.Resource{}) {
-		return result.Fail[input.ResourceID](unauthenticated(errNoAuthResource))
+// authResource finds every identifier of the Auth resource of table and parses
+// each as a resource id. An empty table has none, which is a refusal.
+func authResource(table audience.Table) result.Result[[]input.ResourceID] {
+	own := table.Identifiers(table.Auth())
+	if len(own) == 0 {
+		return result.Fail[[]input.ResourceID](unauthenticated(errNoAuthResource))
 	}
 
-	authID, err := input.ParseResourceID(own.String(), table)
-	// coverage:ignore: a table's own resource is exactly what Parse finds it by
-	if err != nil {
-		return result.Fail[input.ResourceID](unauthenticated(err))
+	ids := make([]input.ResourceID, 0, len(own))
+
+	for _, identifier := range own {
+		id, err := input.ParseResourceID(identifier.String(), table)
+		// coverage:ignore: a table's own identifiers are exactly what Parse finds them by
+		if err != nil {
+			return result.Fail[[]input.ResourceID](unauthenticated(err))
+		}
+
+		ids = append(ids, id)
 	}
 
-	return result.Ok(authID)
+	return result.Ok(ids)
 }
 
 // resolved is the outcome of a read of a credential. A store failure is 503,
