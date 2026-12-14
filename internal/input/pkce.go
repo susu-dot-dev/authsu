@@ -10,7 +10,7 @@ import (
 const (
 	// CodeChallengeLen is the length of a CodeChallenge: unpadded base64url of a
 	// SHA-256. Must match `length(code_challenge) = 43` on
-	// oauth_grants_v3.code_challenge.
+	// oauth_grants_v4.code_challenge.
 	CodeChallengeLen = 43
 
 	// MinCodeVerifierLen bounds a CodeVerifier below (RFC 7636 section 4.1). A

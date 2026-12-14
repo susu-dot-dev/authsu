@@ -88,22 +88,22 @@ func readExchanged(r *row) Exchanged {
 // exchangedReturning is the RETURNING clause of both rotations, up to the scope.
 // RETURNING may name only the updated table, hence the scalar subselects.
 const exchangedReturning = `RETURNING
-  (SELECT g.user_id FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS user_id,
-  (SELECT g.agent_id FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS agent_id,
-  (SELECT g.client_id FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS client_id,
-  (SELECT g.resource FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS resource,
+  (SELECT g.user_id FROM oauth_grants_v4 g WHERE g.id = secrets.id) AS user_id,
+  (SELECT g.agent_id FROM oauth_grants_v4 g WHERE g.id = secrets.id) AS agent_id,
+  (SELECT g.client_id FROM oauth_grants_v4 g WHERE g.id = secrets.id) AS client_id,
+  (SELECT g.resource FROM oauth_grants_v4 g WHERE g.id = secrets.id) AS resource,
   `
 
 const exchangedReturningRest = `,
-  (SELECT g.nonce FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS nonce,
-  (SELECT g.auth_time FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS auth_time,
-  (SELECT u.name FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS name,
-  (SELECT u.email FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS email,
-  (SELECT ` + shownColleaguePicture + ` FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id
+  (SELECT g.nonce FROM oauth_grants_v4 g WHERE g.id = secrets.id) AS nonce,
+  (SELECT g.auth_time FROM oauth_grants_v4 g WHERE g.id = secrets.id) AS auth_time,
+  (SELECT u.name FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS name,
+  (SELECT u.email FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS email,
+  (SELECT ` + shownColleaguePicture + ` FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id
    WHERE g.id = secrets.id) AS picture,
-  (SELECT u.org_id FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id`
+  (SELECT u.org_id FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id`
 
-const grantScopeReturning = `(SELECT g.scope FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS scope`
+const grantScopeReturning = `(SELECT g.scope FROM oauth_grants_v4 g WHERE g.id = secrets.id) AS scope`
 
 // scopeWithinGrant requires every name of the JSON array ?5 to be in the grant's
 // space-delimited scope as a whole name (mcp:read is not within mcp:readwrite).
@@ -124,7 +124,7 @@ const codeSecretConditions = `hash = ?1 AND kind = ?2
 
 // codeGrantConditions require the presented client, redirect URI and PKCE
 // challenge, an unrevoked account and a live agent (as introspectQuery).
-const codeGrantConditions = `FROM oauth_grants_v3 g
+const codeGrantConditions = `FROM oauth_grants_v4 g
              JOIN users u ON u.id = g.user_id AND u.revoked_at IS NULL
              LEFT JOIN agents a ON a.id = g.agent_id
              WHERE g.client_id = ?4 AND g.redirect_uri = ?5 AND g.code_challenge = ?6
@@ -156,7 +156,7 @@ const refreshSecretConditions = `hash = ?1 AND kind = ?2
 
 // refreshGrantConditions require the presented client and an unrevoked account
 // and agent, but not the redirect URI or PKCE challenge.
-const refreshGrantConditions = `FROM oauth_grants_v3 g
+const refreshGrantConditions = `FROM oauth_grants_v4 g
              JOIN users u ON u.id = g.user_id AND u.revoked_at IS NULL
              LEFT JOIN agents a ON a.id = g.agent_id
              WHERE g.client_id = ?4
@@ -174,7 +174,7 @@ WHERE ` + refreshSecretConditions + `
   AND id IN (SELECT g.id ` + refreshGrantConditions + `
                AND ` + scopeWithinGrant + `
                AND (?6 IS NULL OR g.resource = ?6))
-` + exchangedReturning + `COALESCE(?7, (SELECT g.scope FROM oauth_grants_v3 g WHERE g.id = secrets.id)) AS scope` +
+` + exchangedReturning + `COALESCE(?7, (SELECT g.scope FROM oauth_grants_v4 g WHERE g.id = secrets.id)) AS scope` +
 	exchangedReturningRest
 
 // diagnoseRefreshQuery is diagnoseCodeQuery for a refresh.
@@ -190,14 +190,14 @@ const replaceAccessQuery = `
 UPDATE secrets
 SET hash = ?1, expires_at = ?2, revoked_at = NULL, created_at = ?3
 WHERE kind = ?4
-  AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t
+  AND id IN (SELECT t.id FROM oauth_access_tokens_v4 t
              JOIN secrets g ON g.id = t.grant_id AND g.kind = ?5 AND g.hash = ?6
              WHERE t.exchanged = 0)`
 
 // replaceAccessScopeQuery sets the scope of the access token just replaced.
 const replaceAccessScopeQuery = `
-UPDATE oauth_access_tokens_v3
-SET scope = COALESCE(?1, (SELECT g.scope FROM oauth_grants_v3 g WHERE g.id = oauth_access_tokens_v3.grant_id))
+UPDATE oauth_access_tokens_v4
+SET scope = COALESCE(?1, (SELECT g.scope FROM oauth_grants_v4 g WHERE g.id = oauth_access_tokens_v4.grant_id))
 WHERE exchanged = 0
   AND grant_id IN (SELECT s.id FROM secrets s WHERE s.kind = ?2 AND s.hash = ?3)`
 
@@ -209,17 +209,17 @@ const insertAccessSecretQuery = `
 INSERT INTO secrets (id, kind, hash, expires_at, created_at)
 SELECT ?1, ?2, ?3, ?4, ?5
 WHERE EXISTS (SELECT 1 FROM secrets g WHERE g.hash = ?6 AND g.kind = ?7)
-  AND NOT EXISTS (SELECT 1 FROM oauth_access_tokens_v3 t
+  AND NOT EXISTS (SELECT 1 FROM oauth_access_tokens_v4 t
                   JOIN secrets g ON g.id = t.grant_id AND g.kind = ?7 AND g.hash = ?6
                   WHERE t.exchanged = 0)`
 
 // insertAccessRowQuery writes the access token's row after its secret, as the
 // grant's primary token (exchanged = 0; oauth_access_primary allows one).
 const insertAccessRowQuery = `
-INSERT INTO oauth_access_tokens_v3 (id, kind, grant_id, scope, resource, exchanged)
+INSERT INTO oauth_access_tokens_v4 (id, kind, grant_id, scope, resource, exchanged)
 SELECT ?1, ?2, g.id, COALESCE(?5, og.scope), og.resource, 0
 FROM secrets g
-JOIN oauth_grants_v3 og ON og.id = g.id
+JOIN oauth_grants_v4 og ON og.id = g.id
 WHERE g.hash = ?3 AND g.kind = ?4
   AND EXISTS (SELECT 1 FROM secrets x WHERE x.id = ?1 AND x.kind = ?2)`
 
@@ -249,8 +249,8 @@ func accessStatements(tokens NewTokens, scope any, now time.Time) []Statement {
 // two grants are for the same resource when both of their identifiers are in one
 // class. Order is by id (a UUIDv7 made at consent), best effort across isolates.
 // See docs/oauth_design.md.
-const supersededGrants = `SELECT g.id FROM oauth_grants_v3 g
-             JOIN oauth_grants_v3 ng ON ng.user_id = g.user_id AND ng.client_id = g.client_id
+const supersededGrants = `SELECT g.id FROM oauth_grants_v4 g
+             JOIN oauth_grants_v4 ng ON ng.user_id = g.user_id AND ng.client_id = g.client_id
                                  AND g.id < ng.id
              JOIN secrets ns ON ns.id = ng.id AND ns.kind = ?2 AND ns.hash = ?1
              WHERE EXISTS (SELECT 1 FROM json_each(?4) c
@@ -270,7 +270,7 @@ const supersedeAccessQuery = `
 UPDATE secrets
 SET revoked_at = ?3
 WHERE (revoked_at IS NULL OR revoked_at > ?3)
-  AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t
+  AND id IN (SELECT t.id FROM oauth_access_tokens_v4 t
              WHERE t.grant_id IN (` + supersededGrants + `))`
 
 // supersedeStatements end the grants a code exchange supersedes. A refresh
@@ -460,8 +460,8 @@ func (d diagnosis) refusal(found bool) error {
 // disagree on "live". The audience is always the token's own t.resource, never
 // the grant's. See docs/oauth_design.md.
 const liveAccessTokenConditions = `FROM secrets s
-JOIN oauth_access_tokens_v3 t ON t.id = s.id AND t.kind = s.kind
-JOIN oauth_grants_v3 g ON g.id = t.grant_id
+JOIN oauth_access_tokens_v4 t ON t.id = s.id AND t.kind = s.kind
+JOIN oauth_grants_v4 g ON g.id = t.grant_id
 JOIN secrets gs ON gs.id = g.id AND gs.kind = g.kind
 JOIN users u ON u.id = g.user_id
 LEFT JOIN agents a ON a.id = g.agent_id
@@ -666,7 +666,7 @@ UPDATE secrets
 SET revoked_at = ?1
 WHERE hash = ?2 AND kind = ?3
   AND (revoked_at IS NULL OR revoked_at > ?1)
-  AND id IN (SELECT g.id FROM oauth_grants_v3 g WHERE g.client_id = ?4)`
+  AND id IN (SELECT g.id FROM oauth_grants_v4 g WHERE g.client_id = ?4)`
 
 // revokeRefreshAccessQuery revokes the grant's access token under the same
 // conditions.
@@ -674,22 +674,22 @@ const revokeRefreshAccessQuery = `
 UPDATE secrets
 SET revoked_at = ?1
 WHERE (revoked_at IS NULL OR revoked_at > ?1)
-  AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t
-             JOIN oauth_grants_v3 g ON g.id = t.grant_id
+  AND id IN (SELECT t.id FROM oauth_access_tokens_v4 t
+             JOIN oauth_grants_v4 g ON g.id = t.grant_id
              JOIN secrets gs ON gs.id = g.id AND gs.kind = ?4
              WHERE gs.hash = ?2 AND g.client_id = ?3)`
 
 // grantOfRefresh selects the account, agent and grant whose secret holds the refresh token with the hash, as the
 // user_id, agent_id and target_id of an event. Its parameters are the hash then the grant's kind.
 const grantOfRefresh = `SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.id AS target_id
-FROM oauth_grants_v3 g JOIN secrets gs ON gs.id = g.id AND gs.kind = ?2 AND gs.hash = ?1`
+FROM oauth_grants_v4 g JOIN secrets gs ON gs.id = g.id AND gs.kind = ?2 AND gs.hash = ?1`
 
 // grantOfAccessToken is grantOfRefresh for an access token, which names its grant through its own row; the
 // event's target is the token. Its parameters are the hash then the access token's kind.
 //
 //nolint:gosec // SQL naming the hash column of the secrets table, not a credential
 const grantOfAccessToken = `SELECT g.user_id AS user_id, g.agent_id AS agent_id, t.id AS target_id
-FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id
+FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id
 JOIN secrets ts ON ts.id = t.id AND ts.kind = ?2 AND ts.hash = ?1`
 
 // RevokeRefreshToken revokes the grant the refresh token belongs to, and its
@@ -715,8 +715,8 @@ UPDATE secrets
 SET revoked_at = ?1
 WHERE hash = ?2 AND kind = ?3
   AND (revoked_at IS NULL OR revoked_at > ?1)
-  AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t
-             JOIN oauth_grants_v3 g ON g.id = t.grant_id
+  AND id IN (SELECT t.id FROM oauth_access_tokens_v4 t
+             JOIN oauth_grants_v4 g ON g.id = t.grant_id
              WHERE g.client_id = ?4)`
 
 // RevokeAccessToken revokes only the access token, if it was issued to the client.
@@ -757,7 +757,7 @@ const exchangedSubjectConditions = tokenForAnyOf + `
 // the preceding secret back instead of committing a secret with no token.
 // See docs/oauth_design.md.
 const insertExchangedTokenQuery = `
-INSERT INTO oauth_access_tokens_v3 (id, kind, scope, grant_id, resource, exchanged)
+INSERT INTO oauth_access_tokens_v4 (id, kind, scope, grant_id, resource, exchanged)
 VALUES (?6, ?7, ?9,
         (SELECT g.id ` + liveAccessTokenConditions + exchangedSubjectConditions + `),
         ?8, 1)`
@@ -809,4 +809,4 @@ func (s *Store) CreateExchangedToken(ctx context.Context, token ExchangedToken) 
 }
 
 //nolint:gosec // the name of a column, not a credential
-const exchangedTokenGrantColumn = "oauth_access_tokens_v3.grant_id"
+const exchangedTokenGrantColumn = "oauth_access_tokens_v4.grant_id"

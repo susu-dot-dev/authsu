@@ -159,6 +159,36 @@ func TestMCPAcceptsATokenForEitherIdentifier(t *testing.T) {
 	}
 }
 
+// TestMCPAdvertisedScopesAreOneAuthorizationRequest: a harness that follows the protected resource
+// metadata asks for every scope it advertises, at once, with offline_access. That whole request is
+// consented to, exchanged and usable at the endpoint, because the metadata is the only thing the harness
+// was told to ask for.
+//
+//nolint:paralleltest // shares one database
+func TestMCPAdvertisedScopesAreOneAuthorizationRequest(t *testing.T) {
+	holder := newOAuthHolder(t)
+
+	got := send(t, request{path: "/.well-known/oauth-protected-resource"})
+	got.expect(t, "GET the resource metadata", http.StatusOK, "")
+
+	var doc struct {
+		ScopesSupported []string `json:"scopes_supported"` //nolint:tagliatelle // RFC 9728 names the member
+	}
+
+	err := json.Unmarshal([]byte(got.body), &doc)
+	if err != nil || len(doc.ScopesSupported) == 0 {
+		t.Fatalf("scopes_supported in %s (%v)", got.body, err)
+	}
+
+	asked := strings.Join(doc.ScopesSupported, " ") + " offline_access"
+	token, _ := agentHeldTokenAt(t, holder.session, oauthAuthResource, asked, doc.ScopesSupported)
+
+	listed := mcpTool(t, token, "list_invitations", `{}`)
+	if listed.IsError {
+		t.Errorf("list_invitations with a token for all %d advertised scopes = %+v", len(doc.ScopesSupported), listed)
+	}
+}
+
 // TestMCPAcceptsAnOAuthToken: a client that was approved through consent calls the endpoint with
 // the access token it was given, and is held to the same rules as a key. The role gates admin
 // tools, the token's scope names what it may ask for, and the agent that holds the grant narrows

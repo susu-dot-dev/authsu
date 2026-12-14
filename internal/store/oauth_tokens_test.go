@@ -102,7 +102,7 @@ func accessStatements(tokens store.NewTokens, scope any) []wantStatement {
 				// must not carry over.
 				"UPDATE secrets SET hash = ?1, expires_at = ?2, revoked_at = NULL, created_at = ?3",
 				"WHERE kind = ?4",
-				"AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t " +
+				"AND id IN (SELECT t.id FROM oauth_access_tokens_v4 t " +
 					"JOIN secrets g ON g.id = t.grant_id AND g.kind = ?5 AND g.hash = ?6 WHERE t.exchanged = 0)",
 			},
 			args: []any{
@@ -114,8 +114,8 @@ func accessStatements(tokens store.NewTokens, scope any) []wantStatement {
 			fragments: []string{
 				// Its scope: the one asked for, or the grant's, for the grant the
 				// rotation rotated and no other.
-				"UPDATE oauth_access_tokens_v3 SET scope = COALESCE(?1, " +
-					"(SELECT g.scope FROM oauth_grants_v3 g WHERE g.id = oauth_access_tokens_v3.grant_id))",
+				"UPDATE oauth_access_tokens_v4 SET scope = COALESCE(?1, " +
+					"(SELECT g.scope FROM oauth_grants_v4 g WHERE g.id = oauth_access_tokens_v4.grant_id))",
 				"WHERE exchanged = 0 AND grant_id IN (SELECT s.id FROM secrets s WHERE s.kind = ?2 AND s.hash = ?3)",
 			},
 			args: []any{scope, store.KindOAuthGrant, tokens.RefreshHash},
@@ -126,7 +126,7 @@ func accessStatements(tokens store.NewTokens, scope any) []wantStatement {
 				// only when it has none.
 				"INSERT INTO secrets (id, kind, hash, expires_at, created_at) SELECT ?1, ?2, ?3, ?4, ?5",
 				"WHERE EXISTS (SELECT 1 FROM secrets g WHERE g.hash = ?6 AND g.kind = ?7)",
-				"AND NOT EXISTS (SELECT 1 FROM oauth_access_tokens_v3 t " +
+				"AND NOT EXISTS (SELECT 1 FROM oauth_access_tokens_v4 t " +
 					"JOIN secrets g ON g.id = t.grant_id AND g.kind = ?7 AND g.hash = ?6 WHERE t.exchanged = 0)",
 			},
 			args: []any{
@@ -138,9 +138,9 @@ func accessStatements(tokens store.NewTokens, scope any) []wantStatement {
 			fragments: []string{
 				// Its row, with its scope, the grant's resource and not exchanged,
 				// only if its secret was written, for the rotated grant.
-				"INSERT INTO oauth_access_tokens_v3 (id, kind, grant_id, scope, resource, exchanged) " +
+				"INSERT INTO oauth_access_tokens_v4 (id, kind, grant_id, scope, resource, exchanged) " +
 					"SELECT ?1, ?2, g.id, COALESCE(?5, og.scope), og.resource, 0 " +
-					"FROM secrets g JOIN oauth_grants_v3 og ON og.id = g.id",
+					"FROM secrets g JOIN oauth_grants_v4 og ON og.id = g.id",
 				"WHERE g.hash = ?3 AND g.kind = ?4",
 				"AND EXISTS (SELECT 1 FROM secrets x WHERE x.id = ?1 AND x.kind = ?2)",
 			},
@@ -194,7 +194,7 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 		// Active now, and the code younger than its life, judged from the
 		// creation time: the expiry is the retention of the consent guard.
 		"AND (revoked_at IS NULL OR revoked_at > ?3) AND expires_at > ?3 AND created_at + ?7 > ?3"
-	grantConditions := "FROM oauth_grants_v3 g " +
+	grantConditions := "FROM oauth_grants_v4 g " +
 		"JOIN users u ON u.id = g.user_id AND u.revoked_at IS NULL " +
 		"LEFT JOIN agents a ON a.id = g.agent_id " +
 		"WHERE g.client_id = ?4 AND g.redirect_uri = ?5 AND g.code_challenge = ?6 " +
@@ -210,16 +210,16 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 				"AND id IN (SELECT g.id " + grantConditions + " AND (?8 IS NULL OR g.resource = ?8))",
 				// One statement reports its own outcome, with the grant's whole scope.
 				"RETURNING",
-				"(SELECT g.scope FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS scope",
-				"(SELECT g.nonce FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS nonce",
-				"(SELECT g.auth_time FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS auth_time",
+				"(SELECT g.scope FROM oauth_grants_v4 g WHERE g.id = secrets.id) AS scope",
+				"(SELECT g.nonce FROM oauth_grants_v4 g WHERE g.id = secrets.id) AS nonce",
+				"(SELECT g.auth_time FROM oauth_grants_v4 g WHERE g.id = secrets.id) AS auth_time",
 				// The subject's identity columns, read in the same statement, for the ID token.
-				"(SELECT u.name FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS name",
-				"(SELECT u.email FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS email",
-				"(SELECT " + shownColleaguePictureFragment + " FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id " +
+				"(SELECT u.name FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS name",
+				"(SELECT u.email FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS email",
+				"(SELECT " + shownColleaguePictureFragment + " FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id " +
 					"WHERE g.id = secrets.id) AS picture",
 				// The subject's organization, in the same statement, for the ID token's oid.
-				"(SELECT u.org_id FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id",
+				"(SELECT u.org_id FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id",
 			},
 			args: append(append([]any{}, conditions...), tokens.RefreshHash, tokens.RefreshExpiresAt.Unix()),
 		},
@@ -245,7 +245,7 @@ func exchangeEventStatement(audit store.Audit, tokens store.NewTokens) wantState
 				"country, client)",
 			"SELECT ?1, ?2, ?3, src.user_id, src.agent_id, src.target_id, ?4, ?5, ?6, ?7, ?8",
 			"FROM (SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.id AS target_id",
-			"FROM oauth_grants_v3 g JOIN secrets gs ON gs.id = g.id AND gs.kind = ?10 AND gs.hash = ?9) src",
+			"FROM oauth_grants_v4 g JOIN secrets gs ON gs.id = g.id AND gs.kind = ?10 AND gs.hash = ?9) src",
 			"WHERE changes() > 0",
 		},
 		args: grantEventArgs(audit, store.KindOAuthGrant, tokens.RefreshHash, now),
@@ -263,8 +263,8 @@ func grantEventArgs(a store.Audit, kind string, hash []byte, at time.Time) []any
 }
 
 // supersededGrants is the text the two superseding statements share.
-const supersededGrants = "SELECT g.id FROM oauth_grants_v3 g " +
-	"JOIN oauth_grants_v3 ng ON ng.user_id = g.user_id AND ng.client_id = g.client_id " +
+const supersededGrants = "SELECT g.id FROM oauth_grants_v4 g " +
+	"JOIN oauth_grants_v4 ng ON ng.user_id = g.user_id AND ng.client_id = g.client_id " +
 	"AND g.id < ng.id " +
 	"JOIN secrets ns ON ns.id = ng.id AND ns.kind = ?2 AND ns.hash = ?1 " +
 	"WHERE EXISTS (SELECT 1 FROM json_each(?4) c " +
@@ -291,7 +291,7 @@ func supersedeStatements(tokens store.NewTokens) []wantStatement {
 				// Their access tokens, under the same grants.
 				"UPDATE secrets SET revoked_at = ?3",
 				"WHERE (revoked_at IS NULL OR revoked_at > ?3)",
-				"AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t WHERE t.grant_id IN (" + supersededGrants + "))",
+				"AND id IN (SELECT t.id FROM oauth_access_tokens_v4 t WHERE t.grant_id IN (" + supersededGrants + "))",
 			},
 			args: args,
 		},
@@ -564,7 +564,7 @@ func TestRefreshStatements(t *testing.T) {
 				"AND (revoked_at IS NULL OR revoked_at > ?3) AND expires_at > ?3"
 			// The client only: no redirect URI and no challenge, and the account and
 			// agent live.
-			grantConditions := "FROM oauth_grants_v3 g " +
+			grantConditions := "FROM oauth_grants_v4 g " +
 				"JOIN users u ON u.id = g.user_id AND u.revoked_at IS NULL " +
 				"LEFT JOIN agents a ON a.id = g.agent_id " +
 				"WHERE g.client_id = ?4 " +
@@ -582,9 +582,9 @@ func TestRefreshStatements(t *testing.T) {
 						"AND id IN (SELECT g.id " + grantConditions + " AND " + within + " AND (?6 IS NULL OR g.resource = ?6))",
 						"RETURNING",
 						// The scope of the access token being issued, not always the grant's.
-						"COALESCE(?7, (SELECT g.scope FROM oauth_grants_v3 g WHERE g.id = secrets.id)) AS scope",
-						"(SELECT g.nonce FROM oauth_grants_v3 g WHERE g.id = secrets.id) AS nonce",
-						"(SELECT u.org_id FROM oauth_grants_v3 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id",
+						"COALESCE(?7, (SELECT g.scope FROM oauth_grants_v4 g WHERE g.id = secrets.id)) AS scope",
+						"(SELECT g.nonce FROM oauth_grants_v4 g WHERE g.id = secrets.id) AS nonce",
+						"(SELECT u.org_id FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id",
 					},
 					args: append(append([]any{}, conditions...), test.scope, tokens.RefreshHash, tokens.RefreshExpiresAt.Unix()),
 				},
@@ -691,8 +691,8 @@ func TestIntrospectAccessToken(t *testing.T) {
 		fragments: []string{
 			// The access token's secret, its own row on the id and the kind together,
 			// the grant, the grant's secret, the account and the agent: one read.
-			"FROM secrets s JOIN oauth_access_tokens_v3 t ON t.id = s.id AND t.kind = s.kind",
-			"JOIN oauth_grants_v3 g ON g.id = t.grant_id",
+			"FROM secrets s JOIN oauth_access_tokens_v4 t ON t.id = s.id AND t.kind = s.kind",
+			"JOIN oauth_grants_v4 g ON g.id = t.grant_id",
 			"JOIN secrets gs ON gs.id = g.id AND gs.kind = g.kind",
 			"JOIN users u ON u.id = g.user_id",
 			"LEFT JOIN agents a ON a.id = g.agent_id",
@@ -819,8 +819,8 @@ func TestResolveGrant(t *testing.T) {
 			"a.sandbox_id AS sandbox_id",
 			// The access token's secret, its own row on the id and the kind together,
 			// the grant, the grant's secret, the account and the agent: one read.
-			"FROM secrets s JOIN oauth_access_tokens_v3 t ON t.id = s.id AND t.kind = s.kind",
-			"JOIN oauth_grants_v3 g ON g.id = t.grant_id",
+			"FROM secrets s JOIN oauth_access_tokens_v4 t ON t.id = s.id AND t.kind = s.kind",
+			"JOIN oauth_grants_v4 g ON g.id = t.grant_id",
 			"JOIN secrets gs ON gs.id = g.id AND gs.kind = g.kind",
 			"JOIN users u ON u.id = g.user_id",
 			"LEFT JOIN agents a ON a.id = g.agent_id",
@@ -1043,7 +1043,7 @@ func TestResolveAccessToken(t *testing.T) {
 	checkBatch(t, fake, wantStatement{
 		fragments: []string{
 			"u.role AS role", "u.org_id AS org_id", "a.scopes AS agent_scopes", "t.scope AS scope",
-			"FROM secrets s JOIN oauth_access_tokens_v3 t ON t.id = s.id AND t.kind = s.kind",
+			"FROM secrets s JOIN oauth_access_tokens_v4 t ON t.id = s.id AND t.kind = s.kind",
 			"AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3",
 			"AND gs.kind = ?5 AND (gs.revoked_at IS NULL OR gs.revoked_at > ?3) AND gs.expires_at > ?3",
 			"AND u.revoked_at IS NULL AND (g.agent_id IS NULL OR (a.revoked_at IS NULL AND a.sandbox_id IS NULL))",
@@ -1163,7 +1163,7 @@ func revokeRefreshCase(t *testing.T, client input.ClientID) revokeTokenCase {
 					"WHERE hash = ?2 AND kind = ?3",
 					// A due revocation keeps its time; a later one is brought forward.
 					"AND (revoked_at IS NULL OR revoked_at > ?1)",
-					"AND id IN (SELECT g.id FROM oauth_grants_v3 g WHERE g.client_id = ?4)",
+					"AND id IN (SELECT g.id FROM oauth_grants_v4 g WHERE g.client_id = ?4)",
 				},
 				args: []any{now.Unix(), refresh.Hash(), store.KindOAuthGrant, oauthClient},
 			},
@@ -1174,7 +1174,7 @@ func revokeRefreshCase(t *testing.T, client input.ClientID) revokeTokenCase {
 					// The account and the grant are the grant's, found by the refresh token's hash.
 					"SELECT ?1, ?2, ?3, src.user_id, src.agent_id, src.target_id, ?4, ?5, ?6, ?7, ?8",
 					"FROM (SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.id AS target_id",
-					"FROM oauth_grants_v3 g JOIN secrets gs ON gs.id = g.id AND gs.kind = ?10 AND gs.hash = ?9) src",
+					"FROM oauth_grants_v4 g JOIN secrets gs ON gs.id = g.id AND gs.kind = ?10 AND gs.hash = ?9) src",
 					"WHERE changes() > 0",
 				},
 				args: grantEventArgs(tokenRevokeEvent, store.KindOAuthGrant, refresh.Hash(), now),
@@ -1184,7 +1184,7 @@ func revokeRefreshCase(t *testing.T, client input.ClientID) revokeTokenCase {
 					"UPDATE secrets SET revoked_at = ?1",
 					"WHERE (revoked_at IS NULL OR revoked_at > ?1)",
 					// The grant's access token, under the same hash and client.
-					"AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
+					"AND id IN (SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id " +
 						"JOIN secrets gs ON gs.id = g.id AND gs.kind = ?4 WHERE gs.hash = ?2 AND g.client_id = ?3)",
 				},
 				args: []any{now.Unix(), refresh.Hash(), oauthClient, store.KindOAuthGrant},
@@ -1210,7 +1210,7 @@ func revokeAccessCase(t *testing.T, client input.ClientID) revokeTokenCase {
 					// The access token's own secret only, for the client's grant.
 					"WHERE hash = ?2 AND kind = ?3",
 					"AND (revoked_at IS NULL OR revoked_at > ?1)",
-					"AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
+					"AND id IN (SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id " +
 						"WHERE g.client_id = ?4)",
 				},
 				args: []any{now.Unix(), access.Hash(), store.KindOAuthAccess, oauthClient},
@@ -1222,7 +1222,7 @@ func revokeAccessCase(t *testing.T, client input.ClientID) revokeTokenCase {
 					// The target is the access token itself; the account is its grant's.
 					"SELECT ?1, ?2, ?3, src.user_id, src.agent_id, src.target_id, ?4, ?5, ?6, ?7, ?8",
 					"FROM (SELECT g.user_id AS user_id, g.agent_id AS agent_id, t.id AS target_id",
-					"FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id",
+					"FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id",
 					"JOIN secrets ts ON ts.id = t.id AND ts.kind = ?10 AND ts.hash = ?9) src",
 					"WHERE changes() > 0",
 				},
@@ -1408,8 +1408,8 @@ func TestCreateExchangedToken(t *testing.T) {
 	checkErr(t, fake.store().CreateExchangedToken(context.Background(), token), nil)
 
 	live := []string{
-		"FROM secrets s JOIN oauth_access_tokens_v3 t ON t.id = s.id AND t.kind = s.kind",
-		"JOIN oauth_grants_v3 g ON g.id = t.grant_id",
+		"FROM secrets s JOIN oauth_access_tokens_v4 t ON t.id = s.id AND t.kind = s.kind",
+		"JOIN oauth_grants_v4 g ON g.id = t.grant_id",
 		"JOIN secrets gs ON gs.id = g.id AND gs.kind = g.kind",
 		"JOIN users u ON u.id = g.user_id",
 		"LEFT JOIN agents a ON a.id = g.agent_id",
@@ -1429,7 +1429,7 @@ func TestCreateExchangedToken(t *testing.T) {
 		},
 		wantStatement{
 			fragments: append([]string{
-				"INSERT INTO oauth_access_tokens_v3 (id, kind, scope, grant_id, resource, exchanged)",
+				"INSERT INTO oauth_access_tokens_v4 (id, kind, scope, grant_id, resource, exchanged)",
 				// The row is the exchange's: its scope, the Auth resource and exchanged.
 				"VALUES (?6, ?7, ?9, (SELECT g.id ", "), ?8, 1)",
 			}, live...),
@@ -1469,7 +1469,7 @@ func TestCreateExchangedTokenOutcomes(t *testing.T) {
 	t.Run("the subject is not acceptable", func(t *testing.T) {
 		t.Parallel()
 
-		err := newFake(failing(notNull("oauth_access_tokens_v3.grant_id"))).store().
+		err := newFake(failing(notNull("oauth_access_tokens_v4.grant_id"))).store().
 			CreateExchangedToken(context.Background(), exchangedToken(t))
 
 		if !errors.Is(err, store.ErrSubjectInactive) || !errors.Is(err, store.ErrConflict) {
@@ -1480,7 +1480,7 @@ func TestCreateExchangedTokenOutcomes(t *testing.T) {
 	t.Run("another column is a defect", func(t *testing.T) {
 		t.Parallel()
 
-		err := newFake(failing(notNull("oauth_access_tokens_v3.scope"))).store().
+		err := newFake(failing(notNull("oauth_access_tokens_v4.scope"))).store().
 			CreateExchangedToken(context.Background(), exchangedToken(t))
 
 		checkErr(t, err, defectOf(store.CodeOAuthExchangeTokenRejected))

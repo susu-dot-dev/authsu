@@ -512,7 +512,7 @@ func TestListGrantsMoreRowsThanAsked(t *testing.T) {
 // depend on the access token (see TestGrantVisibilityDoesNotDependOnAccessTokens).
 func grantReadFragments() []string {
 	return []string{
-		"FROM oauth_grants_v3 g",
+		"FROM oauth_grants_v4 g",
 		"JOIN secrets s ON s.id = g.id AND s.kind = g.kind",
 		"LEFT JOIN agents a ON a.id = g.agent_id",
 	}
@@ -709,7 +709,7 @@ func userGrantWant(grant store.UserGrant) []wantStatement {
 		},
 		{
 			fragments: []string{
-				"INSERT INTO oauth_grants_v3 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
+				"INSERT INTO oauth_grants_v4 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
 					"redirect_uri, resource, scope, code_challenge, nonce, auth_time, granted_from)",
 				// The account must be active.
 				"(SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL)",
@@ -764,7 +764,7 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 		},
 		wantStatement{
 			fragments: []string{
-				"INSERT INTO oauth_grants_v3 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
+				"INSERT INTO oauth_grants_v4 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
 					"redirect_uri, resource, scope, code_challenge, nonce, auth_time, granted_from)",
 				"(SELECT u.id FROM users u WHERE u.id = ?3 AND u.revoked_at IS NULL)",
 				// The agent id is NULL, failing grant_held_by, unless the agent is the owner's,
@@ -881,13 +881,13 @@ func notNullFailure(column string) string {
 	return "D1_ERROR: NOT NULL constraint failed: " + column + ": SQLITE_CONSTRAINT_NOTNULL"
 }
 
-const replayedFailure = "D1_ERROR: UNIQUE constraint failed: oauth_grants_v3.granted_from: SQLITE_CONSTRAINT_UNIQUE"
+const replayedFailure = "D1_ERROR: UNIQUE constraint failed: oauth_grants_v4.granted_from: SQLITE_CONSTRAINT_UNIQUE"
 
 func userGrantRefusals() []grantRefusal {
 	return []grantRefusal{
-		{"the account is revoked", notNullFailure("oauth_grants_v3.user_id"), store.ErrUserInactive},
-		{"the client is not a trusted one", notNullFailure("oauth_grants_v3.client_id"), store.ErrClientNotTrusted},
-		{"the session ended", notNullFailure("oauth_grants_v3.auth_time"), store.ErrSessionInactive},
+		{"the account is revoked", notNullFailure("oauth_grants_v4.user_id"), store.ErrUserInactive},
+		{"the client is not a trusted one", notNullFailure("oauth_grants_v4.client_id"), store.ErrClientNotTrusted},
+		{"the session ended", notNullFailure("oauth_grants_v4.auth_time"), store.ErrSessionInactive},
 		{"the consent was used", replayedFailure, store.ErrGrantReplayed},
 	}
 }
@@ -896,9 +896,9 @@ const heldByFailure = "D1_ERROR: CHECK constraint failed: grant_held_by: SQLITE_
 
 func agentGrantRefusals() []grantRefusal {
 	return []grantRefusal{
-		{"the account is revoked", notNullFailure("oauth_grants_v3.user_id"), store.ErrUserInactive},
+		{"the account is revoked", notNullFailure("oauth_grants_v4.user_id"), store.ErrUserInactive},
 		{"the agent is missing", heldByFailure, store.ErrAgentUnavailable},
-		{"the session ended", notNullFailure("oauth_grants_v3.auth_time"), store.ErrSessionInactive},
+		{"the session ended", notNullFailure("oauth_grants_v4.auth_time"), store.ErrSessionInactive},
 		{"the consent was used", replayedFailure, store.ErrGrantReplayed},
 	}
 }
@@ -991,7 +991,7 @@ func TestCreateAgentGrantRefusesAPictureThatIsNotTheOwners(t *testing.T) {
 
 	grant := agentGrantCases(t)[1].grant
 
-	for _, other := range []string{"", notNullFailure("oauth_grants_v3.user_id")} {
+	for _, other := range []string{"", notNullFailure("oauth_grants_v4.user_id")} {
 		text := notNullFailure("agents.picture")
 		if other != "" {
 			text += "; " + other
@@ -1015,9 +1015,9 @@ func TestAgentGrantAttributesTheFirstFailureInTheOrderOfTheDatabase(t *testing.T
 		want  error
 	}{
 		{"the account before the agent",
-			[]string{heldByFailure, notNullFailure("oauth_grants_v3.user_id")}, store.ErrUserInactive},
+			[]string{heldByFailure, notNullFailure("oauth_grants_v4.user_id")}, store.ErrUserInactive},
 		{"the session before the agent",
-			[]string{heldByFailure, notNullFailure("oauth_grants_v3.auth_time")}, store.ErrSessionInactive},
+			[]string{heldByFailure, notNullFailure("oauth_grants_v4.auth_time")}, store.ErrSessionInactive},
 		{"the agent before the replay", []string{replayedFailure, heldByFailure}, store.ErrAgentUnavailable},
 	}
 
@@ -1042,12 +1042,12 @@ func TestCreateGrantUnattributedConflicts(t *testing.T) {
 		{name: "the code's hash is taken",
 			text: "D1_ERROR: UNIQUE constraint failed: secrets.hash: SQLITE_CONSTRAINT_UNIQUE"},
 		{name: "the id is taken",
-			text: "D1_ERROR: UNIQUE constraint failed: oauth_grants_v3.id: SQLITE_CONSTRAINT_PRIMARYKEY"},
+			text: "D1_ERROR: UNIQUE constraint failed: oauth_grants_v4.id: SQLITE_CONSTRAINT_PRIMARYKEY"},
 		{name: "the new agent's id is taken",
 			text: "D1_ERROR: UNIQUE constraint failed: agents.id: SQLITE_CONSTRAINT_PRIMARYKEY"},
 		{name: "no column is named", text: "D1_ERROR: NOT NULL constraint failed: SQLITE_CONSTRAINT_NOTNULL"},
 		{name: "a column of another table of a similar name",
-			text: "D1_ERROR: NOT NULL constraint failed: oauth_access_tokens_v3.grant_id: SQLITE_CONSTRAINT_NOTNULL"},
+			text: "D1_ERROR: NOT NULL constraint failed: oauth_access_tokens_v4.grant_id: SQLITE_CONSTRAINT_NOTNULL"},
 		{name: "another column of the guard's old table",
 			text: "D1_ERROR: NOT NULL constraint failed: agent_labels.agent_id: SQLITE_CONSTRAINT_NOTNULL"},
 	}
@@ -1095,11 +1095,11 @@ func TestCreateGrantRuleFailureIsADefect(t *testing.T) {
 	t.Parallel()
 
 	for _, text := range []string{
-		"D1_ERROR: CHECK constraint failed: oauth_grants_v3.client_id: SQLITE_CONSTRAINT_CHECK",
+		"D1_ERROR: CHECK constraint failed: oauth_grants_v4.client_id: SQLITE_CONSTRAINT_CHECK",
 		"D1_ERROR: CHECK constraint failed: held_by IN ('user', 'agent'): SQLITE_CONSTRAINT_CHECK",
-		"D1_ERROR: CHECK constraint failed: oauth_grants_v3.agent_id: SQLITE_CONSTRAINT_CHECK",
-		"D1_ERROR: FOREIGN KEY constraint failed: oauth_grants_v3.user_id: SQLITE_CONSTRAINT_FOREIGNKEY",
-		"D1_ERROR: FOREIGN KEY constraint failed: oauth_grants_v3.agent_id: SQLITE_CONSTRAINT_FOREIGNKEY",
+		"D1_ERROR: CHECK constraint failed: oauth_grants_v4.agent_id: SQLITE_CONSTRAINT_CHECK",
+		"D1_ERROR: FOREIGN KEY constraint failed: oauth_grants_v4.user_id: SQLITE_CONSTRAINT_FOREIGNKEY",
+		"D1_ERROR: FOREIGN KEY constraint failed: oauth_grants_v4.agent_id: SQLITE_CONSTRAINT_FOREIGNKEY",
 	} {
 		fake := newFake(failing(store.Classify(dbError(text))))
 		checkErr(t, fake.store().CreateAgentGrant(context.Background(), agentGrantCases(t)[0].grant),
@@ -1233,7 +1233,7 @@ func revokeGrantStatements() []wantStatement {
 				// A due revocation keeps its time; a later one is brought forward.
 				"WHERE id = ?2 AND (revoked_at IS NULL OR revoked_at > ?1)",
 				// Only the user's own grant, whether or not it was exchanged.
-				"AND id IN (SELECT g.id FROM oauth_grants_v3 g WHERE g.id = ?2 AND g.user_id = ?3)",
+				"AND id IN (SELECT g.id FROM oauth_grants_v4 g WHERE g.id = ?2 AND g.user_id = ?3)",
 			},
 			args: []any{now.Unix(), grantTarget, grantOwner},
 		},
@@ -1243,7 +1243,7 @@ func revokeGrantStatements() []wantStatement {
 				// The grant's access token, under the same conditions on the grant.
 				"UPDATE secrets SET revoked_at = ?1",
 				"WHERE (revoked_at IS NULL OR revoked_at > ?1)",
-				"AND id IN (SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
+				"AND id IN (SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id " +
 					"WHERE g.id = ?2 AND g.user_id = ?3)",
 			},
 			args: []any{now.Unix(), grantTarget, grantOwner},

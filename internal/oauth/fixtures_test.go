@@ -115,7 +115,7 @@ const (
 
 // Causes the tests inject. They are only ever in the log, never in a response.
 var (
-	errDB      = errors.New("INSERT INTO oauth_grants_v3: database is on fire")
+	errDB      = errors.New("INSERT INTO oauth_grants_v4: database is on fire")
 	errEntropy = errors.New("the entropy source is broken")
 	errNet     = errors.New("dial tcp: connection refused")
 )

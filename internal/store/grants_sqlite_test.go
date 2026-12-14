@@ -454,14 +454,14 @@ const (
 	heldByAgent = "agent"
 	heldByUser  = "user"
 
-	insertGrantRow = "INSERT INTO oauth_grants_v3 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
+	insertGrantRow = "INSERT INTO oauth_grants_v4 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
 		"redirect_uri, resource, scope, code_challenge, nonce, auth_time, granted_from) " +
 		"VALUES (?, 'oauth_grant', ?, ?, ?, ?, 'n', 'r', 'res', 's', ?, NULL, 1, ?)"
 
 	//nolint:gosec // SQL, not a credential
 	insertGrantSecret = "INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, 'oauth_grant', ?, ?, ?)"
 
-	countGrants = "SELECT count(*) FROM oauth_grants_v3"
+	countGrants = "SELECT count(*) FROM oauth_grants_v4"
 )
 
 func ownedBy(grant store.GrantRequest) store.GrantRequest {
@@ -540,7 +540,7 @@ func TestGrantHeldByCheck(t *testing.T) {
 		{"a holder that is neither", "robot", grantAgent, oauthClient, "held_by IN"},
 		{"a holder in another case", "User", nil, oauthClient, "held_by IN"},
 		{"an empty holder", "", nil, oauthClient, "held_by IN"},
-		{"no holder", nil, grantAgent, oauthClient, "oauth_grants_v3.held_by"},
+		{"no holder", nil, grantAgent, oauthClient, "oauth_grants_v4.held_by"},
 		{"an agent that does not exist", heldByAgent, sqOther, oauthClient, "FOREIGN KEY"},
 	}
 
@@ -595,7 +595,7 @@ func TestHeldByCheckIsTheMissingAgent(t *testing.T) {
 func TestSchemaHasNoTrustedList(t *testing.T) {
 	t.Parallel()
 
-	body := tableBody(t, migrations(t), "oauth_grants_v3")
+	body := tableBody(t, migrations(t), "oauth_grants_v4")
 
 	for _, client := range audience.TrustedClients() {
 		if strings.Contains(body, client) {
@@ -893,7 +893,7 @@ func TestCreateGrantsOnTheRealSchema(t *testing.T) {
 
 		var agentID sql.NullString
 
-		err = db.db.QueryRowContext(t.Context(), "SELECT held_by, agent_id FROM oauth_grants_v3 WHERE id = ?", id).
+		err = db.db.QueryRowContext(t.Context(), "SELECT held_by, agent_id FROM oauth_grants_v4 WHERE id = ?", id).
 			Scan(&heldBy, &agentID)
 		if err != nil {
 			t.Fatalf("read %s: %v", id, err)
@@ -944,7 +944,10 @@ type migratedGrant struct {
 	authTime                                      int
 }
 
-func (d testDB) readGrantRow(id string) migratedGrant {
+func (d testDB) readGrantRow(id string) migratedGrant { return d.readGrantRowAt("v3", id) }
+
+// readGrantRowAt reads a migrated grant from the grant table of the version.
+func (d testDB) readGrantRowAt(version, id string) migratedGrant {
 	d.t.Helper()
 
 	var grant migratedGrant
@@ -952,7 +955,8 @@ func (d testDB) readGrantRow(id string) migratedGrant {
 	var agent, nonce sql.NullString
 
 	err := d.db.QueryRowContext(d.t.Context(),
-		"SELECT held_by, agent_id, client_id, scope, resource, nonce, auth_time FROM oauth_grants_v3 WHERE id = ?", id).
+		"SELECT held_by, agent_id, client_id, scope, resource, nonce, auth_time FROM oauth_grants_"+version+" WHERE id = ?",
+		id).
 		Scan(&grant.heldBy, &agent, &grant.client, &grant.scope, &grant.resource, &nonce, &grant.authTime)
 	if err != nil {
 		d.t.Fatalf("read grant %s: %v", id, err)
@@ -1013,7 +1017,7 @@ func TestOAuthMigrationKeepsItsData(t *testing.T) {
 		}
 	}
 
-	if got := db.count(countGrants); got != 2 {
+	if got := db.count("SELECT count(*) FROM oauth_grants_v3"); got != 2 {
 		t.Errorf("%d grants, want 2", got)
 	}
 
@@ -1056,10 +1060,13 @@ func (d testDB) holdsTokens() {
 	}
 }
 
-func (d testDB) holdsDeletes() {
+func (d testDB) holdsDeletes() { d.holdsDeletesAt("v3") }
+
+// holdsDeletesAt holds the delete trigger of the grant table of the version.
+func (d testDB) holdsDeletesAt(version string) {
 	d.t.Helper()
 
-	d.must("DELETE FROM oauth_grants_v3 WHERE id = ?", mgGrantOfAgent)
+	d.must("DELETE FROM oauth_grants_"+version+" WHERE id = ?", mgGrantOfAgent)
 
 	for _, id := range []string{mgGrantOfAgent, mgTokenOfAgent, mgTokenOther} {
 		if got := d.count("SELECT count(*) FROM secrets WHERE id = ?", id); got != 0 {
@@ -1076,6 +1083,54 @@ func (d testDB) holdsDeletes() {
 	if got := d.secretDeletingTriggers(); got != 4 {
 		d.t.Errorf("%d triggers delete a secret, want 4", got)
 	}
+}
+
+// TestOAuthSizeMigrationKeepsItsData applies 0014 to a database that 0013 left with grants and tokens
+// in it, and holds that every row is kept as it was, the grant's delete trigger still takes its tokens'
+// secrets with it, the old tables and their objects are gone, and the keys are clean.
+func TestOAuthSizeMigrationKeepsItsData(t *testing.T) {
+	t.Parallel()
+
+	db := openDB(t, "0004_oauth_v2.sql")
+	db.seedWorld()
+	db.seedOldOAuth()
+	db.apply(migrationPath(t, "0005_oauth_grants_v3.sql"))
+	db.apply(migrationPath(t, "0014_oauth_grants_v4.sql"))
+
+	db.foreignKeysAreClean()
+
+	for _, gone := range []string{"oauth_grants_v3", "oauth_access_tokens_v3", "oauth_grants_v3_delete_secret",
+		"oauth_grants_v3_user_id", "oauth_grants_v3_agent_id", "oauth_access_tokens_v3_grant_id"} {
+		if got := db.count("SELECT count(*) FROM sqlite_master WHERE name = ?", gone); got != 0 {
+			t.Errorf("%s survived the migration", gone)
+		}
+	}
+
+	for _, kept := range []string{"oauth_grants_v4_delete_secret", "oauth_grants_v4_user_id", "oauth_grants_v4_agent_id",
+		"oauth_access_tokens_v4_grant_id", "oauth_access_primary"} {
+		if got := db.count("SELECT count(*) FROM sqlite_master WHERE name = ?", kept); got != 1 {
+			t.Errorf("%s is missing after the migration", kept)
+		}
+	}
+
+	for id, want := range map[string]migratedGrant{
+		mgGrantOfAgent: {heldByAgent, grantAgent, oauthClient, "openid mcp:read", "https://app.susu.dev", "nonce-1", 7},
+		mgGrantOfUser:  {heldByUser, "", oauthTrustedClient, "openid mcp:read", "https://app.susu.dev", "", 7},
+	} {
+		if got := db.readGrantRowAt("v4", id); got != want {
+			t.Errorf("grant %s migrated to %+v, want %+v", id, got, want)
+		}
+	}
+
+	if got := db.count("SELECT count(*) FROM oauth_grants_v4"); got != 2 {
+		t.Errorf("%d grants, want 2", got)
+	}
+
+	if got := db.count("SELECT count(*) FROM oauth_access_tokens_v4"); got != 3 {
+		t.Errorf("%d access tokens, want 3", got)
+	}
+
+	db.holdsDeletesAt("v4")
 }
 
 func TestMigrationsFromEmptyKeepTheTriggerBudget(t *testing.T) {
@@ -1242,8 +1297,8 @@ type exchangedCounts struct{ rows, secrets int }
 
 func (d testDB) exchanged() exchangedCounts {
 	return exchangedCounts{
-		rows: d.count("SELECT count(*) FROM oauth_access_tokens_v3 WHERE exchanged = 1"),
-		secrets: d.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens_v3 t ON t.id = s.id " +
+		rows: d.count("SELECT count(*) FROM oauth_access_tokens_v4 WHERE exchanged = 1"),
+		secrets: d.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens_v4 t ON t.id = s.id " +
 			"WHERE t.exchanged = 1"),
 	}
 }
@@ -1319,7 +1374,7 @@ func exchangeScenarios(t *testing.T) []exchangeScenario {
 		{"the App's MCP identifier alone is not the subject's", same, appMCP, nil, now, refused},
 		{"the App's origin alone is the subject's", same, appOrigin, nil, now, nil},
 		{"a token bound to the MCP identifier is a subject by either", same, app, func(_ *testing.T, w exchangeWorld) {
-			w.must("UPDATE oauth_access_tokens_v3 SET resource = ? WHERE exchanged = 0", oauthMCPResource)
+			w.must("UPDATE oauth_access_tokens_v4 SET resource = ? WHERE exchanged = 0", oauthMCPResource)
 		}, now, nil},
 		{"a token that does not exist", nobody, app, nil, now, refused},
 	}
@@ -1368,11 +1423,11 @@ func (d testDB) holdsWritten(before exchangedCounts, want int) {
 	}
 
 	if got := d.count("SELECT count(*) FROM secrets s WHERE s.kind = 'oauth_access' " +
-		"AND s.id NOT IN (SELECT id FROM oauth_access_tokens_v3)"); got != 0 {
+		"AND s.id NOT IN (SELECT id FROM oauth_access_tokens_v4)"); got != 0 {
 		d.t.Errorf("%d access token secrets have no row: a refusal must roll the secret back", got)
 	}
 
-	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v3 WHERE exchanged = 0"); got != 2 {
+	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v4 WHERE exchanged = 0"); got != 2 {
 		d.t.Errorf("%d primary tokens, want the 2 the grants began with", got)
 	}
 
@@ -1637,7 +1692,7 @@ func TestRevocationReachesExchangedTokens(t *testing.T) {
 func (d testDB) holdsExchangedSecretsRevoked() {
 	d.t.Helper()
 
-	if got := d.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens_v3 t ON t.id = s.id " +
+	if got := d.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens_v4 t ON t.id = s.id " +
 		"WHERE t.exchanged = 1 AND s.revoked_at IS NULL"); got != 0 {
 		d.t.Errorf("%d exchanged tokens' secrets were not revoked", got)
 	}
@@ -1713,7 +1768,7 @@ func TestRefreshLeavesExchangedTokensOnTheRealSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	before := world.count("SELECT count(*) FROM oauth_access_tokens_v3")
+	before := world.count("SELECT count(*) FROM oauth_access_tokens_v4")
 	secretBefore := world.count("SELECT count(*) FROM secrets WHERE hash = ?", issued.Hash())
 	replaced := mustAccessToken(t, 70)
 
@@ -1744,7 +1799,7 @@ func TestRefreshLeavesExchangedTokensOnTheRealSchema(t *testing.T) {
 func (d testDB) holdsRowsAsTheyWere(before int, issued input.AccessToken, secretBefore int) {
 	d.t.Helper()
 
-	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v3"); got != before {
+	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v4"); got != before {
 		d.t.Errorf("%d access token rows, want the %d there were: a refresh adds and removes none", got, before)
 	}
 
@@ -1752,7 +1807,7 @@ func (d testDB) holdsRowsAsTheyWere(before int, issued input.AccessToken, secret
 		d.t.Error("the refresh changed the exchanged token's secret")
 	}
 
-	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v3 WHERE grant_id = ? AND exchanged = 0",
+	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v4 WHERE grant_id = ? AND exchanged = 0",
 		exAgentGrant); got != 1 {
 		d.t.Errorf("%d primary tokens for the grant, want 1", got)
 	}
@@ -1810,7 +1865,7 @@ func TestSupersessionReachesExchangedTokens(t *testing.T) {
 		t.Error("the supersession reached a grant of another client")
 	}
 
-	if got := world.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens_v3 t ON t.id = s.id " +
+	if got := world.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens_v4 t ON t.id = s.id " +
 		"WHERE t.grant_id = '" + exAgentGrant + "' AND s.revoked_at IS NULL"); got != 0 {
 		t.Errorf("%d tokens' secrets of the superseded grant are not revoked", got)
 	}
@@ -1911,9 +1966,9 @@ func TestDeletingAGrantDeletesItsExchangedTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	world.must("DELETE FROM oauth_grants_v3 WHERE id = ?", exAgentGrant)
+	world.must("DELETE FROM oauth_grants_v4 WHERE id = ?", exAgentGrant)
 
-	if got := world.count("SELECT count(*) FROM oauth_access_tokens_v3 WHERE grant_id = ?", exAgentGrant); got != 0 {
+	if got := world.count("SELECT count(*) FROM oauth_access_tokens_v4 WHERE grant_id = ?", exAgentGrant); got != 0 {
 		t.Errorf("%d tokens of a deleted grant remain", got)
 	}
 
@@ -1970,7 +2025,7 @@ func TestResolveAPIAccessTokenByEitherAuthIdentifier(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			world.must("UPDATE oauth_access_tokens_v3 SET resource = ? WHERE exchanged = 1", tt.resource)
+			world.must("UPDATE oauth_access_tokens_v4 SET resource = ? WHERE exchanged = 1", tt.resource)
 
 			_, found, err := world.store().ResolveAPIAccessToken(t.Context(), issued, tt.asked(t), now)
 			if err != nil || found != tt.want {

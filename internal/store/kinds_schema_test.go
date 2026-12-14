@@ -54,8 +54,8 @@ func deleteTrigger(table string) string {
 // schemaAfterDrops).
 const (
 	tableInvitations = "invitations"
-	tableOAuthGrants = "oauth_grants_v3"
-	tableOAuthAccess = "oauth_access_tokens_v3"
+	tableOAuthGrants = "oauth_grants_v4"
+	tableOAuthAccess = "oauth_access_tokens_v4"
 )
 
 const maxDeleteTriggers = 4

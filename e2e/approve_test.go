@@ -206,7 +206,7 @@ func ownerOf(t *testing.T, r request) string {
 			tokenHash(r.token))
 	case r.bearer != "":
 		return scalar(t, "SELECT o.user_id FROM secrets s JOIN (SELECT id, user_id FROM api_keys "+
-			"UNION ALL SELECT t.id, g.user_id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id) o "+
+			"UNION ALL SELECT t.id, g.user_id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id) o "+
 			"ON o.id = s.id WHERE s.hash = ?", tokenHash(r.bearer))
 	}
 

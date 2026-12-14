@@ -12,9 +12,7 @@ const (
 	// MaxClientMetadataBytes bounds the document: the most the fetch reads.
 	MaxClientMetadataBytes = 5 * 1024
 
-	// MaxClientNameBytes bounds client_name. Must match
-	// `length(cast(client_name AS BLOB)) BETWEEN 1 AND 128` on
-	// oauth_grants_v3.client_name.
+	// MaxClientNameBytes bounds client_name; the guard on oauth_grants_v4.client_name is wider.
 	MaxClientNameBytes = 128
 
 	// MaxRedirectURIs bounds a document's redirect_uris; they are not stored.

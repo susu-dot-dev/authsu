@@ -975,8 +975,8 @@ const (
 
 	// ownedSecrets covers everything a user holds, with the owner as user_id.
 	ownedSecrets = "secrets s JOIN (SELECT id, user_id FROM sessions UNION ALL SELECT id, user_id FROM api_keys " +
-		"UNION ALL SELECT id, user_id FROM oauth_grants_v3 " +
-		"UNION ALL SELECT t.id, g.user_id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id) o " +
+		"UNION ALL SELECT id, user_id FROM oauth_grants_v4 " +
+		"UNION ALL SELECT t.id, g.user_id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id) o " +
 		"ON o.id = s.id"
 )
 

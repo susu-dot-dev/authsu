@@ -5,8 +5,7 @@ const (
 	// sealed pending request (TestPendingRequestFitsItsPayload).
 	MaxStateBytes = 256
 
-	// MaxNonceBytes bounds Nonce. Must match
-	// `length(cast(nonce AS BLOB)) BETWEEN 1 AND 128` on oauth_grants_v3.nonce.
+	// MaxNonceBytes bounds Nonce; the guard on oauth_grants_v4.nonce is wider.
 	MaxNonceBytes = 128
 )
 

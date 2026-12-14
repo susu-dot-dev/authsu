@@ -442,13 +442,13 @@ func TestAgentAppScopesBoundIntrospection(t *testing.T) {
 	holder := newOAuthHolder(t)
 
 	issued := oaIssue(t, holder.session, newAgentChoiceWithApp("bounded", []string{"mcp:read"}))
-	agent := scalar(t, "SELECT agent_id FROM oauth_grants_v3 WHERE id = ?", issued.grant)
+	agent := scalar(t, "SELECT agent_id FROM oauth_grants_v4 WHERE id = ?", issued.grant)
 
 	if issued.tokens.Scope != oauthScopes {
 		t.Fatalf("the token carries %q, want the grant's %q", issued.tokens.Scope, oauthScopes)
 	}
 
-	stored := scalar(t, "SELECT scope FROM oauth_access_tokens_v3 WHERE grant_id = ?", issued.grant)
+	stored := scalar(t, "SELECT scope FROM oauth_access_tokens_v4 WHERE grant_id = ?", issued.grant)
 
 	steps := []struct {
 		name  string
@@ -485,7 +485,7 @@ func TestAgentAppScopesBoundIntrospection(t *testing.T) {
 		}
 	}
 
-	if after := scalar(t, "SELECT scope FROM oauth_access_tokens_v3 WHERE grant_id = ?", issued.grant); after != stored {
+	if after := scalar(t, "SELECT scope FROM oauth_access_tokens_v4 WHERE grant_id = ?", issued.grant); after != stored {
 		t.Errorf("the token's stored scope changed from %q to %q: the bound is read, never written", stored, after)
 	}
 }

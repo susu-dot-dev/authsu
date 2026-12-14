@@ -7,9 +7,8 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/audience"
 )
 
-// MaxClientIDBytes bounds ClientID. Must match
-// `length(cast(client_id AS BLOB)) BETWEEN 1 AND 512` on oauth_grants_v3.client_id,
-// and fit the sealed pending request (TestPendingRequestFitsItsPayload).
+// MaxClientIDBytes bounds ClientID. The guard on oauth_grants_v4.client_id is wider; the limit is what
+// the sealed pending request can carry (TestPendingRequestFitsItsPayload).
 const MaxClientIDBytes = 512
 
 // CodeInvalidClientID is the error code of ParseClientID.

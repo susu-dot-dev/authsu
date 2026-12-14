@@ -11,6 +11,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/mcp"
 )
 
@@ -296,6 +297,40 @@ func TestResourceMetadata(t *testing.T) {
 				t.Errorf("reached the routes: %+v", harn.rest.calls)
 			}
 		})
+	}
+}
+
+// TestAdvertisedScopesAreOneAuthorizationRequest: a harness asks for every scope the metadata advertises,
+// at once and with offline_access, and the authorization endpoint must take that as one request for the API.
+// A harness that follows the metadata cannot be turned away by it.
+func TestAdvertisedScopesAreOneAuthorizationRequest(t *testing.T) {
+	t.Parallel()
+
+	rec := newHarness(t).do(request{method: http.MethodGet, path: mcp.PathResourceMetadata})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("= %d: %s", rec.Code, rec.Body.String())
+	}
+
+	document, ok := decode(t, rec.Body.String()).(map[string]any)
+	if !ok {
+		t.Fatalf("not an object: %s", rec.Body.String())
+	}
+
+	advertised, ok := document["scopes_supported"].([]any)
+	if !ok || len(advertised) == 0 {
+		t.Fatalf("no scopes_supported in %s", rec.Body.String())
+	}
+
+	names := make([]string, 0, len(advertised)+1)
+	for _, name := range advertised {
+		names = append(names, name.(string)) //nolint:forcetypeassert // decoded from the document under test
+	}
+
+	request := strings.Join(append(names, input.OfflineAccessScope), " ")
+
+	_, err := input.ParseOAuthScopes(request, true, audience.Select(apiOrigin).Auth())
+	if err != nil {
+		t.Errorf("%d scopes, %d bytes, are refused as one request: %v", len(names), len(request), err)
 	}
 }
 

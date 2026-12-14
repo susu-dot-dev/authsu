@@ -634,8 +634,8 @@ func TestRevokeUserStatements(t *testing.T) {
 
 						"UPDATE secrets SET revoked_at = ?5",
 						"WHERE id IN (SELECT id FROM sessions WHERE user_id = ?1 UNION ALL SELECT id FROM api_keys " +
-							"WHERE user_id = ?1 UNION ALL SELECT id FROM oauth_grants_v3 WHERE user_id = ?1 " +
-							"UNION ALL SELECT t.id FROM oauth_access_tokens_v3 t JOIN oauth_grants_v3 g ON g.id = t.grant_id " +
+							"WHERE user_id = ?1 UNION ALL SELECT id FROM oauth_grants_v4 WHERE user_id = ?1 " +
+							"UNION ALL SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id " +
 							"WHERE g.user_id = ?1)",
 						"AND (revoked_at IS NULL OR revoked_at > ?5)",
 						exists,

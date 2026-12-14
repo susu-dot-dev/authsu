@@ -5,9 +5,8 @@ import (
 	"strings"
 )
 
-// MaxRedirectURIBytes bounds RedirectURI. Must match
-// `length(cast(redirect_uri AS BLOB)) BETWEEN 1 AND 512` on
-// oauth_grants_v3.redirect_uri, and fit the sealed pending request.
+// MaxRedirectURIBytes bounds RedirectURI; the guard on oauth_grants_v4.redirect_uri is wider, and the
+// limit is what the sealed pending request can carry.
 const MaxRedirectURIBytes = 512
 
 // CodeInvalidRedirectURI is the error code of ParseRedirectURI.
