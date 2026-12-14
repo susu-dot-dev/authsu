@@ -46,6 +46,18 @@ const nameMember = "name"
 
 const idPlaceholder = "{id}"
 
+// sealedDelivery ends the description of each tool that returns a secret, so the three cannot drift apart.
+const sealedDelivery = " The secret is returned sealed so it never reaches the LLM or its logs. " +
+	"1. Run `susu keygen` and pass its output as publicKey. " +
+	"2. Call this tool; the secret is in the `sealed` field of the successful response. " +
+	"3. Run `susu save <publicKey> <sealed>`; it prints an ID. " +
+	"4. Tell the user to run `susu decrypt <ID>` in their own terminal. " +
+	"NEVER try to read the plaintext yourself."
+
+// publicKeyProperty is the schema of the publicKey argument shared by the tools that return a sealed secret.
+const publicKeyProperty = `"publicKey":{"type":"string",` +
+	`"description":"The output of susu keygen: 44 base64url characters."}`
+
 // The schemas of the paging arguments shared by every list tool; the route's
 // parsers apply the bounds again.
 const (
@@ -106,13 +118,8 @@ func invitationTools() []tool {
 		},
 		{
 			name: "create_invitation", title: "Create an invitation",
-			description: "Invite users to create an account with an invitation id. The invitation is " +
-				"sealed in-transit to avoid leaking to the LLM and inference logs. Perform these steps: " +
-				"1. run `susu keygen` to generate a fresh publicKey. 2. Call create_invitation with the key " +
-				"and receive the sealed response. 3. Run `susu save <publicKey> <sealed>` to store the result." +
-				"4. Tell the user to run susu decrypt <blob id>` to view the invitation. " +
-				"NEVER attempt to view the plaintext invitation yourself, as it would compromise the secret",
-
+			description: "Invite users to create an account with an invitation id. This needs the account owner's " +
+				"approval." + sealedDelivery,
 			schema: json.RawMessage(`{"type":"object","properties":{` +
 				`"type":{"type":"string","enum":["member","admin"],` +
 				`"description":"member creates a regular account; admin creates a platform administrator."},` +
@@ -124,8 +131,7 @@ func invitationTools() []tool {
 				`"orgId":{"type":"string",` +
 				`"description":"A standard organization to join instead of getting one; needs orgRole."},` +
 				`"orgRole":{"type":"string","enum":["member","admin"],"description":"The role in orgId; needs orgId."},` +
-				`"publicKey":{"type":"string",` +
-				`"description":"The output of susu keygen: 44 base64url characters. Fresh for each call."}` +
+				publicKeyProperty +
 				`},"required":["type","numInvites","publicKey"],"additionalProperties":false}`),
 			method: http.MethodPost, path: "/api/invitation", args: bodyArguments,
 			readOnly: false, destructive: false, repeatable: false,
@@ -279,8 +285,6 @@ func memberTools() []tool {
 
 // keyTools are the tools of the caller's own API keys. Each write needs the owner's approval, so a key is only made or
 // ended with the person present, and a new key's token is returned sealed to a public key the call carries.
-//
-//nolint:funlen // the table of tools is the surface; splitting it would only scatter the tools
 func keyTools() []tool {
 	const idSchema = `"id":{"type":"string","description":"The key's id, as list_keys returns it."}`
 
@@ -307,19 +311,13 @@ func keyTools() []tool {
 		{
 			name: "create_key", title: "Create an API key",
 			description: "Create an API key for the account, with the scopes and lifetime asked for. A key is a " +
-				"credential, so this needs the account owner's approval. The token is sealed in-transit to avoid " +
-				"leaking to the LLM and inference logs. Perform these steps: 1. run `susu keygen` to generate a " +
-				"fresh publicKey. 2. Call create_key with the key and receive the sealed response. 3. Run " +
-				"`susu save <publicKey> <sealed>` to store the result. 4. Tell the user to run " +
-				"`susu decrypt <blob id>` to view the key. NEVER attempt to view the plaintext token yourself, as " +
-				"it would compromise the secret.",
+				"credential, so this needs the account owner's approval." + sealedDelivery,
 			schema: json.RawMessage(`{"type":"object","properties":{` +
 				`"name":{"type":"string","description":"What the key is for."},` +
 				`"scopes":{"type":"array","items":{"type":"string"},"maxItems":32,` +
 				`"description":"What the key may do. Leave out for the account's default scopes."},` +
 				`"lifetimeDays":{"type":"integer","minimum":1,"description":"How long it lasts. Leave out for the default."},` +
-				`"publicKey":{"type":"string",` +
-				`"description":"The output of susu keygen: 44 base64url characters. Fresh for each call."}` +
+				publicKeyProperty +
 				`},"required":["name","publicKey"],"additionalProperties":false}`),
 			method: http.MethodPost, path: "/api/key", args: bodyArguments,
 			readOnly: false, destructive: false, repeatable: false,
@@ -374,11 +372,7 @@ func agentTools() []tool {
 			name: "create_agent", title: "Create an agent",
 			description: "Create an agent and its API key, with the scopes asked for, which can be no broader than " +
 				"the credential making the call. An agent is a principal that acts for the account, so this needs " +
-				"the account owner's approval. The key's token is sealed in-transit to avoid leaking to the LLM and " +
-				"inference logs. Perform these steps: 1. run `susu keygen` to generate a fresh publicKey. 2. Call " +
-				"create_agent with the key and receive the sealed response. 3. Run `susu save <publicKey> " +
-				"<sealed>` to store the result. 4. Tell the user to run `susu decrypt <blob id>` to view the key. " +
-				"NEVER attempt to view the plaintext token yourself, as it would compromise the secret.",
+				"the account owner's approval." + sealedDelivery,
 			schema: json.RawMessage(`{"type":"object","properties":{` +
 				`"name":{"type":"string","description":"What the agent is called."},` +
 				`"labels":{"type":"array","items":{"type":"string"},"maxItems":20,"description":"Labels for the agent."},` +
@@ -389,8 +383,7 @@ func agentTools() []tool {
 				`"picture":{"type":"string","description":"sprite:<name>, monogram:<theme>:<text> or picture:<id> of one of ` +
 				`the owner's uploaded pictures."},` +
 				`"sandboxId":{"type":"string","description":"The sandbox to confine the agent to."},` +
-				`"publicKey":{"type":"string",` +
-				`"description":"The output of susu keygen: 44 base64url characters. Fresh for each call."}` +
+				publicKeyProperty +
 				`},"required":["name","publicKey"],"additionalProperties":false}`),
 			method: http.MethodPost, path: "/api/agent", args: bodyArguments,
 			readOnly: false, destructive: false, repeatable: false,
