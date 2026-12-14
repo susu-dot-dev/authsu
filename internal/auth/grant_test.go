@@ -982,6 +982,46 @@ func TestGrantAsksTheAuthResourceOfTheDeployment(t *testing.T) {
 	}
 }
 
+// TestGrantIsAcceptedForEitherIdentifierOfTheAuthResource: a token bound to the Auth resource's
+// origin or to its MCP endpoint is a token of authsu's API, the read names both, and a lookalike
+// of either is found nothing.
+func TestGrantIsAcceptedForEitherIdentifierOfTheAuthResource(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		resource string
+		want     int
+	}{
+		"the origin":                          {audience.ProductionAuth, http.StatusOK},
+		"the MCP endpoint":                    {audience.ProductionAuthMCP, http.StatusOK},
+		"the MCP endpoint with a slash":       {audience.ProductionAuthMCP + "/", http.StatusUnauthorized},
+		"the MCP endpoint of the app":         {audience.ProductionMCP, http.StatusUnauthorized},
+		"the origin of the app":               {audience.ProductionApp, http.StatusUnauthorized},
+		"the development MCP endpoint":        {audience.DevelopmentAuthMCP, http.StatusUnauthorized},
+		"the MCP endpoint in upper case":      {"https://auth.susu.dev/MCP", http.StatusUnauthorized},
+		"the origin with the endpoint's path": {audience.ProductionAuth + "/mcp/x", http.StatusUnauthorized},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			issued := r.grant(grantSpec{scope: "agent:read", agentScopes: grantAgentList(), resource: tt.resource})
+
+			rec := r.serveWith(r.grantRoutes(), "/grant-agent-read", []string{bearer(issued)}, nil)
+			if rec.Code != tt.want {
+				t.Errorf("a token for %s = %d, want %d", tt.resource, rec.Code, tt.want)
+			}
+
+			want := []string{audience.ProductionAuth, audience.ProductionAuthMCP}
+			if len(r.creds.calls) != 1 || !slices.Equal(r.creds.calls[0].identifiers, want) {
+				t.Errorf("store reads = %+v, want one naming exactly %v", r.creds.calls, want)
+			}
+		})
+	}
+}
+
 // TestGrantIsReadLiveEveryRequest: a change to the grant's scope, the agent's
 // list or the role takes effect on the next request with the same token.
 func TestGrantIsReadLiveEveryRequest(t *testing.T) {

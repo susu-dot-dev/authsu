@@ -75,8 +75,10 @@ const (
 	appIdentifiersJSON = `["https://app.susu.dev","https://app.susu.dev/mcp"]`
 
 	// resourceClassesJSON is resourceClasses as the supersession is given them.
-	resourceClassesJSON = `[["https://auth.susu.dev"],["https://app.susu.dev","https://app.susu.dev/mcp"]]`
-	oauthAuthResource   = "https://auth.susu.dev"
+	resourceClassesJSON = `[["https://auth.susu.dev","https://auth.susu.dev/mcp"],` +
+		`["https://app.susu.dev","https://app.susu.dev/mcp"]]`
+	oauthAuthResource = "https://auth.susu.dev"
+	oauthAuthMCP      = "https://auth.susu.dev/mcp"
 
 	// oauthTrustedClient is the trusted client of the production table.
 	oauthTrustedClient = "https://app.susu.dev/oauth/client.json"
@@ -156,11 +158,23 @@ func resourceClasses(tb testing.TB) [][]input.ResourceID {
 	return [][]input.ResourceID{authIdentifiers(tb), appIdentifiers(tb)}
 }
 
-// authIdentifiers is the one identifier of the production Auth resource.
+// mustAuthMCPResourceID is the production Auth resource by its MCP endpoint's identifier.
+func mustAuthMCPResourceID(tb testing.TB) input.ResourceID {
+	tb.Helper()
+
+	id, err := input.ParseResourceID(oauthAuthMCP, oauthTable)
+	if err != nil {
+		tb.Fatalf("parse resource: %v", err)
+	}
+
+	return id
+}
+
+// authIdentifiers is both identifiers of the production Auth resource.
 func authIdentifiers(tb testing.TB) []input.ResourceID {
 	tb.Helper()
 
-	return []input.ResourceID{mustAuthResourceID(tb)}
+	return []input.ResourceID{mustAuthResourceID(tb), mustAuthMCPResourceID(tb)}
 }
 
 func mustOAuthScopes(tb testing.TB, raw string) input.OAuthScopes {

@@ -26,11 +26,11 @@ The server is stateless: one request in, one response out, no session, no stream
 
 ## The credential is a key or an access token
 
-The endpoint is a door onto authsu's own API, so it takes what that API takes: an API key, or an OAuth access token issued for authsu itself. There is no resource of its own, because a token for the endpoint would be a token for nothing the endpoint does not already forward to the API, and every tool carries the caller's own header into a route that checks the audience. A browser session is refused, since the routes a tool reaches see only the `Authorization` header and a cookie would pass the endpoint and fail inside.
+The endpoint is a door onto authsu's own API, so it takes what that API takes: an API key, or an OAuth access token issued for authsu itself. The endpoint is not a resource of its own, but a second address of the API: a client configured with the endpoint is told to name that address as the resource, and a token bound to it is the same credential as one bound to the API's origin, so every tool carries the caller's own header into a route that checks the audience as it always did. A browser session is refused, since the routes a tool reaches see only the `Authorization` header and a cookie would pass the endpoint and fail inside.
 
 What a caller may do is bounded as for any credential, not by what kind it is: the role gates administrator scopes, the credential's scope and the agent's list narrow it. An outside client's token is bounded where it is used and not at consent, because the agent and the role are where the person can see and change what it may do. What a token cannot do alone is widen authority or end a credential: those need the owner's approval ([approval_design.md](approval_design.md)).
 
-The endpoint publishes the protected resource metadata that tells a harness which authorization server to ask, and answers a request with no credential with a challenge that points at it. The resource and the authorization server are the same service, so a harness finds both from the one address it was given. The resource it names is the audience a token is issued for, which is not always the address the service is served from.
+The endpoint publishes the protected resource metadata that tells a harness which authorization server to ask, and answers a request with no credential with a challenge that points at it. The resource and the authorization server are the same service, so a harness finds both from the one address it was given. A harness checks that the resource a document names is the address it was configured with, and the standard requires the document's resource to be the identifier its own address was built from, so the endpoint publishes one document per address, each naming itself, rather than one document that is right for only one of them.
 
 A static key remains the choice for a harness that cannot run a browser flow.
 
@@ -67,7 +67,7 @@ There is no route either. An invitation that names no organization already gives
 ## What is deliberately not here
 
 - **A tool that mirrors every route.** A tool needs a conversational reason.
-- **A resource of the endpoint's own.** The audience is the API.
+- **A resource of the endpoint's own.** The endpoint is an address of the API, not a third audience with a scope vocabulary of its own.
 - **A tool list that depends on the caller.** The route decides, and a list that hid tools would be a second rule to keep in step.
 - **Session cookies.** The routes behind a tool cannot see them.
 - **Tools that hold their own authorization logic.** The route is the only rule.

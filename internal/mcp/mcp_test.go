@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,33 +41,39 @@ func TestEndpointIsDeclared(t *testing.T) {
 	}
 }
 
-// TestMetadataIsDeclared: the resource metadata is open to anyone, takes no body, and is the one
+// TestMetadataIsDeclared: each resource metadata document is open to anyone, takes no body, and is a
 // path the endpoint publishes to any origin.
 func TestMetadataIsDeclared(t *testing.T) {
 	t.Parallel()
 
 	routes := mcp.Routes(mcp.Deps{Do: newHarness(t).rest.do, Resources: audience.Select})
-	if len(routes) != 2 {
-		t.Fatalf("%d routes, want the endpoint and its metadata", len(routes))
+	if len(routes) != 3 {
+		t.Fatalf("%d routes, want the endpoint and its two metadata documents", len(routes))
 	}
 
-	metadata := routes[1]
+	for i, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		metadata := routes[i+1]
 
-	got := map[string]bool{
-		"GET":           metadata.Method == http.MethodGet,
-		"the path":      metadata.Path == "/.well-known/oauth-protected-resource",
-		"no credential": metadata.Credential == auth.None,
-		"no access":     metadata.Access == auth.Access{},
-		"a handler":     metadata.Handle != nil,
-		"no challenge":  metadata.Challenge == nil,
-		"a small limit": metadata.MaxBody == mcp.MaxDiscoveryBody,
-		"to be public":  len(mcp.PublicPaths()) == 1 && mcp.PublicPaths()[0] == metadata.Path,
-	}
-
-	for what, ok := range got {
-		if !ok {
-			t.Errorf("the metadata does not declare %s: %+v", what, metadata)
+		got := map[string]bool{
+			"GET":           metadata.Method == http.MethodGet,
+			"the path":      metadata.Path == path,
+			"no credential": metadata.Credential == auth.None,
+			"no access":     metadata.Access == auth.Access{},
+			"a handler":     metadata.Handle != nil,
+			"no challenge":  metadata.Challenge == nil,
+			"a small limit": metadata.MaxBody == mcp.MaxDiscoveryBody,
+			"to be public":  slices.Contains(mcp.PublicPaths(), metadata.Path),
 		}
+
+		for what, ok := range got {
+			if !ok {
+				t.Errorf("the metadata at %s does not declare %s: %+v", path, what, metadata)
+			}
+		}
+	}
+
+	if len(mcp.PublicPaths()) != 2 {
+		t.Errorf("public paths = %v, want exactly the two metadata documents", mcp.PublicPaths())
 	}
 }
 
@@ -102,7 +109,7 @@ const (
 	// developmentOrigin is the origin of the development table.
 	developmentOrigin = "http://localhost:8787"
 	// metadataChallenge is the WWW-Authenticate value of a 401 under apiOrigin.
-	metadataChallenge = `Bearer resource_metadata="` + apiOrigin + `/.well-known/oauth-protected-resource"`
+	metadataChallenge = `Bearer resource_metadata="` + apiOrigin + `/.well-known/oauth-protected-resource/mcp"`
 	// pingMessage is a message that needs no tool.
 	pingMessage = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
 	// absentKey is a well-formed key no one holds.
@@ -228,10 +235,10 @@ func TestRefusalsAfterAuthenticationCarryNoChallenge(t *testing.T) {
 	}
 }
 
-// TestResourceMetadata is the RFC 9728 document: the resource is authsu's own API as a token names it
-// as its audience, and the authorization server is the issuer, the origin the service is served from.
-// The two are the same text only in development; in production the audience is the service's name and
-// the issuer is wherever it is deployed.
+// TestResourceMetadata is the RFC 9728 document: the resource is the identifier of authsu's own API
+// the document was asked for (RFC 9728 section 3.3), the origin at the root and the endpoint's address
+// at the endpoint's path, and the authorization server is the issuer, the origin the service is served
+// from. The issuer and the resource are the same text only in development.
 func TestResourceMetadata(t *testing.T) {
 	t.Parallel()
 
@@ -242,18 +249,30 @@ func TestResourceMetadata(t *testing.T) {
 		"agent:read", "agent:create", "agent:update", "agent:revoke",
 	}
 
+	document := func(resource, issuer string) map[string]any {
+		return map[string]any{
+			"resource": resource, "authorization_servers": []any{issuer},
+			"scopes_supported": wantScopes, "bearer_methods_supported": []any{"header"},
+		}
+	}
+
 	tests := map[string]struct {
 		origin string
+		path   string
 		want   map[string]any
 	}{
-		"production": {apiOrigin, map[string]any{
-			"resource": audience.ProductionAuth, "authorization_servers": []any{apiOrigin},
-			"scopes_supported": wantScopes, "bearer_methods_supported": []any{"header"},
-		}},
-		"development": {developmentOrigin, map[string]any{
-			"resource": developmentOrigin, "authorization_servers": []any{developmentOrigin},
-			"scopes_supported": wantScopes, "bearer_methods_supported": []any{"header"},
-		}},
+		"production, by origin": {
+			apiOrigin, mcp.PathResourceMetadata, document(audience.ProductionAuth, apiOrigin),
+		},
+		"production, by the endpoint": {
+			apiOrigin, mcp.PathEndpointMetadata, document(audience.ProductionAuthMCP, apiOrigin),
+		},
+		"development, by origin": {
+			developmentOrigin, mcp.PathResourceMetadata, document(developmentOrigin, developmentOrigin),
+		},
+		"development, by the endpoint": {
+			developmentOrigin, mcp.PathEndpointMetadata, document(developmentOrigin+"/mcp", developmentOrigin),
+		},
 	}
 
 	for name, tt := range tests {
@@ -263,7 +282,7 @@ func TestResourceMetadata(t *testing.T) {
 			harn := newHarness(t)
 			harn.env[config.VarAPIOrigin] = tt.origin
 
-			rec := harn.do(request{method: http.MethodGet, path: mcp.PathResourceMetadata})
+			rec := harn.do(request{method: http.MethodGet, path: tt.path})
 
 			if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != jsonType {
 				t.Fatalf("= %d %v: %s", rec.Code, rec.Header(), rec.Body.String())
@@ -281,47 +300,49 @@ func TestResourceMetadata(t *testing.T) {
 }
 
 // TestResourceMetadataIsOnlyTheDocument: it takes no credential, so one is never read, and it
-// answers only GET.
+// answers only GET, at either path.
 func TestResourceMetadataIsOnlyTheDocument(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a credential is not read", func(t *testing.T) {
-		t.Parallel()
-
-		harn := newHarness(t)
-		rec := harn.do(request{
-			method: http.MethodGet, path: mcp.PathResourceMetadata,
-			authorization: "Bearer susu_key_" + strings.Repeat("A", 43), cookie: harn.session(),
-		})
-
-		if rec.Code != http.StatusOK {
-			t.Errorf("= %d, want 200", rec.Code)
-		}
-	})
-
-	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-		t.Run(method, func(t *testing.T) {
+	for _, path := range []string{mcp.PathResourceMetadata, mcp.PathEndpointMetadata} {
+		t.Run(path+": a credential is not read", func(t *testing.T) {
 			t.Parallel()
 
-			rec := newHarness(t).do(request{method: method, path: mcp.PathResourceMetadata, contentType: jsonType})
+			harn := newHarness(t)
+			rec := harn.do(request{
+				method: http.MethodGet, path: path,
+				authorization: "Bearer susu_key_" + strings.Repeat("A", 43), cookie: harn.session(),
+			})
 
-			if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET" {
-				t.Errorf("= %d Allow %q, want 405 allowing GET", rec.Code, rec.Header().Get("Allow"))
+			if rec.Code != http.StatusOK {
+				t.Errorf("= %d, want 200", rec.Code)
+			}
+		})
+
+		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			t.Run(path+": "+method, func(t *testing.T) {
+				t.Parallel()
+
+				rec := newHarness(t).do(request{method: method, path: path, contentType: jsonType})
+
+				if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET" {
+					t.Errorf("= %d Allow %q, want 405 allowing GET", rec.Code, rec.Header().Get("Allow"))
+				}
+			})
+		}
+
+		t.Run(path+": an unconfigured deployment is 503", func(t *testing.T) {
+			t.Parallel()
+
+			harn := newHarness(t)
+			delete(harn.env, config.SecretHMAC)
+
+			rec := harn.do(request{method: http.MethodGet, path: path})
+			if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "not_configured") {
+				t.Errorf("= %d %s, want 503 not_configured", rec.Code, rec.Body.String())
 			}
 		})
 	}
-
-	t.Run("an unconfigured deployment is 503", func(t *testing.T) {
-		t.Parallel()
-
-		harn := newHarness(t)
-		delete(harn.env, config.SecretHMAC)
-
-		rec := harn.do(request{method: http.MethodGet, path: mcp.PathResourceMetadata})
-		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "not_configured") {
-			t.Errorf("= %d %s, want 503 not_configured", rec.Code, rec.Body.String())
-		}
-	})
 }
 
 // TestRequestsTheBoundaryRefuses: the method, the media type and the size are

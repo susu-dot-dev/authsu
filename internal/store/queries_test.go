@@ -873,7 +873,7 @@ func coreOperations(t *testing.T) map[string]func(*store.Store) {
 			_, _, _ = s.IntrospectAccessToken(ctx, mustAccessToken(t, 3), appIdentifiers(t), farthest)
 		},
 		"ResolveAPIAccessToken": func(s *store.Store) {
-			_, _, _ = s.ResolveAPIAccessToken(ctx, mustAccessToken(t, 3), mustAuthResourceID(t), farthest)
+			_, _, _ = s.ResolveAPIAccessToken(ctx, mustAccessToken(t, 3), authIdentifiers(t), farthest)
 		},
 		"ResolveAccessToken": func(s *store.Store) {
 			_, _, _ = s.ResolveAccessToken(ctx, mustAccessToken(t, 3), farthest)

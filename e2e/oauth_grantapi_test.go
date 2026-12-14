@@ -51,9 +51,18 @@ func agentHeldToken(t *testing.T, session string, agentScopes []string) (string,
 func agentHeldTokenFor(t *testing.T, session, tokenScopes string, agentScopes []string) (string, string) {
 	t.Helper()
 
+	return agentHeldTokenAt(t, session, oauthAuthResource, tokenScopes, agentScopes)
+}
+
+// agentHeldTokenAt is agentHeldTokenFor for a grant that names the identifier of authsu's own API as
+// its resource.
+func agentHeldTokenAt(t *testing.T, session, resource, tokenScopes string, agentScopes []string) (string, string) {
+	t.Helper()
+
 	client := newOAuthClient(t)
 	pair := newPKCE()
 	query := authLoginQuery(client, pair, tokenScopes)
+	query.Set(paramResource, resource)
 
 	pending := pendingOf(t, authorize(t, query))
 	choice := newAgentChoiceWith("api bot", "robot", agentScopes)

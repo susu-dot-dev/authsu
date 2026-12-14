@@ -1194,7 +1194,7 @@ func (d testDB) exchange(
 func (d testDB) live(t *testing.T, token input.AccessToken, at time.Time) bool {
 	t.Helper()
 
-	_, found, err := d.store().ResolveAPIAccessToken(t.Context(), token, mustAuthResourceID(t), at)
+	_, found, err := d.store().ResolveAPIAccessToken(t.Context(), token, authIdentifiers(t), at)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -1438,7 +1438,7 @@ func TestExchangedTokenAtTheAPIAndIntrospection(t *testing.T) {
 func (d testDB) holdsResolution(t *testing.T, issued input.AccessToken, agent string) {
 	t.Helper()
 
-	active, found, err := d.store().ResolveAPIAccessToken(t.Context(), issued, mustAuthResourceID(t), now)
+	active, found, err := d.store().ResolveAPIAccessToken(t.Context(), issued, authIdentifiers(t), now)
 	if err != nil || !found {
 		t.Fatalf("resolve = %+v, %v, %v", active, found, err)
 	}
@@ -1513,7 +1513,7 @@ func (d testDB) holdsNotForOtherResources(t *testing.T, token input.AccessToken)
 		t.Fatal(err)
 	}
 
-	_, found, err := d.store().ResolveAPIAccessToken(t.Context(), token, other, now)
+	_, found, err := d.store().ResolveAPIAccessToken(t.Context(), token, []input.ResourceID{other}, now)
 	if err != nil || found {
 		t.Errorf("an exchanged token resolved for a resource it is not for: %v, %v", found, err)
 	}
@@ -1924,6 +1924,62 @@ func TestDeletingAGrantDeletesItsExchangedTokens(t *testing.T) {
 	world.foreignKeysAreClean()
 }
 
+func firstAuthIdentifier(tb testing.TB) []input.ResourceID {
+	tb.Helper()
+
+	return authIdentifiers(tb)[:1]
+}
+
+func lastAuthIdentifier(tb testing.TB) []input.ResourceID {
+	tb.Helper()
+
+	return authIdentifiers(tb)[1:]
+}
+
+func noIdentifiers(testing.TB) []input.ResourceID { return nil }
+
+// TestResolveAPIAccessTokenByEitherAuthIdentifier holds, on the real schema, that a token bound to
+// either identifier of the Auth resource is a credential at the API, that the read names the
+// identifiers it is given and no others, and that the App's token is not one.
+func TestResolveAPIAccessTokenByEitherAuthIdentifier(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		resource string
+		asked    func(testing.TB) []input.ResourceID
+		want     bool
+	}{
+		{"bound to the origin", oauthAuthResource, authIdentifiers, true},
+		{"bound to the MCP endpoint", oauthAuthMCP, authIdentifiers, true},
+		{"bound to the MCP endpoint, asked for the origin alone", oauthAuthMCP, firstAuthIdentifier, false},
+		{"bound to the origin, asked for the MCP endpoint alone", oauthAuthResource, lastAuthIdentifier, false},
+		{"bound to the App's MCP endpoint", oauthMCPResource, authIdentifiers, false},
+		{"bound to the App's origin", oauthAppResource, authIdentifiers, false},
+		{"asked for nothing", oauthAuthResource, noIdentifiers, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			world := newExchangeWorld(t)
+
+			issued, err := world.exchange(t, world.userToken, appIdentifiers(t), mustAuthResourceID(t), 60, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			world.must("UPDATE oauth_access_tokens_v3 SET resource = ? WHERE exchanged = 1", tt.resource)
+
+			_, found, err := world.store().ResolveAPIAccessToken(t.Context(), issued, tt.asked(t), now)
+			if err != nil || found != tt.want {
+				t.Errorf("found = %v, %v; want %v", found, err, tt.want)
+			}
+		})
+	}
+}
+
 // TestUserInfoReadsOnTheRealSchema holds what UserInfo's two reads find: any
 // resource at ResolveAccessToken, only the Auth resource's at
 // ResolveAPIAccessToken.
@@ -1967,7 +2023,7 @@ func TestUserInfoReadsOnTheRealSchema(t *testing.T) {
 					everything, tt.agent, sqOrg, tt.wantScope)
 			}
 
-			api, atAPI, err := world.store().ResolveAPIAccessToken(t.Context(), tt.token, mustAuthResourceID(t), now)
+			api, atAPI, err := world.store().ResolveAPIAccessToken(t.Context(), tt.token, authIdentifiers(t), now)
 			if err != nil || atAPI != tt.forAPI {
 				t.Fatalf("ResolveAPIAccessToken = %+v, %v, %v; want found %t", api, atAPI, err, tt.forAPI)
 			}

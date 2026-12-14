@@ -23,9 +23,14 @@ import (
 // Path is the endpoint.
 const Path = "/mcp"
 
-// PathResourceMetadata is the protected resource metadata (RFC 9728) of the
-// endpoint. The resource is authsu's own API, so it is served at the root.
-const PathResourceMetadata = "/.well-known/oauth-protected-resource"
+// PathResourceMetadata is the protected resource metadata (RFC 9728) of authsu's
+// API, by its origin. PathEndpointMetadata is that of the endpoint: the well-known
+// path with the endpoint's path appended (RFC 9728 section 3.1), which a client
+// that was given the endpoint's address asks for first.
+const (
+	PathResourceMetadata = "/.well-known/oauth-protected-resource"
+	PathEndpointMetadata = PathResourceMetadata + Path
+)
 
 // MaxDiscoveryBody caps the request to the metadata, which reads no body.
 const MaxDiscoveryBody = 1 << 10
@@ -63,7 +68,7 @@ type Deps struct {
 // PublicPaths are the exact paths that get the credential-less CORS policy
 // (httpapi.CORS): the resource metadata, which a browser-based client reads
 // from any origin. The endpoint itself keeps the credentialed policy.
-func PublicPaths() []string { return []string{PathResourceMetadata} }
+func PublicPaths() []string { return []string{PathResourceMetadata, PathEndpointMetadata} }
 
 // Routes returns the endpoint and its resource metadata. It panics on a missing dependency.
 func Routes(deps Deps) []auth.Route {
@@ -80,14 +85,20 @@ func Routes(deps Deps) []auth.Route {
 		},
 		{
 			Method: http.MethodGet, Path: PathResourceMetadata, MaxBody: MaxDiscoveryBody, Credential: auth.None,
-			Handle: h.resourceMetadata,
+			Handle: h.resourceMetadata(audience.Table.Auth),
+		},
+		{
+			Method: http.MethodGet, Path: PathEndpointMetadata, MaxBody: MaxDiscoveryBody, Credential: auth.None,
+			Handle: h.resourceMetadata(audience.Table.AuthMCP),
 		},
 	}
 }
 
 // resourceMetadata is the RFC 9728 document. Its resource is the identifier of
-// authsu's own API, the audience of every token this endpoint accepts, and its
-// authorization server is the issuer of those tokens.
+// authsu's own API that the document was asked for, which RFC 9728 section 3.3
+// requires to be the one the well-known address was built from, and its
+// authorization server is the issuer of the tokens. Either identifier is the same
+// resource, so a token bound to either is accepted at the endpoint.
 //
 //nolint:tagliatelle // RFC 9728 names the members, in snake case
 type resourceMetadata struct {
@@ -97,19 +108,24 @@ type resourceMetadata struct {
 	BearerMethodsSupported []string `json:"bearer_methods_supported"`
 }
 
-func (h *handlers) resourceMetadata(call *auth.Call) result.Result[httpapi.Response] {
-	return result.Of(call.Config()).
-		Map(func(cfg config.Config) httpapi.Response {
-			scopes := make([]string, 0, len(toolScopes()))
-			for _, name := range toolScopes() {
-				scopes = append(scopes, string(name))
-			}
+// resourceMetadata answers the metadata for the identifier that name selects.
+func (h *handlers) resourceMetadata(
+	name func(audience.Table) audience.Resource,
+) func(*auth.Call) result.Result[httpapi.Response] {
+	return func(call *auth.Call) result.Result[httpapi.Response] {
+		return result.Of(call.Config()).
+			Map(func(cfg config.Config) httpapi.Response {
+				scopes := make([]string, 0, len(toolScopes()))
+				for _, scopeName := range toolScopes() {
+					scopes = append(scopes, string(scopeName))
+				}
 
-			return httpapi.JSON(http.StatusOK, resourceMetadata{
-				Resource: h.resources(cfg.API.String).Auth().String(), AuthorizationServers: []string{cfg.API.String},
-				ScopesSupported: scopes, BearerMethodsSupported: []string{"header"},
+				return httpapi.JSON(http.StatusOK, resourceMetadata{
+					Resource: name(h.resources(cfg.API.String)).String(), AuthorizationServers: []string{cfg.API.String},
+					ScopesSupported: scopes, BearerMethodsSupported: []string{"header"},
+				})
 			})
-		})
+	}
 }
 
 // toolScopes are the scopes the tools need that an access token may hold: what the
@@ -127,7 +143,7 @@ func toolScopes() []scope.Scope {
 }
 
 // challenge is the WWW-Authenticate value of a 401 at the endpoint: Bearer, with
-// the location of the resource metadata (RFC 9728 section 5.1). It is the same
+// the location of the endpoint's resource metadata (RFC 9728 section 5.1). It is the same
 // whether no credential was sent or one was refused, so it is no oracle.
 func challenge(getenv func(string) string) string {
 	origin, err := config.ParseOrigin(getenv(config.VarAPIOrigin))
@@ -135,7 +151,7 @@ func challenge(getenv func(string) string) string {
 		return "Bearer"
 	}
 
-	return `Bearer resource_metadata="` + origin.String + PathResourceMetadata + `"`
+	return `Bearer resource_metadata="` + origin.String + PathEndpointMetadata + `"`
 }
 
 type handlers struct {

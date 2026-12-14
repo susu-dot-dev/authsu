@@ -473,12 +473,8 @@ WHERE s.hash = ?1
   AND u.revoked_at IS NULL
   AND ` + agentLiveOrAbsent
 
-//nolint:gosec // SQL naming the token's resource column, not a credential
-const tokenForResource = `
-  AND t.resource = ?4`
-
-// tokenForAnyOf is tokenForResource for a resource with several identifiers: ?4 is
-// a JSON array of them, and the token's own resource must be one.
+// tokenForAnyOf requires the token's own resource to be one of the identifiers of
+// one resource: ?4 is a JSON array of them.
 //
 //nolint:gosec // SQL naming the token's resource column, not a credential
 const tokenForAnyOf = `
@@ -575,13 +571,14 @@ func identifiersJSON(identifiers []input.ResourceID) string {
 }
 
 // resolveAPIAccessTokenQuery reads an access token as a credential of authsu's own
-// API: every condition of introspectQuery, with the token's own resource exactly
-// the Auth resource. A token for another audience has no row, as if unknown.
+// API: every condition of introspectQuery, with the token's own resource one of
+// the Auth resource's identifiers (?4). A token for another audience has no row,
+// as if unknown.
 const resolveAPIAccessTokenQuery = `
 SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id,
        g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope,
        a.sandbox_id AS sandbox_id
-` + liveAccessTokenConditions + tokenForResource
+` + liveAccessTokenConditions + tokenForAnyOf
 
 // ActiveOAuthAccess is an OAuth access token that may be used at authsu's own API,
 // every field read now.
@@ -608,16 +605,16 @@ type ActiveOAuthAccess struct {
 }
 
 // ResolveAPIAccessToken reads the access token as a credential of authsu's own API
-// if it is live at now and for exactly the Auth resource. It reports false for
-// any unusable token without saying why.
+// if it is live at now and for one of the identifiers of the Auth resource. It
+// reports false for any unusable token without saying why.
 func (s *Store) ResolveAPIAccessToken(
-	ctx context.Context, token input.AccessToken, auth input.ResourceID, now time.Time,
+	ctx context.Context, token input.AccessToken, auth []input.ResourceID, now time.Time,
 ) (ActiveOAuthAccess, bool, error) {
 	o := op{failed: CodeSessionVerifyFailed, rejected: CodeSessionVerifyRejected, description: sessionsDescription}
 
 	return find(ctx, s, o,
 		Statement{Query: resolveAPIAccessTokenQuery, Args: []any{
-			token.Hash(), KindOAuthAccess, now.Unix(), auth.String(), KindOAuthGrant,
+			token.Hash(), KindOAuthAccess, now.Unix(), identifiersJSON(auth), KindOAuthGrant,
 		}},
 		readActiveOAuthAccess)
 }

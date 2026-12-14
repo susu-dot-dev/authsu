@@ -31,7 +31,7 @@ const (
 )
 
 // Resource identifies one of the two resources by one of its identifiers: an
-// audience, as an absolute URI. The zero Resource is no resource. The Pages app
+// audience, as an absolute URI. The zero Resource is no resource. Each resource
 // has two identifiers, its origin and its MCP endpoint, which are the same
 // resource: they share a kind, so scopes, defaults and name never tell them apart.
 type Resource struct {
@@ -41,15 +41,18 @@ type Resource struct {
 
 // The resources and trusted client of each table.
 const (
-	// ProductionAuth and ProductionApp are the production table's resources.
-	ProductionAuth = "https://auth.susu.dev"
-	ProductionApp  = "https://app.susu.dev"
-	ProductionMCP  = ProductionApp + "/mcp"
+	// ProductionAuth and ProductionApp are the production table's resources, each
+	// also identified by its MCP endpoint.
+	ProductionAuth    = "https://auth.susu.dev"
+	ProductionAuthMCP = ProductionAuth + "/mcp"
+	ProductionApp     = "https://app.susu.dev"
+	ProductionMCP     = ProductionApp + "/mcp"
 
 	// DevelopmentAuth and DevelopmentApp are the development table's resources.
-	DevelopmentAuth = "http://localhost:8787"
-	DevelopmentApp  = "http://localhost:9894"
-	DevelopmentMCP  = DevelopmentApp + "/mcp"
+	DevelopmentAuth    = "http://localhost:8787"
+	DevelopmentAuthMCP = DevelopmentAuth + "/mcp"
+	DevelopmentApp     = "http://localhost:9894"
+	DevelopmentMCP     = DevelopmentApp + "/mcp"
 
 	// ProductionClientID and DevelopmentClientID are the trusted client of each
 	// table.
@@ -66,6 +69,7 @@ const (
 type Table struct {
 	development bool
 	auth, app   Resource
+	authMCP     Resource
 	appMCP      Resource
 	trusted     string
 }
@@ -78,6 +82,7 @@ func Select(apiOrigin string) Table {
 		return Table{
 			development: true,
 			auth:        Resource{kind: KindAuth, uri: DevelopmentAuth},
+			authMCP:     Resource{kind: KindAuth, uri: DevelopmentAuthMCP},
 			app:         Resource{kind: KindApp, uri: DevelopmentApp},
 			appMCP:      Resource{kind: KindApp, uri: DevelopmentMCP},
 			trusted:     DevelopmentClientID,
@@ -86,6 +91,7 @@ func Select(apiOrigin string) Table {
 
 	return Table{
 		auth:    Resource{kind: KindAuth, uri: ProductionAuth},
+		authMCP: Resource{kind: KindAuth, uri: ProductionAuthMCP},
 		app:     Resource{kind: KindApp, uri: ProductionApp},
 		appMCP:  Resource{kind: KindApp, uri: ProductionMCP},
 		trusted: ProductionClientID,
@@ -95,8 +101,12 @@ func Select(apiOrigin string) Table {
 // Development reports whether this is the development table.
 func (t Table) Development() bool { return t.development }
 
-// Auth returns the table's resource of authsu's own API.
+// Auth returns the table's resource of authsu's own API, by its origin: the
+// canonical identifier, which is the audience a token exchange issues.
 func (t Table) Auth() Resource { return t.auth }
+
+// AuthMCP returns authsu's own API, by the address of its MCP endpoint.
+func (t Table) AuthMCP() Resource { return t.authMCP }
 
 // App returns the Pages application, by its origin.
 func (t Table) App() Resource { return t.app }
@@ -104,25 +114,26 @@ func (t Table) App() Resource { return t.app }
 // AppMCP returns the Pages application, by the address of its MCP endpoint.
 func (t Table) AppMCP() Resource { return t.appMCP }
 
-// Resources returns every identifier of every resource, Auth's first, then the
-// App's origin, then the App's MCP endpoint. It is empty for the zero Table.
+// Resources returns every identifier of every resource: Auth's origin, Auth's MCP
+// endpoint, the App's origin, then the App's MCP endpoint. It is empty for the zero
+// Table.
 func (t Table) Resources() []Resource {
 	if t.auth == (Resource{}) {
 		return []Resource{}
 	}
 
-	return []Resource{t.auth, t.app, t.appMCP}
+	return []Resource{t.auth, t.authMCP, t.app, t.appMCP}
 }
 
 // Classes returns the identifiers of every resource, grouped by the resource they
-// name: Auth's, then the App's origin and its MCP endpoint. It is empty for the
+// name: Auth's origin and its MCP endpoint, then the App's. It is empty for the
 // zero Table.
 func (t Table) Classes() [][]Resource {
 	if t.auth == (Resource{}) {
 		return [][]Resource{}
 	}
 
-	return [][]Resource{{t.auth}, {t.app, t.appMCP}}
+	return [][]Resource{{t.auth, t.authMCP}, {t.app, t.appMCP}}
 }
 
 // Identifiers returns every identifier of the resource r is an identifier of, r's

@@ -349,7 +349,7 @@ func (f *fakeCredentials) ResolveAPIKey(
 
 // ResolveAPIAccessToken answers for an active grant's access token.
 func (f *fakeCredentials) ResolveAPIAccessToken(
-	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
+	_ context.Context, token input.AccessToken, _ []input.ResourceID, _ time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
 	row, found := f.grants[token.String()]
 

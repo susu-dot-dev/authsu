@@ -99,7 +99,7 @@ func (f *fakeCredentials) ResolveAPIKey(
 // ResolveAPIAccessToken answers for an active OAuth access token of the Auth
 // resource, the only kind the boundary asks for.
 func (f *fakeCredentials) ResolveAPIAccessToken(
-	_ context.Context, token input.AccessToken, _ input.ResourceID, _ time.Time,
+	_ context.Context, token input.AccessToken, _ []input.ResourceID, _ time.Time,
 ) (store.ActiveOAuthAccess, bool, error) {
 	row, found := f.tokens[token.String()]
 

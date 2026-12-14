@@ -228,3 +228,68 @@ func TestANewerGrantForEitherIdentifierSupersedesAnOlderForEither(t *testing.T) 
 		})
 	}
 }
+
+// TestEitherIdentifierOfAuthsuIsATokenForItsAPI: a client that names authsu's MCP endpoint as the
+// resource (as one told so by the protected resource metadata does) is granted authsu's scopes, the
+// token is bound to that identifier, and the token is a credential at authsu's API as one for the
+// origin is. It is no token of the App's.
+func TestEitherIdentifierOfAuthsuIsATokenForItsAPI(t *testing.T) {
+	t.Parallel()
+
+	for _, identifier := range []string{authResourceURL, authMCPResourceURL} {
+		t.Run(identifier, func(t *testing.T) {
+			t.Parallel()
+
+			r, tokens := mcpGrantRig(t, identifier, "org:read")
+
+			if !r.activeAt(tokens.access, authResourceURL) {
+				t.Errorf("a token for %s is no credential at authsu's API", identifier)
+			}
+
+			if r.active(tokens.access) {
+				t.Errorf("a token for %s is live at the App's introspection", identifier)
+			}
+
+			refreshed := wantTokens(t, r.postForm(oauth.PathToken, withParams(refreshForm(tokens.refresh), setParam("resource", identifier))))
+			if !r.activeAt(refreshed.access, authResourceURL) {
+				t.Errorf("a refreshed token for %s is no credential at authsu's API", identifier)
+			}
+		})
+	}
+}
+
+// TestAGrantIsRefreshedForAuthsusOwnIdentifierOnly: as for the App, the other identifier of the
+// same resource is another target.
+func TestAGrantIsRefreshedForAuthsusOwnIdentifierOnly(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		granted, named string
+		ok             bool
+	}{
+		"the MCP endpoint, named":            {authMCPResourceURL, authMCPResourceURL, true},
+		"the origin, named":                  {authResourceURL, authResourceURL, true},
+		"the MCP endpoint, the origin named": {authMCPResourceURL, authResourceURL, false},
+		"the origin, the MCP endpoint named": {authResourceURL, authMCPResourceURL, false},
+		"the MCP endpoint, the App named":    {authMCPResourceURL, mcpResourceURL, false},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r, tokens := mcpGrantRig(t, tt.granted, "org:read")
+
+			rec := r.postForm(oauth.PathToken, withParams(refreshForm(tokens.refresh), setParam("resource", tt.named)))
+			if !tt.ok {
+				wantOAuthError(t, rec, http.StatusBadRequest, codeInvalidTarget)
+
+				return
+			}
+
+			if !r.activeAt(wantTokens(t, rec).access, authResourceURL) {
+				t.Errorf("the token refreshed for %s is no credential at authsu's API", tt.named)
+			}
+		})
+	}
+}
