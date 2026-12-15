@@ -32,7 +32,7 @@ const (
 
 	// allowedScopes is the allow-list as a scope parameter, in the order
 	// oauth.ExchangeScopes gives.
-	allowedScopes = "org:read directory:read"
+	allowedScopes = "org:read directory:read agent:read agent:update profile:read profile:update sandbox:revoke"
 )
 
 // exchangeRig is a rig with one live trusted-client login: the user's access token,
@@ -642,15 +642,18 @@ func TestExchangeScopes(t *testing.T) {
 	}
 }
 
-// TestExchangeAllowList: every name is a scope of Auth and none of the App's, and none creates,
-// changes or revokes.
+// TestExchangeAllowList: every name is a scope of Auth, and none creates a credential or is an admin scope.
 func TestExchangeAllowList(t *testing.T) {
 	t.Parallel()
 
 	got := oauth.ExchangeScopes()
 
-	if !slices.Equal(got, []scope.Scope{scope.OrgRead, scope.DirectoryRead}) {
-		t.Errorf("ExchangeScopes() = %v", got)
+	want := []scope.Scope{
+		scope.OrgRead, scope.DirectoryRead, scope.AgentRead, scope.AgentUpdate,
+		scope.ProfileRead, scope.ProfileUpdate, scope.SandboxRevoke,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ExchangeScopes() = %v, want %v", got, want)
 	}
 
 	err := audience.Check(audience.Select(apiOrigin).Auth(), got)
@@ -659,15 +662,7 @@ func TestExchangeAllowList(t *testing.T) {
 	}
 
 	for _, name := range got {
-		if owner, _ := audience.Owner(name); owner == audience.KindApp {
-			t.Errorf("%s is a scope of the App resource", name)
-		}
-
-		for _, action := range []string{":create", ":update", ":revoke", ":share", ":write"} {
-			if strings.HasSuffix(string(name), action) {
-				t.Errorf("%s changes state; the allow-list only reads", name)
-			}
-		}
+		wantNotAuthority(t, name)
 	}
 
 	// The OpenID Connect scopes are no part of it: who the person is comes from UserInfo.
@@ -682,6 +677,25 @@ func TestExchangeAllowList(t *testing.T) {
 
 	if oauth.ExchangeScopes()[0] != scope.OrgRead {
 		t.Error("ExchangeScopes() shares storage between calls")
+	}
+}
+
+// wantNotAuthority holds that an exchanged token carries no App scope, admin scope, or scope that creates authority.
+func wantNotAuthority(t *testing.T, name scope.Scope) {
+	t.Helper()
+
+	if owner, _ := audience.Owner(name); owner == audience.KindApp {
+		t.Errorf("%s is a scope of the App resource", name)
+	}
+
+	if scope.IsAdmin(name) {
+		t.Errorf("%s is an admin scope", name)
+	}
+
+	for _, action := range []string{":create", ":share", ":write"} {
+		if strings.HasSuffix(string(name), action) {
+			t.Errorf("%s creates or shares; the allow-list does not", name)
+		}
 	}
 }
 
@@ -902,7 +916,7 @@ func TestExchangeIssuedTokenAudience(t *testing.T) {
 
 	// At authsu's API the token resolves, and carries the scopes of the exchange
 	// that are authsu's own.
-	wantProbes(t, r.rig, issued, []string{string(scope.OrgRead), string(scope.DirectoryRead)}, "", "")
+	wantProbes(t, r.rig, issued, strings.Fields(allowedScopes), "", "")
 
 	// The subject is no credential of the API: refused as unauthenticated, never as lacking a
 	// scope, which would say it is live.
@@ -1110,7 +1124,7 @@ func TestExchangedTokenIsBoundedByTheAgent(t *testing.T) {
 				}
 			}
 
-			wantProbes(t, r, token, tt.allowed, scopeResponse(tt.ask), tt.agent)
+			wantProbes(t, r, token, tt.ceiling(), scopeResponse(tt.ask), tt.agent)
 		})
 	}
 }
@@ -1121,31 +1135,44 @@ type agentCeilingCase struct {
 	ask string
 	// agent is the agent's stored list when the token is used.
 	agent string
-	// allowed are the probes that answer 204, and every other answers 403.
-	allowed []string
 }
 
 // agentCeilingCases are the lists an agent may hold when a token issued by the
-// exchange is used.
+// exchange is used. The token answers its own list narrowed by the agent's.
 func agentCeilingCases() map[string]agentCeilingCase {
-	both := []string{string(scope.OrgRead), string(scope.DirectoryRead)}
-	orgOnly, directoryOnly := both[:1], both[1:]
-
 	return map[string]agentCeilingCase{
-		"the agent holds the allow-list": {"", `["org:read","directory:read"]`, both},
-		"the agent holds more than the token": {
-			"", `["org:read","directory:read","agent:read","agent:create"]`, both,
-		},
-		"the agent holds every scope":                    {"", `["default:session"]`, both},
-		"the agent is cut to org:read":                   {"", `["org:read"]`, orgOnly},
-		"the agent is cut to directory:read":             {"", `["directory:read"]`, directoryOnly},
-		"the agent is cut to a scope outside the token":  {"", `["agent:read"]`, nil},
-		"the agent is cut to nothing":                    {"", `[]`, nil},
-		"the agent's list is damaged":                    {"", `not json`, nil},
-		"the agent's list is a bundle with neither":      {"", `["default:agent"]`, nil},
-		"the token asked for org:read alone":             {"org:read", `["org:read","directory:read"]`, orgOnly},
-		"the token asked for org:read, the agent is cut": {"org:read", `["directory:read"]`, nil},
+		"the agent holds the allow-list":                 {"", `["org:read","directory:read"]`},
+		"the agent holds more than the token":            {"", `["org:read","directory:read","agent:read","agent:create"]`},
+		"the agent holds every scope":                    {"", `["default:session"]`},
+		"the agent is cut to org:read":                   {"", `["org:read"]`},
+		"the agent is cut to directory:read":             {"", `["directory:read"]`},
+		"the agent is cut to a scope outside the token":  {"", `["agent:create"]`},
+		"the agent is cut to nothing":                    {"", `[]`},
+		"the agent's list is damaged":                    {"", `not json`},
+		"the agent's list is a bundle with neither":      {"", `["default:agent"]`},
+		"the token asked for org:read alone":             {"org:read", `["org:read","directory:read"]`},
+		"the token asked for org:read, the agent is cut": {"org:read", `["directory:read"]`},
 	}
+}
+
+// ceiling is the probes that answer 204: the token's scopes that the agent's stored list also holds.
+func (c agentCeilingCase) ceiling() []string {
+	token := strings.Fields(scopeResponse(c.ask))
+
+	var held []string
+	if json.Unmarshal([]byte(c.agent), &held) != nil {
+		return nil
+	}
+
+	var allowed []string
+
+	for _, name := range token {
+		if scope.List(held).Expand().Has(scope.Scope(name)) {
+			allowed = append(allowed, name)
+		}
+	}
+
+	return allowed
 }
 
 // wantProbes sends the token to a route for each scope the allow-list names and for

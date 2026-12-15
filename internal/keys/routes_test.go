@@ -77,10 +77,23 @@ func TestRouteDeclarations(t *testing.T) {
 				t.Errorf("gated = %t, want %t at the user level", route.Approved != nil, expected.gated)
 			}
 
-			if gated && route.Approved.SessionExempt() != expected.sessionExempt {
-				t.Errorf("SessionExempt = %t, want %t", route.Approved.SessionExempt(), expected.sessionExempt)
+			if gated {
+				wantExemptions(t, route.Approved, expected.sessionExempt)
 			}
 		})
+	}
+}
+
+// wantExemptions checks that no key route spares the trusted app, since a key is a credential it could be made to mint.
+func wantExemptions(t *testing.T, gate *auth.Gate, sessionExempt bool) {
+	t.Helper()
+
+	if gate.SessionExempt() != sessionExempt {
+		t.Errorf("SessionExempt = %t, want %t", gate.SessionExempt(), sessionExempt)
+	}
+
+	if gate.FirstPartyExempt() {
+		t.Error("the trusted app is not asked to approve a key route, which creates, changes or ends a key")
 	}
 }
 

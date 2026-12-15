@@ -1,3 +1,4 @@
+//nolint:goconst // table-driven tests repeat case names and inputs on purpose; a constant per row would hide the table
 package auth_test
 
 import (
@@ -27,7 +28,8 @@ type asker struct {
 	// present issues the credential and returns the request that carries it.
 	present func(*rig) request
 	// session is whether it is the person at a passkey session.
-	session bool
+	session    bool
+	firstParty bool
 }
 
 // askers are every kind of credential a gated route meets, with the agent-carrying kinds that must stay asked.
@@ -51,7 +53,7 @@ func askers() []asker {
 
 			return request{target: stepUpPath, authorization: "Bearer " + token.Token}
 		}},
-		{name: "an OAuth token held by the user", present: func(r *rig) request {
+		{name: "an OAuth token held by the user", firstParty: true, present: func(r *rig) request {
 			token := r.grant(grantSpec{scope: scopeRead, noAgent: true})
 
 			return request{target: stepUpPath, authorization: "Bearer " + token.Token}
@@ -66,17 +68,18 @@ func TestAGateAsksEveryCredentialUnlessTheRouteExemptsIt(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name   string
-		exempt []auth.Exemption
-		// spared is whether the session is not asked under this declaration.
-		spared bool
+		name                            string
+		exempt                          []auth.Exemption
+		sparedSession, sparedFirstParty bool
 	}{
-		{"no exemption", nil, false},
-		{"the session exemption", []auth.Exemption{auth.Sessions}, true},
-		{"an exemption that admits nobody", []auth.Exemption{func(auth.Principal) bool { return false }}, false},
+		{"no exemption", nil, false, false},
+		{"the session exemption", []auth.Exemption{auth.Sessions}, true, false},
+		{"the first party exemption", []auth.Exemption{auth.FirstParty}, false, true},
+		{"both exemptions", []auth.Exemption{auth.Sessions, auth.FirstParty}, true, true},
+		{"an exemption that admits nobody", []auth.Exemption{func(auth.Principal) bool { return false }}, false, false},
 		{"the session exemption among others", []auth.Exemption{
 			func(auth.Principal) bool { return false }, auth.Sessions,
-		}, true},
+		}, true, false},
 	}
 
 	for _, tc := range cases {
@@ -90,19 +93,26 @@ func TestAGateAsksEveryCredentialUnlessTheRouteExemptsIt(t *testing.T) {
 
 				rec := rg.serve([]auth.Route{p.route(auth.Open().FromOAuth())}, who.present(rg))
 
-				if who.session && tc.spared {
+				if (who.session && tc.sparedSession) || (who.firstParty && tc.sparedFirstParty) {
 					wantSpared(t, rg, p, rec)
 
 					return
 				}
 
-				if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"approval_needed"`) ||
-					len(p.handled) != 0 || len(rg.approvals.created) != 1 {
-					t.Errorf("response = %d %s, handled %d, created %d, want 403 approval_needed and one approval asked",
-						rec.Code, rec.Body, len(p.handled), len(rg.approvals.created))
-				}
+				wantAsked(t, rg, p, rec)
 			})
 		}
+	}
+}
+
+// wantAsked checks a request the gate asked: refused with the approval to decide, the handler not run.
+func wantAsked(t *testing.T, rg *rig, p *probe, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"approval_needed"`) ||
+		len(p.handled) != 0 || len(rg.approvals.created) != 1 {
+		t.Errorf("response = %d %s, handled %d, created %d, want 403 approval_needed and one approval asked",
+			rec.Code, rec.Body, len(p.handled), len(rg.approvals.created))
 	}
 }
 
@@ -214,6 +224,67 @@ func TestSessionsAdmitsOnlyThePersonAtASession(t *testing.T) {
 
 			if got := auth.Sessions(tc.who); got != tc.want {
 				t.Errorf("Sessions = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestFirstPartyAdmitsOnlyTheTrustedApp: only the principal's own flag exempts it, whatever its kind, role or agent.
+func TestFirstPartyAdmitsOnlyTheTrustedApp(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		who  auth.Principal
+		want bool
+	}{
+		{"the trusted app", auth.Principal{Kind: auth.KindOAuthAccess, FirstParty: true}, true},
+		{"an OAuth token that is not first party", auth.Principal{Kind: auth.KindOAuthAccess}, false},
+		{"an OAuth token of an agent", auth.Principal{Kind: auth.KindOAuthAccess, AgentID: agentOne}, false},
+		{nameSession, auth.Principal{Kind: auth.KindSession}, false},
+		{"an API key", auth.Principal{Kind: auth.KindAPIKey}, false},
+		{"an administrator's OAuth token", auth.Principal{Kind: auth.KindOAuthAccess, Role: auth.RoleAdmin}, false},
+		{"no credential", auth.Principal{}, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := auth.FirstParty(tc.who); got != tc.want {
+				t.Errorf("FirstParty = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestFirstPartyExemptReportsWhetherTheAppIsSpared: the session exemption does not spare the app, or the reverse.
+func TestFirstPartyExemptReportsWhetherTheAppIsSpared(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name          string
+		exempt        []auth.Exemption
+		first, person bool
+	}{
+		{"no exemption", nil, false, false},
+		{"an exemption that admits nobody", []auth.Exemption{func(auth.Principal) bool { return false }}, false, false},
+		{"the session exemption", []auth.Exemption{auth.Sessions}, false, true},
+		{"the first party exemption", []auth.Exemption{auth.FirstParty}, true, false},
+		{"both", []auth.Exemption{auth.Sessions, auth.FirstParty}, true, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := newProbe()
+			p.exempt = tc.exempt
+			gate := p.route(auth.Open()).Approved
+
+			if gate.FirstPartyExempt() != tc.first || gate.SessionExempt() != tc.person {
+				t.Errorf("FirstPartyExempt = %t, SessionExempt = %t, want %t and %t",
+					gate.FirstPartyExempt(), gate.SessionExempt(), tc.first, tc.person)
 			}
 		})
 	}

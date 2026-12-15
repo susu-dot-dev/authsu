@@ -22,9 +22,14 @@ import (
 const ExchangeLifetime = auth.ExchangedTokenLifetime
 
 // ExchangeScopes is the allow-list of scopes an exchange may issue, and the
-// default. It is read-only and never includes credential or admin scopes.
+// default. It holds no scope that creates a credential and no admin scope.
 func ExchangeScopes() []scope.Scope {
-	return []scope.Scope{scope.OrgRead, scope.DirectoryRead}
+	return []scope.Scope{
+		scope.OrgRead, scope.DirectoryRead,
+		scope.AgentRead, scope.AgentUpdate,
+		scope.ProfileRead, scope.ProfileUpdate,
+		scope.SandboxRevoke,
+	}
 }
 
 // AppClientID is the client_id the app client authenticates the exchange with. It

@@ -26,11 +26,11 @@ func wantRoutes() []wantRoute {
 	return []wantRoute{
 		{
 			name: "get profile", method: http.MethodGet, path: "/api/profile",
-			credential: auth.Authenticated, access: auth.Needs(scope.ProfileRead).WithoutAgents(), maxBody: 1024,
+			credential: auth.Authenticated, access: auth.Needs(scope.ProfileRead).WithoutAgents().FromOAuth(), maxBody: 1024,
 		},
 		{
 			name: "patch profile", method: http.MethodPatch, path: "/api/profile",
-			credential: auth.Authenticated, access: auth.Needs(scope.ProfileUpdate).WithoutAgents(), maxBody: 4096,
+			credential: auth.Authenticated, access: auth.Needs(scope.ProfileUpdate).WithoutAgents().FromOAuth(), maxBody: 4096,
 		},
 	}
 }

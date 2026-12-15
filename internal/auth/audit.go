@@ -20,9 +20,20 @@ func (c *Call) Audit(kind string) store.Audit {
 
 	return store.Audit{
 		Type: kind, UserID: principal.UserID, ActorUserID: "", ActorAgentID: principal.AgentID,
-		CredentialKind: principal.Kind, SecretID: principal.SecretID, TargetID: "", ApprovalID: c.approvalID,
+		CredentialKind: principal.auditKind(), SecretID: principal.SecretID, TargetID: "", ApprovalID: c.approvalID,
 		Client: ClientOf(c.Request.Client),
 	}
+}
+
+// FirstPartySuffix marks the credential kind of the trusted app's events and approvals.
+const FirstPartySuffix = ":1st_party"
+
+func (p Principal) auditKind() string {
+	if p.FirstParty {
+		return p.Kind + FirstPartySuffix
+	}
+
+	return p.Kind
 }
 
 // AuditNoCaller starts the audit event of a change made with no authenticated caller: a login, a registration,

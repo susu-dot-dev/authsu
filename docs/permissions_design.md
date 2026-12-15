@@ -48,6 +48,8 @@ A request presents exactly one credential, from one place. A request carrying tw
 
 An OAuth access token is an API key in everything the calculation says. It differs in being held by an outside service, so a route accepts it only by declaring so ([oauth_design.md](oauth_design.md)), and it has no reach of its own.
 
+**The trusted app is an OAuth token that acts for a person at their browser, so it sits between a session and an outside client.** It is told apart by who holds its grant and never by a mark a request could carry, so nothing a client sends can promote an ordinary token. It is spared the confirmation only where a route says so, and never what needs a person at a passkey.
+
 ## Checks outside scopes
 
 Some requirements are about *what kind of credential* is in use rather than what it may do, and they are checked beside the scope, never folded into it: that a person was present at a passkey ceremony, that no agent is acting, that a sandboxed agent is confined, that an OAuth token is accepted. Whether an agent is acting is one question for every kind of credential.

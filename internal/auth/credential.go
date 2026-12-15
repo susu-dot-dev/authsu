@@ -377,6 +377,7 @@ func oauthPrincipal(active store.ActiveOAuthAccess) Principal {
 		SandboxID:  active.SandboxID,
 		Scope:      oauthScope(active.Scope),
 		AgentScope: scope.Read(active.AgentScopes),
+		FirstParty: active.HeldByUser,
 	}
 }
 

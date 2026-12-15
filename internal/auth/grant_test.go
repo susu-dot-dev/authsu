@@ -849,7 +849,7 @@ func TestOAuthPrincipal(t *testing.T) {
 
 			want.agentID = agentOne
 			if test.noAgent {
-				want.agentID = ""
+				want.agentID, want.firstParty = "", true
 			}
 
 			if want.role == "" {

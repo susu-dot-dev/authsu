@@ -72,11 +72,12 @@ func Routes(deps Deps) []auth.Route {
 	return []auth.Route{
 		{
 			Method: http.MethodGet, Path: profilePath, MaxBody: maxEmptyBody,
-			Credential: auth.Authenticated, Access: auth.Needs(scope.ProfileRead).WithoutAgents(), Handle: deps.get,
+			Credential: auth.Authenticated, Access: auth.Needs(scope.ProfileRead).WithoutAgents().FromOAuth(), Handle: deps.get,
 		},
 		{
 			Method: http.MethodPatch, Path: profilePath, MaxBody: maxJSONBody,
-			Credential: auth.Authenticated, Access: auth.Needs(scope.ProfileUpdate).WithoutAgents(), Handle: deps.patch,
+			Credential: auth.Authenticated, Handle: deps.patch,
+			Access: auth.Needs(scope.ProfileUpdate).WithoutAgents().FromOAuth(),
 		},
 	}
 }

@@ -818,9 +818,15 @@ func TestIntrospectAccessTokenFailures(t *testing.T) {
 		})
 }
 
+// resolveGrantRow is the row of a grant an agent holds.
 func resolveGrantRow() []any {
 	return row("access-1", grantOwner, "member", int64(1_700_000_900), "org-1", grantAgent, `["agent:read"]`,
-		"openid profile agent:read", nil)
+		"openid profile agent:read", nil, int64(0))
+}
+
+// userHeldGrantRow is resolveGrantRow for a grant the user holds.
+func userHeldGrantRow() []any {
+	return with(with(with(with(resolveGrantRow(), 5, nil), 6, nil), 8, nil), 9, int64(1))
 }
 
 // TestResolveGrant holds that each liveness condition fails the read alone and
@@ -921,12 +927,14 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 				"s.created_at AS issued_at, s.expires_at AS expires_at, u.org_id AS org_id", anyOfAudience},
 		{"resolution", "resolveAPIAccessTokenQuery",
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
-				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id",
+				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id, " +
+				"(g.held_by = 'user') AS held_by_user",
 			anyOfAudience},
 		// UserInfo's read has no condition on the resource.
 		{"the read of any resource", "resolveAccessTokenQuery",
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
-				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id",
+				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id, " +
+				"(g.held_by = 'user') AS held_by_user",
 			" AND (?4 IS NULL OR t.resource = ?4)"},
 	}
 
@@ -993,7 +1001,7 @@ func TestResolveGrantOutcomes(t *testing.T) {
 		}
 	})
 
-	kinds := []string{"text", "text", "text", "integer", "text", "optText", "optText", "text", "optText"}
+	kinds := []string{"text", "text", "text", "integer", "text", "optText", "optText", "text", "optText", "boolean"}
 
 	for name, rows := range defectResults(resolveGrantRow(), kinds...) {
 		t.Run(name, func(t *testing.T) {
@@ -1016,8 +1024,7 @@ func TestResolveGrantOutcomes(t *testing.T) {
 func TestResolveGrantOfAGrantTheUserHolds(t *testing.T) {
 	t.Parallel()
 
-	row := with(with(with(resolveGrantRow(), 5, nil), 6, nil), 8, nil)
-	fake := newFake(returning(row))
+	fake := newFake(returning(userHeldGrantRow()))
 
 	token := mustAccessToken(t, 3)
 	got, found, err := fake.store().ResolveAPIAccessToken(context.Background(), token, authIdentifiers(t), now)
@@ -1025,7 +1032,7 @@ func TestResolveGrantOfAGrantTheUserHolds(t *testing.T) {
 
 	want := store.ActiveOAuthAccess{
 		ID: "access-1", UserID: grantOwner, Role: "member", ExpiresAt: time.Unix(1_700_000_900, 0), OrgID: "org-1",
-		AgentID: "", AgentScopes: "", Scope: "openid profile agent:read",
+		AgentID: "", AgentScopes: "", Scope: "openid profile agent:read", HeldByUser: true,
 	}
 
 	if !found || !reflect.DeepEqual(got, want) {
@@ -1113,15 +1120,13 @@ func TestResolveAccessTokenOutcomes(t *testing.T) {
 	t.Run("a grant the user holds", func(t *testing.T) {
 		t.Parallel()
 
-		row := with(with(with(resolveGrantRow(), 5, nil), 6, nil), 8, nil)
-
-		got, found, err := call(newFake(returning(row)))
-		if err != nil || !found || got.AgentID != "" || got.AgentScopes != "" || got.SandboxID != "" {
-			t.Errorf("got %+v, %v, %v; want a grant with no agent", got, found, err)
+		got, found, err := call(newFake(returning(userHeldGrantRow())))
+		if err != nil || !found || got.AgentID != "" || got.AgentScopes != "" || got.SandboxID != "" || !got.HeldByUser {
+			t.Errorf("got %+v, %v, %v; want a grant with no agent, held by the user", got, found, err)
 		}
 	})
 
-	kinds := []string{"text", "text", "text", "integer", "text", "optText", "optText", "text", "optText"}
+	kinds := []string{"text", "text", "text", "integer", "text", "optText", "optText", "text", "optText", "boolean"}
 
 	for name, rows := range defectResults(resolveGrantRow(), kinds...) {
 		t.Run(name, func(t *testing.T) {

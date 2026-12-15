@@ -609,7 +609,8 @@ func (r *rig) grant(spec grantSpec) auth.Issued {
 	}
 
 	if spec.noAgent {
-		row.AgentID, row.AgentScopes = "", ""
+		// The schema ties a grant the user holds to no agent.
+		row.AgentID, row.AgentScopes, row.HeldByUser = "", "", true
 	}
 
 	r.creds.grants[issued.Token] = fakeGrant{row: row, resource: target}

@@ -27,8 +27,8 @@ type wantRoute struct {
 // wantRoutes is the permission-confusion table: the library is the signed-in person's own content, so no route takes
 // an agent or an OAuth token, and a picture is only ever read or written under the profile scopes.
 func wantRoutes() []wantRoute {
-	read := auth.Needs(scope.ProfileRead).WithoutAgents()
-	write := auth.Needs(scope.ProfileUpdate).WithoutAgents()
+	read := auth.Needs(scope.ProfileRead).WithoutAgents().FromOAuth()
+	write := auth.Needs(scope.ProfileUpdate).WithoutAgents().FromOAuth()
 
 	return []wantRoute{
 		{

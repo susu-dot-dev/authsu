@@ -126,6 +126,9 @@ type Exemption func(Principal) bool
 // their own things; the credentials they hand to software are the ones that are asked.
 func Sessions(who Principal) bool { return who.Kind == KindSession && who.AgentID == "" }
 
+// FirstParty exempts the trusted app acting for the person using it, as Sessions exempts the person.
+func FirstParty(who Principal) bool { return who.FirstParty }
+
 // Except returns a copy of g that does not ask callers any of the exemptions admits. A gate with none asks everyone.
 func (g *Gate) Except(exemptions ...Exemption) *Gate {
 	copied := *g
@@ -139,6 +142,11 @@ func (g *Gate) Level() string { return g.level.v.String() }
 
 // SessionExempt is whether the gate does not ask the person at a passkey session, for a test that describes the route.
 func (g *Gate) SessionExempt() bool { return g.exempts(Principal{Kind: KindSession, AgentID: ""}) }
+
+// FirstPartyExempt is whether the gate does not ask the trusted app, for a test that describes the route.
+func (g *Gate) FirstPartyExempt() bool {
+	return g.exempts(Principal{Kind: KindOAuthAccess, AgentID: "", FirstParty: true})
+}
 
 // exempts reports whether the gate does not ask who.
 func (g *Gate) exempts(who Principal) bool {

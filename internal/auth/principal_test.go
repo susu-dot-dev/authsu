@@ -24,6 +24,7 @@ type principalWant struct {
 	// scope and agentScope are the lists as stored, never nil.
 	scope, agentScope []string
 	effective         []scope.Scope
+	firstParty        bool
 }
 
 // checkPrincipal checks every field of the Principal a handler was given.
@@ -32,7 +33,8 @@ func checkPrincipal(t *testing.T, got auth.Principal, want principalWant) {
 
 	if got.UserID != userID || got.Role != want.role || got.SecretID != want.secretID ||
 		got.Kind != want.kind ||
-		got.AgentID != want.agentID || got.OrgID != want.orgID || got.SandboxID != want.sandboxID {
+		got.AgentID != want.agentID || got.OrgID != want.orgID || got.SandboxID != want.sandboxID ||
+		got.FirstParty != want.firstParty {
 		t.Errorf("principal = %+v, want %+v", got, want)
 	}
 

@@ -622,7 +622,8 @@ func (r *rig) signInGrant(spec grantSpec) string {
 	}
 
 	if spec.noAgent {
-		active.AgentID, active.AgentScopes = "", ""
+		// The schema ties a grant the user holds to no agent.
+		active.AgentID, active.AgentScopes, active.HeldByUser = "", "", true
 	}
 
 	r.creds.grants[issued.Token] = active

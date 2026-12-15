@@ -1,3 +1,4 @@
+//nolint:goconst // table-driven tests repeat case names and inputs on purpose; a constant per row would hide the table
 package auth_test
 
 import (

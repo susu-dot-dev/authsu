@@ -1,3 +1,4 @@
+//nolint:goconst // table-driven tests repeat case names and inputs on purpose; a constant per row would hide the table
 package auth_test
 
 import (
@@ -18,9 +19,12 @@ const (
 )
 
 // auditRoute is an authenticated route whose handler records the events the constructors make.
-func auditRoute(into *[]store.Audit) auth.Route {
+func auditRoute(into *[]store.Audit) auth.Route { return auditRouteFor(into, auth.Open()) }
+
+// auditRouteFor is auditRoute with the access the test needs: an OAuth token is admitted only where it is declared.
+func auditRouteFor(into *[]store.Audit, access auth.Access) auth.Route {
 	return auth.Route{
-		Method: http.MethodPost, Path: auditPath, MaxBody: 1 << 10, Credential: auth.Authenticated, Access: auth.Open(),
+		Method: http.MethodPost, Path: auditPath, MaxBody: 1 << 10, Credential: auth.Authenticated, Access: access,
 		Handle: func(call *auth.Call) result.Result[httpapi.Response] {
 			*into = append(*into,
 				call.Audit(store.EventKeyCreate).Target(auditTarget),
@@ -164,5 +168,106 @@ func TestAuditEventOfAnAgentNamesTheAgentAndTheKey(t *testing.T) {
 	if got.UserID != userID || got.ActorUserID != "" || got.ActorAgentID != agent ||
 		got.CredentialKind != auth.KindAPIKey || got.SecretID != key.ID {
 		t.Errorf("event = %+v, want the owner's history, agent %s as actor, and API key %s", got, agent, key.ID)
+	}
+}
+
+// TestAuditKindNamesTheTrustedApp: the trusted app's events read differently from every other OAuth token's, so a
+// change it made with no approval is told apart from an outside client's.
+func TestAuditKindNamesTheTrustedApp(t *testing.T) {
+	t.Parallel()
+
+	const noKey = ""
+
+	cases := []struct {
+		name  string
+		build func(*rig) string
+		want  string
+	}{
+		{"the trusted app", func(r *rig) string {
+			return bearer(r.grant(grantSpec{scope: scopeRead, noAgent: true}))
+		}, auth.KindOAuthAccess + auth.FirstPartySuffix},
+		{"an OAuth token held by an agent", func(r *rig) string {
+			return bearer(r.grant(grantSpec{scope: scopeRead, agentScopes: list(scopeRead).JSON()}))
+		}, auth.KindOAuthAccess},
+		{"a user's key", func(r *rig) string {
+			return "Bearer " + r.apiKey(bearerSpec{scope: list(bundleSession)}).Token
+		}, auth.KindAPIKey},
+		{"an agent's key", func(r *rig) string {
+			return "Bearer " + r.apiKey(bearerSpec{
+				scope: list(bundleSession), agent: agentOne, agentScopes: list(bundleSession).JSON(),
+			}).Token
+		}, auth.KindAPIKey},
+		{"a session", func(*rig) string { return noKey }, auth.KindSession},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+
+			var events []store.Audit
+
+			req := request{method: http.MethodPost, target: auditPath}
+
+			if header := tc.build(r); header == noKey {
+				req.cookies = []*http.Cookie{sessionCookie(r.session())}
+			} else {
+				req.authorization = header
+			}
+
+			rec := r.serve([]auth.Route{auditRouteFor(&events, auth.Open().FromOAuth())}, req)
+			if rec.Code != http.StatusOK || len(events) != 4 {
+				t.Fatalf("status = %d with %d events, want 200 with 4", rec.Code, len(events))
+			}
+
+			for _, event := range events[:3] {
+				if event.CredentialKind != tc.want {
+					t.Errorf("%s event has credential kind %q, want %q", event.Type, event.CredentialKind, tc.want)
+				}
+			}
+
+			if events[3].CredentialKind != "" {
+				t.Errorf("an event with no caller has credential kind %q, want none", events[3].CredentialKind)
+			}
+		})
+	}
+}
+
+// TestAnApprovalTheTrustedAppIsAskedForNamesItAsRequester: the approval carries the same kind as the audit log, so the
+// person deciding it sees that the trusted app is asking.
+func TestAnApprovalTheTrustedAppIsAskedForNamesItAsRequester(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		spec grantSpec
+		want string
+	}{
+		{"the trusted app", grantSpec{scope: scopeRead, noAgent: true}, auth.KindOAuthAccess + auth.FirstPartySuffix},
+		{
+			"an OAuth token held by an agent",
+			grantSpec{scope: scopeRead, agentScopes: list(scopeRead).JSON()}, auth.KindOAuthAccess,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r, p := newRig(t), newProbe()
+			r.approvals.found = false
+
+			rec := r.serve([]auth.Route{p.route(auth.Open().FromOAuth())},
+				request{target: stepUpPath, authorization: bearer(r.grant(tc.spec))})
+			if rec.Code != http.StatusForbidden || len(r.approvals.created) != 1 || len(p.handled) != 0 {
+				t.Fatalf("response = %d, created %d, handled %d, want 403 and one approval asked",
+					rec.Code, len(r.approvals.created), len(p.handled))
+			}
+
+			if got := r.approvals.created[0].Audit.CredentialKind; got != tc.want {
+				t.Errorf("the approval's requester kind = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

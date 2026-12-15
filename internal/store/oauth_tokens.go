@@ -605,7 +605,7 @@ func identifiersJSON(identifiers []input.ResourceID) string {
 const resolveAPIAccessTokenQuery = `
 SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id,
        g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope,
-       a.sandbox_id AS sandbox_id
+       a.sandbox_id AS sandbox_id, (g.held_by = 'user') AS held_by_user
 ` + liveAccessTokenConditions + tokenForAnyOf
 
 // ActiveOAuthAccess is an OAuth access token that may be used at authsu's own API,
@@ -630,6 +630,9 @@ type ActiveOAuthAccess struct {
 	// SandboxID is read, not assumed, so a sandboxed agent's grant would stay
 	// confined were the condition ever relaxed.
 	SandboxID string
+
+	// HeldByUser is whether the user holds the grant and no agent does.
+	HeldByUser bool
 }
 
 // ResolveAPIAccessToken reads the access token as a credential of authsu's own API
@@ -650,12 +653,14 @@ func (s *Store) ResolveAPIAccessToken(
 func readActiveOAuthAccess(r *row) ActiveOAuthAccess {
 	grant := ActiveOAuthAccess{
 		ID: r.text(), UserID: r.text(), Role: r.text(), ExpiresAt: r.timestamp(), OrgID: r.text(),
-		AgentID: r.optString(), AgentScopes: r.optString(), Scope: r.text(), SandboxID: "",
+		AgentID: r.optString(), AgentScopes: r.optString(), Scope: r.text(), SandboxID: "", HeldByUser: false,
 	}
 
 	if sandbox := r.optText(); sandbox != nil {
 		grant.SandboxID = *sandbox
 	}
+
+	grant.HeldByUser = r.boolean()
 
 	return grant
 }
@@ -665,7 +670,7 @@ func readActiveOAuthAccess(r *row) ActiveOAuthAccess {
 const resolveAccessTokenQuery = `
 SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id,
        g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope,
-       a.sandbox_id AS sandbox_id
+       a.sandbox_id AS sandbox_id, (g.held_by = 'user') AS held_by_user
 ` + liveAccessTokenConditions + tokenForAnyResource
 
 //nolint:gosec // SQL naming the token's resource column, not a credential

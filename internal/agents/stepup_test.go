@@ -39,6 +39,7 @@ type presenter struct {
 	sign func(*rig) request
 	// createBody is the body of a create this credential sends; the public key is added to it.
 	createBody string
+	firstParty bool
 }
 
 func presenters() []presenter {
@@ -51,12 +52,81 @@ func presenters() []presenter {
 			}},
 		{name: "an agent's key", createBody: bodyAssistant,
 			sign: func(rg *rig) request { return request{authorization: agentCaller(rg, everything, everything)} }},
-		{name: "an OAuth token", createBody: `{"name":"assistant","sandboxId":"` + sandboxMine + `"}`,
+		{name: "an OAuth token", createBody: `{"name":"assistant","sandboxId":"` + sandboxMine + `"}`, firstParty: true,
 			sign: func(rg *rig) request {
 				return request{authorization: rg.signInGrant(grantSpec{
 					scope: tokenAll + " agent:update agent:revoke", noAgent: true, role: roleMember,
 				})}
 			}},
+	}
+}
+
+// gatedRoute is the gated agent route called name.
+func gatedRoute(t *testing.T, name string) gatedAgentRoute {
+	t.Helper()
+
+	for _, route := range gatedAgentRoutes() {
+		if route.name == name {
+			return route
+		}
+	}
+
+	t.Fatalf("no gated agent route %q", name)
+
+	return gatedAgentRoute{}
+}
+
+// TestTheTrustedAppIsAskedForEverythingButARename: creating and revoking an agent stay asked of the app, as a rename
+// stays asked of an agent's token.
+func TestTheTrustedAppIsAskedForEverythingButARename(t *testing.T) {
+	t.Parallel()
+
+	const holds = tokenAll + " agent:update agent:revoke"
+
+	cases := []struct {
+		name   string
+		spec   grantSpec
+		route  string
+		spared bool
+	}{
+		{"the app renames", grantSpec{scope: holds, noAgent: true}, routePatch, true},
+		{"the app revokes", grantSpec{scope: holds, noAgent: true}, routeRevoke, false},
+		{"the app creates", grantSpec{scope: holds, noAgent: true}, routeCreate, false},
+		{
+			"an agent's token renames",
+			grantSpec{scope: holds, agentScopes: scope.List{scope.DefaultSession}.JSON()}, routePatch, false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rg := sandboxRig(t)
+			rg.seed(userA, stored(agentA1, "alpha", 1, nil))
+			rg.approvals.none()
+
+			route := gatedRoute(t, tc.route)
+
+			body := route.body
+			if route.name == routeCreate {
+				body = withPublicKey(`{"name":"assistant","sandboxId":"` + sandboxMine + `"}`)
+			}
+
+			rec := rg.withKey(rg.signInGrant(tc.spec), route.method, route.target, body)
+
+			if tc.spared {
+				a := rg.approvals
+				if rec.Code != http.StatusOK || len(a.created) != 0 || len(a.matched) != 0 || rg.writes() == 0 {
+					t.Errorf("response = %d %s, asked %d, looked up %d, wrote %d, want the write made with no approval",
+						rec.Code, rec.Body, len(a.created), len(a.matched), rg.writes())
+				}
+
+				return
+			}
+
+			wantAskedFor(t, rg, rec)
+		})
 	}
 }
 
@@ -89,12 +159,16 @@ func TestASessionIsNotAskedForAnApproval(t *testing.T) {
 }
 
 // TestEveryAgentWriteNeedsTheOwnersApproval: without an approval an agent route stores one at the user level, naming
-// the one agent it is about, and nothing is written, whoever asks: a key, an agent or an OAuth token.
+// the one agent it is about, and nothing is written, whoever asks. A change by the trusted app is the one exception.
 func TestEveryAgentWriteNeedsTheOwnersApproval(t *testing.T) {
 	t.Parallel()
 
 	for _, route := range gatedAgentRoutes() {
 		for _, who := range presenters() {
+			if route.name == routePatch && who.firstParty {
+				continue
+			}
+
 			t.Run(route.name+"/"+who.name, func(t *testing.T) {
 				t.Parallel()
 
@@ -325,7 +399,8 @@ type siblingCredential struct {
 	// confined is true for a credential the route's access refuses outright.
 	confined bool
 	// session is true for the person at a passkey session, who is not asked for an approval.
-	session bool
+	session    bool
+	firstParty bool
 }
 
 // siblingCredentials are the credentials of the who-may table, each holding the update and revoke scopes.
@@ -354,7 +429,7 @@ func siblingCredentials() []siblingCredential {
 				scope: token, agentScopes: holds.JSON(), role: roleMember,
 			})}
 		}},
-		{name: "an OAuth token held by the user", sign: func(rg *rig) request {
+		{name: "an OAuth token held by the user", firstParty: true, sign: func(rg *rig) request {
 			return request{authorization: rg.signInGrant(grantSpec{scope: token, noAgent: true, role: roleMember})}
 		}},
 	}
@@ -401,7 +476,7 @@ func TestWhoMayPatchOrRevokeAnAgentOnlyWithTheOwnersApproval(t *testing.T) {
 					switch {
 					case who.confined:
 						wantConfined(t, rg, rec)
-					case who.session:
+					case who.session, who.firstParty && act.call == methodPatch:
 						wantDone(t, rg, rec, act.call)
 					case !approved:
 						wantAskedFor(t, rg, rec)
