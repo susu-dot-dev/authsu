@@ -243,8 +243,7 @@ func defectResults(valid []any, kinds ...string) map[string][][]any {
 		"optText":    {int64(1), 1.5, []byte("x")},
 		"integer":    {1.5, "1", []byte{1}, true},
 		"optInteger": {1.5, "1", []byte{1}, true},
-		// A flag is 0 or 1 and nothing else, so another number is as much a defect as another type.
-		"boolean": {int64(2), int64(-1), 1.5, "1", []byte{1}, true},
+		"boolean":    {int64(2), int64(-1), 1.5, "1", []byte{1}, true},
 	}
 
 	results := map[string][][]any{"two rows": {valid, valid}}

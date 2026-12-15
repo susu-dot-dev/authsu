@@ -150,9 +150,7 @@ func mustExchange(t *testing.T, subject string) exchangeTokens {
 	return issued
 }
 
-// useExchangedToken holds that the scopes the exchange issues work, as the trusted app uses them: it reads the
-// person's organizations, agents and profile and renames the person, and a scope the exchange never issues is
-// refused.
+// useExchangedToken holds that the scopes the exchange issues work, and one it never issues is refused.
 func useExchangedToken(t *testing.T, token string) {
 	t.Helper()
 
@@ -163,11 +161,9 @@ func useExchangedToken(t *testing.T, token string) {
 		}
 	}
 
-	// The profile write needs no approval and no other credential: the person's own name, edited by their app.
 	send(t, request{method: http.MethodPatch, path: "/api/profile", body: []byte(`{"name":"Ada"}`), bearer: token}).
 		expect(t, "rename the person with the exchanged token", http.StatusOK, "")
 
-	// Minting a credential is never issued to the app's token, however it asks.
 	send(t, request{path: "/api/key", bearer: token}).
 		expect(t, "list keys with the exchanged token", http.StatusForbidden, "insufficient_scope")
 }

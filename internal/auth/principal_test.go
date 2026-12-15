@@ -24,8 +24,7 @@ type principalWant struct {
 	// scope and agentScope are the lists as stored, never nil.
 	scope, agentScope []string
 	effective         []scope.Scope
-	// firstParty is whether the credential is the trusted app's; only a user-held OAuth grant is.
-	firstParty bool
+	firstParty        bool
 }
 
 // checkPrincipal checks every field of the Principal a handler was given.

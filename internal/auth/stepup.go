@@ -126,8 +126,7 @@ type Exemption func(Principal) bool
 // their own things; the credentials they hand to software are the ones that are asked.
 func Sessions(who Principal) bool { return who.Kind == KindSession && who.AgentID == "" }
 
-// FirstParty exempts the trusted app acting for the person using it. Like Sessions it skips the confirmation and
-// nothing else: the route's access and every bound on what a credential may issue still apply.
+// FirstParty exempts the trusted app acting for the person using it, as Sessions exempts the person.
 func FirstParty(who Principal) bool { return who.FirstParty }
 
 // Except returns a copy of g that does not ask callers any of the exemptions admits. A gate with none asks everyone.

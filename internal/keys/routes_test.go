@@ -84,8 +84,7 @@ func TestRouteDeclarations(t *testing.T) {
 	}
 }
 
-// wantExemptions checks who a key route's gate does not ask: the person at a session as declared, and never the
-// trusted app, since a key is a credential the app could be made to mint.
+// wantExemptions checks that no key route spares the trusted app, since a key is a credential it could be made to mint.
 func wantExemptions(t *testing.T, gate *auth.Gate, sessionExempt bool) {
 	t.Helper()
 

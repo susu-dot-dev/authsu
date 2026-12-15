@@ -381,7 +381,7 @@ func (r *rig) oauthToken(t *testing.T, scopes string) string {
 	return "Bearer " + issued.Token
 }
 
-// agentOAuthToken is an OAuth token an agent holds, which the profile routes refuse as they refuse an agent's key.
+// agentOAuthToken is an OAuth token an agent holds.
 func (r *rig) agentOAuthToken(t *testing.T, scopes, agentID string) string {
 	t.Helper()
 

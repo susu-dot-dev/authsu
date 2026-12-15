@@ -377,8 +377,7 @@ func oauthPrincipal(active store.ActiveOAuthAccess) Principal {
 		SandboxID:  active.SandboxID,
 		Scope:      oauthScope(active.Scope),
 		AgentScope: scope.Read(active.AgentScopes),
-		// The write of a user-held grant also refuses an agent, so the second test only guards that invariant.
-		FirstParty: active.HeldByUser && active.AgentID == "",
+		FirstParty: active.HeldByUser,
 	}
 }
 

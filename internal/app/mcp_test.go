@@ -138,8 +138,7 @@ type toolCase struct {
 	db step
 	// stepUp is true for a tool whose route needs its owner's approval of the exact request.
 	stepUp bool
-	// firstPartyExempt is true for a tool whose route does not ask the trusted app, which is an OAuth token the user
-	// holds: the one an agent holds is still asked.
+	// firstPartyExempt is true for a tool whose route does not ask the trusted app.
 	firstPartyExempt bool
 	// wantStructured is a member the route's JSON answer must have.
 	wantStructured string
@@ -161,8 +160,7 @@ func (tt toolCase) dbSteps() []step {
 // withDB is steps followed by the database's answers to the route.
 func (tt toolCase) withDB(steps ...step) []step { return append(steps, tt.dbSteps()...) }
 
-// withFirstPartyDB is steps followed by the database's answers to the route for the trusted app, which a route that
-// exempts it does not ask for an approval.
+// withFirstPartyDB is withDB for the trusted app, which a route that exempts it does not ask for an approval.
 func (tt toolCase) withFirstPartyDB(steps ...step) []step {
 	if tt.firstPartyExempt {
 		return append(steps, tt.db)

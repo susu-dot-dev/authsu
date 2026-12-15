@@ -21,8 +21,7 @@ func TestRouteDeclarations(t *testing.T) {
 	want := []struct {
 		method, path string
 		access       auth.Access
-		// gated is whether the route needs the owner's approval, at the user level. sessionExempt and
-		// firstPartyExempt are whether the person at a session and the trusted app are not asked for it.
+		// gated is whether the route needs the owner's approval, at the user level.
 		gated, sessionExempt, firstPartyExempt bool
 		maxBody                                int64
 		media                                  httpapi.Media
@@ -33,7 +32,7 @@ func TestRouteDeclarations(t *testing.T) {
 			true, true, false, agents.MaxBody, 0},
 		{http.MethodGet, itemPattern, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(),
 			false, false, false, agents.MaxBody, 0},
-		// Only the change is spared the app: it can rename, never widen, and it is the one a person sees done in a page.
+		// Only the change is spared the app: it cannot widen what an agent may do.
 		{http.MethodPatch, itemPattern, auth.Needs(scope.AgentUpdate).FromOAuth(), true, true, true, agents.MaxBody, 0},
 		{http.MethodDelete, itemPattern, auth.Needs(scope.AgentRevoke).FromOAuth(), true, true, false, agents.MaxBody, 0},
 	}

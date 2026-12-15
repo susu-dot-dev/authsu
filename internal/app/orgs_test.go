@@ -516,8 +516,7 @@ func TestOnlyAPlatformRouteReachesEveryOrganization(t *testing.T) {
 		platform bool
 		// stepUp is whether the route first finds an approval and uses it up.
 		stepUp bool
-		// firstPartyExempt is whether the route does not ask the trusted app, which is a token the user holds, as
-		// every token in this test is.
+		// firstPartyExempt is whether the route does not ask the trusted app, as every token in this test is.
 		firstPartyExempt bool
 	}
 
@@ -547,7 +546,7 @@ func TestOnlyAPlatformRouteReachesEveryOrganization(t *testing.T) {
 		copied.name = "platform: " + row.name
 		copied.path = "/api/admin" + strings.TrimPrefix(row.path, "/api")
 		copied.platform = true
-		// The platform copy acts on another's things at the platform level, which the app is asked for.
+		// The platform copy is never exempt.
 		copied.firstPartyExempt = false
 
 		routes = append(routes, copied)

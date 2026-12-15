@@ -631,7 +631,7 @@ type ActiveOAuthAccess struct {
 	// confined were the condition ever relaxed.
 	SandboxID string
 
-	// HeldByUser is whether the grant is the user's own and no agent's. Only a trusted client's grant is.
+	// HeldByUser is whether the user holds the grant and no agent does.
 	HeldByUser bool
 }
 

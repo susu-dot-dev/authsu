@@ -618,9 +618,8 @@ func accessFor(rt accessRoute) []accessCase {
 	}
 }
 
-// accessCases: the library is the signed-in person's own content, so only the person reaches it: a session, their
-// own key or an OAuth token they hold. Anything an agent holds, and a credential without the profile scope, is
-// refused on every route.
+// accessCases: the library is the person's own content, so only they reach it. Anything an agent holds, and a
+// credential without the profile scope, is refused on every route.
 func accessCases() []accessCase {
 	routes := accessRoutes()
 	cases := make([]accessCase, 0, len(routes)*accessKinds)

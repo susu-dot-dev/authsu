@@ -818,13 +818,13 @@ func TestIntrospectAccessTokenFailures(t *testing.T) {
 		})
 }
 
-// resolveGrantRow is the row of a grant an agent holds, which is not held by the user.
+// resolveGrantRow is the row of a grant an agent holds.
 func resolveGrantRow() []any {
 	return row("access-1", grantOwner, "member", int64(1_700_000_900), "org-1", grantAgent, `["agent:read"]`,
 		"openid profile agent:read", nil, int64(0))
 }
 
-// userHeldGrantRow is resolveGrantRow for a grant the user holds: no agent, no agent list and no sandbox.
+// userHeldGrantRow is resolveGrantRow for a grant the user holds.
 func userHeldGrantRow() []any {
 	return with(with(with(with(resolveGrantRow(), 5, nil), 6, nil), 8, nil), 9, int64(1))
 }

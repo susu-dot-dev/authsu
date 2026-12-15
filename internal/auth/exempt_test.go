@@ -28,8 +28,7 @@ type asker struct {
 	// present issues the credential and returns the request that carries it.
 	present func(*rig) request
 	// session is whether it is the person at a passkey session.
-	session bool
-	// firstParty is whether it is the trusted app, an OAuth token of a grant the user holds.
+	session    bool
 	firstParty bool
 }
 
@@ -69,10 +68,8 @@ func TestAGateAsksEveryCredentialUnlessTheRouteExemptsIt(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name   string
-		exempt []auth.Exemption
-		// sparedSession and sparedFirstParty are whether the session and the trusted app are not asked under this
-		// declaration. Nobody else is spared by any of them.
+		name                            string
+		exempt                          []auth.Exemption
 		sparedSession, sparedFirstParty bool
 	}{
 		{"no exemption", nil, false, false},
@@ -232,9 +229,7 @@ func TestSessionsAdmitsOnlyThePersonAtASession(t *testing.T) {
 	}
 }
 
-// TestFirstPartyAdmitsOnlyTheTrustedApp: the exemption is a predicate on the principal's own flag, tested directly so
-// that nothing but the resolver's reading of the grant can make a principal exempt: not the kind of credential, the
-// role, an agent, or a session.
+// TestFirstPartyAdmitsOnlyTheTrustedApp: only the principal's own flag exempts it, whatever its kind, role or agent.
 func TestFirstPartyAdmitsOnlyTheTrustedApp(t *testing.T) {
 	t.Parallel()
 
@@ -263,8 +258,7 @@ func TestFirstPartyAdmitsOnlyTheTrustedApp(t *testing.T) {
 	}
 }
 
-// TestFirstPartyExemptReportsWhetherTheAppIsSpared: a route's declaration is read back through the gate, so a table
-// of routes can check it, and a session exemption does not spare the app or the reverse.
+// TestFirstPartyExemptReportsWhetherTheAppIsSpared: the session exemption does not spare the app, or the reverse.
 func TestFirstPartyExemptReportsWhetherTheAppIsSpared(t *testing.T) {
 	t.Parallel()
 

@@ -505,7 +505,7 @@ func TestGrantReachesTheOtherAgentRoutesOnlyThroughTheApproval(t *testing.T) {
 				continue
 			}
 
-			// The trusted app, a grant the user holds, is not asked to change an agent: its own test holds that.
+			// The trusted app is not asked to rename an agent; stepup_test.go holds that.
 			if route.name == routePatch && spec.noAgent {
 				continue
 			}
@@ -528,22 +528,17 @@ func TestGrantReachesTheOtherAgentRoutesOnlyThroughTheApproval(t *testing.T) {
 	}
 }
 
-// TestGrantReachDependsOnWhoHoldsIt: an OAuth token an agent holds reaches the agents of the sandboxes the user
-// administers and no ordinary agent, as every outside client's does. The trusted app, a grant the user holds, reaches
-// the user's own agents as the person does, which is what lets Pages show an agent's name and picture wherever one
-// appears. The question the store is asked is the grant's reach and never taken from the request.
+// TestGrantReachDependsOnWhoHoldsIt: the trusted app reaches the user's own agents as the person does, and an OAuth
+// token an agent holds reaches only the agents of sandboxes the user administers.
 func TestGrantReachDependsOnWhoHoldsIt(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name string
-		spec grantSpec
-		// reaches is every agent a list returns, and ordinary whether an ordinary agent of the user is found by id.
+		name     string
+		spec     grantSpec
 		reaches  []string
 		ordinary int
 		code     string
-		// confined is whether the store is asked to confine the question to an agent's sandbox.
-		confined bool
 	}{
 		{
 			name: "held by an agent", spec: grantSpec{scope: tokenAgents, agentScopes: agentGrantList()},
@@ -587,15 +582,13 @@ func TestGrantReachDependsOnWhoHoldsIt(t *testing.T) {
 				t.Errorf("asked as owner %q confined=%t, want the user's, not confined", call.owner, call.confined)
 			}
 
-			// An ordinary agent of the user's is reachable by id exactly when the list shows it, and whatever either
-			// reaches, another user's agent is never found.
 			wantGetStatus(t, tc.spec, agentA1, tc.ordinary)
 			wantGetStatus(t, tc.spec, agentB1, http.StatusNotFound)
 		})
 	}
 }
 
-// wantGetStatus gets one agent through a grant on a rig of its own, since a refusal is logged once per rig.
+// wantGetStatus uses a rig of its own, since a refusal is logged once per rig.
 func wantGetStatus(t *testing.T, spec grantSpec, id string, want int) {
 	t.Helper()
 

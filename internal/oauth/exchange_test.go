@@ -642,8 +642,7 @@ func TestExchangeScopes(t *testing.T) {
 	}
 }
 
-// TestExchangeAllowList: every name is a scope of Auth and none of the App's, none is an admin scope, and none
-// creates a credential or changes who may act: the app may rename, edit a profile and end a sandbox, and no more.
+// TestExchangeAllowList: every name is a scope of Auth, and none creates a credential or is an admin scope.
 func TestExchangeAllowList(t *testing.T) {
 	t.Parallel()
 
@@ -681,8 +680,7 @@ func TestExchangeAllowList(t *testing.T) {
 	}
 }
 
-// wantNotAuthority holds that an exchanged token never carries a scope of the App, an admin scope, or one that makes a
-// key, an agent, a sandbox or a member: that mints authority, which the app's token is asked for.
+// wantNotAuthority holds that an exchanged token carries no App scope, admin scope, or scope that creates authority.
 func wantNotAuthority(t *testing.T, name scope.Scope) {
 	t.Helper()
 
@@ -1140,8 +1138,7 @@ type agentCeilingCase struct {
 }
 
 // agentCeilingCases are the lists an agent may hold when a token issued by the
-// exchange is used. The probes the token may answer are the token's own list narrowed by the agent's, so each
-// case names only the two and not the result.
+// exchange is used. The token answers its own list narrowed by the agent's.
 func agentCeilingCases() map[string]agentCeilingCase {
 	return map[string]agentCeilingCase{
 		"the agent holds the allow-list":                 {"", `["org:read","directory:read"]`},
@@ -1158,8 +1155,7 @@ func agentCeilingCases() map[string]agentCeilingCase {
 	}
 }
 
-// ceiling is the probes that answer 204: the scopes the token carries that the agent's stored list, as the boundary
-// reads it, also holds. A list that is not JSON reads as none, and a bundle expands to its scopes.
+// ceiling is the probes that answer 204: the token's scopes that the agent's stored list also holds.
 func (c agentCeilingCase) ceiling() []string {
 	token := strings.Fields(scopeResponse(c.ask))
 

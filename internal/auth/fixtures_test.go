@@ -609,7 +609,7 @@ func (r *rig) grant(spec grantSpec) auth.Issued {
 	}
 
 	if spec.noAgent {
-		// The schema holds a grant of the user and one of an agent apart, so the flag follows the agent's absence.
+		// The schema ties a grant the user holds to no agent.
 		row.AgentID, row.AgentScopes, row.HeldByUser = "", "", true
 	}
 

@@ -171,9 +171,8 @@ func TestAuditEventOfAnAgentNamesTheAgentAndTheKey(t *testing.T) {
 	}
 }
 
-// TestAuditKindNamesTheTrustedApp: an event records the credential kind, and the trusted app's reads differently
-// from every other OAuth token's, so a change it made without an approval is told apart from an outside client's. The
-// suffix is composed from the same flag the exemption reads, for every kind of credential, so the two cannot disagree.
+// TestAuditKindNamesTheTrustedApp: the trusted app's events read differently from every other OAuth token's, so a
+// change it made with no approval is told apart from an outside client's.
 func TestAuditKindNamesTheTrustedApp(t *testing.T) {
 	t.Parallel()
 
@@ -222,7 +221,6 @@ func TestAuditKindNamesTheTrustedApp(t *testing.T) {
 				t.Fatalf("status = %d with %d events, want 200 with 4", rec.Code, len(events))
 			}
 
-			// The three events of an authenticated caller carry the kind; the one with no caller carries none.
 			for _, event := range events[:3] {
 				if event.CredentialKind != tc.want {
 					t.Errorf("%s event has credential kind %q, want %q", event.Type, event.CredentialKind, tc.want)
@@ -236,9 +234,8 @@ func TestAuditKindNamesTheTrustedApp(t *testing.T) {
 	}
 }
 
-// TestAnApprovalTheTrustedAppIsAskedForNamesItAsRequester: a gated route that does not exempt the app asks it for an
-// approval like any OAuth token, and the approval records who asked with the same kind as the audit log does, so the
-// person who decides it sees that the trusted app, and not an outside client, is asking.
+// TestAnApprovalTheTrustedAppIsAskedForNamesItAsRequester: the approval carries the same kind as the audit log, so the
+// person deciding it sees that the trusted app is asking.
 func TestAnApprovalTheTrustedAppIsAskedForNamesItAsRequester(t *testing.T) {
 	t.Parallel()
 

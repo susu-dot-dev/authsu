@@ -39,7 +39,6 @@ type presenter struct {
 	sign func(*rig) request
 	// createBody is the body of a create this credential sends; the public key is added to it.
 	createBody string
-	// firstParty is whether it is the trusted app: an OAuth token of a grant the user holds.
 	firstParty bool
 }
 
@@ -77,9 +76,8 @@ func gatedRoute(t *testing.T, name string) gatedAgentRoute {
 	return gatedAgentRoute{}
 }
 
-// TestTheTrustedAppIsAskedForEverythingButARename: the app's token is spared the approval on the change route and
-// on no other: it is still asked to create and to revoke an agent, which is what a stolen token would want, and an
-// OAuth token an agent holds is asked for a change too.
+// TestTheTrustedAppIsAskedForEverythingButARename: creating and revoking an agent stay asked of the app, as a rename
+// stays asked of an agent's token.
 func TestTheTrustedAppIsAskedForEverythingButARename(t *testing.T) {
 	t.Parallel()
 
@@ -161,8 +159,7 @@ func TestASessionIsNotAskedForAnApproval(t *testing.T) {
 }
 
 // TestEveryAgentWriteNeedsTheOwnersApproval: without an approval an agent route stores one at the user level, naming
-// the one agent it is about, and nothing is written, whoever asks: a key, an agent or an OAuth token. The one
-// exception is a rename or relabel by the trusted app, an OAuth token the user holds, which the route does not ask.
+// the one agent it is about, and nothing is written, whoever asks. A change by the trusted app is the one exception.
 func TestEveryAgentWriteNeedsTheOwnersApproval(t *testing.T) {
 	t.Parallel()
 
@@ -402,8 +399,7 @@ type siblingCredential struct {
 	// confined is true for a credential the route's access refuses outright.
 	confined bool
 	// session is true for the person at a passkey session, who is not asked for an approval.
-	session bool
-	// firstParty is true for the trusted app, who is not asked to change an agent and is asked for the rest.
+	session    bool
 	firstParty bool
 }
 

@@ -239,12 +239,10 @@ type accessCase struct {
 	want        int
 }
 
-// profileAccessCases is the reads and the writes of the profile route, each presented with every credential.
 func profileAccessCases() []accessCase {
 	return append(profileReadCases(), profileWriteCases()...)
 }
 
-// profileReadCases is the GET of the profile with each kind of credential.
 func profileReadCases() []accessCase {
 	agentID := "01890000-0000-7000-8000-000000000009"
 	readList := scope.List{string(scope.ProfileRead)}
@@ -292,7 +290,6 @@ func profileReadCases() []accessCase {
 	}
 }
 
-// profileWriteCases is the PATCH of the profile with each kind of credential.
 func profileWriteCases() []accessCase {
 	agentID := "01890000-0000-7000-8000-000000000009"
 	updateList := scope.List{string(scope.ProfileUpdate)}

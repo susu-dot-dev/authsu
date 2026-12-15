@@ -1510,8 +1510,8 @@ func (d testDB) holdsResolution(t *testing.T, issued input.AccessToken, agent st
 	wantHeldByUser(t, active, agent)
 }
 
-// wantHeldByUser holds that a token is held by the user exactly when no agent holds its grant. Nothing the exchange
-// writes says so: the answer is the grant's, read now.
+// wantHeldByUser holds that a token is held by the user exactly when no agent holds its grant, whatever the exchange
+// wrote.
 func wantHeldByUser(t *testing.T, active store.ActiveOAuthAccess, agent string) {
 	t.Helper()
 

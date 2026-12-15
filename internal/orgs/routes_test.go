@@ -38,8 +38,7 @@ type catalogRoute struct {
 	audited bool
 	// sessionExempt is true for a gated route the person at a session is not asked to approve: it acts on their own.
 	sessionExempt bool
-	// firstPartyExempt is true for a gated route the trusted app is not asked to approve, which is the same set: the
-	// app acts for the person on their own things, as a session does.
+	// firstPartyExempt is true for a gated route the trusted app is not asked to approve.
 	firstPartyExempt bool
 }
 
@@ -174,7 +173,7 @@ func checkDeclared(t *testing.T, got auth.Route, tc catalogRoute) {
 	checkGate(t, got, tc)
 }
 
-// checkExemptions checks who a gate does not ask: the person at a session and the trusted app, each as declared.
+// checkExemptions checks who a gate does not ask, as declared.
 func checkExemptions(t *testing.T, gate *auth.Gate, tc catalogRoute) {
 	t.Helper()
 

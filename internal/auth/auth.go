@@ -87,8 +87,7 @@ type Principal struct {
 	// AgentScope is the acting agent's scope list, or empty when no agent is
 	// acting. Authority is the one place it is combined with Scope and Role.
 	AgentScope scope.List
-	// FirstParty is whether the trusted app holds the credential for the person using it: an OAuth access token of
-	// a grant the user holds, with no agent. Only the OAuth resolver sets it, from the grant read for the request.
+	// FirstParty is whether the trusted app holds the credential for the person using it.
 	FirstParty bool
 }
 
