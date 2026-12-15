@@ -172,6 +172,8 @@ func (t Table) Trusted(clientID string) bool {
 
 // TrustedClients returns the client ids of every table, production's first,
 // for the write that must carry the authorization itself (store.UserGrant).
+// A grant the user holds is first party (auth.Principal.FirstParty), so a client added here that is not the Pages
+// app must also be told apart where that is read.
 func TrustedClients() []string { return []string{ProductionClientID, DevelopmentClientID} }
 
 // AllowsLocalHTTP reports whether a client's identifying URL may be plain http:

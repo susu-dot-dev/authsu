@@ -516,6 +516,9 @@ func TestOnlyAPlatformRouteReachesEveryOrganization(t *testing.T) {
 		platform bool
 		// stepUp is whether the route first finds an approval and uses it up.
 		stepUp bool
+		// firstPartyExempt is whether the route does not ask the trusted app, which is a token the user holds, as
+		// every token in this test is.
+		firstPartyExempt bool
 	}
 
 	// plain are the organization and member routes, each of which has a platform copy under /api/admin; the copy is
@@ -528,7 +531,7 @@ func TestOnlyAPlatformRouteReachesEveryOrganization(t *testing.T) {
 		{name: "rename an organization", scope: "org:update", method: http.MethodPatch, path: "/api/org/" + someID,
 			body: `{"name":"New"}`, results: []store.Result{{}, {}, {}}, override: 2, stepUp: true},
 		{name: "delete a sandbox", scope: "sandbox:revoke", method: http.MethodDelete, path: "/api/org/" + someID,
-			results: []store.Result{{}, {}, {}, {}}, override: 2, stepUp: true},
+			results: []store.Result{{}, {}, {}, {}}, override: 2, stepUp: true, firstPartyExempt: true},
 		{name: "list members", scope: "member:read", method: http.MethodGet, path: "/api/org/" + someID + "/member",
 			results: []store.Result{{}, {}}, override: 2},
 		{name: "set a member's admin", scope: "member:update", method: http.MethodPatch, path: "/api/member/" + someID,
@@ -544,6 +547,8 @@ func TestOnlyAPlatformRouteReachesEveryOrganization(t *testing.T) {
 		copied.name = "platform: " + row.name
 		copied.path = "/api/admin" + strings.TrimPrefix(row.path, "/api")
 		copied.platform = true
+		// The platform copy acts on another's things at the platform level, which the app is asked for.
+		copied.firstPartyExempt = false
 
 		routes = append(routes, copied)
 	}
@@ -566,7 +571,8 @@ func TestOnlyAPlatformRouteReachesEveryOrganization(t *testing.T) {
 					t.Skip("a member's token is refused for the role before the write")
 				}
 
-				script, wantCalls := steppedScript(token.tokenStep(memberID, role, "", "", tt.scope), tt.results, tt.stepUp)
+				script, wantCalls := steppedScript(
+					token.tokenStep(memberID, role, "", "", tt.scope), tt.results, tt.stepUp && !tt.firstPartyExempt)
 
 				h := newHarness(t, fullEnv(), script...)
 

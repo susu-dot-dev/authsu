@@ -553,7 +553,7 @@ type accessCase struct {
 }
 
 // accessKinds is how many credentials accessCases presents to each route.
-const accessKinds = 5
+const accessKinds = 7
 
 // accessRoute is a library route and the scope that opens it.
 type accessRoute struct {
@@ -591,10 +591,20 @@ func accessFor(rt accessRoute) []accessCase {
 
 	return []accessCase{
 		with("unauthenticated", http.StatusUnauthorized, func(*testing.T, *rig) string { return "" }),
-		with("oauth token is refused", http.StatusForbidden, func(t *testing.T, r *rig) string {
+		with("oauth token with the scope is let in", rt.okStatus, func(t *testing.T, r *rig) string {
 			t.Helper()
 
 			return r.oauthToken(t, rt.scopes[0])
+		}),
+		with("oauth token without the scope is refused", http.StatusForbidden, func(t *testing.T, r *rig) string {
+			t.Helper()
+
+			return r.oauthToken(t, otherList[0])
+		}),
+		with("oauth token held by an agent is refused", http.StatusForbidden, func(t *testing.T, r *rig) string {
+			t.Helper()
+
+			return r.agentOAuthToken(t, rt.scopes[0], agentID)
 		}),
 		with("agent api key is refused", http.StatusForbidden, func(t *testing.T, r *rig) string {
 			t.Helper()
@@ -608,8 +618,9 @@ func accessFor(rt accessRoute) []accessCase {
 	}
 }
 
-// accessCases: the library is the signed-in person's own content, so only a session or the person's own key reaches
-// it. An agent's key, an OAuth token and a key without the profile scope are each refused, on every route.
+// accessCases: the library is the signed-in person's own content, so only the person reaches it: a session, their
+// own key or an OAuth token they hold. Anything an agent holds, and a credential without the profile scope, is
+// refused on every route.
 func accessCases() []accessCase {
 	routes := accessRoutes()
 	cases := make([]accessCase, 0, len(routes)*accessKinds)

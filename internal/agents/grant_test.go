@@ -78,8 +78,8 @@ func TestGrantReadsRoutes(t *testing.T) {
 		// A grant the user holds has no agent, so only the token's list judges it.
 		{"list, a user-held grant: the token holds agent:read", grantSpec{scope: tokenAgents, noAgent: true}, collection, http.StatusOK, ""},
 		{"get, a user-held grant: the token holds agent:read", grantSpec{scope: tokenAgents, noAgent: true}, itemPrefix + agentInMine1, http.StatusOK, ""},
-		{"get an ordinary agent of the user, user-held: still not the app's business", grantSpec{scope: tokenAgents, noAgent: true}, itemPrefix + agentA1, http.StatusNotFound, agents.CodeNotFound},
-		{"get an agent in a sandbox the user does not administer, user-held", grantSpec{scope: tokenAgents, noAgent: true}, itemPrefix + agentInDemoted, http.StatusNotFound, agents.CodeNotFound},
+		{"get an ordinary agent of the user, user-held: the app shows its name", grantSpec{scope: tokenAgents, noAgent: true}, itemPrefix + agentA1, http.StatusOK, ""},
+		{"get an agent in a sandbox the user does not administer, user-held: not in the fixture", grantSpec{scope: tokenAgents, noAgent: true}, itemPrefix + agentInDemoted, http.StatusNotFound, agents.CodeNotFound},
 		{"get an agent of another user, user-held", grantSpec{scope: tokenAgents, noAgent: true}, itemPrefix + agentB1, http.StatusNotFound, agents.CodeNotFound},
 		{"list, a user-held grant: the token lacks it", grantSpec{scope: "profile org:read", noAgent: true}, collection, http.StatusForbidden, auth.CodeInsufficientScope},
 		{"get, a user-held grant: the token lacks it", grantSpec{scope: "profile org:read", noAgent: true}, itemPrefix + agentInMine1, http.StatusForbidden, auth.CodeInsufficientScope},
@@ -505,6 +505,11 @@ func TestGrantReachesTheOtherAgentRoutesOnlyThroughTheApproval(t *testing.T) {
 				continue
 			}
 
+			// The trusted app, a grant the user holds, is not asked to change an agent: its own test holds that.
+			if route.name == routePatch && spec.noAgent {
+				continue
+			}
+
 			t.Run(route.name+"/"+who, func(t *testing.T) {
 				t.Parallel()
 
@@ -523,26 +528,44 @@ func TestGrantReachesTheOtherAgentRoutesOnlyThroughTheApproval(t *testing.T) {
 	}
 }
 
-// TestGrantReachIsTheSameWhoHoldsIt: the list a grant reaches is the agents of the
-// sandboxes the user administers, for a grant the user holds as for one an agent
-// holds. With no agent the route's own reach (the user's ordinary agents) must
-// not take over: the question the store is asked is the grant's, never the
-// user's own.
-func TestGrantReachIsTheSameWhoHoldsIt(t *testing.T) {
+// TestGrantReachDependsOnWhoHoldsIt: an OAuth token an agent holds reaches the agents of the sandboxes the user
+// administers and no ordinary agent, as every outside client's does. The trusted app, a grant the user holds, reaches
+// the user's own agents as the person does, which is what lets Pages show an agent's name and picture wherever one
+// appears. The question the store is asked is the grant's reach and never taken from the request.
+func TestGrantReachDependsOnWhoHoldsIt(t *testing.T) {
 	t.Parallel()
 
-	for name, spec := range map[string]grantSpec{
-		"held by an agent": {scope: tokenAgents, agentScopes: agentGrantList()},
-		"held by the user": {scope: tokenAgents, noAgent: true},
-	} {
-		t.Run(name, func(t *testing.T) {
+	cases := []struct {
+		name string
+		spec grantSpec
+		// reaches is every agent a list returns, and ordinary whether an ordinary agent of the user is found by id.
+		reaches  []string
+		ordinary int
+		code     string
+		// confined is whether the store is asked to confine the question to an agent's sandbox.
+		confined bool
+	}{
+		{
+			name: "held by an agent", spec: grantSpec{scope: tokenAgents, agentScopes: agentGrantList()},
+			reaches:  []string{agentInSecond, agentInMine2, agentInMine1},
+			ordinary: http.StatusNotFound, code: agents.CodeNotFound,
+		},
+		{
+			name: "held by the user", spec: grantSpec{scope: tokenAgents, noAgent: true},
+			reaches:  []string{agentInDemoted, agentInSecond, agentInMine2, agentInMine1, agentA2, agentA1},
+			ordinary: http.StatusOK,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			rg := grantRig(t)
 			rg.store.sandboxes[sandboxDemoted] = fakeSandbox{admin: userB, expired: false}
 			rg.seed(userA, withSandbox(stored(agentInDemoted, "in demoted", 700, nil), sandboxDemoted))
 
-			rec := rg.asGrant(spec, http.MethodGet, collection+"?limit=100", "")
+			rec := rg.asGrant(tc.spec, http.MethodGet, collection+"?limit=100", "")
 
 			var page agents.ListResponse
 
@@ -556,18 +579,35 @@ func TestGrantReachIsTheSameWhoHoldsIt(t *testing.T) {
 				got = append(got, agent.ID)
 			}
 
-			if want := []string{agentInSecond, agentInMine2, agentInMine1}; !slices.Equal(got, want) {
-				t.Errorf("the list = %v, want %v", got, want)
+			if !slices.Equal(got, tc.reaches) {
+				t.Errorf("the list = %v, want %v", got, tc.reaches)
 			}
 
 			if call := rg.store.calls[len(rg.store.calls)-1]; call.owner != userA || call.confined {
 				t.Errorf("asked as owner %q confined=%t, want the user's, not confined", call.owner, call.confined)
 			}
 
-			// No ordinary agent of the user's is reachable by id either.
-			rec = rg.asGrant(spec, http.MethodGet, itemPrefix+agentA1, "")
-			wantCode(t, rg, rec, http.StatusNotFound, agents.CodeNotFound)
+			// An ordinary agent of the user's is reachable by id exactly when the list shows it, and whatever either
+			// reaches, another user's agent is never found.
+			wantGetStatus(t, tc.spec, agentA1, tc.ordinary)
+			wantGetStatus(t, tc.spec, agentB1, http.StatusNotFound)
 		})
+	}
+}
+
+// wantGetStatus gets one agent through a grant on a rig of its own, since a refusal is logged once per rig.
+func wantGetStatus(t *testing.T, spec grantSpec, id string, want int) {
+	t.Helper()
+
+	rg := grantRig(t)
+
+	rec := rg.asGrant(spec, http.MethodGet, itemPrefix+id, "")
+	if rec.Code != want {
+		t.Fatalf("get %s = %d %s, want %d", id, rec.Code, rec.Body, want)
+	}
+
+	if want == http.StatusNotFound {
+		wantCode(t, rg, rec, want, agents.CodeNotFound)
 	}
 }
 

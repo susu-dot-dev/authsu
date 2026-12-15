@@ -72,13 +72,15 @@ func loginAccessToken(t *testing.T, holder oauthHolder) string {
 //
 //nolint:paralleltest // shares one database
 func TestTokenExchange(t *testing.T) {
+	const defaultScope = "org:read directory:read agent:read agent:update profile:read profile:update sandbox:revoke"
+
 	holder := newOAuthHolder(t)
 	subject := loginAccessToken(t, holder)
 
 	issued := mustExchange(t, subject)
 
 	if issued.IssuedTokenType != tokenTypeAccess || issued.TokenType != "Bearer" || issued.ExpiresIn != 300 ||
-		issued.Scope != "org:read directory:read" || issued.RefreshToken != "" {
+		issued.Scope != defaultScope || issued.RefreshToken != "" {
 		t.Errorf("exchange response = %+v", issued)
 	}
 
@@ -89,7 +91,7 @@ func TestTokenExchange(t *testing.T) {
 	stored := scalar(t, "SELECT grant_id || '|' || resource || '|' || exchanged || '|' || scope "+
 		"FROM oauth_access_tokens_v4 WHERE id = ?", row.id)
 
-	if stored != grant+"|"+oauthAuthResource+"|1|org:read directory:read" {
+	if stored != grant+"|"+oauthAuthResource+"|1|"+defaultScope {
 		t.Errorf("the token = %q, want the login grant's, for the auth resource, exchanged, with the exchange's scope", stored)
 	}
 
@@ -148,17 +150,26 @@ func mustExchange(t *testing.T, subject string) exchangeTokens {
 	return issued
 }
 
-// useExchangedToken holds that org:read works and a scope it was not given is refused.
+// useExchangedToken holds that the scopes the exchange issues work, as the trusted app uses them: it reads the
+// person's organizations, agents and profile and renames the person, and a scope the exchange never issues is
+// refused.
 func useExchangedToken(t *testing.T, token string) {
 	t.Helper()
 
-	list := send(t, request{path: "/api/org", bearer: token})
-	if list.status != http.StatusOK {
-		t.Errorf("GET /api/org with the exchanged token = %d %s, want 200", list.status, list.body)
+	for _, path := range []string{"/api/org", pathAgent, "/api/profile"} {
+		got := send(t, request{path: path, bearer: token})
+		if got.status != http.StatusOK {
+			t.Errorf("GET %s with the exchanged token = %d %s, want 200", path, got.status, got.body)
+		}
 	}
 
-	send(t, request{path: pathAgent, bearer: token}).
-		expect(t, "list agents with an org token", http.StatusForbidden, "insufficient_scope")
+	// The profile write needs no approval and no other credential: the person's own name, edited by their app.
+	send(t, request{method: http.MethodPatch, path: "/api/profile", body: []byte(`{"name":"Ada"}`), bearer: token}).
+		expect(t, "rename the person with the exchanged token", http.StatusOK, "")
+
+	// Minting a credential is never issued to the app's token, however it asks.
+	send(t, request{path: "/api/key", bearer: token}).
+		expect(t, "list keys with the exchanged token", http.StatusForbidden, "insufficient_scope")
 }
 
 // exchangeRefusal is a way an exchange fails, and the answer to it. An empty authorization
@@ -336,7 +347,7 @@ func TestTokenExchangeIsBoundedByTheAgent(t *testing.T) {
 	}
 
 	row := mustSecretOf(t, early)
-	if got := scalar(t, "SELECT scope FROM oauth_access_tokens_v4 WHERE id = ?", row.id); got != "org:read directory:read" {
+	if got := scalar(t, "SELECT scope FROM oauth_access_tokens_v4 WHERE id = ?", row.id); got != "org:read directory:read agent:read agent:update profile:read profile:update sandbox:revoke" {
 		t.Errorf("the earlier token's stored scope = %s, want it as issued", got)
 	}
 

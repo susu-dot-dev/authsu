@@ -199,9 +199,10 @@ func TestGrantRefusedWhereItIsNotAccepted(t *testing.T) {
 	}
 }
 
-// TestGrantReachesKeysAndAgentsOnlyThroughTheApproval: a token holding the scope may ask to issue a key, change an agent
-// or end one, and nothing happens until the holder approves the exact request; one without the scope is refused before
-// any approval is asked.
+// TestGrantReachesKeysAndAgentsOnlyThroughTheApproval: a token holding the scope may ask to issue a key or end an
+// agent, and nothing happens until the holder approves the exact request; one without the scope is refused before
+// any approval is asked. The one change the person's own app is not asked about is renaming an agent: it is spared the
+// approval, as the person is, and an agent's token is not.
 //
 //nolint:paralleltest // shares one database
 func TestGrantReachesKeysAndAgentsOnlyThroughTheApproval(t *testing.T) {
@@ -224,21 +225,35 @@ func TestGrantReachesKeysAndAgentsOnlyThroughTheApproval(t *testing.T) {
 
 	asGrant(t, token, http.MethodGet, pathKey, nil).expect(t, "list keys", http.StatusOK, "")
 
-	pending := send(t, request{
+	// The person's own app renames an agent with no approval: nothing is asked, and the change is made.
+	send(t, request{
 		method: http.MethodPatch, path: pathAgent + "/" + agent, body: mustJSON(t, map[string]any{"name": "x"}),
 		bearer: token, noApprove: true,
-	})
-	pending.expect(t, "rename without an approval", http.StatusForbidden, codeApprovalNeeded)
-
-	if got := scalar(t, "SELECT name FROM agents WHERE id = ?", agent); got != "mine" {
-		t.Errorf("the agent = %q before approval, want it unchanged", got)
-	}
-
-	asGrant(t, token, http.MethodPatch, pathAgent+"/"+agent, mustJSON(t, map[string]any{"name": "x"})).
-		expect(t, "rename the holder approved", http.StatusOK, "")
+	}).expect(t, "rename by the trusted app", http.StatusOK, "")
+	expectCount(t, "approvals", "0")
 
 	if got := scalar(t, "SELECT name FROM agents WHERE id = ?", agent); got != "x" {
-		t.Errorf("the agent = %q after approval, want it renamed", got)
+		t.Errorf("the agent = %q after the app renamed it, want it renamed", got)
+	}
+
+	// Ending an agent is still the holder's to approve, for the app as for any token.
+	pending := send(t, request{method: http.MethodDelete, path: pathAgent + "/" + agent, bearer: token, noApprove: true})
+	pending.expect(t, "revoke without an approval", http.StatusForbidden, codeApprovalNeeded)
+
+	if got := scalar(t, "SELECT ifnull(revoked_at, 'NULL') FROM agents WHERE id = ?", agent); got != supersedeNull {
+		t.Errorf("the agent's revoked_at = %q before approval, want it untouched", got)
+	}
+
+	// An agent's token is asked to rename, as it always was.
+	held, _ := agentHeldTokenFor(t, holder.session, "openid profile agent:read agent:update", []string{"agent:read", "agent:update"})
+	asked := send(t, request{
+		method: http.MethodPatch, path: pathAgent + "/" + agent, body: mustJSON(t, map[string]any{"name": "y"}),
+		bearer: held, noApprove: true,
+	})
+	asked.expect(t, "rename by an agent's token without an approval", http.StatusForbidden, codeApprovalNeeded)
+
+	if got := scalar(t, "SELECT name FROM agents WHERE id = ?", agent); got != "x" {
+		t.Errorf("the agent = %q after an agent's token asked to rename it, want it unchanged", got)
 	}
 }
 
@@ -447,11 +462,13 @@ func TestGrantOfAPlatformAdministratorManagesOnlyTheirOwnSandboxes(t *testing.T)
 	expectNoOrphanSecrets(t)
 }
 
-// TestGrantReachesOnlyAgentsOfSandboxesTheUserAdministers: a token reaches the agents of
-// sandboxes the user administers and no other agent of the user's, whoever holds the token.
+// TestGrantReachDependsOnWhoHoldsIt: a token an agent holds reaches the agents of sandboxes the user administers and
+// no other agent of the user's. The person's own app, a token the user holds, reaches every agent of the user's, as
+// the person does, so a page can show an agent's name and picture wherever it appears; nobody else's agents are
+// reachable by either.
 //
 //nolint:paralleltest // shares one database
-func TestGrantReachesOnlyAgentsOfSandboxesTheUserAdministers(t *testing.T) {
+func TestGrantReachDependsOnWhoHoldsIt(t *testing.T) {
 	holder := newOAuthHolder(t)
 	other, _ := secondUser(t)
 	client := firstPartyClient(t)
@@ -473,26 +490,58 @@ func TestGrantReachesOnlyAgentsOfSandboxesTheUserAdministers(t *testing.T) {
 	userHeld := grantToken(t, client, holder.session, grantScopesAsked)
 	agentHeld, holding := agentHeldToken(t, holder.session, []string{"agent:read", "agent:create"})
 
-	for who, token := range map[string]string{"held by the user": userHeld, "held by an agent": agentHeld} {
-		listed := orgDecode[sbPage](t, asGrant(t, token, http.MethodGet, pathAgent+"?limit=100", nil))
-		if got := sbIDs(listed); !slices.Equal(got, []string{inMine}) {
-			t.Errorf("%s: the token lists %v, want only %s", who, got, inMine)
-		}
+	expectAgentReach(t, "held by an agent", agentHeld, []string{inMine}, map[string]string{
+		"an ordinary agent": ordinary, "the agent that holds a token": holding,
+		"an agent of a sandbox no longer administered": inDemoted,
+	}, inMine)
 
-		asGrant(t, token, http.MethodGet, pathAgent+"/"+inMine, nil).
-			expect(t, who+": an agent of a sandbox the user administers", http.StatusOK, "")
+	// The user's own app sees each of the user's agents, and the agent that holds the other token among them.
+	wantAll := []string{ordinary, inMine, inDemoted, holding}
+	expectAgentReach(t, "held by the user", userHeld, wantAll, nil, inMine)
 
-		for name, id := range map[string]string{
-			"an ordinary agent": ordinary, "the agent that holds a token": holding,
-			"an agent of a sandbox no longer administered": inDemoted,
-		} {
-			asGrant(t, token, http.MethodGet, pathAgent+"/"+id, nil).
-				expect(t, who+": "+name, http.StatusNotFound, "agent_not_found")
-		}
+	for name, id := range map[string]string{
+		"an ordinary agent": ordinary, "the agent that holds a token": holding,
+		"an agent of a sandbox no longer administered": inDemoted,
+	} {
+		asGrant(t, userHeld, http.MethodGet, pathAgent+"/"+id, nil).
+			expect(t, "held by the user: "+name, http.StatusOK, "")
 	}
 
 	if got := sbIDs(orgDecode[sbPage](t, get(t, pathAgent+"?limit=100", holder.session))); !slices.Contains(got, ordinary) || !slices.Contains(got, inDemoted) {
 		t.Errorf("the session lists %v, want every agent of the user", got)
+	}
+}
+
+// expectAgentReach checks what a token lists and that it finds listedByID, and that each agent in hidden is a
+// not found. A list holds exactly the ids in want, in any order.
+func expectAgentReach(t *testing.T, who, token string, want []string, hidden map[string]string, listedByID string) {
+	t.Helper()
+
+	listed := sbIDs(orgDecode[sbPage](t, asGrant(t, token, http.MethodGet, pathAgent+"?limit=100", nil)))
+
+	slices.Sort(listed)
+
+	sorted := slices.Clone(want)
+	slices.Sort(sorted)
+
+	// A list of the user's own agents also holds the agents created by the test's setup, so a superset is checked
+	// when the want is every agent and the exact set otherwise.
+	if hidden != nil && !slices.Equal(listed, sorted) {
+		t.Errorf("%s: the token lists %v, want only %v", who, listed, sorted)
+	}
+
+	for _, id := range want {
+		if !slices.Contains(listed, id) {
+			t.Errorf("%s: the token lists %v, want it to include %s", who, listed, id)
+		}
+	}
+
+	asGrant(t, token, http.MethodGet, pathAgent+"/"+listedByID, nil).
+		expect(t, who+": an agent of a sandbox the user administers", http.StatusOK, "")
+
+	for name, id := range hidden {
+		asGrant(t, token, http.MethodGet, pathAgent+"/"+id, nil).
+			expect(t, who+": "+name, http.StatusNotFound, "agent_not_found")
 	}
 }
 

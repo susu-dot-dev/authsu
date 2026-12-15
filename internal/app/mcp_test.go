@@ -138,6 +138,9 @@ type toolCase struct {
 	db step
 	// stepUp is true for a tool whose route needs its owner's approval of the exact request.
 	stepUp bool
+	// firstPartyExempt is true for a tool whose route does not ask the trusted app, which is an OAuth token the user
+	// holds: the one an agent holds is still asked.
+	firstPartyExempt bool
 	// wantStructured is a member the route's JSON answer must have.
 	wantStructured string
 	// memberOK is true for a tool whose route needs no admin role, so a member
@@ -157,6 +160,16 @@ func (tt toolCase) dbSteps() []step {
 
 // withDB is steps followed by the database's answers to the route.
 func (tt toolCase) withDB(steps ...step) []step { return append(steps, tt.dbSteps()...) }
+
+// withFirstPartyDB is steps followed by the database's answers to the route for the trusted app, which a route that
+// exempts it does not ask for an approval.
+func (tt toolCase) withFirstPartyDB(steps ...step) []step {
+	if tt.firstPartyExempt {
+		return append(steps, tt.db)
+	}
+
+	return tt.withDB(steps...)
+}
 
 // Members of the routes' answers that the cases look for, and the statement fragments that tell which route ran.
 const (
@@ -253,7 +266,7 @@ func toolCases() []toolCase {
 		},
 		{
 			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, scope: scopeSandboxRevoke,
-			memberOK: true, stepUp: true,
+			memberOK: true, stepUp: true, firstPartyExempt: true,
 			db: step{
 				match: sandboxDeletion,
 				results: []store.Result{
@@ -364,7 +377,7 @@ func toolCases() []toolCase {
 		},
 		{
 			tool: "update_agent", arguments: `{"id":"` + someID + `","name":"renamed"}`, scope: "agent:update",
-			memberOK: true, stepUp: true,
+			memberOK: true, stepUp: true, firstPartyExempt: true,
 			db: step{
 				match:   agentChange,
 				results: writtenThenRead(2, agentReadRow()),
@@ -558,7 +571,7 @@ func (tt toolCase) tokenAdminWithScope(t *testing.T) {
 
 	token := newAccessToken(t)
 	read := token.tokenStep(adminID, roleAdmin, "", "", tt.scope)
-	h := newHarness(t, fullEnv(), tt.withDB(read, read)...)
+	h := newHarness(t, fullEnv(), tt.withFirstPartyDB(read, read)...)
 
 	got := tt.callWith(h, token)
 	if got.Result.IsError {

@@ -472,12 +472,15 @@ const readAccessToken = "JOIN oauth_access_tokens_v4 t"
 // token's own scope text.
 func (a accessToken) tokenStep(userID, role, agentID, agentScopes, tokenScope string) step {
 	var agent, agentList any
+
+	heldByUser := int64(1)
+
 	if agentID != "" {
-		agent, agentList = agentID, agentScopes
+		agent, agentList, heldByUser = agentID, agentScopes, 0
 	}
 
 	return step{match: readAccessToken, results: []store.Result{{Changes: 0, Rows: [][]any{{
-		a.issued.ID, userID, role, a.issued.ExpiresAt.Unix(), "", agent, agentList, tokenScope, nil,
+		a.issued.ID, userID, role, a.issued.ExpiresAt.Unix(), "", agent, agentList, tokenScope, nil, heldByUser,
 	}}}}, err: nil}
 }
 

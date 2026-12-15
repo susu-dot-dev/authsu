@@ -239,10 +239,15 @@ type accessCase struct {
 	want        int
 }
 
+// profileAccessCases is the reads and the writes of the profile route, each presented with every credential.
 func profileAccessCases() []accessCase {
+	return append(profileReadCases(), profileWriteCases()...)
+}
+
+// profileReadCases is the GET of the profile with each kind of credential.
+func profileReadCases() []accessCase {
 	agentID := "01890000-0000-7000-8000-000000000009"
 	readList := scope.List{string(scope.ProfileRead)}
-	updateList := scope.List{string(scope.ProfileUpdate)}
 	otherList := scope.List{string(scope.AgentRead)}
 
 	return []accessCase{
@@ -251,8 +256,22 @@ func profileAccessCases() []accessCase {
 			cred: func(*testing.T, *rig) string { return "" }, want: http.StatusUnauthorized,
 		},
 		{
-			name: "get oauth token with profile:read is refused", method: http.MethodGet, path: pathProfile,
+			name: "get oauth token with profile:read succeeds", method: http.MethodGet, path: pathProfile,
 			cred: func(t *testing.T, r *rig) string { t.Helper(); return r.oauthToken(t, string(scope.ProfileRead)) },
+			want: http.StatusOK,
+		},
+		{
+			name: "get oauth token without profile:read is refused", method: http.MethodGet, path: pathProfile,
+			cred: func(t *testing.T, r *rig) string { t.Helper(); return r.oauthToken(t, string(scope.AgentRead)) },
+			want: http.StatusForbidden,
+		},
+		{
+			name: "get oauth token held by an agent is refused", method: http.MethodGet, path: pathProfile,
+			cred: func(t *testing.T, r *rig) string {
+				t.Helper()
+
+				return r.agentOAuthToken(t, string(scope.ProfileRead), agentID)
+			},
 			want: http.StatusForbidden,
 		},
 		{
@@ -270,15 +289,41 @@ func profileAccessCases() []accessCase {
 			cred: func(t *testing.T, r *rig) string { t.Helper(); return r.apiKey(t, "", readList, nil) },
 			want: http.StatusOK,
 		},
+	}
+}
+
+// profileWriteCases is the PATCH of the profile with each kind of credential.
+func profileWriteCases() []accessCase {
+	agentID := "01890000-0000-7000-8000-000000000009"
+	updateList := scope.List{string(scope.ProfileUpdate)}
+	otherList := scope.List{string(scope.AgentRead)}
+
+	return []accessCase{
 		{
 			name: "patch unauthenticated", method: http.MethodPatch, path: pathProfile,
 			body: text(`{"name":"Ada"}`), contentType: jsonType,
 			cred: func(*testing.T, *rig) string { return "" }, want: http.StatusUnauthorized,
 		},
 		{
-			name: "patch oauth token is refused", method: http.MethodPatch, path: pathProfile,
+			name: "patch oauth token with profile:update succeeds", method: http.MethodPatch, path: pathProfile,
 			body: text(`{"name":"Ada"}`), contentType: jsonType,
 			cred: func(t *testing.T, r *rig) string { t.Helper(); return r.oauthToken(t, string(scope.ProfileUpdate)) },
+			want: http.StatusOK,
+		},
+		{
+			name: "patch oauth token without profile:update is refused", method: http.MethodPatch, path: pathProfile,
+			body: text(`{"name":"Ada"}`), contentType: jsonType,
+			cred: func(t *testing.T, r *rig) string { t.Helper(); return r.oauthToken(t, string(scope.ProfileRead)) },
+			want: http.StatusForbidden,
+		},
+		{
+			name: "patch oauth token held by an agent is refused", method: http.MethodPatch, path: pathProfile,
+			body: text(`{"name":"Ada"}`), contentType: jsonType,
+			cred: func(t *testing.T, r *rig) string {
+				t.Helper()
+
+				return r.agentOAuthToken(t, string(scope.ProfileUpdate), agentID)
+			},
 			want: http.StatusForbidden,
 		},
 		{

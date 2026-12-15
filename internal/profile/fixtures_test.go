@@ -223,6 +223,23 @@ func (r *rig) oauthToken(t *testing.T, scopes string) string {
 	return "Bearer " + issued.Token
 }
 
+// agentOAuthToken is an OAuth token an agent holds, which the profile routes refuse as they refuse an agent's key.
+func (r *rig) agentOAuthToken(t *testing.T, scopes, agentID string) string {
+	t.Helper()
+
+	issued, err := auth.IssueAccessToken(r.entropy, r.newID, r.now)
+	if err != nil {
+		t.Fatalf("IssueAccessToken: %v", err)
+	}
+
+	r.creds.grants[issued.Token] = store.ActiveOAuthAccess{
+		ID: issued.ID, UserID: testUserID, Role: roleMember, ExpiresAt: issued.ExpiresAt, Scope: scopes,
+		AgentID: agentID, AgentScopes: scope.List{scopes}.JSON(),
+	}
+
+	return "Bearer " + issued.Token
+}
+
 func (r *rig) doBearer(
 	t *testing.T, method, path string, body io.Reader, contentType, bearer string,
 ) *httptest.ResponseRecorder {

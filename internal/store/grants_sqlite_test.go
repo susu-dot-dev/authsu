@@ -1506,6 +1506,19 @@ func (d testDB) holdsResolution(t *testing.T, issued input.AccessToken, agent st
 	if agent != "" && active.AgentScopes != "mcp:read" {
 		t.Errorf("agent scopes = %q, want the agent's row", active.AgentScopes)
 	}
+
+	wantHeldByUser(t, active, agent)
+}
+
+// wantHeldByUser holds that a token is held by the user exactly when no agent holds its grant. Nothing the exchange
+// writes says so: the answer is the grant's, read now.
+func wantHeldByUser(t *testing.T, active store.ActiveOAuthAccess, agent string) {
+	t.Helper()
+
+	if want := agent == ""; active.HeldByUser != want {
+		t.Errorf("HeldByUser = %t for agent %q, want %t: the grant's holder decides, not the exchange",
+			active.HeldByUser, agent, want)
+	}
 }
 
 // holdsAudiences holds where each of the grant's two tokens is live: the
@@ -2071,6 +2084,8 @@ func TestUserInfoReadsOnTheRealSchema(t *testing.T) {
 			if err != nil || !found {
 				t.Fatalf("ResolveAccessToken = %+v, %v, %v", everything, found, err)
 			}
+
+			wantHeldByUser(t, everything, tt.agent)
 
 			if everything.UserID != sqOwner || everything.AgentID != tt.agent || everything.OrgID != sqOrg ||
 				everything.Role != "member" || everything.Scope != tt.wantScope {

@@ -151,7 +151,7 @@ func (d scoped) deleteGate(level auth.Level) *auth.Gate {
 		return gate
 	}
 
-	return gate.Except(auth.Sessions)
+	return gate.Except(auth.Sessions, auth.FirstParty)
 }
 
 // refuseOrg and refuseMember answer a caller without the standing to ask for an approval as the route's own write

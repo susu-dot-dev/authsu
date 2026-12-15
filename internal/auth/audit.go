@@ -20,9 +20,23 @@ func (c *Call) Audit(kind string) store.Audit {
 
 	return store.Audit{
 		Type: kind, UserID: principal.UserID, ActorUserID: "", ActorAgentID: principal.AgentID,
-		CredentialKind: principal.Kind, SecretID: principal.SecretID, TargetID: "", ApprovalID: c.approvalID,
+		CredentialKind: principal.auditKind(), SecretID: principal.SecretID, TargetID: "", ApprovalID: c.approvalID,
 		Client: ClientOf(c.Request.Client),
 	}
+}
+
+// FirstPartySuffix follows the credential kind of an event the trusted app caused, so it reads differently from an
+// outside OAuth token's, and so does the requester of an approval it asked for. A gated change the app was not asked
+// to approve has no approval, and the suffix is what explains it.
+const FirstPartySuffix = ":1st_party"
+
+// auditKind is the credential kind an event records for the principal.
+func (p Principal) auditKind() string {
+	if p.FirstParty {
+		return p.Kind + FirstPartySuffix
+	}
+
+	return p.Kind
 }
 
 // AuditNoCaller starts the audit event of a change made with no authenticated caller: a login, a registration,

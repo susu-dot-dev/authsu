@@ -95,8 +95,8 @@ type ListResponse struct {
 func Routes(deps Deps) []auth.Route {
 	checkDeps(deps)
 
-	own := auth.Needs(scope.ProfileRead).WithoutAgents()
-	write := auth.Needs(scope.ProfileUpdate).WithoutAgents()
+	own := auth.Needs(scope.ProfileRead).WithoutAgents().FromOAuth()
+	write := auth.Needs(scope.ProfileUpdate).WithoutAgents().FromOAuth()
 
 	routes := make([]auth.Route, 0, libraryRoutes+2*len(media.Sizes()))
 	routes = append(routes,

@@ -38,6 +38,9 @@ type catalogRoute struct {
 	audited bool
 	// sessionExempt is true for a gated route the person at a session is not asked to approve: it acts on their own.
 	sessionExempt bool
+	// firstPartyExempt is true for a gated route the trusted app is not asked to approve, which is the same set: the
+	// app acts for the person on their own things, as a session does.
+	firstPartyExempt bool
 }
 
 const (
@@ -61,7 +64,7 @@ func plainCatalog() []catalogRoute {
 			level: input.ApprovalLevelOrgAdmin},
 		{name: "delete sandbox", method: http.MethodDelete, path: "/api/org/{id}", target: "/api/org/" + orgID,
 			scope: scope.SandboxRevoke, grant: true, limit: smallCap, level: input.ApprovalLevelUser, audited: true,
-			sessionExempt: true},
+			sessionExempt: true, firstPartyExempt: true},
 		{name: "directory", method: http.MethodPost, path: "/api/org/{id}/directory",
 			target: "/api/org/" + orgID + "/directory",
 			body:   `{"query":"Pe"}`, scope: scope.DirectoryRead, grant: true, limit: smallCap},
@@ -92,7 +95,7 @@ func adminCatalog() []catalogRoute {
 		admin.path = "/api/admin" + strings.TrimPrefix(plain.path, "/api")
 		admin.target = "/api/admin" + strings.TrimPrefix(plain.target, "/api")
 		admin.admin = true
-		admin.sessionExempt = false
+		admin.sessionExempt, admin.firstPartyExempt = false, false
 
 		if plain.level != "" {
 			admin.level = input.ApprovalLevelPlatformAdmin
@@ -171,6 +174,19 @@ func checkDeclared(t *testing.T, got auth.Route, tc catalogRoute) {
 	checkGate(t, got, tc)
 }
 
+// checkExemptions checks who a gate does not ask: the person at a session and the trusted app, each as declared.
+func checkExemptions(t *testing.T, gate *auth.Gate, tc catalogRoute) {
+	t.Helper()
+
+	if gate.SessionExempt() != tc.sessionExempt {
+		t.Errorf("SessionExempt = %t, want %t", gate.SessionExempt(), tc.sessionExempt)
+	}
+
+	if gate.FirstPartyExempt() != tc.firstPartyExempt {
+		t.Errorf("FirstPartyExempt = %t, want %t", gate.FirstPartyExempt(), tc.firstPartyExempt)
+	}
+}
+
 // checkGate checks that a route is gated exactly when its catalog entry says, at the level it says, and that a
 // platform copy is approved at the platform level.
 func checkGate(t *testing.T, got auth.Route, tc catalogRoute) {
@@ -181,8 +197,8 @@ func checkGate(t *testing.T, got auth.Route, tc catalogRoute) {
 			got.Approved != nil, got.Handle != nil, tc.level != "")
 	}
 
-	if got.Approved != nil && got.Approved.SessionExempt() != tc.sessionExempt {
-		t.Errorf("SessionExempt = %t, want %t", got.Approved.SessionExempt(), tc.sessionExempt)
+	if got.Approved != nil {
+		checkExemptions(t, got.Approved, tc)
 	}
 
 	if got.Approved != nil && got.Approved.Level() != tc.level {
