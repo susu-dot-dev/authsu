@@ -63,6 +63,22 @@ func wantRoutes() []wantRoute {
 			name: "head large picture", method: http.MethodHead, path: "/picture/{token}/256",
 			credential: auth.None, maxBody: 1024,
 		},
+		{
+			name: "get sprite", method: http.MethodGet, path: media.SpritePath,
+			credential: auth.None, maxBody: 1024,
+		},
+		{
+			name: "head sprite", method: http.MethodHead, path: media.SpritePath,
+			credential: auth.None, maxBody: 1024,
+		},
+		{
+			name: "get monogram", method: http.MethodGet, path: media.MonogramPath,
+			credential: auth.None, maxBody: 1024,
+		},
+		{
+			name: "head monogram", method: http.MethodHead, path: media.MonogramPath,
+			credential: auth.None, maxBody: 1024,
+		},
 	}
 }
 

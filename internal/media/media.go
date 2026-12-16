@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,8 +42,11 @@ const (
 const (
 	UploadPrefix          = "upload:"
 	ServePathPrefix       = "/picture/"
+	SpritePath            = "/picture/sprite"
+	MonogramPath          = "/picture/monogram"
 	ContentTypeJPEG       = "image/jpeg"
 	ContentTypeWebP       = "image/webp"
+	ContentTypeSVG        = "image/svg+xml"
 	CacheControlImmutable = "public, max-age=31536000, immutable"
 )
 
@@ -116,12 +120,22 @@ func UploadToken(stored string) (string, bool) {
 	return token, true
 }
 
-// FormatURL converts a stored picture descriptor into its public representation:
-// "upload:<token>" becomes "<apiOrigin>/picture/<token>/256", while other
-// descriptors ("sprite:...", "monogram:...", "") are returned unchanged.
+// FormatURL converts a stored picture descriptor into its public URL. An empty
+// descriptor stays empty.
 func FormatURL(apiOrigin, stored string) string {
 	if token, ok := UploadToken(stored); ok {
 		return apiOrigin + ServePathPrefix + token + "/" + strconv.Itoa(SizeLarge)
+	}
+
+	if variant, ok := strings.CutPrefix(stored, "sprite:"); ok {
+		return apiOrigin + SpritePath + "?variant=" + url.QueryEscape(variant)
+	}
+
+	if descriptor, ok := strings.CutPrefix(stored, "monogram:"); ok {
+		theme, text, _ := strings.Cut(descriptor, ":")
+		query := url.Values{"theme": {theme}, "text": {text}}
+
+		return apiOrigin + MonogramPath + "?" + query.Encode()
 	}
 
 	return stored
@@ -157,6 +171,10 @@ func ValidToken(s string) bool {
 // PublicPicturePath reports whether path is an exact public picture variant
 // route: ServePathPrefix, a valid token, and one of Sizes.
 func PublicPicturePath(path string) bool {
+	if path == SpritePath || path == MonogramPath {
+		return true
+	}
+
 	rest, ok := strings.CutPrefix(path, ServePathPrefix)
 	if !ok {
 		return false

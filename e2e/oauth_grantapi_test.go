@@ -65,7 +65,7 @@ func agentHeldTokenAt(t *testing.T, session, resource, tokenScopes string, agent
 	query.Set(paramResource, resource)
 
 	pending := pendingOf(t, authorize(t, query))
-	choice := newAgentChoiceWith("api bot", "robot", agentScopes)
+	choice := newAgentChoiceWith("api bot", agentScopes)
 	redirect := consentRedirect(t, consent(t, session, pending, true, choice))
 	code := redirect.Query().Get("code")
 	expectToken(t, code, tagOAuthCode)

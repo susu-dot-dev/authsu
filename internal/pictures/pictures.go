@@ -6,9 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/auth"
@@ -41,6 +45,7 @@ const (
 
 	// libraryRoutes is how many routes the library itself has, before the public ones.
 	libraryRoutes = 4
+	builtinRoutes = 4
 )
 
 // Store is the persistence port required by the picture routes.
@@ -98,7 +103,7 @@ func Routes(deps Deps) []auth.Route {
 	own := auth.Needs(scope.ProfileRead).WithoutAgents().FromOAuth()
 	write := auth.Needs(scope.ProfileUpdate).WithoutAgents().FromOAuth()
 
-	routes := make([]auth.Route, 0, libraryRoutes+2*len(media.Sizes()))
+	routes := make([]auth.Route, 0, libraryRoutes+builtinRoutes+2*len(media.Sizes()))
 	routes = append(routes,
 		auth.Route{
 			Method: http.MethodGet, Path: collectionPath, MaxBody: maxEmptyBody,
@@ -132,6 +137,25 @@ func Routes(deps Deps) []auth.Route {
 			},
 		)
 	}
+
+	routes = append(routes,
+		auth.Route{
+			Method: http.MethodGet, Path: media.SpritePath, MaxBody: maxEmptyBody,
+			Credential: auth.None, Handle: deps.serveSprite,
+		},
+		auth.Route{
+			Method: http.MethodHead, Path: media.SpritePath, MaxBody: maxEmptyBody,
+			Credential: auth.None, Handle: deps.serveSprite,
+		},
+		auth.Route{
+			Method: http.MethodGet, Path: media.MonogramPath, MaxBody: maxEmptyBody,
+			Credential: auth.None, Handle: deps.serveMonogram(false),
+		},
+		auth.Route{
+			Method: http.MethodHead, Path: media.MonogramPath, MaxBody: maxEmptyBody,
+			Credential: auth.None, Handle: deps.serveMonogram(true),
+		},
+	)
 
 	return routes
 }
@@ -262,6 +286,124 @@ func pictureHeaders() map[string]string {
 		"Content-Security-Policy":      "default-src 'none'; sandbox",
 		"Cross-Origin-Resource-Policy": "cross-origin",
 	}
+}
+
+func (d Deps) serveSprite(call *auth.Call) result.Result[httpapi.Response] {
+	picture, err := builtinPicture(call.Request.Query, "sprite")
+	if err != nil {
+		return result.Fail[httpapi.Response](err)
+	}
+
+	cfg, err := call.Config()
+	if err != nil {
+		return result.Fail[httpapi.Response](err)
+	}
+
+	variant := strings.TrimPrefix(picture.String(), "sprite:")
+	location := cfg.UI.String + "/soots/sumi/" + url.PathEscape(variant) + "-160.webp"
+
+	return result.Ok(httpapi.Redirect(http.StatusFound, location).WithHeaders(pictureHeaders()))
+}
+
+func (d Deps) serveMonogram(head bool) func(*auth.Call) result.Result[httpapi.Response] {
+	return func(call *auth.Call) result.Result[httpapi.Response] {
+		picture, err := builtinPicture(call.Request.Query, "monogram")
+		if err != nil {
+			return result.Fail[httpapi.Response](err)
+		}
+
+		body := monogramSVG(picture.String())
+		if head {
+			body = nil
+		}
+
+		return result.Ok(httpapi.Bytes(http.StatusOK, media.ContentTypeSVG, body).WithHeaders(pictureHeaders()))
+	}
+}
+
+func builtinPicture(query map[string][]string, kind string) (input.Picture, error) {
+	value := func(name string) (string, bool) {
+		values, ok := query[name]
+		if !ok || len(values) != 1 {
+			return "", false
+		}
+
+		return values[0], true
+	}
+
+	var descriptor string
+	if kind == "sprite" {
+		variant, ok := value("variant")
+		if !ok || len(query) != 1 {
+			return input.Picture{}, invalidPictureQuery()
+		}
+
+		descriptor = "sprite:" + variant
+	} else {
+		theme, hasTheme := value("theme")
+		text, hasText := value("text")
+		if !hasTheme || !hasText || len(query) != 2 {
+			return input.Picture{}, invalidPictureQuery()
+		}
+
+		descriptor = "monogram:" + theme + ":" + text
+	}
+
+	return input.ParsePicture(descriptor) //nolint:wrapcheck // the parser's refusal is the classified client error
+}
+
+func invalidPictureQuery() error {
+	_, err := input.ParsePicture("")
+	return err //nolint:wrapcheck // the parser's refusal is the classified client error
+}
+
+type monogramTheme struct {
+	start, end, ink string
+}
+
+const monogramHashMultiplier uint32 = 31
+
+func monogramSVG(descriptor string) []byte {
+	rest := strings.TrimPrefix(descriptor, "monogram:")
+	theme, text, _ := strings.Cut(rest, ":")
+	colors := monogramColor(theme)
+	fontSize := 72
+	if utf8.RuneCountInString(text) == input.MaxMonogramTextRunes {
+		fontSize = 50
+	}
+
+	const template = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">` +
+		`<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+		`<stop stop-color="%s"/><stop offset="1" stop-color="%s"/></linearGradient></defs>` +
+		`<circle cx="80" cy="80" r="80" fill="url(#g)"/>` +
+		`<text x="80" y="80" fill="%s" font-family="system-ui,sans-serif" font-size="%d" ` +
+		`font-weight="700" letter-spacing="1.5" text-anchor="middle" dominant-baseline="central">%s</text></svg>`
+
+	return []byte(fmt.Sprintf(template, colors.start, colors.end, colors.ink, fontSize, html.EscapeString(text)))
+}
+
+func monogramColor(theme string) monogramTheme {
+	themes := [...]monogramTheme{
+		{start: "#d85a3f", end: "#9f2d1b", ink: "#fdf8f0"},
+		{start: "#3c5d87", end: "#1f334f", ink: "#f6f2e9"},
+		{start: "#4b7858", end: "#2b4c35", ink: "#f6f3ea"},
+		{start: "#cf8a32", end: "#8d5518", ink: "#fdf8ef"},
+		{start: "#7d4a68", end: "#4d293e", ink: "#fbf4f0"},
+		{start: "#525d6b", end: "#2b323b", ink: "#f5f2eb"},
+	}
+	ids := [...]string{"vermilion", "indigo", "moss", "ochre", "plum", "slate"}
+	for i, id := range ids {
+		if theme == id {
+			return themes[i]
+		}
+	}
+
+	var hash uint32
+	for i := range len(theme) {
+		hash = hash*monogramHashMultiplier + uint32(theme[i])
+	}
+
+	return themes[hash%uint32(len(themes))]
 }
 
 // serveSize serves one variant. A HEAD reads no object body.

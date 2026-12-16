@@ -881,8 +881,10 @@ func profileCases() map[string]profileCase {
 		},
 		"a profile with only a sprite picture": {
 			identity: store.Identity{Picture: "sprite:courier"},
-			want:     with(map[string]any{"picture": "sprite:courier"}),
-			absent:   []string{"name", "email", "email_verified"},
+			want: with(map[string]any{
+				"picture": "https://auth.example.com/picture/sprite?variant=courier",
+			}),
+			absent: []string{"name", "email", "email_verified"},
 		},
 		"an empty identity": {identity: store.Identity{}, absent: nothing},
 		"escaped and multibyte text is kept": {

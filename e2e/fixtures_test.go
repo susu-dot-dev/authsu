@@ -91,6 +91,7 @@ const (
 	memberAuthData       = "authenticatorData"
 	memberSignature      = "signature"
 	memberUserHandle     = "userHandle"
+	spriteCourier        = "sprite:courier"
 )
 
 // ---- HTTP ------------------------------------------------------------------
@@ -1330,9 +1331,9 @@ func appScopeNames() []string {
 	return strings.Split(strings.Trim(strings.ReplaceAll(allAppScopes, `"`, ""), "[]"), ",")
 }
 
-func newAgentChoiceWith(name, sprite string, scopes []string) map[string]any {
+func newAgentChoiceWith(name string, scopes []string) map[string]any {
 	return map[string]any{memberNew: map[string]any{
-		memberName: name, memberPicture: "sprite:" + sprite, memberScopes: scopes,
+		memberName: name, memberPicture: spriteCourier, memberScopes: scopes,
 		memberAppScopes: appScopeNames(),
 	}}
 }

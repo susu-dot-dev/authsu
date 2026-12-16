@@ -37,8 +37,14 @@ func TestCreateWithPicture(t *testing.T) {
 	}{
 		{"absent", `{"name":"a"}`, ""},
 		{"null", `{"name":"a","picture":null}`, ""},
-		{"sprite", `{"name":"a","picture":"sprite:courier"}`, "sprite:courier"},
-		{"monogram", `{"name":"a","picture":"monogram:cobalt:AK"}`, "monogram:cobalt:AK"},
+		{
+			"sprite", `{"name":"a","picture":"sprite:courier"}`,
+			"https://auth.example.com/picture/sprite?variant=courier",
+		},
+		{
+			"monogram", `{"name":"a","picture":"monogram:cobalt:AK"}`,
+			"https://auth.example.com/picture/monogram?text=AK&theme=cobalt",
+		},
 		{
 			"a library picture is shown as its url", `{"name":"a","picture":"picture:` + libPic1 + `"}`,
 			"https://auth.example.com/picture/" + libTok1 + "/256",
@@ -119,7 +125,10 @@ func TestPatchWithPicture(t *testing.T) {
 	}{
 		{"a library picture", `{"picture":"picture:` + libPic1 + `"}`, "https://auth.example.com/picture/" + libTok1 + "/256",
 			http.StatusOK},
-		{"a sprite replaces it", `{"picture":"sprite:cat"}`, "sprite:cat", http.StatusOK},
+		{
+			"a sprite replaces it", `{"picture":"sprite:sari"}`,
+			"https://auth.example.com/picture/sprite?variant=sari", http.StatusOK,
+		},
 		{"null clears it", `{"picture":` + jsonNull + `}`, "", http.StatusOK},
 		{"another account's picture", `{"picture":"picture:` + libPic2 + `"}`, "", http.StatusNotFound},
 		{"the stored object's descriptor", `{"picture":"upload:` + libTok1 + `"}`, "", http.StatusBadRequest},
@@ -160,7 +169,7 @@ func TestPatchWithPictureStoreFailure(t *testing.T) {
 	rg.seed(userA, stored(agentA1, "a", 1_700_000_000, nil))
 	rg.store.failures[methodPatch] = apierr.New(apierr.Unavailable, "db_down", "down")
 
-	rec := rg.as(rg.signIn(userA, roleMember), http.MethodPatch, itemPrefix+agentA1, `{"picture":"sprite:cat"}`)
+	rec := rg.as(rg.signIn(userA, roleMember), http.MethodPatch, itemPrefix+agentA1, `{"picture":"sprite:courier"}`)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("status = %d, want 503: %s", rec.Code, rec.Body.String())
 	}

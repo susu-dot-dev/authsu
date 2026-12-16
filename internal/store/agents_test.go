@@ -814,7 +814,7 @@ func createAgentCases(t *testing.T) []createAgentCase {
 			Audit: agentCreateEvent,
 			ID:    agentTarget, Owner: agentOwner, Name: mustAgentName(t, "build bot"), Scopes: issuedOf("default:agent"),
 			KeyScope: issuedOf("agent:read"), MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1),
-			KeyExpiresAt: expires, CreatedAt: now, Picture: mustPicture(t, "sprite:pixel-cat_2"),
+			KeyExpiresAt: expires, CreatedAt: now, Picture: mustPicture(t, "sprite:coat"),
 		}},
 		{name: "in a sandbox", agent: store.NewAgent{
 			Audit: agentCreateEvent,
@@ -1138,7 +1138,7 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 		Scopes: issuedOf("user:read"), KeyScope: issuedOf("default:agent"), CreatedBy: agentCursorID,
 		Sandbox: mustAgentSandboxID(t, agentOtherSandbox),
 
-		Picture:   mustPicture(t, "sprite:pixel-cat"),
+		Picture:   mustPicture(t, "sprite:blazer"),
 		AppScopes: appScopesNamed("pages:read"), AppScopesBoundBy: agentCursorID,
 		MaxActive: 25, KeyID: "key-1", KeyHash: hashOf(1), KeyExpiresAt: expires, CreatedAt: now,
 		Audit: agentCreateEvent,
@@ -1598,7 +1598,7 @@ func TestPatchAgentStatements(t *testing.T) {
 	none := mustAgentLabelPatch(t, nil, nil)
 	read := patchReadStatement()
 	ev := wantEventIfChanged(anEvent(store.EventAgentUpdate), now)
-	sprite := mustPicturePatch(t, new("sprite:pixel-cat"))
+	sprite := mustPicturePatch(t, new("sprite:blazer"))
 	some, cleared := appScopesNamed("mcp:write", "pages:read"), audience.NoAppScopes()
 
 	tests := []struct {
@@ -1681,7 +1681,7 @@ func TestPatchAgentPictureStatement(t *testing.T) {
 	t.Parallel()
 
 	for name, pic := range map[string]input.PicturePatch{
-		"a sprite":                 mustPicturePatch(t, new("sprite:pixel-cat")),
+		"a sprite":                 mustPicturePatch(t, new("sprite:blazer")),
 		"a null picture clears it": mustPicturePatch(t, nil),
 	} {
 		t.Run(name, func(t *testing.T) {

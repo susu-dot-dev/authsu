@@ -97,7 +97,7 @@ type Agent struct {
 	// SandboxID is absent for an ordinary agent.
 	SandboxID *string `json:"sandboxId,omitempty"`
 
-	// Picture is the formatted picture URL or built-in descriptor, absent when unset.
+	// Picture is the public image URL, absent when unset.
 	Picture string `json:"picture,omitempty"`
 }
 

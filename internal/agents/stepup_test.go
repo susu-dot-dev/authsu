@@ -301,7 +301,7 @@ func TestAnApprovalCoversExactlyTheChangeAsked(t *testing.T) {
 		{"the other app scope alone", patch(agentA1, `{"appScopes":["pages:read"]}`), false},
 		{"a label added", patch(agentA1, `{"name":"x","addLabels":["a"]}`), false},
 		{"a label removed", patch(agentA1, `{"name":"x","removeLabels":["a"]}`), false},
-		{"a picture", patch(agentA1, `{"name":"x","picture":"sprite:s"}`), false},
+		{"a picture", patch(agentA1, `{"name":"x","picture":"sprite:courier"}`), false},
 		{"a cleared picture", patch(agentA1, `{"name":"x","picture":null}`), false},
 		{"a library picture", patch(agentA1, `{"name":"x","picture":"picture:`+libPic1+`"}`), false},
 		{"the method", askedRequest{http.MethodDelete, itemPrefix + agentA1, ""}, false},
@@ -332,7 +332,7 @@ func TestAnApprovalCoversTheAgentAsItWillBeCreated(t *testing.T) {
 		{"the scopes", create(`{"name":"a","appScopes":["pages:read"],"scopes":["agent:read"]}`), false},
 		{"the key scopes", create(`{"name":"a","appScopes":["pages:read"],"keyScopes":["agent:read"]}`), false},
 		{"a label", create(`{"name":"a","appScopes":["pages:read"],"labels":["x"]}`), false},
-		{"a picture", create(`{"name":"a","appScopes":["pages:read"],"picture":"sprite:s"}`), false},
+		{"a picture", create(`{"name":"a","appScopes":["pages:read"],"picture":"sprite:courier"}`), false},
 		{"a library picture", create(`{"name":"a","appScopes":["pages:read"],"picture":"picture:` + libPic1 + `"}`), false},
 		{"the public key", create(`{"name":"a","appScopes":["pages:read"],"publicKey":"` + otherKey() + `"}`), false},
 		{"the order of members", create(`{"appScopes":["pages:read"],"name":"a"}`), true},
@@ -550,7 +550,7 @@ func worstRequests(t *testing.T) []struct{ name, method, target, body string } {
 		everyScope = append(everyScope, string(s))
 	}
 
-	picture := "sprite:" + strings.Repeat("a", input.MaxSpriteBytes)
+	picture := "monogram:" + strings.Repeat("t", input.MaxMonogramThemeBytes) + ":123"
 
 	marshal := func(v any) string {
 		out, err := json.Marshal(v)
