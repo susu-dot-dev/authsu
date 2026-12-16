@@ -314,7 +314,7 @@ func TestCreateAgentWritesNoAppScopes(t *testing.T) {
 
 			name := mustAgentName(t, "made by "+test.name)
 
-			picture := mustPicture(t, "sprite:pixel-cat_2")
+			picture := mustPicture(t, "sprite:coat")
 
 			result, err := db.store().CreateAgent(t.Context(), store.NewAgent{
 				ID: created, Owner: sqOwner, Name: name, Scopes: issuedOf("agent:read"), KeyScope: issuedOf(),

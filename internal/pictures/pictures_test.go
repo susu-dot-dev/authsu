@@ -12,7 +12,9 @@ import (
 	"testing"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/pictures"
 	"github.com/susu-dot-dev/authsu/internal/scope"
@@ -515,6 +517,160 @@ func TestServePublicPictures(t *testing.T) {
 				assertServed(t, rec, tc.body)
 			}
 		})
+	}
+}
+
+type builtinPictureCase struct {
+	name, method, path, location, contentType, contains, code string
+	status                                                    int
+	arrange                                                   func(*rig)
+}
+
+func TestServeBuiltinPictures(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range builtinPictureCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			if tc.arrange != nil {
+				tc.arrange(r)
+			}
+
+			rec := r.do(t, tc.method, tc.path, nil, "", false)
+			assertBuiltinPictureResponse(t, tc, rec)
+		})
+	}
+}
+
+func builtinPictureCases() []builtinPictureCase {
+	return slices.Concat(builtinSpriteCases(), builtinMonogramCases())
+}
+
+func builtinSpriteCases() []builtinPictureCase {
+	return []builtinPictureCase{
+		{
+			name:   "sprite redirects to the matching public image",
+			method: http.MethodGet, path: media.SpritePath + "?variant=courier",
+			location: "https://example.com/soots/sumi/courier-160.webp", status: http.StatusFound,
+		},
+		{
+			name:   "sprite HEAD keeps the redirect and has no body",
+			method: http.MethodHead, path: media.SpritePath + "?variant=coat",
+			location: "https://example.com/soots/sumi/coat-160.webp", status: http.StatusFound,
+		},
+		{
+			name:   "unknown sprite is refused",
+			method: http.MethodGet, path: media.SpritePath + "?variant=retired",
+			code: input.CodeInvalidPicture, status: http.StatusBadRequest,
+		},
+		{
+			name:   "missing sprite query is refused",
+			method: http.MethodGet, path: media.SpritePath, code: input.CodeInvalidPicture, status: http.StatusBadRequest,
+		},
+		{
+			name:   "duplicate sprite query is refused",
+			method: http.MethodGet, path: media.SpritePath + "?variant=coat&variant=sari",
+			code: input.CodeInvalidPicture, status: http.StatusBadRequest,
+		},
+		{
+			name:   "sprite route refuses invalid configuration",
+			method: http.MethodGet, path: media.SpritePath + "?variant=courier",
+			status: http.StatusServiceUnavailable, code: auth.CodeNotConfigured,
+			arrange: func(r *rig) { r.env[config.VarUIOrigin] = "not-a-url" },
+		},
+	}
+}
+
+func builtinMonogramCases() []builtinPictureCase {
+	return []builtinPictureCase{
+		{
+			name:   "monogram is a cached SVG image",
+			method: http.MethodGet, path: media.MonogramPath + "?theme=vermilion&text=AK",
+			contentType: media.ContentTypeSVG, contains: `<text x="80" y="80"`, status: http.StatusOK,
+		},
+		{
+			name:   "monogram text keeps unicode",
+			method: http.MethodGet, path: media.MonogramPath + "?theme=plum&text=%C3%A9",
+			contentType: media.ContentTypeSVG, contains: `>é</text>`, status: http.StatusOK,
+		},
+		{
+			name:   "unknown theme and three initials render",
+			method: http.MethodGet, path: media.MonogramPath + "?theme=cobalt&text=AI2",
+			contentType: media.ContentTypeSVG, contains: `font-size="50"`, status: http.StatusOK,
+		},
+		{
+			name:   "monogram HEAD has metadata and no body",
+			method: http.MethodHead, path: media.MonogramPath + "?theme=slate&text=AK",
+			contentType: media.ContentTypeSVG, status: http.StatusOK,
+		},
+		{
+			name:   "extra monogram query is refused",
+			method: http.MethodGet, path: media.MonogramPath + "?theme=plum&text=AK&size=64",
+			code: input.CodeInvalidPicture, status: http.StatusBadRequest,
+		},
+		{
+			name:   "markup in monogram text is refused",
+			method: http.MethodGet, path: media.MonogramPath + "?theme=plum&text=%3Cscript%3E",
+			code: input.CodeInvalidPicture, status: http.StatusBadRequest,
+		},
+	}
+}
+
+func assertBuiltinPictureResponse(t *testing.T, tc builtinPictureCase, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	if rec.Code != tc.status {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, tc.status, rec.Body.String())
+	}
+
+	if tc.code != "" {
+		if got := errorCode(t, rec.Body.Bytes()); got != tc.code {
+			t.Errorf("error code = %q, want %q", got, tc.code)
+		}
+
+		return
+	}
+
+	assertBuiltinPictureOutput(t, tc, rec)
+}
+
+func assertBuiltinPictureOutput(t *testing.T, tc builtinPictureCase, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	if tc.location != "" && rec.Header().Get("Location") != tc.location {
+		t.Errorf("Location = %q, want %q", rec.Header().Get("Location"), tc.location)
+	}
+
+	if tc.contentType != "" && rec.Header().Get("Content-Type") != tc.contentType {
+		t.Errorf("Content-Type = %q, want %q", rec.Header().Get("Content-Type"), tc.contentType)
+	}
+
+	assertBuiltinPictureHeaders(t, rec)
+
+	if tc.contains != "" && !strings.Contains(rec.Body.String(), tc.contains) {
+		t.Errorf("body %q does not contain %q", rec.Body.String(), tc.contains)
+	}
+
+	if tc.method == http.MethodHead && rec.Body.Len() != 0 {
+		t.Errorf("HEAD body = %q, want empty", rec.Body.String())
+	}
+}
+
+func assertBuiltinPictureHeaders(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	wantHeaders := map[string]string{
+		"Cache-Control":                media.CacheControlImmutable,
+		"X-Content-Type-Options":       "nosniff",
+		"Content-Security-Policy":      "default-src 'none'; sandbox",
+		"Cross-Origin-Resource-Policy": "cross-origin",
+	}
+	for name, want := range wantHeaders {
+		if got := rec.Header().Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
 	}
 }
 

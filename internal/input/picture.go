@@ -33,7 +33,7 @@ const (
 	// LibraryPrefix starts the descriptor of a picture from the owner's library: "picture:<id>".
 	LibraryPrefix = "picture:"
 
-	descInvalidPicture = "picture must be sprite:<name>, monogram:<theme>:<text> or picture:<id> within 256 bytes"
+	descInvalidPicture = "picture must be a supported sprite, monogram:<theme>:<text> or picture:<id> within 256 bytes"
 	descInvalidToken   = "picture token must be 32 lowercase hexadecimal characters"
 )
 
@@ -68,7 +68,7 @@ type Stored struct {
 	LibraryID string
 }
 
-// ParsePicture parses a client-supplied picture descriptor: "sprite:<name>",
+// ParsePicture parses a client-supplied picture descriptor: a supported sprite,
 // "monogram:<theme>:<text>" or "picture:<id>".
 func ParsePicture(raw string) (Picture, error) {
 	if len(raw) == 0 || len(raw) > MaxPictureBytes {
@@ -95,11 +95,20 @@ func ParsePicture(raw string) (Picture, error) {
 }
 
 func parseSpritePicture(raw, name string) (Picture, error) {
-	if len(name) == 0 || len(name) > MaxSpriteBytes || !onlyBytes(name, isTokenByte) {
+	if len(name) == 0 || len(name) > MaxSpriteBytes || !onlyBytes(name, isTokenByte) || !knownSprite(name) {
 		return Picture{}, refuse(CodeInvalidPicture, descInvalidPicture)
 	}
 
 	return Picture{v: raw}, nil
+}
+
+func knownSprite(name string) bool {
+	switch name {
+	case "nehru", "blazer", "courier", "cape", "coat", "sari":
+		return true
+	default:
+		return false
+	}
 }
 
 func parseMonogramPicture(raw, rest string) (Picture, error) {

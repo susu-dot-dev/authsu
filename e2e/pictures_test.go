@@ -210,18 +210,7 @@ func TestProfileAndPictureLifecycle(t *testing.T) {
 	admin := newAdmin(t)
 	token := login(t, admin)
 
-	// A profile takes a sprite or a monogram directly, and refuses the stored object's descriptor.
-	initProf := decodeProfile(t, get(t, pathProfile, token).body)
-	if initProf.Name != "Admin" || initProf.Email != testEmail || initProf.Picture != "" {
-		t.Fatalf("initial profile = %+v", initProf)
-	}
-
-	patched := patch(t, pathProfile, []byte(`{"name":"Ada","picture":"sprite:courier"}`), token)
-	patched.expect(t, "patch sprite", http.StatusOK, "")
-
-	if p := decodeProfile(t, patched.body); p.Name != "Ada" || p.Picture != "sprite:courier" {
-		t.Fatalf("patched = %+v", p)
-	}
+	spriteURL := assertBuiltinProfilePictures(t, token)
 
 	patch(t, pathProfile, []byte(`{}`), token).expect(t, "empty patch", http.StatusBadRequest, "")
 	patch(t, pathProfile, []byte(`{"picture":"upload:0123456789abcdef0123456789abcdef"}`), token).
@@ -229,7 +218,7 @@ func TestProfileAndPictureLifecycle(t *testing.T) {
 
 	// Uploading attaches nothing: the profile is as it was.
 	png256 := uploadPicture(t, makeE2EPNG(t, 80, 60), "image/png", token)
-	if got := decodeProfile(t, get(t, pathProfile, token).body).Picture; got != "sprite:courier" {
+	if got := decodeProfile(t, get(t, pathProfile, token).body).Picture; got != spriteURL {
 		t.Fatalf("an upload changed the profile picture to %q", got)
 	}
 
@@ -254,6 +243,50 @@ func TestProfileAndPictureLifecycle(t *testing.T) {
 	}
 
 	assertAttachDeleteAndFree(t, admin, token, png256, jpg)
+}
+
+func assertBuiltinProfilePictures(t *testing.T, token string) string {
+	t.Helper()
+
+	// A profile accepts built-ins, and its public URL points to an image.
+	initProf := decodeProfile(t, get(t, pathProfile, token).body)
+	if initProf.Name != "Admin" || initProf.Email != testEmail || initProf.Picture != "" {
+		t.Fatalf("initial profile = %+v", initProf)
+	}
+
+	patched := patch(t, pathProfile, []byte(`{"name":"Ada","picture":"sprite:courier"}`), token)
+	patched.expect(t, "patch sprite", http.StatusOK, "")
+
+	spriteURL := target.apiOrigin + "/picture/sprite?variant=courier"
+	if p := decodeProfile(t, patched.body); p.Name != "Ada" || p.Picture != spriteURL {
+		t.Fatalf("patched = %+v", p)
+	}
+
+	assertSpriteImageRedirect(t)
+	assertMonogramImage(t)
+
+	return spriteURL
+}
+
+func assertSpriteImageRedirect(t *testing.T) {
+	t.Helper()
+
+	redirect := sendRaw(t, request{method: http.MethodGet, path: "/picture/sprite?variant=courier", keepRedirect: true})
+	if redirect.status != http.StatusFound ||
+		redirect.header.Get("Location") != target.origin+"/soots/sumi/courier-160.webp" {
+		t.Fatalf("sprite response = %d %q, want a redirect to the public image", redirect.status,
+			redirect.header.Get("Location"))
+	}
+}
+
+func assertMonogramImage(t *testing.T) {
+	t.Helper()
+
+	monogram := sendRaw(t, request{method: http.MethodGet, path: "/picture/monogram?theme=plum&text=AK"})
+	if monogram.status != http.StatusOK || monogram.header.Get("Content-Type") != "image/svg+xml" ||
+		!strings.Contains(monogram.body, ">AK</text>") {
+		t.Fatalf("monogram response = %d %q %q", monogram.status, monogram.header.Get("Content-Type"), monogram.body)
+	}
 }
 
 // assertAttachDeleteAndFree names a picture from the profile, shows that it then cannot be deleted, and that clearing

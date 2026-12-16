@@ -297,10 +297,10 @@ func TestOAuthConsentNewAgentChoices(t *testing.T) {
 		choice map[string]any
 		want   string
 	}{
-		{"a profile and scopes", newAgentChoiceWith("chosen", "courier", []string{"agent:read", "org:read"}),
+		{"a profile and scopes", newAgentChoiceWith("chosen", []string{"agent:read", "org:read"}),
 			`chosen|["agent:read","org:read"]|sprite:courier`},
 		{"only a name", newAgentChoice("plain"), `plain|["default:agent"]|`},
-		{"an explicit empty list", newAgentChoiceWith("bare", "courier", []string{}), `bare|[]|sprite:courier`},
+		{"an explicit empty list", newAgentChoiceWith("bare", []string{}), `bare|[]|sprite:courier`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			holder := newOAuthHolder(t)

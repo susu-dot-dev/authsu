@@ -289,7 +289,7 @@ func agentHeldSubject(t *testing.T, holder oauthHolder) agentSubject {
 	t.Helper()
 
 	client := newOAuthClient(t)
-	choice := newAgentChoiceWith("exchange bot", "courier", []string{"org:read", "directory:read"})
+	choice := newAgentChoiceWith("exchange bot", []string{"org:read", "directory:read"})
 	issued := approve(t, client, holder.session, choice).mustExchange(t)
 
 	const lookup = "SELECT %s FROM oauth_grants_v4 WHERE user_id = ? AND client_id = ?"
@@ -359,7 +359,7 @@ func TestTokenExchangeIsBoundedByTheAgent(t *testing.T) {
 func TestTokenExchangeEndsWithItsGrant(t *testing.T) {
 	holder := newOAuthHolder(t)
 	client := newOAuthClient(t)
-	grantOf := approve(t, client, holder.session, newAgentChoiceWith("exchange bot", "courier", []string{"org:read", "directory:read"}))
+	grantOf := approve(t, client, holder.session, newAgentChoiceWith("exchange bot", []string{"org:read", "directory:read"}))
 	tokens := grantOf.mustExchange(t)
 	grant := scalar(t, "SELECT id FROM oauth_grants_v4 WHERE user_id = ? AND client_id = ?", holder.userID, client.id)
 

@@ -8,7 +8,6 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
-	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -36,10 +35,9 @@ func (d Deps) userinfo(call *auth.Call) result.Result[httpapi.Response] {
 
 	return result.Found(stored, found, err, auth.Unauthenticated(errUserGone)).
 		Then(func(id store.Identity) (httpapi.Response, error) {
-			// The origin is needed only to link an uploaded picture under the profile scope,
-			// so an email-only token or a user with no uploaded picture succeeds even when
-			// API_ORIGIN is invalid.
-			if !slices.Contains(held, string(scope.Profile)) || !strings.HasPrefix(id.Picture, media.UploadPrefix) {
+			// An email-only token or a user with no picture needs no public image URL,
+			// so it succeeds even when API_ORIGIN is invalid.
+			if !slices.Contains(held, string(scope.Profile)) || id.Picture == "" {
 				return claimsResponse(who, held, "", id), nil
 			}
 

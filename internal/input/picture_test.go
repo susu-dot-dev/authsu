@@ -25,9 +25,12 @@ func TestParsePictureValid(t *testing.T) {
 	t.Parallel()
 
 	valid := []string{
+		"sprite:nehru",
+		"sprite:blazer",
 		spriteCat,
-		"sprite:" + strings.Repeat("a", input.MaxSpriteBytes),
-		"sprite:a_b-09",
+		"sprite:cape",
+		"sprite:coat",
+		"sprite:sari",
 		"monogram:cobalt:AK",
 		"monogram:sumi-ink:A",
 		"monogram:" + strings.Repeat("t", input.MaxMonogramThemeBytes) + ":123",
@@ -73,6 +76,7 @@ func TestParsePictureInvalid(t *testing.T) {
 		{"library prefix in the wrong case", "Picture:01234567-89ab-cdef-0123-456789abcdef"},
 		{"sprite empty", "sprite:"},
 		{"sprite too long", "sprite:" + strings.Repeat("a", input.MaxSpriteBytes+1)},
+		{"unknown sprite identifier", "sprite:a_b-09"},
 		{"sprite uppercase", "sprite:Courier"},
 		{"sprite slash", "sprite:a/b"},
 		{"monogram no colon", "monogram:cobalt"},

@@ -50,8 +50,18 @@ func TestHelpers(t *testing.T) {
 			"FormatURL upload", func() any { return media.FormatURL(origin, "upload:"+token) },
 			origin + "/picture/" + token + "/256",
 		},
-		{"FormatURL sprite", func() any { return media.FormatURL(origin, sprite) }, sprite},
-		{"FormatURL monogram", func() any { return media.FormatURL(origin, "monogram:cobalt:CL") }, "monogram:cobalt:CL"},
+		{
+			"FormatURL sprite", func() any { return media.FormatURL(origin, sprite) },
+			origin + "/picture/sprite?variant=courier",
+		},
+		{
+			"FormatURL monogram", func() any { return media.FormatURL(origin, "monogram:cobalt:CL") },
+			origin + "/picture/monogram?text=CL&theme=cobalt",
+		},
+		{
+			"FormatURL unicode monogram", func() any { return media.FormatURL(origin, "monogram:plum:é") },
+			origin + "/picture/monogram?text=%C3%A9&theme=plum",
+		},
 		{"FormatURL empty", func() any { return media.FormatURL(origin, "") }, ""},
 	}
 
@@ -205,6 +215,10 @@ func TestPublicPicturePath(t *testing.T) {
 		path string
 		want bool
 	}{
+		{media.SpritePath, true},
+		{media.MonogramPath, true},
+		{media.SpritePath + "/extra", false},
+		{media.MonogramPath + "/extra", false},
 		{"/picture/" + token + "/64", true},
 		{"/picture/" + token + "/256", true},
 		{"/picture/" + token + "/128", false},

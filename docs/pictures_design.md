@@ -12,7 +12,7 @@ Storing them as typed columns lets the database schema enforce length and charac
 
 ## Built-in pictures are descriptors; library pictures are references
 
-An account or an agent shows one picture: a built-in sprite, a generated monogram, or an uploaded image. A built-in picture is self-describing, so a prefix-namespaced descriptor in one column says which kind it is.
+An account or an agent shows one picture: a built-in sprite, a generated monogram, or an uploaded image. A built-in picture is self-describing, so a prefix-namespaced descriptor in one column says which kind it is. API readers receive an image URL rather than that descriptor, so clients can display every picture without interpreting authsu's built-in formats.
 
 An uploaded picture is a row, so it is held as a reference to that row in a column of its own, never alongside a descriptor. Holding it as a string that merely looks like an id was rejected: the database could not refuse a picture that does not exist or one still in use, and every reader would have to rebuild the key from text.
 

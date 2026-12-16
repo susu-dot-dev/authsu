@@ -46,6 +46,22 @@ func text(s string) func(*testing.T) []byte { return func(*testing.T) []byte { r
 
 func badConfig(r *rig) { r.env[config.VarAPIOrigin] = "not-a-url" }
 
+func checkPictureURL(want string) func(*testing.T, *rig, []byte) {
+	return func(t *testing.T, _ *rig, body []byte) {
+		t.Helper()
+
+		var got profile.Profile
+		err := json.Unmarshal(body, &got)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got.Picture != want {
+			t.Errorf("picture = %q, want %q", got.Picture, want)
+		}
+	}
+}
+
 func getCases() []handlerCase {
 	return []handlerCase{
 		{
@@ -68,6 +84,16 @@ func getCases() []handlerCase {
 			},
 		},
 		{
+			name: "get presents a sprite as an image url", method: http.MethodGet, path: pathProfile,
+			arrange: func(r *rig) { r.store.prof.Picture = "sprite:courier" }, status: http.StatusOK,
+			check: checkPictureURL("https://auth.example.com/picture/sprite?variant=courier"),
+		},
+		{
+			name: "get presents a monogram as an image url", method: http.MethodGet, path: pathProfile,
+			arrange: func(r *rig) { r.store.prof.Picture = "monogram:cobalt:AK" }, status: http.StatusOK,
+			check: checkPictureURL("https://auth.example.com/picture/monogram?text=AK&theme=cobalt"),
+		},
+		{
 			name: "get of a missing profile", method: http.MethodGet, path: pathProfile,
 			arrange: func(r *rig) { r.store.found = false }, status: http.StatusNotFound,
 		},
@@ -88,11 +114,21 @@ func patchSetCases() []handlerCase {
 		{
 			name: "patch name and sprite", method: http.MethodPatch, path: pathProfile,
 			body: text(`{"name":"Ada Byron","picture":"sprite:courier"}`), contentType: jsonType, status: http.StatusOK,
-			check: func(t *testing.T, r *rig, _ []byte) {
+			check: func(t *testing.T, r *rig, body []byte) {
 				t.Helper()
 
 				if r.store.prof.Name != "Ada Byron" || r.store.prof.Picture != "sprite:courier" {
 					t.Errorf("stored %+v", r.store.prof)
+				}
+
+				var got profile.Profile
+				err := json.Unmarshal(body, &got)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if got.Picture != "https://auth.example.com/picture/sprite?variant=courier" {
+					t.Errorf("picture = %q", got.Picture)
 				}
 			},
 		},

@@ -1204,8 +1204,8 @@ func TestConsentBodyBound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	body := `{"request":"` + largest + `","approve":true,"agent":{"new":{"name":"` + escaped + `","picture":"sprite:` +
-		strings.Repeat("a", input.MaxSpriteBytes) + `","scopes":` + string(scopes) + `}}}`
+	body := `{"request":"` + largest + `","approve":true,"agent":{"new":{"name":"` + escaped + `","picture":"monogram:` +
+		strings.Repeat("t", input.MaxMonogramThemeBytes) + `:123","scopes":` + string(scopes) + `}}}`
 
 	if len(body) > oauth.MaxConsentBody {
 		t.Fatalf("the widest body is %d bytes, over the cap %d", len(body), oauth.MaxConsentBody)
