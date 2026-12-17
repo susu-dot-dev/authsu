@@ -16,6 +16,7 @@ import (
 
 	"github.com/susu-dot-dev/authsu/internal/challenge"
 	"github.com/susu-dot-dev/authsu/internal/input"
+	"github.com/susu-dot-dev/authsu/internal/scimwire"
 	"github.com/susu-dot-dev/authsu/internal/seal"
 	"github.com/susu-dot-dev/authsu/internal/store"
 	"github.com/susu-dot-dev/authsu/internal/webauthn"
@@ -208,7 +209,7 @@ func worstNewAccount(t *testing.T) (string, string, string) {
 		transports[i] = strings.Repeat(`"`, 32)
 	}
 
-	fake := newFake(applied(7))
+	fake := newFake(applied(8))
 
 	err := fake.store().CreateAccount(context.Background(), store.NewAccount{
 		UserID: "u", UserHandle: []byte{1}, Role: "admin", OrgID: "o",
@@ -240,7 +241,7 @@ const secretHashCheck = `CHECK \(typeof\(hash\) = 'blob' AND length\(hash\) = (\
 func schemaBounds(t *testing.T) []bound {
 	t.Helper()
 
-	return slices.Concat(coreBounds(t), auditBounds(), approvalBounds())
+	return slices.Concat(coreBounds(t), auditBounds(), approvalBounds(), scimBounds())
 }
 
 func coreBounds(t *testing.T) []bound {
@@ -447,5 +448,22 @@ func approvalBounds() []bound {
 			highest: input.MaxClientUserAgentBytes, exact: false},
 		{name: "approval approver country", pattern: text("approver_country"), lowest: 1,
 			highest: input.MaxClientCountryBytes, exact: false},
+	}
+}
+
+// scimBounds are the outbound SCIM tables' bounded columns. The URL is parsed in internal/input,
+// and the outbox's text is the store's own.
+func scimBounds() []bound {
+	text := func(column string) string {
+		return `length\(cast\(` + column + ` AS BLOB\)\) BETWEEN (\d+) AND (\d+)`
+	}
+
+	return []bound{
+		{name: "receiver base URL", pattern: text("base_url"), lowest: 1, highest: input.MaxSCIMBaseURLBytes, exact: false},
+		{name: "receiver description", pattern: text("description"), lowest: 1, highest: input.MaxSCIMDescriptionBytes,
+			exact: false},
+		{name: "outbox remote id", pattern: text("remote_id"), lowest: 1, highest: scimwire.MaxIDBytes, exact: false},
+		{name: "outbox error text", pattern: `length\(cast\(last_error AS BLOB\)\) <= (\d+)`, lowest: 0,
+			highest: store.MaxSCIMErrorBytes, exact: false},
 	}
 }

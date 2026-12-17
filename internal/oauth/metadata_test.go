@@ -83,6 +83,8 @@ func decodeObject(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 
 // TestDiscoveryDocuments: both documents are derived from configuration, so any added, dropped or
 // changed member fails here.
+//
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestDiscoveryDocuments(t *testing.T) {
 	t.Parallel()
 
@@ -97,6 +99,7 @@ func TestDiscoveryDocuments(t *testing.T) {
 		"directory:read", "member:read", "member:update", "member:revoke",
 		"invitation:read", "invitation:create", "invitation:update", "invitation:revoke",
 		"user:read", "user:revoke",
+		"scim:read", "scim:create", "scim:revoke",
 		"offline_access",
 	}
 

@@ -211,13 +211,19 @@ func (s *Store) CreateAgentGrant(ctx context.Context, grant AgentGrant) error {
 				grant.NewAgent.MaxActive, grant.NewAgent.Picture.Stored(), grant.NewAgent.AppScopes.JSON()))
 	}
 
-	statements = append(statements,
-		insertSecret(grant.ID, KindOAuthGrant, grant.CodeHash, grant.RetainUntil.Unix(), created),
+	grantInsert := Write(insertAgentGrantQuery, grant.ID, KindOAuthGrant, grant.Owner, grant.AgentID,
+		grant.ClientID.String(), grant.ClientName, grant.RedirectURI.String(), grant.Resource.String(),
+		grant.Scope.String(), grant.CodeChallenge.String(), grant.nonce(), grant.SessionID, KindSession, created,
+		grant.GrantedFrom).
 		// The grant insert fails the batch when a condition is not met, so its event is written only for a grant.
-		Write(insertAgentGrantQuery, grant.ID, KindOAuthGrant, grant.Owner, grant.AgentID, grant.ClientID.String(),
-			grant.ClientName, grant.RedirectURI.String(), grant.Resource.String(), grant.Scope.String(),
-			grant.CodeChallenge.String(), grant.nonce(), grant.SessionID, KindSession, created, grant.GrantedFrom).
-			AlwaysAudited(grant.Audit, grant.CreatedAt),
+		AlwaysAudited(grant.Audit, grant.CreatedAt)
+
+	if grant.NewAgent != nil {
+		grantInsert = grantInsert.Marked(grant.CreatedAt, MarkAgent(grant.AgentID))
+	}
+
+	statements = append(statements,
+		insertSecret(grant.ID, KindOAuthGrant, grant.CodeHash, grant.RetainUntil.Unix(), created), grantInsert,
 	)
 
 	_, err := s.run(ctx, o, statements...)

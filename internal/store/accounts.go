@@ -284,7 +284,8 @@ func (s *Store) CreateAccount(ctx context.Context, account NewAccount) error {
 		// The credential insert fails the batch when no account was written, so it is the one the event follows.
 		Write(insertCredentialQuery, account.CredentialRowID, account.CredentialID, account.UserHandle,
 			account.PublicKey, int64(account.Flags), string(metadataJSON), created).
-			AlwaysAudited(account.Audit, account.CreatedAt),
+			AlwaysAudited(account.Audit, account.CreatedAt).
+			Marked(account.CreatedAt, MarkUser(account.UserID), MarkUserOrg(account.UserID)),
 	)
 
 	return err

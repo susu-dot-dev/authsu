@@ -91,6 +91,33 @@ Conventions for writing migrations are in [DATABASE.md](DATABASE.md). Applying t
 - **Iterating on an unmerged migration.** Wrangler records applied migrations by filename in `d1_migrations` and never re-runs or re-checks one, so editing a migration that is already applied to a database is silently ignored there. Do that iteration against the local database (`make db-reset`, then `make migrate-local`), never a remote one. A migration that has been committed is append-only, and the fix is a new migration.
 - The `database_id` in `wrangler.jsonc` is an identifier, not a secret.
 
+## Outbound SCIM receivers
+
+Receivers are managed by a platform administrator through the API (`/api/scim/receiver`) or the MCP tools `list_scim_receivers`, `get_scim_receiver`, `create_scim_receiver` and `delete_scim_receiver`. The drain reads them each minute, so adding or removing one needs no deploy. A receiver holds only an address and a scope: authsu authenticates to it with a short-lived token signed by `OAUTH_SIGNING_KEY`, addressed to the receiver's origin, which the receiver verifies against `/.well-known/jwks.json`. Nothing is shared with a receiver in advance, so there is no per-receiver secret to set. The design is in [scim_design.md](scim_design.md).
+
+**Configuring a receiver.** Every change needs the administrator's approval of the exact request (`susu approve <id>` for the id the refusal names), and is in the audit log as `scim.receiver.create` or `scim.receiver.delete` with the approval it used. The first receiver is app.susu.dev:
+
+```sh
+curl -X POST "$API_ORIGIN/api/scim/receiver" -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"description":"app.susu.dev","baseUrl":"https://app.susu.dev/scim/v2"}'
+```
+
+The receiver must accept tokens whose issuer is this deployment's `API_ORIGIN` and whose audience is the receiver's own origin (the scheme, host and port of `baseUrl`), and fetch the key set again when a token names a key it does not know, which is how it follows a rotation of the signing key.
+
+Without `orgId` a receiver hears of everything; an organization's id limits it to that organization's users, their agents and the sandboxes they made, and must be a standard organization. A new receiver is told of what changes from then on, and of everything else by the hourly reconcile, so the first full sync takes up to an hour; to start it at once, trigger the Worker's reconcile cron from the dashboard. A receiver whose URL does not parse is skipped, and the failure is in the Worker's log. A missing or invalid `OAUTH_SIGNING_KEY` or `API_ORIGIN` stops the whole drain, with the cause in the log: check `make config-get`.
+
+**Changing and removing.** A receiver cannot be changed or paused: its description, address and organization are fixed when it is registered. To change any of them, or to stop sending, remove it and register another. `DELETE /api/scim/receiver/{id}` removes the receiver and its outbox rows; what it was already sent stays at the receiver.
+
+**Finding what is stuck.** A row that is not `synced` and has attempts left is waiting for its next attempt; one that failed for good is parked, far in the future, until its entity changes again:
+
+```sh
+npx wrangler d1 execute DB --remote --command "SELECT receiver_id, kind, entity_id, state, attempts, \
+  datetime(next_attempt_at, 'unixepoch') AS next, last_status, last_error FROM scim_sync \
+  WHERE state <> 'synced' ORDER BY next_attempt_at"
+```
+
+To retry a parked row now, `UPDATE scim_sync SET attempts = 0, next_attempt_at = 0 WHERE ...`. A row that waits for a member or an owner names it in `last_error`; it clears when that row syncs.
+
 ## Pictures storage and resizing
 
 Uploaded pictures require an R2 bucket (`PICTURES`) and a Cloudflare Images binding (`IMAGES`), both declared in `wrangler.jsonc`:

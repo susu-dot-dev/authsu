@@ -385,7 +385,7 @@ func TestCreateAccountStatements(t *testing.T) {
 			t.Parallel()
 
 			account := newAccount(t, test.edit)
-			fake := newFake(applied(7))
+			fake := newFake(applied(8))
 
 			checkErr(t, fake.store().CreateAccount(context.Background(), account), nil)
 
@@ -434,6 +434,7 @@ func TestCreateAccountStatements(t *testing.T) {
 					},
 				},
 				wantEvent(accountRegisterEvent, now),
+				wantMark(now, []string{store.SCIMUser, store.SCIMGroup}, "user-1", "user-1"),
 			)
 		})
 	}
@@ -455,7 +456,7 @@ func TestCreateAccountEncodingFailure(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake := newFake(applied(7))
+			fake := newFake(applied(8))
 			calls := 0
 
 			s := store.NewWithMarshal(fake.exec, func(_ any) ([]byte, error) {
@@ -485,7 +486,7 @@ func TestCreateAccountEncodingFailure(t *testing.T) {
 func TestCreateAccountFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 7, store.CodeRegistrationAcceptFailed, store.CodeRegistrationAcceptRejected, registrationDescription,
+	runFailures(t, 8, store.CodeRegistrationAcceptFailed, store.CodeRegistrationAcceptRejected, registrationDescription,
 		func(s *store.Store) error { return passErr(s.CreateAccount(context.Background(), newAccount(t, nil))) })
 }
 

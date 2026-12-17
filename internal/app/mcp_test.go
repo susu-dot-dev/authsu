@@ -52,6 +52,12 @@ func invitationRow() []any {
 	}
 }
 
+// scimReceiverRow is the row the database returns for an outbound SCIM receiver: id, description, address,
+// organization (none here) and creation time.
+func scimReceiverRow() []any {
+	return []any{someID, "Pages", "https://pages.example/scim/v2", nil, int64(1_700_000_000)}
+}
+
 // keyReadRow is the row the database returns for a key.
 func keyReadRow() []any {
 	return []any{someID, "ci", `["key:read"]`, int64(4_102_444_800), nil, int64(1_700_000_000)}
@@ -179,9 +185,13 @@ const (
 	selectTarget = "SELECT tu.id"
 
 	// agentChange and sandboxDeletion are the writes that open the batches of an agent change and a sandbox
-	// deletion.
-	agentChange     = "UPDATE agents\nSET name"
-	sandboxDeletion = "DELETE FROM orgs\nWHERE id"
+	// deletion. A deletion opens with the statement that tells the outbox, which reads what the delete removes.
+	agentChange = "UPDATE agents\nSET name"
+
+	// fromSCIMReceivers and insertSCIMReceiver are the statements that read and register a receiver.
+	fromSCIMReceivers  = "FROM scim_receivers"
+	insertSCIMReceiver = "INSERT INTO scim_receivers"
+	sandboxDeletion    = "INSERT INTO scim_sync"
 )
 
 // toolCases is every tool, with the one answer its route is given.
@@ -234,11 +244,41 @@ func toolCases() []toolCase {
 				match: selectTarget,
 				results: []store.Result{
 					{Changes: 0, Rows: [][]any{append(memberRow(), int64(0), int64(1), int64(1))}},
-					{}, {}, {Changes: 1, Rows: [][]any{userRow(someID)}}, {Changes: 1, Rows: nil}, callerStanding(),
+					{}, {}, {Changes: 1, Rows: [][]any{userRow(someID)}}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
+					callerStanding(),
 				},
 				err: nil,
 			},
 			wantStructured: memberStatus,
+		},
+		{
+			tool: "list_scim_receivers", arguments: `{}`, scope: "scim:read",
+			db:             step{match: fromSCIMReceivers, results: rows(scimReceiverRow()), err: nil},
+			wantStructured: "receivers",
+		},
+		{
+			tool: "get_scim_receiver", arguments: `{"id":"` + someID + `"}`, scope: "scim:read",
+			db:             step{match: fromSCIMReceivers, results: rows(scimReceiverRow()), err: nil},
+			wantStructured: "baseUrl",
+		},
+		{
+			tool: "create_scim_receiver", scope: "scim:create", stepUp: true,
+			arguments: `{"description":"Pages","baseUrl":"https://pages.example/scim/v2"}`,
+			db: step{
+				match:   insertSCIMReceiver,
+				results: []store.Result{{Changes: 1}, {Changes: 1}, {Changes: 0, Rows: [][]any{scimReceiverRow()}}},
+				err:     nil,
+			},
+			wantStructured: "baseUrl",
+		},
+		{
+			tool: "delete_scim_receiver", arguments: `{"id":"` + someID + `"}`, scope: "scim:revoke", stepUp: true,
+			db: step{
+				match:   "DELETE FROM scim_receivers",
+				results: []store.Result{{Changes: 1, Rows: [][]any{scimReceiverRow()}}, {Changes: 1}},
+				err:     nil,
+			},
+			wantStructured: "baseUrl",
 		},
 		{
 			tool: "list_orgs", arguments: `{"limit":2}`, scope: scopeOrgRead, memberOK: true,
@@ -256,7 +296,7 @@ func toolCases() []toolCase {
 			db: step{
 				match: "UPDATE orgs",
 				results: []store.Result{
-					{Changes: 1, Rows: [][]any{orgRow()}}, {}, callerStanding(),
+					{Changes: 1, Rows: [][]any{orgRow()}}, {}, {}, callerStanding(),
 				},
 				err: nil,
 			},
@@ -266,12 +306,9 @@ func toolCases() []toolCase {
 			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, scope: scopeSandboxRevoke,
 			memberOK: true, stepUp: true, firstPartyExempt: true,
 			db: step{
-				match: sandboxDeletion,
-				results: []store.Result{
-					{Changes: 1, Rows: [][]any{{someID, "sandbox", "Box", adminID, int64(4_102_444_800), int64(1_700_000_000)}}},
-					{Changes: 1, Rows: nil}, {}, callerStanding(),
-				},
-				err: nil,
+				match:   sandboxDeletion,
+				results: sandboxDeletedBatch(),
+				err:     nil,
 			},
 			wantStructured: memberStatus,
 		},
@@ -293,7 +330,8 @@ func toolCases() []toolCase {
 				match: selectTarget,
 				results: []store.Result{
 					{Changes: 0, Rows: [][]any{append(memberRow(), int64(1))}},
-					{Changes: 1, Rows: [][]any{{someID}}}, {Changes: 1, Rows: nil}, callerStanding(),
+					{Changes: 1, Rows: [][]any{{someID}}}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
+					callerStanding(),
 				},
 				err: nil,
 			},
@@ -306,7 +344,8 @@ func toolCases() []toolCase {
 				match: selectTarget,
 				results: []store.Result{
 					{Changes: 0, Rows: [][]any{append(memberRow(), int64(0), int64(1), int64(1))}},
-					{}, {}, {Changes: 1, Rows: [][]any{userRow(someID)}}, {Changes: 1, Rows: nil}, callerStanding(),
+					{}, {}, {Changes: 1, Rows: [][]any{userRow(someID)}}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
+					callerStanding(),
 				},
 				err: nil,
 			},
@@ -378,7 +417,7 @@ func toolCases() []toolCase {
 			memberOK: true, stepUp: true, firstPartyExempt: true,
 			db: step{
 				match:   agentChange,
-				results: writtenThenRead(2, agentReadRow()),
+				results: writtenThenRead(3, agentReadRow()),
 				err:     nil,
 			},
 			wantStructured: memberName,
@@ -387,12 +426,9 @@ func toolCases() []toolCase {
 			tool: "revoke_agent", arguments: `{"id":"` + someID + `"}`, scope: "agent:revoke", memberOK: true,
 			stepUp: true,
 			db: step{
-				match: "UPDATE agents",
-				results: []store.Result{
-					{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: [][]any{agentReadRow()}},
-					{Changes: 1, Rows: nil},
-				},
-				err: nil,
+				match:   "UPDATE agents",
+				results: revokedAgentBatch(),
+				err:     nil,
 			},
 			wantStructured: memberStatus,
 		},

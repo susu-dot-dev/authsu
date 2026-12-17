@@ -131,6 +131,10 @@ func TestListMembers(t *testing.T) {
 	})
 }
 
+// memberUpdateStatements is the batch of a promotion or demotion: the standing, the change, its event, its outbox
+// mark and the caller's standing.
+const memberUpdateStatements = 5
+
 // Promoting an administrator and demoting a non-administrator both succeed.
 //
 //nolint:funlen // the case table is the test; splitting it would only scatter the cases
@@ -152,9 +156,9 @@ func TestSetMemberAdmin(t *testing.T) {
 			changes = [][]any{row(targetID)}
 		}
 
-		return batchOf(4, map[int][][]any{0: {standing}, 1: changes})
+		return batchOf(memberUpdateStatements, map[int][][]any{0: {standing}, 1: changes})
 	}
-	missing := batchOf(4, map[int][][]any{1: {row(targetID)}})
+	missing := batchOf(memberUpdateStatements, map[int][][]any{1: {row(targetID)}})
 
 	promote := []opCase[store.Member]{
 		{name: "promoted", out: batch(memberStandingOf(0, nil, 1), true),
@@ -177,19 +181,19 @@ func TestSetMemberAdmin(t *testing.T) {
 		{name: "a promotion that matched nothing for a caller who administers is a defect",
 			out: batch(memberStandingOf(0, nil, 1), false), defect: true},
 		{name: "the standing is not a flag", out: batch(memberStandingOf(0, nil, 2), true), defect: true},
-		{name: "a changed row that is not an id", out: batchOf(4, map[int][][]any{
+		{name: "a changed row that is not an id", out: batchOf(memberUpdateStatements, map[int][][]any{
 			0: {memberStandingOf(0, nil, 1)}, 1: {row(int64(1))},
 		}), defect: true},
-		{name: "two changed rows", out: batchOf(4, map[int][][]any{
+		{name: "two changed rows", out: batchOf(memberUpdateStatements, map[int][][]any{
 			0: {memberStandingOf(0, nil, 1)}, 1: {row(targetID), row(targetID)},
 		}), defect: true},
 	}
 
-	promote = append(promote, callerDefectCases[store.Member](4)...)
+	promote = append(promote, callerDefectCases[store.Member](memberUpdateStatements)...)
 
 	for name, rows := range defectResults(memberStandingOf(0, nil, 1), append(memberKinds(), "integer")...) {
 		promote = append(promote, opCase[store.Member]{name: "a defective standing: " + name,
-			out: batchOf(4, map[int][][]any{0: rows, 1: {row(targetID)}}), defect: true})
+			out: batchOf(memberUpdateStatements, map[int][][]any{0: rows, 1: {row(targetID)}}), defect: true})
 	}
 
 	runOpCases(t, promote, store.CodeMemberUpdateRejected, setting(true))
@@ -208,7 +212,9 @@ func TestSetMemberAdmin(t *testing.T) {
 			err: store.ErrNotAdmin},
 	}
 
-	runOpCases(t, append(demote, callerDefectCases[store.Member](4)...), store.CodeMemberUpdateRejected, setting(false))
+	demote = append(demote, callerDefectCases[store.Member](memberUpdateStatements)...)
+
+	runOpCases(t, demote, store.CodeMemberUpdateRejected, setting(false))
 
 	t.Run("the statements", func(t *testing.T) {
 		t.Parallel()
@@ -238,7 +244,8 @@ func TestSetMemberAdmin(t *testing.T) {
 				"ON CONFLICT (org_id, user_id) DO UPDATE SET created_at = org_admins.created_at RETURNING user_id",
 			}, targetAdministersFragments...),
 			args: append(sessionArgs(targetID), now.Unix()),
-		}, wantEventIfChanged(anEvent(store.EventMemberUpdate), now), callerStandingStatement())
+		}, wantEventIfChanged(anEvent(store.EventMemberUpdate), now),
+			wantMark(now, []string{store.SCIMGroup}, targetID), callerStandingStatement())
 
 		demoting := newFake(batch(memberStandingOf(1, nil, 1), true))
 
@@ -254,15 +261,16 @@ func TestSetMemberAdmin(t *testing.T) {
 				"RETURNING user_id",
 			}, targetAdministersFragments...),
 			args: sessionArgs(targetID),
-		}, wantEventIfChanged(anEvent(store.EventMemberUpdate), now), callerStandingStatement())
+		}, wantEventIfChanged(anEvent(store.EventMemberUpdate), now),
+			wantMark(now, []string{store.SCIMGroup}, targetID), callerStandingStatement())
 	})
 
 	t.Run("failures", func(t *testing.T) {
 		t.Parallel()
 
 		for _, admin := range []bool{true, false} {
-			runAuditedOpFailures(t, store.CodeMemberUpdateFailed, store.CodeMemberUpdateRejected,
-				func(s *store.Store) error { return lastErr(setting(admin)(s)) })
+			runDefectFailures(t, memberUpdateStatements, store.CodeMemberUpdateFailed, store.CodeMemberUpdateRejected,
+				orgsDescription, func(s *store.Store) error { return lastErr(setting(admin)(s)) })
 		}
 	})
 }
@@ -324,7 +332,7 @@ func TestRevokeMember(t *testing.T) {
 	t.Run("the operation is the one of its failures", func(t *testing.T) {
 		t.Parallel()
 
-		runDefectFailures(t, 6, store.CodeMemberRevokeFailed, store.CodeMemberRevokeRejected, orgsDescription,
+		runDefectFailures(t, 7, store.CodeMemberRevokeFailed, store.CodeMemberRevokeRejected, orgsDescription,
 			func(s *store.Store) error { return lastErr(revoking(targetID)(s)) })
 	})
 
@@ -336,8 +344,8 @@ func TestRevokeMember(t *testing.T) {
 		_, err := revoking(targetID)(fake.store())
 		checkErr(t, err, nil)
 
-		if len(fake.calls) != 1 || len(fake.calls[0]) != 6 {
-			t.Fatalf("calls = %v, want one batch of six statements", fake.calls)
+		if len(fake.calls) != 1 || len(fake.calls[0]) != 7 {
+			t.Fatalf("calls = %v, want one batch of seven statements", fake.calls)
 		}
 
 		for _, statement := range fake.calls[0][:4] {

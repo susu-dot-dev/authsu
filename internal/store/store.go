@@ -31,6 +31,9 @@ type Statement struct {
 
 	// audit is recorded in the same batch, directly after this statement. See Audited.
 	audit *auditOf
+
+	// marks tell the outbound SCIM outbox, in the same batch, after this statement and its audit event. See Marked.
+	marks *marksOf
 }
 
 // Result is the outcome of one statement in a batch.
@@ -183,22 +186,29 @@ func (s *Store) run(ctx context.Context, o op, statements ...Statement) ([]Resul
 	return without(results, events), nil
 }
 
-// withEvents is statements with each audited one followed by the statement that records its event, and the
-// positions in that batch the events took, so run can hand back only the results the caller asked for.
+// withEvents is statements with each audited one followed by the statement that records its event, and each
+// marked one by the statement that marks the outbox, and the positions in that batch the added statements took,
+// so run can hand back only the results the caller asked for. The mark reads the change count of what directly
+// precedes it, so it follows the event, which is written exactly when the statement changed a row.
 func (s *Store) withEvents(statements []Statement) ([]Statement, []int) {
 	batch := make([]Statement, 0, len(statements))
 
 	var events []int
 
 	for _, statement := range statements {
-		audit := statement.audit
-		statement.audit = nil
+		audit, marks := statement.audit, statement.marks
+		statement.audit, statement.marks = nil, nil
 
 		batch = append(batch, statement)
 
 		if audit != nil {
 			events = append(events, len(batch))
 			batch = append(batch, audit.stamped(s.newID()))
+		}
+
+		if marks != nil {
+			events = append(events, len(batch))
+			batch = append(batch, marks.statement())
 		}
 	}
 

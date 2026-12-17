@@ -26,6 +26,7 @@ func wantAuthOwn() []string {
 		"directory:read", "member:read", "member:update", "member:revoke",
 		"invitation:read", "invitation:create", "invitation:update", "invitation:revoke",
 		"user:read", "user:revoke",
+		"scim:read", "scim:create", "scim:revoke",
 	}
 }
 
@@ -51,6 +52,7 @@ func everyConstant() []scope.Scope {
 		scope.DirectoryRead, scope.MemberRead, scope.MemberUpdate, scope.MemberRevoke,
 		scope.InvitationRead, scope.InvitationCreate, scope.InvitationUpdate, scope.InvitationRevoke,
 		scope.UserRead, scope.UserRevoke,
+		scope.SCIMRead, scope.SCIMCreate, scope.SCIMRevoke,
 	}
 }
 

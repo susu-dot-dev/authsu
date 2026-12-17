@@ -19,6 +19,7 @@ import (
 
 	"github.com/syumai/workers-go"
 	"github.com/syumai/workers-go/cloudflare"
+	"github.com/syumai/workers-go/cloudflare/cron"
 	"github.com/syumai/workers-go/cloudflare/d1" // also registers the "d1" database/sql driver
 	workersfetch "github.com/syumai/workers-go/cloudflare/fetch"
 	"github.com/syumai/workers-go/cloudflare/r2"
@@ -40,10 +41,39 @@ func main() {
 		log.Fatalf("open D1 binding: %v", err)
 	}
 
-	workers.Serve(app.NewHandler(app.Platform{
+	platform := app.Platform{
 		Exec: batch(db), Getenv: cloudflare.Getenv, Log: logError, Fetch: outbound(), Edge: edge,
 		Blobs: r2Blobs("PICTURES"), Images: cfImages("IMAGES"),
-	}))
+	}
+
+	workers.ServeNonBlock(app.NewHandler(platform))
+	cron.ScheduleTaskNonBlock(scheduled(app.NewScheduled(platform)))
+	workers.Ready()
+
+	<-workers.Done()
+	<-cron.Done()
+}
+
+// scheduled adapts the app's scheduled handler to a cron task: it reads which expression fired. A job's failure is
+// logged here and not returned: the bridge turns a returned error into a JS Error built from a global the runtime does
+// not give it (syscall/js: call of Value.Call on null), so the run would end in an exception that hides the cause.
+// The next trigger runs the job again whatever this one did.
+func scheduled(run app.Scheduled) cron.Task {
+	return func(ctx context.Context) error {
+		event, err := cron.NewEvent(ctx)
+		if err != nil {
+			log.Printf("scheduled work failed: read scheduled event: %v", err)
+
+			return nil
+		}
+
+		err = run(ctx, event.Cron)
+		if err != nil {
+			log.Printf("scheduled work failed: %s: %v", event.Cron, err)
+		}
+
+		return nil
+	}
 }
 
 // edge reads what Cloudflare reports of the request's connection, from the cf object of the request being

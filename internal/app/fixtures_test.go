@@ -593,7 +593,7 @@ func batchOf(n int) []store.Result { return make([]store.Result, n) }
 func createdAgentBatch(scopes string) []store.Result {
 	return []store.Result{
 		{Changes: 1, Rows: [][]any{{scopes, nil, "[]", ""}}}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
-		{Changes: 1, Rows: nil},
+		{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
 	}
 }
 
@@ -827,4 +827,36 @@ func writtenThenRead(written int, row []any) []store.Result {
 // createBatch is the batch of a create that writes three rows and answers with none of them.
 func createBatch() []store.Result {
 	return []store.Result{{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}}
+}
+
+// readRepoFile returns a file of the repository, named from its root.
+func readRepoFile(t *testing.T, name string) string {
+	t.Helper()
+
+	//nolint:gosec // the names are the repository's own config files
+	raw, err := os.ReadFile(filepath.Join("..", "..", name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+
+	return string(raw)
+}
+
+// sandboxDeletedBatch is the answer of a sandbox deletion that took effect: the outbox mark, the delete returning the
+// sandbox, its event, the standing read and the caller's.
+func sandboxDeletedBatch() []store.Result {
+	return []store.Result{
+		{Changes: 2, Rows: nil},
+		{Changes: 1, Rows: [][]any{{someID, "sandbox", "Box", adminID, int64(4_102_444_800), int64(1_700_000_000)}}},
+		{Changes: 1, Rows: nil}, {}, callerStanding(),
+	}
+}
+
+// revokedAgentBatch is the answer of an agent revocation that took effect: the revoke, its event, its outbox mark,
+// the read of the agent as left and the revocation of its keys.
+func revokedAgentBatch() []store.Result {
+	return []store.Result{
+		{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
+		{Changes: 1, Rows: [][]any{agentReadRow()}}, {Changes: 1, Rows: nil},
+	}
 }

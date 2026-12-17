@@ -47,7 +47,7 @@ type newAgentBody struct {
 
 	// The maxitems tags make the decoder refuse an oversized array before
 	// allocating it; the parsers check the bound again.
-	Scopes *[]string `json:"scopes" maxitems:"32"`
+	Scopes *[]string `json:"scopes" maxitems:"48"`
 
 	// AppScopes is apart from Scopes and not bounded by what the grant asks for.
 	AppScopes *[]string `json:"appScopes" maxitems:"16"`

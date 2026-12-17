@@ -91,7 +91,8 @@ type tool struct {
 // call it, and the app package's seam tests range over this table.
 func tools() []tool {
 	return slices.Concat(
-		invitationTools(), userTools(), orgTools(), memberTools(), keyTools(), agentTools(), platformTools())
+		invitationTools(), userTools(), scimReceiverTools(), orgTools(), memberTools(), keyTools(), agentTools(),
+		platformTools())
 }
 
 //nolint:funlen // the table of tools is the surface; splitting it would only scatter the tools
@@ -155,6 +156,59 @@ func invitationTools() []tool {
 				`"description":"The invitation's id."}},"required":["id"],"additionalProperties":false}`),
 			method: http.MethodDelete, path: "/api/invitation/" + idPlaceholder, args: idArgument,
 			readOnly: false, destructive: true, repeatable: true,
+		},
+	}
+}
+
+// scimReceiverTools are the tools of the outbound SCIM receivers, which are the platform administrator's. Each write
+// needs the administrator's approval of the exact request, since a receiver is told about every person it is scoped to.
+func scimReceiverTools() []tool {
+	const idSchema = `"id":{"type":"string","description":"The receiver's id, as list_scim_receivers returns it."}`
+
+	return []tool{
+		{
+			name: "list_scim_receivers", title: "List SCIM receivers",
+			description: "List the outbound SCIM receivers, newest first. A receiver is an application that is told, in SCIM, " +
+				"about the users, organizations and agents it is scoped to. Each has its address and the organization " +
+				"it is limited to, absent when it hears of everything.",
+			schema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
+			method: http.MethodGet, path: "/api/scim/receiver", args: noArguments,
+			readOnly: true, destructive: false, repeatable: true,
+		},
+		{
+			name: "get_scim_receiver", title: "Get a SCIM receiver",
+			description: "Read one outbound SCIM receiver: its description, address and the organization it is limited " +
+				"to (absent for everything).",
+			schema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `},` +
+				`"required":["id"],"additionalProperties":false}`),
+			method: http.MethodGet, path: "/api/scim/receiver/" + idPlaceholder, args: idArgument,
+			readOnly: true, destructive: false, repeatable: true,
+		},
+		{
+			name: "create_scim_receiver", title: "Register a SCIM receiver",
+			description: "Register an application to be told, in SCIM, about the users, organizations and agents of " +
+				"the platform, or of one organization. It is sent what changes from now on and everything else at the " +
+				"next hourly reconcile. Its address and organization cannot be changed afterwards: to change either, " +
+				"remove the receiver and register another. This needs an administrator's approval.",
+			schema: json.RawMessage(`{"type":"object","properties":{` +
+				`"description":{"type":"string","description":"What the receiver is, 1 to 128 bytes."},` +
+				`"baseUrl":{"type":"string","description":"The root of the receiver's SCIM service: https, or ` +
+				`http for localhost or 127.0.0.1, with no userinfo, query or fragment."},` +
+				`"orgId":{"type":"string","description":"A standard organization to limit the receiver to its ` +
+				`people, their agents and the sandboxes they made. Leave out for everything."}},` +
+				`"required":["description","baseUrl"],"additionalProperties":false}`),
+			method: http.MethodPost, path: "/api/scim/receiver", args: bodyArguments,
+			readOnly: false, destructive: false, repeatable: false,
+		},
+		{
+			name: "delete_scim_receiver", title: "Remove a SCIM receiver",
+			description: "Remove an outbound SCIM receiver and everything queued for it. This cannot be undone, and " +
+				"the receiver keeps whatever it was already sent: authsu does not delete it there. This needs an " +
+				"administrator's approval.",
+			schema: json.RawMessage(`{"type":"object","properties":{` + idSchema + `},` +
+				`"required":["id"],"additionalProperties":false}`),
+			method: http.MethodDelete, path: "/api/scim/receiver/" + idPlaceholder, args: idArgument,
+			readOnly: false, destructive: true, repeatable: false,
 		},
 	}
 }
@@ -314,7 +368,7 @@ func keyTools() []tool {
 				"credential, so this needs the account owner's approval." + sealedDelivery,
 			schema: json.RawMessage(`{"type":"object","properties":{` +
 				`"name":{"type":"string","description":"What the key is for."},` +
-				`"scopes":{"type":"array","items":{"type":"string"},"maxItems":32,` +
+				`"scopes":{"type":"array","items":{"type":"string"},"maxItems":48,` +
 				`"description":"What the key may do. Leave out for the account's default scopes."},` +
 				`"lifetimeDays":{"type":"integer","minimum":1,"description":"How long it lasts. Leave out for the default."},` +
 				publicKeyProperty +

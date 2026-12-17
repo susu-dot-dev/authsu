@@ -309,6 +309,7 @@ func authScopeCases() []scopeCase {
 func advertisedAuthNames() []string {
 	return []string{
 		"invitation:read", "invitation:create", "invitation:update", "invitation:revoke", "user:read", "user:revoke",
+		"scim:read", "scim:create", "scim:revoke",
 		"org:read", "org:update", "sandbox:revoke", "member:read", "member:update", "member:revoke",
 		"key:read", "key:create", "key:update", "key:revoke", "agent:read", "agent:create", "agent:update", "agent:revoke",
 	}
@@ -322,6 +323,7 @@ func wantAuthNames() []string {
 		"key:revoke", "grant:read", "grant:revoke", "org:read", "sandbox:create", "org:update", "sandbox:revoke",
 		"directory:read", "member:read", "member:update", "member:revoke", "invitation:read", "invitation:create",
 		"invitation:update", "invitation:revoke", "user:read", "user:revoke",
+		"scim:read", "scim:create", "scim:revoke",
 	}
 }
 

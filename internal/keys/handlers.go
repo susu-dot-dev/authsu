@@ -147,7 +147,7 @@ type createBody struct {
 
 	// Scopes is absent for the default; an empty list is a credential that can
 	// use only routes needing no scope (docs/permissions_design.md).
-	Scopes *[]string `json:"scopes" maxitems:"32"`
+	Scopes *[]string `json:"scopes" maxitems:"48"`
 
 	// LifetimeDays is absent for input.DefaultKeyLifetimeDays.
 	LifetimeDays *int64 `json:"lifetimeDays"`

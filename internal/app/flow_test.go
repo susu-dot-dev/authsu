@@ -146,8 +146,8 @@ func register(t *testing.T, h *harness, pk *passkey, name string, write step) (i
 	return rec.Code, rec.Body.String(), accountOf(h.lastCall())
 }
 
-// accountBatchLen is the number of statements of the account write, the audit event last.
-const accountBatchLen = 7
+// accountBatchLen is the number of statements of the account write: the audit event, then the outbox mark.
+const accountBatchLen = 8
 
 // sessionBatchLen is the number of statements of the login write, the audit event last.
 const sessionBatchLen = 4
@@ -968,12 +968,7 @@ func TestRegisteredProfileIsServedAsJSON(t *testing.T) {
 func checkAgentBatch(t *testing.T, batch []store.Statement, created string, expires int64) {
 	t.Helper()
 
-	if len(batch) != 4 {
-		t.Fatalf("batch has %d statements, want the agent, its event, its key's secret and its key", len(batch))
-	}
-
-	// The event follows the agent insert directly, the write that defines the create.
-	wantEventStatement(t, batch[1], store.EventAgentCreate, false)
+	checkAgentBatchShape(t, batch)
 
 	agentStatement, secretStatement, keyStatement := agentBatchParts(batch)
 	agent, secretArgs, key := agentStatement.Args, secretStatement.Args, keyStatement.Args
@@ -999,6 +994,23 @@ func checkAgentBatch(t *testing.T, batch []store.Statement, created string, expi
 		{"scope", `length\(cast\(scope AS BLOB\)\) BETWEEN 1 AND (\d+)`, key[keyArgScopes], false},
 		{"scopes", `length\(cast\(scopes AS BLOB\)\) BETWEEN 1 AND (\d+)`, agent[agentArgScopes], false},
 	})
+}
+
+// checkAgentBatchShape checks the order of an agent create's statements: the agent, then its event and the outbox mark
+// that follow it directly, then the key's secret and the key.
+func checkAgentBatchShape(t *testing.T, batch []store.Statement) {
+	t.Helper()
+
+	if len(batch) != 5 {
+		t.Fatalf("batch has %d statements, want the agent, its event, its outbox mark, its key's secret and its key",
+			len(batch))
+	}
+
+	wantEventStatement(t, batch[1], store.EventAgentCreate, false)
+
+	if !strings.Contains(batch[2].Query, "INSERT INTO scim_sync") {
+		t.Errorf("statement 2 = %q, want the outbox mark", batch[2].Query)
+	}
 }
 
 // checkKeySecret checks that the key's secret stores the hash of the returned token and its expiry.
@@ -1114,9 +1126,9 @@ func createAgentForBearer(t *testing.T) (*harness, bearerCreated, []store.Statem
 }
 
 // agentBatchParts are the statements of an agent create that are not its event: the agent, then the secret and
-// the row of its key. The event follows the agent insert directly, so the key's two come after it.
+// the row of its key. The event and the outbox mark follow the agent insert directly, so the key's two come after them.
 func agentBatchParts(batch []store.Statement) (store.Statement, store.Statement, store.Statement) {
-	return batch[0], batch[2], batch[3]
+	return batch[0], batch[3], batch[4]
 }
 
 // agentKeyRow is what D1 returns for the lookup of the key a create wrote.
@@ -1197,7 +1209,7 @@ func TestAnAPIKeyEndsItself(t *testing.T) {
 	}
 
 	revoke := h.lastCall()[0]
-	if len(revoke.Args) != 3 || revoke.Args[1] != batch[2].Args[secretArgID] || revoke.Args[2] != memberID ||
+	if len(revoke.Args) != 3 || revoke.Args[1] != batch[3].Args[secretArgID] || revoke.Args[2] != memberID ||
 		strings.Contains(revoke.Query, "kind") {
 		t.Errorf("revoke = %q %v, want the key's own id and its owner, and no kind", revoke.Query, revoke.Args)
 	}

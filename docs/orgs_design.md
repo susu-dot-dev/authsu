@@ -2,7 +2,7 @@
 
 > This document explains *why* organizations and sandboxes are shaped as they are. It is not a spec: the code is authoritative for what exists.
 
-Related: [invitations_design.md](invitations_design.md), [agents_design.md](agents_design.md), [permissions_design.md](permissions_design.md), [users_design.md](users_design.md), [oauth_design.md](oauth_design.md)
+Related: [scim_design.md](scim_design.md), [invitations_design.md](invitations_design.md), [agents_design.md](agents_design.md), [permissions_design.md](permissions_design.md), [users_design.md](users_design.md), [oauth_design.md](oauth_design.md)
 
 ## The problem
 
@@ -42,7 +42,7 @@ A sandbox is an organization and not a tag on an agent because a tag is bookkeep
 
 An app may manage a user's sandboxes on the user's behalf with an OAuth access token ([oauth_design.md](oauth_design.md)). That is the user acting as the sandbox's administrator, so nothing else about a sandbox changes. Platform reach belongs to a route declared for it, not to the credential, so an app's token manages only the sandboxes its user administers, even when its user is a platform administrator.
 
-A sandbox expires. The service does no scheduled work, and does not need to for the boundary to hold: whether a sandbox still stands is read when a credential is used, so an expired one is inert on the next request.
+A sandbox expires. The boundary does not depend on any scheduled work: whether a sandbox still stands is read when a credential is used, so an expired one is inert on the next request. Scheduled work exists only to tell other systems what has changed ([scim_design.md](scim_design.md)).
 
 An app finds colleagues by stable id through a narrow read-only directory, visible only within the caller's own organization, so that it can share with them.
 

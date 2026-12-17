@@ -136,6 +136,7 @@ func gatedRequest(r request) bool { return gatedRoute(r) || r.path == pathMCP }
 // copy: each needs an approval for a change, and none for a read, which is told by the method.
 var gatedPrefixes = []string{ //nolint:gochecknoglobals // the table of gated collections, read by every request
 	pathInvitation, pathUser, pathKey, pathAgent, pathMember, pathOrg, "/api/admin/member", "/api/admin/org",
+	pathSCIMReceiver,
 }
 
 // gatedRoute reports whether the request is one of the routes whose changes need an approval.
@@ -145,7 +146,8 @@ func gatedRoute(r request) bool {
 	}
 
 	if r.method == http.MethodPost {
-		return r.path == pathInvitation || r.path == pathKey || r.path == pathAgent || r.path == pathAddPasskeyFinish
+		return r.path == pathInvitation || r.path == pathKey || r.path == pathAgent || r.path == pathAddPasskeyFinish ||
+			r.path == pathSCIMReceiver
 	}
 
 	return changesAnItem(r)

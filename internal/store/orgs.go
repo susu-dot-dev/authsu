@@ -180,7 +180,8 @@ func (s *Store) CreateSandbox(ctx context.Context, sandbox NewSandbox) (Org, err
 			sandbox.ID, sandbox.Name.String(), sandbox.ExpiresAt.Unix(), created, OrgKindSandbox, int64(sandbox.Limit),
 			sandbox.Creator,
 		}},
-		Statement{Query: insertCreatorAdminQuery, Args: []any{sandbox.ID, created}},
+		Statement{Query: insertCreatorAdminQuery, Args: []any{sandbox.ID, created}}.
+			Marked(sandbox.CreatedAt, MarkOrg(sandbox.ID)),
 		Statement{Query: callerStandingQuery, Args: []any{sandbox.Creator}},
 	).
 		Then(func(results []Result) (Org, error) {
@@ -329,7 +330,8 @@ func (s *Store) RenameOrg(
 	o := op{failed: CodeOrgUpdateFailed, rejected: CodeOrgUpdateRejected, description: orgsDescription}
 
 	return outcome(s.runChecked(ctx, o,
-		Statement{Query: renameOrgQuery, Args: append(by.callerArgs(id.String()), name.String(), now.Unix())},
+		Statement{Query: renameOrgQuery, Args: append(by.callerArgs(id.String()), name.String(), now.Unix())}.
+			Marked(now, MarkOrg(id.String())),
 		Statement{Query: orgStandingQuery, Args: by.callerArgs(id.String())},
 		Statement{Query: callerStandingQuery, Args: []any{by.id}},
 	).
@@ -375,13 +377,16 @@ func (s *Store) DeleteSandbox(
 	withKind := slices.Concat(args, []any{OrgKindSandbox})
 
 	return outcome(s.runChecked(ctx, o,
+		// The outbox is told before the delete, which removes the rows it reads, and it carries the delete's own
+		// conditions, so a refused delete tells it nothing.
+		Write(markSandboxDeletedQuery, slices.Concat(withKind, []any{now.Unix()})...),
 		Write(deleteSandboxQuery, withKind...).Audited(audit, now),
 		Read(orgStandingQuery, args...),
 		Read(callerStandingQuery, by.id),
 	).
 		Then(func(results []Result) (Org, error) {
-			return wroteOr(o, results[0].Rows, readOrg, func() (Org, error) {
-				return refusedDelete(o, results[1].Rows, results[2].Rows)
+			return wroteOr(o, results[1].Rows, readOrg, func() (Org, error) {
+				return refusedDelete(o, results[2].Rows, results[3].Rows)
 			})
 		}),
 	)

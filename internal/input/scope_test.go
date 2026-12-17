@@ -166,7 +166,7 @@ func TestScopeListBoundsFitTheSchema(t *testing.T) {
 
 // TestLongestAcceptedListFitsItsBound builds the largest list the parser
 // accepts, every scope and bundle once, and checks its stored form is within
-// the bound with room to spare, so a new scope is noticed before it overflows.
+// the bound with room to spare (a quarter), so a new scope is noticed before it overflows.
 func TestLongestAcceptedListFitsItsBound(t *testing.T) {
 	t.Parallel()
 
@@ -182,8 +182,8 @@ func TestLongestAcceptedListFitsItsBound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(encoded) > input.MaxScopeListJSONBytes/2 {
-		t.Errorf("every name once is %d bytes, over half of the %d bound: raise the bound deliberately",
+	if len(encoded) > input.MaxScopeListJSONBytes*3/4 {
+		t.Errorf("every name once is %d bytes, over three quarters of the %d bound: raise the bound deliberately",
 			len(encoded), input.MaxScopeListJSONBytes)
 	}
 

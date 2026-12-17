@@ -187,7 +187,8 @@ func (s *Store) UpdateProfile(
 	descriptor, library := pictureArgs(patch.Picture.Stored())
 
 	return outcome(result.Of(s.run(ctx, o,
-		Write(updateProfileQuery, userID, nameArg, changePic, descriptor, library).Audited(audit, now))).
+		Write(updateProfileQuery, userID, nameArg, changePic, descriptor, library).Audited(audit, now).
+			Marked(now, MarkUser(userID)))).
 		MapErr(func(err error) error { return pictureShape(err, userPictureColumn) }).
 		Then(func(results []Result) (Profile, error) {
 			return wroteOr(o, results[0].Rows, readProfile, func() (Profile, error) { return Profile{}, ErrAccountRevoked })
@@ -297,7 +298,9 @@ func (s *Store) revoke(
 		Write(revokeUserAgentsQuery, args...),
 		// A refused revocation matches no row here and records nothing. A repeat of an applied one matches, since
 		// it keeps the earlier time, and records again.
-		Write(revokeUserQuery, args...).Audited(audit, now),
+		Write(revokeUserQuery, args...).Audited(audit, now).
+			Marked(now, MarkUser(id.String()), MarkUserAgents(id.String()), MarkUserOrg(id.String()),
+				MarkCreatedGroups(id.String())),
 		Read(callerStandingQuery, by.id),
 	).
 		Then(func(results []Result) (revocation, error) {

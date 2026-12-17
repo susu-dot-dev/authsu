@@ -755,7 +755,7 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 		})
 	}
 
-	return append(want,
+	want = append(want,
 		wantStatement{
 			fragments: []string{"INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)"},
 			args: []any{
@@ -784,11 +784,18 @@ func agentGrantWant(grant store.AgentGrant) []wantStatement {
 		},
 		wantEvent(grant.Audit, grant.CreatedAt),
 	)
+
+	// The agent a consent creates is told to the outbox after the grant's event; an attached one is not written.
+	if grant.NewAgent != nil {
+		want = append(want, wantMark(grant.CreatedAt, []string{store.SCIMAgent}, grant.AgentID))
+	}
+
+	return want
 }
 
 func agentGrantStatements(newAgent bool) int {
 	if newAgent {
-		return 4
+		return 5
 	}
 
 	return 3
@@ -831,7 +838,7 @@ func TestCreateAgentGrantStatements(t *testing.T) {
 
 			checkBatch(t, fake, agentGrantWant(test.grant)...)
 
-			challenge, _ := fake.calls[0][len(fake.calls[0])-2].Args[9].(string)
+			challenge, _ := grantInsertOf(t, fake.calls[0]).Args[9].(string)
 			if len(challenge) != input.CodeChallengeLen {
 				t.Errorf("code_challenge argument = %q, want %d characters", challenge, input.CodeChallengeLen)
 			}
@@ -1453,4 +1460,19 @@ func TestGrantsFirstPageSortsAboveEveryID(t *testing.T) {
 	if err == nil {
 		t.Errorf("the first page bound %q parses as an id", store.GrantsFirstPage)
 	}
+}
+
+// grantInsertOf is the statement of the batch that inserts the grant row.
+func grantInsertOf(t *testing.T, batch []store.Statement) store.Statement {
+	t.Helper()
+
+	for _, statement := range batch {
+		if strings.Contains(statement.Query, "INSERT INTO oauth_grants_v4") {
+			return statement
+		}
+	}
+
+	t.Fatal("the batch has no grant insert")
+
+	return store.Statement{}
 }

@@ -134,6 +134,7 @@ func toolScopes() []scope.Scope {
 	return []scope.Scope{
 		scope.InvitationRead, scope.InvitationCreate, scope.InvitationUpdate, scope.InvitationRevoke,
 		scope.UserRead, scope.UserRevoke,
+		scope.SCIMRead, scope.SCIMCreate, scope.SCIMRevoke,
 		scope.OrgRead, scope.OrgUpdate, scope.SandboxRevoke,
 		scope.MemberRead, scope.MemberUpdate, scope.MemberRevoke,
 		scope.KeyRead, scope.KeyCreate, scope.KeyUpdate, scope.KeyRevoke,

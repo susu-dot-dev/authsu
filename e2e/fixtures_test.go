@@ -45,6 +45,7 @@ const (
 	pathAgent         = "/api/agent"
 	pathInvitation    = "/api/invitation"
 	pathUser          = "/api/user"
+	pathScheduled     = "/cdn-cgi/local/scheduled"
 
 	cookieName = "__Host-session"
 	jsonType   = "application/json"
@@ -228,6 +229,30 @@ func sendRaw(t *testing.T, r request) reply {
 		status: resp.StatusCode, body: string(data), header: resp.Header,
 		setCookies: resp.Header.Values("Set-Cookie"),
 	}
+}
+
+// fireScheduled runs the Worker's scheduled handler for cron, as a Cron Trigger would, and returns wrangler's
+// structured outcome ("ok" when the handler returned without error).
+func fireScheduled(t *testing.T, cron string) string {
+	t.Helper()
+
+	got := sendRaw(t, request{
+		method: http.MethodGet, path: pathScheduled + "?format=json&cron=" + url.QueryEscape(cron),
+	})
+	if got.status != http.StatusOK {
+		t.Fatalf("scheduled %q: status %d, body %s", cron, got.status, got.body)
+	}
+
+	var outcome struct {
+		Outcome string `json:"outcome"`
+	}
+
+	err := json.Unmarshal([]byte(got.body), &outcome)
+	if err != nil {
+		t.Fatalf("scheduled %q: body %q is not JSON: %v", cron, got.body, err)
+	}
+
+	return outcome.Outcome
 }
 
 func get(t *testing.T, path, token string) reply {

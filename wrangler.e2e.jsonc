@@ -10,6 +10,9 @@
 	"name": "authsu",
 	"main": "./build/worker.mjs",
 	"compatibility_date": "2026-10-18",
+	"triggers": {
+		"crons": ["* * * * *", "17 * * * *"]
+	},
 	"d1_databases": [
 		{
 			"binding": "DB",

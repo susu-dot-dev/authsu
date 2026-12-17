@@ -11,6 +11,13 @@
 	"build": {
 		"command": "npm run build"
 	},
+	/**
+	 * Cron triggers: the minute drain and the hourly reconcile of outbound SCIM
+	 * provisioning. internal/app must have a job for each expression.
+	 */
+	"triggers": {
+		"crons": ["* * * * *", "17 * * * *"]
+	},
 	"observability": {
 		"enabled": true
 	},

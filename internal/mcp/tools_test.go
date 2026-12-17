@@ -108,6 +108,8 @@ func (w toolWant) check(t *testing.T, tool listedTool) {
 }
 
 // TestToolsAreListed pins the tools a client is told about, in order.
+//
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestToolsAreListed(t *testing.T) {
 	t.Parallel()
 
@@ -133,6 +135,10 @@ func TestToolsAreListed(t *testing.T) {
 		{"list_users", true, false, true, nil},
 		{"get_user", true, false, true, []any{"id"}},
 		{"revoke_user", false, true, true, []any{"id"}},
+		{"list_scim_receivers", true, false, true, nil},
+		{"get_scim_receiver", true, false, true, []any{"id"}},
+		{"create_scim_receiver", false, false, false, []any{"description", "baseUrl"}},
+		{"delete_scim_receiver", false, true, false, []any{"id"}},
 		{"list_orgs", true, false, true, nil},
 		{"get_org", true, false, true, []any{"id"}},
 		{"rename_org", false, false, true, []any{"id", "name"}},
@@ -252,6 +258,20 @@ func TestToolCallsBecomeTheRoutesRequest(t *testing.T) {
 		{"get a user", toolCall("get_user", `{"id":"`+itemID+`"}`), http.MethodGet, "/api/user/" + itemID, ""},
 		{"get the caller's own user", toolCall("get_user", `{"id":"me"}`), http.MethodGet, "/api/user/me", ""},
 		{"revoke a user", toolCall("revoke_user", `{"id":"`+itemID+`"}`), http.MethodDelete, "/api/user/" + itemID, ""},
+
+		{"list SCIM receivers", toolCall("list_scim_receivers", ""), http.MethodGet, "/api/scim/receiver", ""},
+		{"list SCIM receivers with empty arguments", toolCall("list_scim_receivers", "{}"), http.MethodGet,
+			"/api/scim/receiver", ""},
+		{"get a SCIM receiver", toolCall("get_scim_receiver", `{"id":"`+itemID+`"}`), http.MethodGet,
+			"/api/scim/receiver/" + itemID, ""},
+		{"register a SCIM receiver sends the arguments as they came",
+			toolCall("create_scim_receiver", `{ "description":"Pages","baseUrl":"https://p.example/scim","orgId":"`+itemID+`"}`),
+			http.MethodPost, "/api/scim/receiver",
+			`{ "description":"Pages","baseUrl":"https://p.example/scim","orgId":"` + itemID + `"}`},
+		{"register with no arguments sends an empty object so the route says what is missing",
+			toolCall("create_scim_receiver", ""), http.MethodPost, "/api/scim/receiver", `{}`},
+		{"remove a SCIM receiver", toolCall("delete_scim_receiver", `{"id":"`+itemID+`"}`), http.MethodDelete,
+			"/api/scim/receiver/" + itemID, ""},
 
 		{"list orgs", toolCall("list_orgs", ""), http.MethodGet, "/api/org", ""},
 		{"list orgs with a limit", toolCall("list_orgs", `{"limit":1}`), http.MethodGet, "/api/org?limit=1", ""},

@@ -74,6 +74,13 @@ const (
 	UserRead Scope = "user:read"
 	// UserRevoke revokes an account. Admin only.
 	UserRevoke Scope = "user:revoke"
+
+	// SCIMRead lists and reads the outbound SCIM receivers. Admin only.
+	SCIMRead Scope = "scim:read"
+	// SCIMCreate registers an outbound SCIM receiver. Admin only.
+	SCIMCreate Scope = "scim:create"
+	// SCIMRevoke removes an outbound SCIM receiver. Admin only.
+	SCIMRevoke Scope = "scim:revoke"
 )
 
 // The OpenID Connect scopes. They are in no bundle and Scopes does not list them.
@@ -138,6 +145,7 @@ func definitions() []definition {
 		{DirectoryRead, false}, {MemberRead, false}, {MemberUpdate, false}, {MemberRevoke, false},
 		{InvitationRead, true}, {InvitationCreate, true}, {InvitationUpdate, true}, {InvitationRevoke, true},
 		{UserRead, true}, {UserRevoke, true},
+		{SCIMRead, true}, {SCIMCreate, true}, {SCIMRevoke, true},
 	}
 }
 
@@ -149,6 +157,7 @@ func allScopes() []Scope {
 		GrantRead, GrantRevoke,
 		OrgRead, SandboxCreate, OrgUpdate, SandboxRevoke, DirectoryRead, MemberRead, MemberUpdate, MemberRevoke,
 		InvitationRead, InvitationCreate, InvitationUpdate, InvitationRevoke, UserRead, UserRevoke,
+		SCIMRead, SCIMCreate, SCIMRevoke,
 	}
 }
 

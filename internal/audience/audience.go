@@ -218,6 +218,7 @@ func authScopes() []scope.Scope {
 		scope.DirectoryRead, scope.MemberRead, scope.MemberUpdate, scope.MemberRevoke,
 		scope.InvitationRead, scope.InvitationCreate, scope.InvitationUpdate, scope.InvitationRevoke,
 		scope.UserRead, scope.UserRevoke,
+		scope.SCIMRead, scope.SCIMCreate, scope.SCIMRevoke,
 	}
 }
 

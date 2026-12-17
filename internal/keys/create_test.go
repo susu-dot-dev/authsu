@@ -353,7 +353,7 @@ func TestCreateRefusesBadScopes(t *testing.T) {
 			`{"name":"a","scopes":["secret-typo-zzz"]}`)
 
 		wantFailure(t, rg, rec, http.StatusBadRequest,
-			errorBody("invalid_scope", "scopes must be a list of at most 32 distinct, known scope or bundle names"),
+			errorBody("invalid_scope", "scopes must be a list of at most 48 distinct, known scope or bundle names"),
 			"invalid_scope")
 
 		if strings.Contains(rec.Body.String(), "typo") {
@@ -374,7 +374,7 @@ func TestCreateRefusesOversizedScopeArrays(t *testing.T) {
 		name string
 		list string
 	}{
-		{"one past the entry bound", `[` + strings.Repeat(`"agent:read",`, 32) + `"agent:read"]`},
+		{"one past the entry bound", `[` + strings.Repeat(`"agent:read",`, 48) + `"agent:read"]`},
 		{"far past the entry bound", `[` + strings.Repeat(`"agent:read",`, 200) + `"agent:read"]`},
 		{"an array filling the body limit", `[` + fill + `]`},
 	}

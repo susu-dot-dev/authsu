@@ -29,6 +29,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/profile"
 	"github.com/susu-dot-dev/authsu/internal/registration"
 	"github.com/susu-dot-dev/authsu/internal/result"
+	"github.com/susu-dot-dev/authsu/internal/scimreceivers"
 	"github.com/susu-dot-dev/authsu/internal/seal"
 	"github.com/susu-dot-dev/authsu/internal/session"
 	"github.com/susu-dot-dev/authsu/internal/stepup"
@@ -61,15 +62,7 @@ type Platform struct {
 // NewHandler returns the Worker's HTTP handler, built from platform. It panics
 // when a Platform field is nil.
 func NewHandler(platform Platform) http.Handler {
-	for name, missing := range map[string]bool{
-		"Exec": platform.Exec == nil, "Getenv": platform.Getenv == nil, "Log": platform.Log == nil,
-		"Fetch": platform.Fetch == nil, "Edge": platform.Edge == nil,
-		"Blobs": platform.Blobs == nil, "Images": platform.Images == nil,
-	} {
-		if missing {
-			panic("app: Platform." + name + " is required")
-		}
-	}
+	requirePlatform(platform)
 
 	db := store.New(platform.Exec, newID)
 
@@ -91,6 +84,7 @@ func NewHandler(platform Platform) http.Handler {
 		}),
 		invitations.Routes(invitations.Deps{Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, Seal: seal.Seal}),
 		users.Routes(users.Deps{Store: db, Now: time.Now}),
+		scimreceivers.Routes(scimreceivers.Deps{Store: db, Now: time.Now, NewID: newID}),
 		profile.Routes(profile.Deps{Store: db, Now: time.Now}),
 		pictures.Routes(pictures.Deps{
 			Store: db, Blobs: platform.Blobs, Images: platform.Images,
@@ -124,6 +118,19 @@ func NewHandler(platform Platform) http.Handler {
 	}
 
 	return withEdge(platform.Edge, httpapi.CORS(func() string { return allowedOrigin(platform.Getenv) }, paths, handler))
+}
+
+// requirePlatform panics naming the first missing Platform field: there is no degraded mode.
+func requirePlatform(platform Platform) {
+	for name, missing := range map[string]bool{
+		"Exec": platform.Exec == nil, "Getenv": platform.Getenv == nil, "Log": platform.Log == nil,
+		"Fetch": platform.Fetch == nil, "Edge": platform.Edge == nil,
+		"Blobs": platform.Blobs == nil, "Images": platform.Images == nil,
+	} {
+		if missing {
+			panic("app: Platform." + name + " is required")
+		}
+	}
 }
 
 // withEdge puts what the platform reports of each request's connection on its context, where the HTTP

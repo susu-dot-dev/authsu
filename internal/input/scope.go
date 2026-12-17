@@ -7,7 +7,7 @@ import (
 
 const (
 	// MaxScopeEntries bounds the number of names in a ScopeList; no schema CHECK applies.
-	MaxScopeEntries = 32
+	MaxScopeEntries = 48
 
 	// MaxScopeListJSONBytes is the most a stored ScopeList may be. Must fit within
 	// `length(cast(scopes AS BLOB)) BETWEEN 1 AND 1024` on agents.scopes and the
@@ -16,7 +16,7 @@ const (
 	MaxScopeListJSONBytes = 1024
 )
 
-const descInvalidScopes = "scopes must be a list of at most 32 distinct, known scope or bundle names"
+const descInvalidScopes = "scopes must be a list of at most 48 distinct, known scope or bundle names"
 
 // ScopeList is the scope and bundle names a client asks a new agent or key to have.
 type ScopeList struct{ v scope.List }

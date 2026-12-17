@@ -224,7 +224,7 @@ func TestBadScopesRefusalIsFixed(t *testing.T) {
 		`{"name":"a","scopes":["secret-typo-zzz"]}`)
 
 	wantFailure(t, rg, rec, http.StatusBadRequest,
-		errorBody("invalid_scope", "scopes must be a list of at most 32 distinct, known scope or bundle names"),
+		errorBody("invalid_scope", "scopes must be a list of at most 48 distinct, known scope or bundle names"),
 		"invalid_scope")
 
 	if strings.Contains(rec.Body.String(), "typo") {

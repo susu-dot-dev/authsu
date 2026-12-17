@@ -338,6 +338,9 @@ const (
 	tableOrgAdmins = "org_admins"
 	tableInvOrgs   = "invitation_orgs"
 	tablePictures  = "pictures"
+
+	tableSCIMSync      = "scim_sync"
+	tableSCIMReceivers = "scim_receivers"
 )
 
 // tables lists every table a test may leave rows in, in an order where no
@@ -345,9 +348,9 @@ const (
 // users and agents before pictures: picture_id has none either).
 func tables() []string {
 	return []string{
-		tableApprovals, tableOAuthAccess, tableOAuthGrants, tableKeys, tableLabels, tableAgents, tableSessions,
-		tableCredentials, tableInvOrgs, tableOrgAdmins, tableOrgs, tableUsers, tablePictures, tableInvitations,
-		tableSecrets, tableAudit,
+		tableSCIMSync, tableSCIMReceivers, tableApprovals, tableOAuthAccess, tableOAuthGrants, tableKeys, tableLabels,
+		tableAgents, tableSessions, tableCredentials, tableInvOrgs, tableOrgAdmins, tableOrgs, tableUsers, tablePictures,
+		tableInvitations, tableSecrets, tableAudit,
 	}
 }
 

@@ -329,6 +329,8 @@ func TestMCPHandshakeAndTheToolList(t *testing.T) {
 	want := []string{
 		"list_invitations", "get_invitation", "create_invitation", "update_invitation", "revoke_invitation",
 		"list_users", "get_user", "revoke_user",
+		"list_scim_receivers", "get_scim_receiver", "create_scim_receiver",
+		"delete_scim_receiver",
 		"list_orgs", "get_org", "rename_org", "delete_sandbox",
 		"list_org_members", "set_member_admin", "revoke_member",
 		"list_keys", "get_key", "create_key", "rename_key", "revoke_key",

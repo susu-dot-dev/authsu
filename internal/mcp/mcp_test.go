@@ -245,6 +245,7 @@ func TestResourceMetadata(t *testing.T) {
 
 	wantScopes := []any{
 		"invitation:read", "invitation:create", "invitation:update", "invitation:revoke", "user:read", "user:revoke",
+		"scim:read", "scim:create", "scim:revoke",
 		"org:read", "org:update", "sandbox:revoke", "member:read", "member:update", "member:revoke",
 		"key:read", "key:create", "key:update", "key:revoke",
 		"agent:read", "agent:create", "agent:update", "agent:revoke",

@@ -923,13 +923,13 @@ func TestProfileStoreUnitErrors(t *testing.T) {
 	runFailures(t, 1, store.CodeUserLookupFailed, store.CodeUserLookupRejected, usersDescription,
 		func(s *store.Store) error { return lastErr2(s.GetProfile(ctx, userID1)) })
 
-	runFailures(t, 2, store.CodeUserUpdateFailed, store.CodeUserUpdateRejected, usersDescription,
+	runFailures(t, 3, store.CodeUserUpdateFailed, store.CodeUserUpdateRejected, usersDescription,
 		func(s *store.Store) error {
 			return lastErr(s.UpdateProfile(ctx, userID1, store.ProfilePatch{}, now, audit))
 		})
 
 	// A returned row of the wrong shape is a defect.
-	_, err := newFake(outcome{results: []store.Result{{Rows: [][]any{row(int64(1))}}, {}}}).
+	_, err := newFake(outcome{results: []store.Result{{Rows: [][]any{row(int64(1))}}, {}, {}}}).
 		store().UpdateProfile(ctx, userID1, store.ProfilePatch{}, now, audit)
 	checkErr(t, err, defectOf(store.CodeUserUpdateRejected))
 }

@@ -628,6 +628,7 @@ func orgScopeNames() []string {
 		"member:read", "member:update", "member:revoke",
 		"invitation:read", "invitation:create", "invitation:update", "invitation:revoke",
 		"user:read", "user:revoke",
+		"scim:read", "scim:create", "scim:revoke",
 		"default:session", "default:admin", "default:user", "default:agent",
 	}
 }

@@ -163,3 +163,6 @@ const (
 	PictureUses               = pictureUses
 	DeletePictureQuery        = deletePictureQuery
 )
+
+// ClaimSCIMQuery is the claim statement, for a test of the plan SQLite gives it.
+const ClaimSCIMQuery = claimSCIMQuery

@@ -94,7 +94,7 @@ func gatedTools() []gatedRoute {
 }
 
 func gatedRoutes() []gatedRoute {
-	routes := slices.Concat(plainGatedRoutes(), platformGatedRoutes(), ownGatedRoutes())
+	routes := slices.Concat(plainGatedRoutes(), platformGatedRoutes(), scimGatedRoutes(), ownGatedRoutes())
 
 	for i := range routes {
 		routes[i].sessionExempt = slices.Contains(sessionExemptNames(), routes[i].name)
@@ -142,6 +142,24 @@ func plainGatedRoutes() []gatedRoute {
 		{
 			name: "delete a sandbox", method: http.MethodDelete, path: "/api/org/" + someID, scope: scopeSandboxRevoke,
 			tool: "delete_sandbox", arguments: `{"id":"` + someID + `"}`, role: roleMember, change: sandboxDeletion,
+		},
+	}
+}
+
+// scimGatedRoutes are the routes of the outbound SCIM receivers, all for platform administrators.
+func scimGatedRoutes() []gatedRoute {
+	return []gatedRoute{
+		{
+			name: "register a SCIM receiver", method: http.MethodPost, path: "/api/scim/receiver",
+			body:  `{"description":"Pages","baseUrl":"https://pages.example/scim/v2"}`,
+			scope: "scim:create", tool: "create_scim_receiver",
+			arguments: `{"description":"Pages","baseUrl":"https://pages.example/scim/v2"}`,
+			role:      roleAdmin, change: insertSCIMReceiver,
+		},
+		{
+			name: "remove a SCIM receiver", method: http.MethodDelete, path: "/api/scim/receiver/" + someID,
+			scope: "scim:revoke", tool: "delete_scim_receiver", arguments: `{"id":"` + someID + `"}`,
+			role: roleAdmin, change: "DELETE FROM scim_receivers",
 		},
 	}
 }
@@ -323,17 +341,11 @@ func sessionAnswer(t *testing.T, change string) []store.Result {
 	case "INSERT INTO agents":
 		return createdAgentBatch(`["default:agent"]`)
 	case agentChange:
-		return writtenThenRead(2, agentReadRow())
+		return writtenThenRead(3, agentReadRow())
 	case "UPDATE agents":
-		return []store.Result{
-			{Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: [][]any{agentReadRow()}},
-			{Changes: 1, Rows: nil},
-		}
+		return revokedAgentBatch()
 	case sandboxDeletion:
-		return []store.Result{
-			{Changes: 1, Rows: [][]any{{someID, "sandbox", "Box", adminID, int64(4_102_444_800), int64(1_700_000_000)}}},
-			{Changes: 1, Rows: nil}, {}, callerStanding(),
-		}
+		return sandboxDeletedBatch()
 	}
 
 	t.Fatalf("no answer scripted for %q", change)

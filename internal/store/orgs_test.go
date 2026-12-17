@@ -178,21 +178,6 @@ func rowDefectCases[T any](n, at int, valid []any, kinds ...string) []opCase[T] 
 	return cases
 }
 
-const orgWriteStatements = 3
-
-func runOpFailures(t *testing.T, failed, rejected string, call func(*store.Store) error) {
-	t.Helper()
-
-	runDefectFailures(t, orgWriteStatements, failed, rejected, orgsDescription, call)
-}
-
-// runAuditedOpFailures is runOpFailures for a write whose batch has the statement that records its event too.
-func runAuditedOpFailures(t *testing.T, failed, rejected string, call func(*store.Store) error) {
-	t.Helper()
-
-	runDefectFailures(t, orgWriteStatements+1, failed, rejected, orgsDescription, call)
-}
-
 const longAt = int64(1_900_000_456)
 
 func soonAt() time.Time { return now.Add(7 * 24 * time.Hour) }
@@ -207,6 +192,9 @@ func createCall(t *testing.T) func(*store.Store) (store.Org, error) {
 	}
 }
 
+// sandboxStatements is the batch of a sandbox create: the sandbox, its administrator, the outbox mark and the standing.
+const sandboxStatements = 4
+
 func TestCreateSandboxOutcomes(t *testing.T) {
 	t.Parallel()
 
@@ -216,29 +204,32 @@ func TestCreateSandboxOutcomes(t *testing.T) {
 		CreatedAt: 1_700_000_000,
 	}
 
-	refused := func(revoked int64) outcome { return batchOf(3, map[int][][]any{2: {row(revoked)}}) }
+	refused := func(revoked int64) outcome {
+		return batchOf(sandboxStatements, map[int][][]any{sandboxStatements - 1: {row(revoked)}})
+	}
 
 	cases := []opCase[store.Org]{
-		{name: "a sandbox was created", out: batchOf(3, map[int][][]any{0: {sandboxRow(longAt)}}), want: stored},
-		{name: "the standing is not read when it was", out: batchOf(3, map[int][][]any{
-			0: {sandboxRow(longAt)}, 2: {row(int64(1))},
+		{name: "a sandbox was created", out: batchOf(sandboxStatements, map[int][][]any{0: {sandboxRow(longAt)}}),
+			want: stored},
+		{name: "the standing is not read when it was", out: batchOf(sandboxStatements, map[int][][]any{
+			0: {sandboxRow(longAt)}, sandboxStatements - 1: {row(int64(1))},
 		}), want: stored},
-		{name: "the creator is gone", out: batchOf(3, nil), err: store.ErrAccountRevoked},
+		{name: "the creator is gone", out: batchOf(sandboxStatements, nil), err: store.ErrAccountRevoked},
 		{name: "the creator is revoked", out: refused(1), err: store.ErrAccountRevoked},
 		{name: "the creator is at the limit", out: refused(0), err: store.ErrSandboxLimit},
 	}
 
-	cases = append(cases, rowDefectCases[store.Org](3, 0, sandboxRow(longAt), orgKinds()...)...)
+	cases = append(cases, rowDefectCases[store.Org](sandboxStatements, 0, sandboxRow(longAt), orgKinds()...)...)
 	cases = append(cases,
-		opCase[store.Org]{name: "two rows for one id", out: batchOf(3, map[int][][]any{
+		opCase[store.Org]{name: "two rows for one id", out: batchOf(sandboxStatements, map[int][][]any{
 			0: {sandboxRow(longAt), sandboxRow(longAt)},
 		}), defect: true},
-		opCase[store.Org]{name: "the standing has a column too many", out: batchOf(3, map[int][][]any{
-			2: {row(int64(0), int64(0))},
+		opCase[store.Org]{name: "the standing has a column too many", out: batchOf(sandboxStatements, map[int][][]any{
+			sandboxStatements - 1: {row(int64(0), int64(0))},
 		}), defect: true},
 		opCase[store.Org]{name: "the standing is not a flag", out: refused(2), defect: true},
-		opCase[store.Org]{name: "two standing rows", out: batchOf(3, map[int][][]any{
-			2: {row(int64(0)), row(int64(0))},
+		opCase[store.Org]{name: "two standing rows", out: batchOf(sandboxStatements, map[int][][]any{
+			sandboxStatements - 1: {row(int64(0)), row(int64(0))},
 		}), defect: true},
 	)
 
@@ -249,7 +240,7 @@ func TestCreateSandboxOutcomes(t *testing.T) {
 func TestCreateSandboxStatements(t *testing.T) {
 	t.Parallel()
 
-	fake := newFake(batchOf(3, map[int][][]any{0: {sandboxRow(longAt)}}))
+	fake := newFake(batchOf(sandboxStatements, map[int][][]any{0: {sandboxRow(longAt)}}))
 
 	_, err := createCall(t)(fake.store())
 	checkErr(t, err, nil)
@@ -275,6 +266,7 @@ func TestCreateSandboxStatements(t *testing.T) {
 			},
 			args: []any{orgTestID, now.Unix()},
 		},
+		wantMark(now, []string{store.SCIMGroup}, orgTestID),
 		wantStatement{
 			fragments: []string{"SELECT u.revoked_at IS NOT NULL AS revoked FROM users u WHERE u.id = ?1"},
 			args:      []any{callerID},
@@ -292,7 +284,7 @@ func TestCreateSandboxJudgesTheLimitAtTheRequestSecond(t *testing.T) {
 			t.Parallel()
 
 			at := now.Add(fraction)
-			fake := newFake(batchOf(3, map[int][][]any{0: {sandboxRow(longAt)}}))
+			fake := newFake(batchOf(sandboxStatements, map[int][][]any{0: {sandboxRow(longAt)}}))
 
 			_, err := fake.store().CreateSandbox(context.Background(), store.NewSandbox{
 				ID: orgTestID, Name: orgNameOf(t, "Acme"), Creator: callerID,
@@ -316,7 +308,7 @@ func TestCreateSandboxJudgesTheLimitAtTheRequestSecond(t *testing.T) {
 func TestCreateSandboxFailures(t *testing.T) {
 	t.Parallel()
 
-	runOpFailures(t, store.CodeOrgCreateFailed, store.CodeOrgCreateRejected,
+	runDefectFailures(t, sandboxStatements, store.CodeOrgCreateFailed, store.CodeOrgCreateRejected, orgsDescription,
 		func(s *store.Store) error { return lastErr(createCall(t)(s)) })
 }
 
@@ -558,16 +550,21 @@ func TestRenameOrg(t *testing.T) {
 		ID: orgTestID, Kind: store.OrgKindStandard, Name: "Acme", CreatedBy: callerID, CreatedAt: 1_700_000_000,
 	}
 
-	refused := func(of []any, admin int64) outcome { return batchOf(3, map[int][][]any{1: {standing(of, admin)}}) }
+	// The batch is the rename, the outbox mark, the organization's standing and the caller's.
+	const raw, standingAt = 4, 2
+
+	refused := func(of []any, admin int64) outcome {
+		return batchOf(raw, map[int][][]any{standingAt: {standing(of, admin)}})
+	}
 
 	cases := []opCase[store.Org]{
-		{name: "renamed", out: batchOf(3, map[int][][]any{0: {standardRow()}}), want: renamed},
-		{name: "renamed: the caller's standing is not read", out: callerIs(1, batchOf(3, map[int][][]any{
+		{name: "renamed", out: batchOf(raw, map[int][][]any{0: {standardRow()}}), want: renamed},
+		{name: "renamed: the caller's standing is not read", out: callerIs(1, batchOf(raw, map[int][][]any{
 			0: {standardRow()},
 		})), want: renamed},
-		{name: "the caller may not see it", out: batchOf(3, nil), err: store.ErrNotFound},
-		{name: "the caller may not see it, and is not revoked", out: callerIs(0, batchOf(3, nil)), err: store.ErrNotFound},
-		{name: "the caller may not see it, because they are revoked", out: callerIs(1, batchOf(3, nil)),
+		{name: "the caller may not see it", out: batchOf(raw, nil), err: store.ErrNotFound},
+		{name: "the caller may not see it, and is not revoked", out: callerIs(0, batchOf(raw, nil)), err: store.ErrNotFound},
+		{name: "the caller may not see it, because they are revoked", out: callerIs(1, batchOf(raw, nil)),
 			err: store.ErrAccountRevoked},
 		{name: "the caller sees it and does not administer it", out: refused(standardRow(), 0), err: store.ErrNotAdmin},
 		{name: "the sandbox has expired", out: refused(sandboxRow(expired), 1), err: store.ErrExpired},
@@ -578,16 +575,17 @@ func TestRenameOrg(t *testing.T) {
 		{name: "the standing is not a flag", out: refused(standardRow(), 2), defect: true},
 	}
 
-	cases = append(cases, callerDefectCases[store.Org](3)...)
-	cases = append(cases, rowDefectCases[store.Org](3, 0, standardRow(), orgKinds()...)...)
-	cases = append(cases, rowDefectCases[store.Org](3, 1, standing(standardRow(), 1), append(orgKinds(), "integer")...)...)
+	cases = append(cases, callerDefectCases[store.Org](raw)...)
+	cases = append(cases, rowDefectCases[store.Org](raw, 0, standardRow(), orgKinds()...)...)
+	cases = append(cases,
+		rowDefectCases[store.Org](raw, standingAt, standing(standardRow(), 1), append(orgKinds(), "integer")...)...)
 
 	runOpCases(t, cases, store.CodeOrgUpdateRejected, call)
 
 	t.Run("the statements", func(t *testing.T) {
 		t.Parallel()
 
-		fake := newFake(batchOf(3, map[int][][]any{0: {standardRow()}}))
+		fake := newFake(batchOf(raw, map[int][][]any{0: {standardRow()}}))
 
 		_, err := call(fake.store())
 		checkErr(t, err, nil)
@@ -602,6 +600,7 @@ func TestRenameOrg(t *testing.T) {
 				}, administersFragments...),
 				args: append(sessionArgs(orgTestID), "New", now.Unix()),
 			},
+			wantMark(now, []string{store.SCIMGroup}, orgTestID),
 			wantStatement{
 				fragments: append([]string{
 					"o.created_at AS created_at, " +
@@ -617,7 +616,7 @@ func TestRenameOrg(t *testing.T) {
 	t.Run("failures", func(t *testing.T) {
 		t.Parallel()
 
-		runOpFailures(t, store.CodeOrgUpdateFailed, store.CodeOrgUpdateRejected,
+		runDefectFailures(t, raw, store.CodeOrgUpdateFailed, store.CodeOrgUpdateRejected, orgsDescription,
 			func(s *store.Store) error { return lastErr(call(s)) })
 	})
 }
@@ -638,12 +637,12 @@ func TestDeleteSandbox(t *testing.T) {
 
 	expires := longAt
 
-	// The batch is the delete, the statement that records its event, the organization's standing and the caller's,
-	// so the raw results are four.
+	// The batch is the outbox mark, the delete, the statement that records its event, the organization's standing
+	// and the caller's, so the raw results are five.
 	const (
-		raw        = 4
-		deleted    = 0
-		standingAt = 2
+		raw        = 5
+		deleted    = 1
+		standingAt = 3
 	)
 
 	refused := func(of []any, admin int64) outcome {
@@ -692,6 +691,13 @@ func TestDeleteSandbox(t *testing.T) {
 
 		checkNumberedStatements(t, fake,
 			wantStatement{
+				fragments: []string{
+					"INSERT INTO scim_sync (receiver_id, kind, entity_id, state, dirty_at)", "'deleted'",
+					"WHERE a.sandbox_id = ?1", "AND o.kind = ?5",
+				},
+				args: append(append(sessionArgs(orgTestID), store.OrgKindSandbox), now.Unix()),
+			},
+			wantStatement{
 				fragments: append([]string{
 					"DELETE FROM orgs WHERE id = ?1 AND kind = ?5 AND",
 					"RETURNING id, kind, name, created_by, expires_at, created_at",
@@ -706,7 +712,7 @@ func TestDeleteSandbox(t *testing.T) {
 			callerStandingStatement(),
 		)
 
-		if query := squash(fake.calls[0][0].Query); strings.Contains(query, "expires_at >") {
+		if query := squash(fake.calls[0][1].Query); strings.Contains(query, "expires_at >") {
 			t.Errorf("the delete is conditioned on the expiry: %q", query)
 		}
 	})

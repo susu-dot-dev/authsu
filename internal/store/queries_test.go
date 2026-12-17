@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
+	"net/http"
 	"os"
 	"reflect"
 	"regexp"
@@ -274,6 +275,15 @@ var mayDelete = map[string]string{
 	// member is demoted.
 	"deleteSandboxQuery": "orgs",
 	"demoteMemberQuery":  "org_admins",
+
+	// A receiver is removed for real when an administrator removes it, and takes its outbox with it (ON DELETE
+	// CASCADE): the audit event names it, and nothing else refers to it.
+	"removeSCIMReceiverQuery": "scim_receivers",
+
+	// An outbox row is removed once the receiver has nothing left to be told: it was never created there, or it was
+	// deleted there. The row is the only record, so nothing else refers to it.
+	"dropSCIMQuery":          "scim_sync",
+	"finishDeletedSCIMQuery": "scim_sync",
 
 	// An approval is short-lived and nothing refers to it: a rejection deletes it, and every write deletes a few
 	// expired ones, so the table needs no cleanup job.
@@ -724,6 +734,8 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 	maps.Copy(ops, approvalOperations(t))
 	maps.Copy(ops, pictureOperations(t))
 	maps.Copy(ops, recoveryOperations(t))
+	maps.Copy(ops, scimOperations())
+	maps.Copy(ops, scimReceiverOperations(t))
 
 	return ops
 }
@@ -1072,5 +1084,56 @@ func approvalOperations(t *testing.T) map[string]func(*store.Store) {
 				Audit: anEvent(store.EventApprovalUse),
 			})
 		},
+	}
+}
+
+// scimOperations are the outbox operations, called with the worst values their callers can send.
+// scimReceiverOperations are the operations that manage receivers, called with the worst values their callers can send.
+func scimReceiverOperations(t *testing.T) map[string]func(*store.Store) {
+	t.Helper()
+
+	ctx := context.Background()
+	farthest := time.Unix(input.MaxSafeInteger, 0)
+	id := mustID(t, userID1)
+
+	receiver := newReceiver(t, userID1, nil)
+	receiver.CreatedAt = farthest
+
+	return map[string]func(*store.Store){
+		"ListSCIMReceivers": func(s *store.Store) { _, _ = s.ListSCIMReceivers(ctx) },
+		"GetSCIMReceiver":   func(s *store.Store) { _, _ = s.GetSCIMReceiver(ctx, id) },
+		"CreateSCIMReceiver": func(s *store.Store) {
+			_, _ = s.CreateSCIMReceiver(ctx, receiver)
+		},
+		"RemoveSCIMReceiver": func(s *store.Store) {
+			_, _ = s.RemoveSCIMReceiver(ctx, id, farthest, anEvent(store.EventSCIMReceiverRemove))
+		},
+	}
+}
+
+func scimOperations() map[string]func(*store.Store) {
+	ctx := context.Background()
+	farthest := time.Unix(input.MaxSafeInteger, 0)
+	claim := store.SCIMClaim{Kind: store.SCIMUser, EntityID: userID1, RemoteID: "r", DirtyAt: input.MaxSafeInteger}
+
+	return map[string]func(*store.Store){
+		"SCIMReceivers": func(s *store.Store) { _, _ = s.SCIMReceivers(ctx) },
+		"ClaimSCIM": func(s *store.Store) {
+			_, _ = s.ClaimSCIM(ctx, userID1, time.Unix(input.MaxSafeInteger-int64(time.Hour/time.Second), 0), time.Hour, 25)
+		},
+		"SCIMUser":  func(s *store.Store) { _, _, _ = s.SCIMUser(ctx, userID1) },
+		"SCIMGroup": func(s *store.Store) { _, _, _ = s.SCIMGroup(ctx, userID1, userID2) },
+		"SCIMAgent": func(s *store.Store) { _, _, _ = s.SCIMAgent(ctx, userID1, userID2) },
+		"CompleteSCIM": func(s *store.Store) {
+			_, _ = s.CompleteSCIM(ctx, userID2, claim, "remote", http.StatusOK, farthest)
+		},
+		"FailSCIM": func(s *store.Store) {
+			_ = s.FailSCIM(ctx, userID2, claim, farthest, http.StatusInternalServerError, "failed")
+		},
+		"DeferSCIM":         func(s *store.Store) { _ = s.DeferSCIM(ctx, userID2, claim, farthest, "waiting") },
+		"ForgetRemoteSCIM":  func(s *store.Store) { _ = s.ForgetRemoteSCIM(ctx, userID2, claim) },
+		"DropSCIM":          func(s *store.Store) { _, _ = s.DropSCIM(ctx, userID2, claim) },
+		"FinishDeletedSCIM": func(s *store.Store) { _, _ = s.FinishDeletedSCIM(ctx, userID2, claim) },
+		"ReconcileSCIM":     func(s *store.Store) { _, _ = s.ReconcileSCIM(ctx, farthest) },
 	}
 }

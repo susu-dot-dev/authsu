@@ -158,12 +158,12 @@ var agentCreateEvent = anEvent(store.EventAgentCreate)
 //nolint:gochecknoglobals // a fixed event shared by the table tests
 var agentRevokeEvent = anEvent(store.EventAgentRevoke)
 
-// agentRevoked is the batch's four results: the first write, its event, the revoke that returns the agent, and
-// the keys. first is how many rows the first write changed; the event follows it.
+// agentRevoked is the batch's five results: the first write, its event, its outbox mark, the revoke that returns
+// the agent, and the keys. first is how many rows the first write changed; the event and the mark follow it.
 func agentRevoked(first, keys int64, rows ...[]any) outcome {
 	return outcome{results: []store.Result{
-		{Changes: first, Rows: nil}, {Changes: min(first, 1), Rows: nil}, {Changes: 0, Rows: rows},
-		{Changes: keys, Rows: nil},
+		{Changes: first, Rows: nil}, {Changes: min(first, 1), Rows: nil}, {Changes: min(first, 1), Rows: nil},
+		{Changes: 0, Rows: rows}, {Changes: keys, Rows: nil},
 	}, err: nil}
 }
 
@@ -952,9 +952,11 @@ func createAgentWant(test createAgentCase) []wantStatement {
 		},
 	}
 
-	// The event follows the agent insert, the write that defines the create, and so precedes the key and labels.
-	return slices.Concat(fixed[:1], []wantStatement{wantEvent(agent.Audit, agent.CreatedAt)}, fixed[1:],
-		labelStatements(agent.ID, test.labels))
+	// The event and the outbox mark follow the agent insert, the write that defines the create, and so precede the
+	// key and labels.
+	return slices.Concat(fixed[:1], []wantStatement{
+		wantEvent(agent.Audit, agent.CreatedAt), wantMark(agent.CreatedAt, []string{store.SCIMAgent}, agent.ID),
+	}, fixed[1:], labelStatements(agent.ID, test.labels))
 }
 
 // The key's owner is read from the agent's row, so no agent means a failed batch.
@@ -1084,7 +1086,7 @@ func checkExpiryComparisons(t *testing.T, statement store.Statement, expiry *reg
 func TestCreateAgentFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 4, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
+	runFailures(t, 5, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
 				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: issuedOf(), KeyScope: issuedOf(),
@@ -1167,6 +1169,7 @@ func TestCreateAgentByAgentStatements(t *testing.T) {
 			},
 		},
 		wantEvent(agentCreateEvent, agent.CreatedAt),
+		wantMark(agent.CreatedAt, []string{store.SCIMAgent}, agent.ID),
 		wantStatement{
 			fragments: []string{"INSERT INTO secrets (id, kind, hash, expires_at, created_at)"},
 			args: []any{
@@ -1197,16 +1200,16 @@ func wantNothingTheRequestChose(t *testing.T, batch []store.Statement, agent sto
 		}
 	}
 
-	if len(batch) != 4 {
-		t.Errorf("an agent's create ran %d statements, want 4: the agent, its secret, its key and its event (and no guard)",
-			len(batch))
+	if len(batch) != 5 {
+		t.Errorf("an agent's create ran %d statements, want 5: the agent, its event and mark, its secret and its key "+
+			"(and no guard)", len(batch))
 	}
 }
 
 func TestCreateAgentByAgentFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 4, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
+	runFailures(t, 5, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
 				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: issuedOf(), KeyScope: issuedOf(),
@@ -1217,12 +1220,12 @@ func TestCreateAgentByAgentFailures(t *testing.T) {
 }
 
 func createdAgent(first []any, labels ...string) outcome {
-	results := make([]store.Result, 0, 1+2+len(labels)+1)
+	results := make([]store.Result, 0, 1+2+len(labels)+2)
 
 	results = append(results, store.Result{Changes: 1, Rows: [][]any{first}})
 
-	// The key's secret and key, the labels, and the event last.
-	for range 2 + len(labels) + 1 {
+	// The key's secret and key, the labels, the event and the outbox mark.
+	for range 2 + len(labels) + 2 {
 		results = append(results, store.Result{Changes: 1, Rows: nil})
 	}
 
@@ -1233,10 +1236,11 @@ func createdAgent(first []any, labels ...string) outcome {
 func TestCreateAgentResultShape(t *testing.T) {
 	t.Parallel()
 
-	// The agent, its key's secret and key, and its event: one result for each statement of the batch.
+	// The agent, its key's secret and key, its event and its outbox mark: one result for each statement of the batch.
 	two := func(rows [][]any) outcome {
 		return outcome{err: nil, results: []store.Result{
 			{Changes: 1, Rows: rows}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil}, {Changes: 1, Rows: nil},
+			{Changes: 1, Rows: nil},
 		}}
 	}
 
@@ -1285,7 +1289,7 @@ func TestCreateAgentResultShape(t *testing.T) {
 func TestCreateAgentInASandboxFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 4, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
+	runFailures(t, 5, store.CodeAgentCreateFailed, store.CodeAgentCreateRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.CreateAgent(context.Background(), store.NewAgent{
 				ID: agentTarget, Owner: agentOwner, Name: mustAgentName(t, "bot"), Scopes: issuedOf(), KeyScope: issuedOf(),
@@ -1419,8 +1423,9 @@ func TestCreateAgentHasNoGuards(t *testing.T) {
 			checkErr(t, err, nil)
 
 			statements := fake.calls[0]
-			if len(statements) != 4 {
-				t.Fatalf("the batch has %d statements, want the agent, its secret, its key and its event", len(statements))
+			if len(statements) != 5 {
+				t.Fatalf("the batch has %d statements, want the agent, its event, its outbox mark, its secret and its key",
+					len(statements))
 			}
 
 			// The event follows the agent insert directly: it is the write that defines the create.
@@ -1451,8 +1456,8 @@ func labelsJSON(labels ...string) string {
 }
 
 func patchRead(writes int, rows ...[]any) outcome {
-	// The event that records the patch follows the first write, and the read of the agent comes last.
-	events := min(writes, 1)
+	// The event that records a write and the outbox mark follow each write, and the read of the agent comes last.
+	events := 2 * writes
 	results := make([]store.Result, writes+events+1)
 	results[writes+events] = store.Result{Changes: 0, Rows: rows}
 
@@ -1598,6 +1603,13 @@ func TestPatchAgentStatements(t *testing.T) {
 	none := mustAgentLabelPatch(t, nil, nil)
 	read := patchReadStatement()
 	ev := wantEventIfChanged(anEvent(store.EventAgentUpdate), now)
+	mark := wantMark(now, []string{store.SCIMAgent}, agentTarget)
+	// evN is the event of the nth write of a patch: each write records its own, numbered in order.
+	evN := func(n int) wantStatement {
+		args := eventArgs(anEvent(store.EventAgentUpdate), eventID(int64(n)), now)
+
+		return wantStatement{fragments: ev.fragments, args: args}
+	}
 	sprite := mustPicturePatch(t, new("sprite:blazer"))
 	some, cleared := appScopesNamed("mcp:write", "pages:read"), audience.NoAppScopes()
 
@@ -1609,22 +1621,22 @@ func TestPatchAgentStatements(t *testing.T) {
 		{
 			name:  "app scopes alone",
 			patch: store.AgentPatch{AppScopes: &some, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{patchAppScopes(some, 0), ev, read},
+			want:  []wantStatement{patchAppScopes(some, 0), ev, mark, read},
 		},
 		{
 			name:  "app scopes by a caller that may only narrow bind the bound",
 			patch: store.AgentPatch{AppScopes: &some, Labels: none, MaxLabels: 20, NarrowOnly: true},
-			want:  []wantStatement{patchAppScopes(some, 1), ev, read},
+			want:  []wantStatement{patchAppScopes(some, 1), ev, mark, read},
 		},
 		{
 			name:  "an empty list clears them, and is a write",
 			patch: store.AgentPatch{AppScopes: &cleared, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{patchAppScopes(cleared, 0), ev, read},
+			want:  []wantStatement{patchAppScopes(cleared, 0), ev, mark, read},
 		},
 		{
 			name:  "absent app scopes are not written",
 			patch: store.AgentPatch{Name: &name, AppScopes: nil, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{patchRename(name), ev, read},
+			want:  []wantStatement{patchRename(name), ev, mark, read},
 		},
 		{
 			name:  "nothing but the read",
@@ -1634,17 +1646,17 @@ func TestPatchAgentStatements(t *testing.T) {
 		{
 			name:  "a rename",
 			patch: store.AgentPatch{Name: &name, Labels: none, MaxLabels: 20},
-			want:  []wantStatement{patchRename(name), ev, read},
+			want:  []wantStatement{patchRename(name), ev, mark, read},
 		},
 		{
 			name:  "one addition",
 			patch: store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, []string{"a"}, nil), MaxLabels: 20},
-			want:  []wantStatement{patchAddition("a", 20), ev, read},
+			want:  []wantStatement{patchAddition("a", 20), ev, mark, read},
 		},
 		{
 			name:  "one removal",
 			patch: store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, nil, []string{"a"}), MaxLabels: 20},
-			want:  []wantStatement{patchRemoval("a"), ev, read},
+			want:  []wantStatement{patchRemoval("a"), ev, mark, read},
 		},
 		{
 			name: "everything: rename, picture, app scopes, removals in order, additions in order, read",
@@ -1654,9 +1666,9 @@ func TestPatchAgentStatements(t *testing.T) {
 				MaxLabels: 7, NarrowOnly: true,
 			},
 			want: []wantStatement{
-				patchRename(name), ev, patchPicture(sprite), patchAppScopes(some, 1), patchRemoval("y"),
-				patchRemoval("c"),
-				patchAddition("z", 7), patchAddition("b", 7), read,
+				patchRename(name), evN(1), mark, patchPicture(sprite), evN(2), mark, patchAppScopes(some, 1), evN(3), mark,
+				patchRemoval("y"), evN(4), mark, patchRemoval("c"), evN(5), mark,
+				patchAddition("z", 7), evN(6), mark, patchAddition("b", 7), evN(7), mark, read,
 			},
 		},
 	}
@@ -1665,8 +1677,9 @@ func TestPatchAgentStatements(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			// Every statement but the event and the agent read is a write; a patch with none has no event either.
-			fake := newFake(patchRead(max(len(test.want)-2, 0), agentRow()))
+			// Every write is followed by its event and its outbox mark, and the agent read comes last; a patch with no
+			// write has no event or mark either.
+			fake := newFake(patchRead((len(test.want)-1)/3, agentRow()))
 
 			_, err := fake.store().PatchAgent(
 				context.Background(), agentOwner, mustAgentID(t), test.patch, now, anEvent(store.EventAgentUpdate))
@@ -1695,7 +1708,8 @@ func TestPatchAgentPictureStatement(t *testing.T) {
 			checkErr(t, err, nil)
 
 			checkBatch(t, fake, patchPicture(pic),
-				wantEventIfChanged(anEvent(store.EventAgentUpdate), now), patchReadStatement())
+				wantEventIfChanged(anEvent(store.EventAgentUpdate), now), wantMark(now, []string{store.SCIMAgent}, agentTarget),
+				patchReadStatement())
 		})
 	}
 }
@@ -1726,7 +1740,7 @@ func TestPatchAgentFailures(t *testing.T) {
 
 	patch := store.AgentPatch{Name: nil, Labels: mustAgentLabelPatch(t, []string{"a"}, nil), MaxLabels: 20}
 
-	for _, f := range infraFailures(3, store.CodeAgentUpdateFailed, store.CodeAgentUpdateRejected, agentsUnavailable) {
+	for _, f := range infraFailures(4, store.CodeAgentUpdateFailed, store.CodeAgentUpdateRejected, agentsUnavailable) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -1798,6 +1812,7 @@ func revokeStatements() []wantStatement {
 			args: []any{now.Unix(), agentTarget, agentOwner},
 		},
 		wantEventIfChanged(agentRevokeEvent, now),
+		wantMark(now, []string{store.SCIMAgent}, agentTarget),
 		{
 			fragments: []string{
 				"UPDATE agents",
@@ -1874,7 +1889,7 @@ func TestRevokeAgent(t *testing.T) {
 func TestRevokeAgentFailures(t *testing.T) {
 	t.Parallel()
 
-	for _, f := range agentWriteFailures(4, store.CodeAgentRevokeFailed, store.CodeAgentRevokeRejected) {
+	for _, f := range agentWriteFailures(5, store.CodeAgentRevokeFailed, store.CodeAgentRevokeRejected) {
 		t.Run(f.name, func(t *testing.T) {
 			t.Parallel()
 

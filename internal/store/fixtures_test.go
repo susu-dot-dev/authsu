@@ -317,6 +317,27 @@ func wantEventIfChanged(a store.Audit, at time.Time) wantStatement {
 	}
 }
 
+// wantMark is the statement that tells the outbox of the entities of kinds, in order, when the statement before it
+// changed a row. at is when the write took effect and ids the id each selection is about.
+func wantMark(at time.Time, kinds []string, ids ...string) wantStatement {
+	fragments := make([]string, 0, 2+len(kinds))
+	fragments = append(fragments, "INSERT INTO scim_sync (receiver_id, kind, entity_id, state, dirty_at)",
+		"WHERE changes() > 0 AND")
+
+	for _, kind := range kinds {
+		fragments = append(fragments, "SELECT '"+kind+"' AS kind")
+	}
+
+	args := make([]any, 0, 1+len(ids))
+	args = append(args, at.Unix())
+
+	for _, id := range ids {
+		args = append(args, id)
+	}
+
+	return wantStatement{fragments: fragments, args: args}
+}
+
 // checkStatements asserts the fake saw exactly one batch of the wanted statements,
 // each with as many placeholders as arguments, so a numbering slip is caught.
 func checkStatements(t *testing.T, fake *fakeExec, want ...wantStatement) {

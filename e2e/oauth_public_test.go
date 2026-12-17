@@ -100,6 +100,7 @@ func TestOAuthDiscovery(t *testing.T) {
 				"directory:read", "member:read", "member:update", "member:revoke",
 				"invitation:read", "invitation:create", "invitation:update", "invitation:revoke",
 				"user:read", "user:revoke",
+				"scim:read", "scim:create", "scim:revoke",
 				"offline_access",
 			},
 		}

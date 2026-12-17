@@ -469,16 +469,17 @@ func standingOf(id string, revoked any, platform, administers, may int64) []any 
 //nolint:gochecknoglobals // a fixed event shared by the table tests
 var userRevokeEvent = anEvent(store.EventUserRevoke)
 
-// revokeBatch is the six results of a revoke: the standing, the secrets, the agents, the user, the event
-// and the caller's standing. The event's change count is that of the user write, at most one.
+// revokeBatch is the seven results of a revoke: the standing, the secrets, the agents, the user, the event, the
+// outbox mark and the caller's standing. The event's change count is that of the user write, at most one.
 func revokeBatch(standing []any, rows ...[]any) outcome {
 	results := map[int][][]any{3: rows}
 	if standing != nil {
 		results[0] = [][]any{standing}
 	}
 
-	out := batchOf(6, results)
+	out := batchOf(7, results)
 	out.results[4].Changes = min(int64(len(rows)), 1)
+	out.results[5].Changes = min(int64(len(rows)), 1)
 
 	return out
 }
@@ -556,7 +557,7 @@ func TestRevokeUserOutcomes(t *testing.T) {
 
 	for name, rows := range defectResults(standingOf(userID2, nil, 0, 1, 1), revokeStandingKinds()...) {
 		cases = append(cases, opCase[store.User]{name: "a defective standing: " + name,
-			out: batchOf(6, map[int][][]any{0: rows, 3: {revokedUserRow()}}), defect: true})
+			out: batchOf(7, map[int][][]any{0: rows, 3: {revokedUserRow()}}), defect: true})
 	}
 
 	for _, defect := range userDefects() {
@@ -660,6 +661,9 @@ func TestRevokeUserStatements(t *testing.T) {
 					args: append(slices.Clone(actorArgs), test.at),
 				},
 				wantEventIfChanged(userRevokeEvent, time.Unix(test.at, 0)),
+				wantMark(time.Unix(test.at, 0),
+					[]string{store.SCIMUser, store.SCIMAgent, store.SCIMGroup, store.SCIMGroup},
+					test.id, test.id, test.id, test.id),
 				wantStatement{
 					fragments: callerStandingStatement().fragments,
 					args:      []any{test.caller},
@@ -684,8 +688,8 @@ func TestRevokeUserGuardIsNotABareLiteral(t *testing.T) {
 	for i, statement := range fake.calls[0] {
 		query := squash(statement.Query)
 
-		// The event carries the audit's own values, not the guard's.
-		if strings.HasPrefix(query, "INSERT INTO audit_events") {
+		// The event and the outbox mark carry their own values, not the guard's.
+		if strings.HasPrefix(query, "INSERT INTO audit_events") || strings.HasPrefix(query, "INSERT INTO scim_sync") {
 			continue
 		}
 
@@ -704,7 +708,7 @@ func TestRevokeUserGuardIsNotABareLiteral(t *testing.T) {
 func TestRevokeUserFailures(t *testing.T) {
 	t.Parallel()
 
-	runDefectFailures(t, 6, store.CodeUserRevokeFailed, store.CodeUserRevokeRejected, usersDescription,
+	runDefectFailures(t, 7, store.CodeUserRevokeFailed, store.CodeUserRevokeRejected, usersDescription,
 		func(s *store.Store) error {
 			return lastErr(s.RevokeUser(
 				context.Background(), mustUserID(t, userID1), store.CallerFor(userID1, store.AnyOrg()), now, userRevokeEvent))

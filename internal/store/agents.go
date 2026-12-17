@@ -424,7 +424,7 @@ func (s *Store) CreateAgent(ctx context.Context, agent NewAgent) (CreatedAgent, 
 		labelInserts[i] = Statement{Query: insertAgentLabelQuery, Args: []any{agent.ID, label.String()}}
 	}
 
-	insert = insert.AlwaysAudited(agent.Audit, agent.CreatedAt)
+	insert = insert.AlwaysAudited(agent.Audit, agent.CreatedAt).Marked(agent.CreatedAt, MarkAgent(agent.ID))
 	statements := slices.Concat([]Statement{insert, secret, key}, labelInserts)
 
 	stored, err := result.Of(s.run(ctx, o, statements...)).
@@ -583,10 +583,10 @@ func (s *Store) PatchAgent(
 
 	statements := patchStatements(owner, id, patch)
 
-	// One event records the whole change, after its first statement, and only when that statement changed a row. A
-	// patch with no write changes nothing and records nothing.
-	if len(statements) > 0 {
-		statements[0] = statements[0].Audited(audit, now)
+	// Each write records its own event and marks the outbox, and only when it changed a row, so a write that matches
+	// nothing cannot hide a later one that does. A patch with no write changes nothing and records nothing.
+	for i := range statements {
+		statements[i] = statements[i].Audited(audit, now).Marked(now, MarkAgent(id.String()))
 	}
 
 	results, err := s.run(ctx, o, slices.Concat(statements, []Statement{Read(agentPatchReadQuery, id.String(), owner)})...)
@@ -694,7 +694,8 @@ func (s *Store) RevokeAgent(
 		// The first write is the one that revokes an agent that is not yet revoked, so the event
 		// that follows it records a revocation that happened and not a repeat. agentRevokeQuery
 		// then answers for an agent already revoked too, keeping its earlier time.
-		Write(agentRevokeFirstQuery, now.Unix(), id.String(), owner).Audited(audit, now),
+		Write(agentRevokeFirstQuery, now.Unix(), id.String(), owner).Audited(audit, now).
+			Marked(now, MarkAgent(id.String())),
 		Read(agentRevokeQuery, now.Unix(), id.String(), owner),
 		Write(agentRevokeKeysQuery, now.Unix(), id.String(), owner),
 	)

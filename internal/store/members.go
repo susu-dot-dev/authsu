@@ -190,9 +190,10 @@ func (s *Store) SetMemberAdmin(
 
 	args := by.callerArgs(id.String())
 
-	change := Write(demoteMemberQuery, args...).Audited(audit, now)
+	change := Write(demoteMemberQuery, args...).Audited(audit, now).Marked(now, MarkUserOrg(id.String()))
 	if admin {
-		change = Write(promoteMemberQuery, append(slices.Clone(args), now.Unix())...).Audited(audit, now)
+		change = Write(promoteMemberQuery, append(slices.Clone(args), now.Unix())...).Audited(audit, now).
+			Marked(now, MarkUserOrg(id.String()))
 	}
 
 	return outcome(s.runChecked(ctx, o,
