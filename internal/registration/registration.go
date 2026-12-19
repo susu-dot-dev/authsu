@@ -14,6 +14,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 // The routes.
@@ -84,6 +85,8 @@ type Deps struct {
 	Entropy io.Reader
 	// NewID returns a fresh UUIDv7 in canonical text form.
 	NewID func() string
+	// Notify is told of the account, and the personal organization, a successful registration created.
+	Notify syncout.Notifier
 }
 
 // handlers carries the dependencies the two handlers share.
@@ -92,6 +95,7 @@ type handlers struct {
 	now     func() time.Time
 	entropy io.Reader
 	newID   func() string
+	notify  syncout.Notifier
 }
 
 // Routes returns the registration routes. It panics when a dependency is
@@ -100,13 +104,14 @@ type handlers struct {
 func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{
 		"Store": deps.Store == nil, "Now": deps.Now == nil, "Entropy": deps.Entropy == nil, "NewID": deps.NewID == nil,
+		"Notify": deps.Notify == nil,
 	} {
 		if missing {
 			panic("registration: Deps." + name + " is required")
 		}
 	}
 
-	handle := &handlers{store: deps.Store, now: deps.Now, entropy: deps.Entropy, newID: deps.NewID}
+	handle := &handlers{store: deps.Store, now: deps.Now, entropy: deps.Entropy, newID: deps.NewID, notify: deps.Notify}
 
 	return []auth.Route{
 		{

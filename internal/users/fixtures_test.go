@@ -23,6 +23,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 	"github.com/susu-dot-dev/authsu/internal/users"
 )
 
@@ -254,7 +255,10 @@ type rig struct {
 	entropy *sequence
 	ids     int
 	// logged is every error the boundary turned into a response.
-	logged  []*apierr.Error
+	logged []*apierr.Error
+	// told is what the routes told the notifier, in order.
+	told    []syncout.Subject
+	drains  int
 	handler http.Handler
 	// build makes the handler over the rig's current approvals.
 	env   map[string]string
@@ -307,7 +311,21 @@ func newRig(t *testing.T) *rig {
 
 	clock := func() time.Time { return rg.now }
 
-	deps := users.Deps{Store: rg.store, Now: clock}
+	deps := users.Deps{
+		Store: rg.store, Now: clock,
+		Notify: func(_ context.Context, subjects ...syncout.Subject) {
+			rg.mu.Lock()
+			defer rg.mu.Unlock()
+
+			rg.told = append(rg.told, subjects...)
+		},
+		Drain: func(context.Context) {
+			rg.mu.Lock()
+			defer rg.mu.Unlock()
+
+			rg.drains++
+		},
+	}
 	rg.build = func() http.Handler {
 		stepUp := auth.StepUpDeps{Approvals: rg.approvals, NewID: rg.newID}
 		if rg.ledger != nil {
@@ -683,6 +701,10 @@ type outcomeCase struct {
 	calls []storeCall
 }
 
+func ignoreNotice(context.Context, ...syncout.Subject) {}
+
+func ignoreDrain(context.Context) {}
+
 func runOutcomes(t *testing.T, rt route, cases []outcomeCase) {
 	t.Helper()
 
@@ -708,6 +730,23 @@ func runOutcomes(t *testing.T, rt route, cases []outcomeCase) {
 
 			if tc.status == http.StatusOK {
 				wantNoHandle(t, rec.Body.String())
+			}
+
+			// Only an accepted revocation names anyone, and only the account it revoked.
+			var wantTold []syncout.Subject
+			if rt.method == http.MethodDelete && tc.status == http.StatusOK {
+				wantTold = []syncout.Subject{syncout.User(rg.store.revoked.ID)}
+			}
+
+			if !slices.Equal(rg.told, wantTold) {
+				t.Errorf("told %v, want %v", rg.told, wantTold)
+			}
+			wantDrains := 0
+			if rt.method == http.MethodDelete && tc.status == http.StatusOK {
+				wantDrains = 1
+			}
+			if rg.drains != wantDrains {
+				t.Errorf("drains = %d, want %d", rg.drains, wantDrains)
 			}
 		})
 	}

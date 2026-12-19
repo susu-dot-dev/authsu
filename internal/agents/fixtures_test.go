@@ -30,6 +30,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/seal"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 // *store.Store is what runs in production, so it must satisfy the interface the
@@ -694,6 +695,8 @@ type rig struct {
 	// makes sealing fail without calling seal.Seal.
 	sealCalls []sealCall
 	sealErr   error
+	// told is what the routes told the notifier, in order.
+	told []syncout.Subject
 	// approvals is what the gated routes ask for approvals. By default every request is approved.
 	approvals *fakeApprovals
 	// logged records every error the boundary turned into a response.
@@ -789,6 +792,7 @@ func (r *rig) deps() agents.Deps {
 		Entropy:     readerFunc(func(p []byte) (int, error) { return r.entropy.Read(p) }),
 		IssueAPIKey: r.issueAPIKey,
 		Seal:        r.seal,
+		Notify:      func(_ context.Context, subjects ...syncout.Subject) { r.told = append(r.told, subjects...) },
 	}
 }
 

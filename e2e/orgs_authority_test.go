@@ -101,12 +101,17 @@ func orgAuthNewWorld(t *testing.T) orgAuth {
 	orgJoin(t, world.org, world.platform, false)
 	sbSeedSandbox(t, world.sandbox, world.outsider, sbWeek)
 
-	for i, user := range []string{
+	users := []string{
 		world.admin, world.member, world.second, world.outsider, world.platform, world.platform2, world.foreign,
-	} {
-		seedAgent(t, idN(orgFamAgent, 10+i), user, "agent")
-		seedAPIKey(t, idN(orgFamKey, 10+i), user, idN(orgFamAgent, 10+i))
 	}
+	agents := make([]statement, 0, len(users)*3)
+
+	for i, user := range users {
+		agent := idN(orgFamAgent, 10+i)
+		agents = append(agents, agentStatement(agent, user, "agent"))
+		agents = append(agents, apiKeyStatements(idN(orgFamKey, 10+i), user, agent, newToken(tagAPIKey))...)
+	}
+	seedAll(t, agents...)
 
 	return world
 }

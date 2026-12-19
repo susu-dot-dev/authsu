@@ -400,6 +400,7 @@ func TestUnknownPathsAreNotFound(t *testing.T) {
 		"/api/key/", "/api/keys", "/api/key/" + someID + "/token", "/api/key/" + someID + "/",
 		"/api/user/" + someID + "/", "/api/users", "/api/invitation/" + someID + "/uses",
 		"/api/register", "/api/login", "/api/refresh", "/API/session", "/api/first-run/x", "/keys/x",
+		"/api/admin/sync/backfill",
 	}
 
 	for _, path := range unknown {

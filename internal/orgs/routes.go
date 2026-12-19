@@ -71,6 +71,7 @@ type scoped struct {
 func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{
 		"Store": deps.Store == nil, "Now": deps.Now == nil, "NewID": deps.NewID == nil,
+		"Notify": deps.Notify == nil, "Drain": deps.Drain == nil,
 	} {
 		if missing {
 			panic("orgs: Deps." + name + " is required")

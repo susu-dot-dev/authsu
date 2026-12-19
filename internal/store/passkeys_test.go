@@ -9,7 +9,10 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
-const enrollSessionID = "session"
+const (
+	enrollSessionID = "session"
+	passkeyUserID   = "user"
+)
 
 const enrollmentDescription = "passkey enrollment is temporarily unavailable"
 
@@ -37,7 +40,7 @@ func TestPasskeyEnrollment(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			fake := newFake(returning(tt.rows...))
-			account, ok, err := fake.store().PasskeyEnrollment(t.Context(), "user", enrollSessionID, now)
+			account, ok, err := fake.store().PasskeyEnrollment(t.Context(), passkeyUserID, enrollSessionID, now)
 			if ok != tt.want || (tt.limited && !errors.Is(err, store.ErrPasskeyLimit)) || (!tt.limited && err != nil) {
 				t.Fatalf("found = %v, err = %v", ok, err)
 			}
@@ -54,7 +57,7 @@ func TestPasskeyEnrollment(t *testing.T) {
 					"WHERE u.id = ?1 AND x.id = ?2 AND u.revoked_at IS NULL",
 					"s.expires_at > ?3 AND (s.revoked_at IS NULL OR s.revoked_at > ?3)",
 					"s.created_at > ?4 AND s.created_at <= ?3", "JOIN credentials c ON c.user_id = a.id ORDER BY c.id LIMIT ?5"},
-				args: []any{"user", enrollSessionID, now.Unix(), now.Add(-store.EnrollmentFreshness).Unix(),
+				args: []any{passkeyUserID, enrollSessionID, now.Unix(), now.Add(-store.EnrollmentFreshness).Unix(),
 					int64(store.MaxAccountPasskeys)},
 			})
 		})
@@ -66,7 +69,7 @@ func TestPasskeyEnrollmentFailures(t *testing.T) {
 
 	runFailures(t, 1, store.CodePasskeyEnrollmentFailed, store.CodePasskeyEnrollmentRejected, enrollmentDescription,
 		func(s *store.Store) error {
-			return lastErr2(s.PasskeyEnrollment(context.Background(), "user", enrollSessionID, now))
+			return lastErr2(s.PasskeyEnrollment(context.Background(), passkeyUserID, enrollSessionID, now))
 		})
 }
 
@@ -109,7 +112,7 @@ func TestAddAccountPasskey(t *testing.T) {
 				{Changes: tt.changes, Rows: nil}, {Changes: min(tt.changes, 1), Rows: nil},
 				{Rows: [][]any{row(tt.atCap)}, Changes: 0},
 			}, err: nil})
-			ok, err := fake.store().AddAccountPasskey(t.Context(), "user", enrollSessionID, key, now)
+			ok, err := fake.store().AddAccountPasskey(t.Context(), passkeyUserID, enrollSessionID, key, now)
 			switch {
 			case tt.defect:
 				checkErr(t, err, defectOf(store.CodePasskeyEnrollmentRejected))
@@ -123,7 +126,7 @@ func TestAddAccountPasskey(t *testing.T) {
 			if ok != tt.want {
 				t.Fatalf("added = %v, want %v", ok, tt.want)
 			}
-			args := []any{"user", enrollSessionID, now.Unix(), now.Add(-store.EnrollmentFreshness).Unix(),
+			args := []any{passkeyUserID, enrollSessionID, now.Unix(), now.Add(-store.EnrollmentFreshness).Unix(),
 				key.UserHandle, int64(store.MaxAccountPasskeys), key.CredentialRowID, key.CredentialID, key.PublicKey,
 				int64(key.Flags), `{"fmt":"none","aaguid":"aaguid","transports":["internal"]}`, key.ChallengeHash}
 			checkBatch(t, fake,
@@ -147,11 +150,11 @@ func TestAddAccountPasskeyFailures(t *testing.T) {
 	key := samplePasskey()
 	runFailures(t, 3, store.CodePasskeyEnrollmentFailed, store.CodePasskeyEnrollmentRejected, enrollmentDescription,
 		func(s *store.Store) error {
-			return lastErr(s.AddAccountPasskey(context.Background(), "user", enrollSessionID, key, now))
+			return lastErr(s.AddAccountPasskey(context.Background(), passkeyUserID, enrollSessionID, key, now))
 		})
 
 	fake := newFake()
 	broken := store.NewWithMarshal(fake.exec, func(any) ([]byte, error) { return nil, dbError("encoding failed") })
-	_, err := broken.AddAccountPasskey(t.Context(), "user", enrollSessionID, key, now)
+	_, err := broken.AddAccountPasskey(t.Context(), passkeyUserID, enrollSessionID, key, now)
 	checkErr(t, err, defectOf(store.CodePasskeyEnrollmentRejected))
 }

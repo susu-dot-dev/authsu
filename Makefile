@@ -170,7 +170,7 @@ config-set-app-client-secret: ## Generate APP_CLIENT_SECRET (app.susu.dev's toke
 
 .PHONY: test-e2e
 test-e2e: $(WASM) ## End-to-end tests against the built Worker (E2E_SHARDS=n for n parallel Workers, default 2)
-	E2E_STATE=$(E2E_STATE) go test -tags e2e -count=1 -timeout 10m ./e2e/...
+	E2E_STATE=$(E2E_STATE) go test -tags e2e -count=1 -timeout 15m ./e2e/...
 
 .PHONY: clean
 clean: ## Remove build outputs

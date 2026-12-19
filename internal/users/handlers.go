@@ -1,6 +1,7 @@
 package users
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 // Error codes of this package. They are stable: clients may match on them.
@@ -83,8 +85,10 @@ func parsePage(query map[string][]string) result.Result[page] {
 }
 
 type handlers struct {
-	store Store
-	now   func() time.Time
+	store  Store
+	now    func() time.Time
+	notify syncout.Notifier
+	drain  func(context.Context)
 }
 
 // list answers GET /api/user.
@@ -149,7 +153,12 @@ func (h handlers) revoke(call *auth.Call, id input.ID) result.Result[httpapi.Res
 
 		return result.Of(h.store.RevokeUser(call.Request.Context, id, call.Principal.PlatformCaller(), now, event)).
 			MapErr(outcome).
-			Map(func(stored store.User) User { return present(cfg.API.String, stored) }).
+			Map(func(stored store.User) User {
+				h.notify(call.Request.Context, syncout.User(stored.ID))
+				h.drain(call.Request.Context)
+
+				return present(cfg.API.String, stored)
+			}).
 			Map(ok).
 			Get()
 	})

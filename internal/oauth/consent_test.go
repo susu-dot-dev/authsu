@@ -26,6 +26,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 // consentJSON is a consent body with the given members.
@@ -345,11 +346,36 @@ func TestConsentApproves(t *testing.T) {
 			})
 			tt.wantAgent(t, r.store.grants[0])
 
+			r.wantToldOfTheGrant(t, r.store.grants[0])
+
 			_, err := input.ParseAuthorizationCode(code)
 			if err != nil {
 				t.Errorf("code = %q, want an authorization code: %v", code, err)
 			}
 		})
+	}
+}
+
+// wantToldOfTheGrant checks that only a consent that created an agent named it: an existing agent was not written.
+func (r *rig) wantToldOfTheGrant(t *testing.T, g grantData) {
+	t.Helper()
+
+	var want []syncout.Subject
+	if g.NewAgent != nil {
+		want = []syncout.Subject{syncout.Agent(g.AgentID)}
+	}
+
+	if !slices.Equal(r.told, want) {
+		t.Errorf("told %v, want %v", r.told, want)
+	}
+}
+
+// wantToldNobody checks that nothing was named, as when the store refused the consent.
+func (r *rig) wantToldNobody(t *testing.T) {
+	t.Helper()
+
+	if len(r.told) != 0 {
+		t.Errorf("told %v, want nobody", r.told)
 	}
 }
 
@@ -1051,6 +1077,8 @@ func (c refusedCase) check(t *testing.T, r *rig, kind clientKind, rec *httptest.
 	if strings.Contains(rec.Body.String(), "INSERT") || strings.Contains(rec.Body.String(), "on fire") {
 		t.Errorf("the body leaks the cause: %s", rec.Body)
 	}
+
+	r.wantToldNobody(t)
 }
 
 // TestConsentIsSingleUse: the same approval twice creates one grant, and the second is a 409.
@@ -1086,6 +1114,16 @@ func TestConsentIsSingleUse(t *testing.T) {
 
 			if !slices.Equal(r.loggedCodes(), []string{"consent_replayed"}) {
 				t.Errorf("logged %v", r.loggedCodes())
+			}
+
+			// The first approval named its agent, unless a trusted client created none, and the replay nobody.
+			wantTold := []syncout.Subject{syncout.Agent(r.store.grants[0].AgentID)}
+			if kind.trusted {
+				wantTold = nil
+			}
+
+			if !slices.Equal(r.told, wantTold) {
+				t.Errorf("told %v, want %v", r.told, wantTold)
 			}
 
 			other, _ := r.signIn(userA)

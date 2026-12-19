@@ -36,6 +36,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 // *store.Store is what runs in production, so it must satisfy the interface the
@@ -1099,6 +1100,9 @@ type rig struct {
 	// redirect the routes logged.
 	logged  []*apierr.Error
 	handler http.Handler
+
+	// told is what the routes told the notifier, in order.
+	told []syncout.Subject
 }
 
 func newRig(t *testing.T) *rig {
@@ -1165,6 +1169,7 @@ func (r *rig) deps() oauth.Deps {
 		MaxAgents:       r.maxAges,
 		Log:             r.log,
 		AppClientSecret: func() string { return config.AppClientSecret(func(name string) string { return r.env[name] }) },
+		Notify:          func(_ context.Context, subjects ...syncout.Subject) { r.told = append(r.told, subjects...) },
 	}
 }
 

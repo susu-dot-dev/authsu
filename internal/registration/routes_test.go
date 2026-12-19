@@ -88,6 +88,7 @@ func TestRoutesPanicOnMissingDependency(t *testing.T) {
 		{"Now", func(d *registration.Deps) { d.Now = nil }},
 		{"Entropy", func(d *registration.Deps) { d.Entropy = nil }},
 		{"NewID", func(d *registration.Deps) { d.NewID = nil }},
+		{"Notify", func(d *registration.Deps) { d.Notify = nil }},
 	}
 
 	for _, tc := range cases {

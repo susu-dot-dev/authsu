@@ -8,6 +8,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 // MemberListResponse is the body of GET /api/org/{id}/member: one page, newest
@@ -110,5 +111,10 @@ func (d scoped) revokeMember(call *auth.Call, id input.ID) result.Result[httpapi
 
 	return result.Of(d.Store.RevokeMember(call.Request.Context, id, d.caller(call), now, event)).
 		MapErr(asMember).
-		Map(func(stored store.Member) httpapi.Response { return ok(presentMember("", stored)) })
+		Map(func(stored store.Member) httpapi.Response {
+			d.Notify(call.Request.Context, syncout.User(stored.ID))
+			d.Drain(call.Request.Context)
+
+			return ok(presentMember("", stored))
+		})
 }

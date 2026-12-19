@@ -203,6 +203,52 @@ type harness struct {
 
 	mu     sync.Mutex
 	logged []*apierr.Error
+
+	wait waitUntil
+}
+
+// waitUntil holds the tasks a handler gave the platform.
+type waitUntil struct {
+	mu    sync.Mutex
+	tasks []func()
+}
+
+func (w *waitUntil) add(task func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.tasks = append(w.tasks, task)
+}
+
+// take returns the held tasks and forgets them.
+func (w *waitUntil) take() []func() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	tasks := w.tasks
+	w.tasks = nil
+
+	return tasks
+}
+
+// fakeQueue is the queue port: it keeps every body it was sent and can be made to refuse.
+type fakeQueue struct {
+	mu     sync.Mutex
+	bodies []string
+	err    error
+}
+
+func (q *fakeQueue) Send(_ context.Context, body string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.err != nil {
+		return q.err
+	}
+
+	q.bodies = append(q.bodies, body)
+
+	return nil
 }
 
 // fakeBlobs and fakeImages satisfy Platform's picture storage and processing ports in host tests.
@@ -250,9 +296,31 @@ func newHarness(t *testing.T, env map[string]string, script ...step) *harness {
 		Edge:   func(*http.Request) map[string]string { return edgeFacts() },
 		Blobs:  fakeBlobs{},
 		Images: fakeImages{},
+		// The fake holds tasks so tests can run them explicitly.
+		Queue:     &fakeQueue{},
+		WaitUntil: harness.wait.add,
 	})
 
 	return harness
+}
+
+// platformFor is a complete platform over the harness's database, sending to queue and holding tasks.
+func platformFor(h *harness, queue *fakeQueue) app.Platform {
+	return app.Platform{
+		Exec:   h.exec.exec,
+		Getenv: getenv(fullEnv()),
+		Log: func(_ httpapi.Request, failure *apierr.Error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+
+			h.logged = append(h.logged, failure)
+		},
+		Fetch:  func(*http.Request) (*http.Response, error) { return nil, errUnscripted },
+		Edge:   func(*http.Request) map[string]string { return edgeFacts() },
+		Blobs:  fakeBlobs{},
+		Images: fakeImages{},
+		Queue:  queue, WaitUntil: h.wait.add,
+	}
 }
 
 // request describes one request to the app.
