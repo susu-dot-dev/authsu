@@ -22,6 +22,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/registration"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 	"github.com/susu-dot-dev/authsu/internal/webauthn"
 )
 
@@ -467,6 +468,9 @@ func TestFinishFailures(t *testing.T) {
 			if len(r.store.created) != tc.creates {
 				t.Errorf("account writes = %d, want %d", len(r.store.created), tc.creates)
 			}
+
+			// A registration the store did not accept names nobody.
+			r.wantTold()
 		})
 	}
 }
@@ -549,9 +553,12 @@ func successes() []success {
 	}
 }
 
-// checkTokenHash: the store looks the invitation up by the hash of the whole token as sent.
-func checkTokenHash(t *testing.T, r *rig) {
+// checkWrittenAccount: the account and the personal organization the write was offered are named, once, after the
+// write, and the store looks the invitation up by the hash of the whole token as sent.
+func checkWrittenAccount(t *testing.T, r *rig) {
 	t.Helper()
+
+	r.wantTold(syncout.User(userID1), syncout.Org(orgID4))
 
 	if want := secret.Hash(testCode); len(r.store.created) != 1 ||
 		!bytes.Equal(r.store.created[0].Token.Hash(), want[:]) {
@@ -628,7 +635,7 @@ func TestFinishSucceeds(t *testing.T) {
 				t.Errorf("account written = %+v\nwant              %+v", r.store.created, wantAccount)
 			}
 
-			checkTokenHash(t, r)
+			checkWrittenAccount(t, r)
 		})
 	}
 }

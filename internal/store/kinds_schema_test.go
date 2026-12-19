@@ -20,7 +20,7 @@ func kindTables() []struct{ table, kind, trigger string } {
 	return []struct{ table, kind, trigger string }{
 		{table: tableInvitations, kind: store.KindInvitation, trigger: tableInvitations},
 		{table: "sessions", kind: store.KindSession, trigger: "sessions"},
-		{table: "api_keys", kind: store.KindAPIKey, trigger: "api_keys"},
+		{table: tableAPIKeys, kind: store.KindAPIKey, trigger: tableAPIKeys},
 		{table: tableOAuthGrants, kind: store.KindOAuthGrant, trigger: tableOAuthGrants},
 		{table: tableOAuthAccess, kind: store.KindOAuthAccess, trigger: tableOAuthGrants},
 	}
@@ -54,6 +54,11 @@ func deleteTrigger(table string) string {
 // schemaAfterDrops).
 const (
 	tableInvitations = "invitations"
+	tableAPIKeys     = "api_keys"
+	tableOrgAdmins   = "org_admins"
+	tableOrgs        = "orgs"
+	tableUsers       = "users"
+	tableSecrets     = "secrets"
 	tableOAuthGrants = "oauth_grants_v4"
 	tableOAuthAccess = "oauth_access_tokens_v4"
 )

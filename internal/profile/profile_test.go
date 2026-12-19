@@ -261,6 +261,8 @@ func TestProfileHandlers(t *testing.T) {
 			if tc.check != nil {
 				tc.check(t, r, rec.Body.Bytes())
 			}
+
+			r.wantNotified(t, tc.method == http.MethodPatch && tc.status == http.StatusOK)
 		})
 	}
 }

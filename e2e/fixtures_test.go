@@ -207,6 +207,8 @@ func sendRaw(t *testing.T, r request) reply {
 
 	req := r.build(t)
 
+	countWrite(req.Method)
+
 	client := http.DefaultClient
 	if r.keepRedirect {
 		client = noRedirectClient
@@ -987,7 +989,11 @@ const seedLifetime = 24 * 60 * 60
 func seedSecret(t *testing.T, id, kind, token string) {
 	t.Helper()
 
-	seed(t, "INSERT INTO secrets (id, kind, hash, expires_at, created_at) "+
+	seedAll(t, secretStatement(id, kind, token))
+}
+
+func secretStatement(id, kind, token string) statement {
+	return sqlStmt("INSERT INTO secrets (id, kind, hash, expires_at, created_at) "+
 		"VALUES (?, ?, ?, strftime('%s','now') + ?, strftime('%s','now'))", id, kind, tokenHash(token), seedLifetime)
 }
 
@@ -998,8 +1004,9 @@ func seedInvitation(t *testing.T, id string, numInvites int) string {
 
 	token := newToken(tagInvitation)
 
-	seedSecret(t, id, kindInvitation, token)
-	seed(t, "INSERT INTO invitations (id, type, label, num_invites) VALUES (?, 'e2e_invite', 'seeded', ?)", id, numInvites)
+	seedAll(t, secretStatement(id, kindInvitation, token),
+		sqlStmt("INSERT INTO invitations (id, type, label, num_invites) VALUES (?, 'e2e_invite', 'seeded', ?)",
+			id, numInvites))
 
 	return token
 }
@@ -1057,7 +1064,11 @@ const allAppScopes = `["pages:read","pages:write","pages:share","mcp:read","mcp:
 func seedAgent(t *testing.T, id, owner, name string) {
 	t.Helper()
 
-	seed(t, "INSERT INTO agents (id, user_id, name, scopes, app_scopes, created_at) "+
+	seedAll(t, agentStatement(id, owner, name))
+}
+
+func agentStatement(id, owner, name string) statement {
+	return sqlStmt("INSERT INTO agents (id, user_id, name, scopes, app_scopes, created_at) "+
 		"VALUES (?, ?, ?, '[\"default:agent\"]', ?, strftime('%s','now'))", id, owner, name, allAppScopes)
 }
 
@@ -1068,18 +1079,20 @@ func seedAPIKey(t *testing.T, id, owner, agent string) string {
 	t.Helper()
 
 	token := newToken(tagAPIKey)
+	seedAll(t, apiKeyStatements(id, owner, agent, token)...)
 
-	seedSecret(t, id, kindAPIKey, token)
+	return token
+}
 
+func apiKeyStatements(id, owner, agent, token string) []statement {
 	var agentID any
 	if agent != "" {
 		agentID = agent
 	}
 
-	seed(t, "INSERT INTO api_keys (id, user_id, agent_id, name, scope) VALUES (?, ?, ?, 'seeded', ?)",
-		id, owner, agentID, agentScope)
-
-	return token
+	return []statement{secretStatement(id, kindAPIKey, token),
+		sqlStmt("INSERT INTO api_keys (id, user_id, agent_id, name, scope) VALUES (?, ?, ?, 'seeded', ?)",
+			id, owner, agentID, agentScope)}
 }
 
 // seedSession inserts a session on a passkey of its own and returns its token.
@@ -1088,11 +1101,12 @@ func seedSession(t *testing.T, id, user string) string {
 
 	token := newToken(tagSession)
 
-	seed(t, "INSERT INTO credentials (id, credential_id, user_id, public_key, flags, metadata, created_at) "+
-		"VALUES (?, randomblob(32), ?, randomblob(77), 0, '{}', strftime('%s','now'))", id, user)
-	seedSecret(t, id, kindSession, token)
-	seed(t, "INSERT INTO sessions (id, user_id, credential_id, granted_from) "+
-		"VALUES (?, ?, ?, randomblob(32))", id, user, id)
+	seedAll(t,
+		sqlStmt("INSERT INTO credentials (id, credential_id, user_id, public_key, flags, metadata, created_at) "+
+			"VALUES (?, randomblob(32), ?, randomblob(77), 0, '{}', strftime('%s','now'))", id, user),
+		secretStatement(id, kindSession, token),
+		sqlStmt("INSERT INTO sessions (id, user_id, credential_id, granted_from) "+
+			"VALUES (?, ?, ?, randomblob(32))", id, user, id))
 
 	return token
 }

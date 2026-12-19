@@ -98,11 +98,11 @@ What is issued is a short-lived token of the subject's own grant for authsu's AP
 
 A resource server learns what a token means by asking. The only other resource server is the app, and it already holds a secret, so introspection requires it as the standard says it must. The audience comes from who authenticated and never from the request, so a token for another resource is simply inactive (every identifier of the app's own resource is the app's), which is also how a token that leaked from one service is of no use at another. The reported scope is the effective one: the token's, the resource's and the matching agent list, computed at each question and never stored.
 
-## The ID token is the only JWT, and authsu only signs it
+## authsu signs but does not verify JWTs
 
-OpenID Connect requires a signed ID token. It is the one place a JWT appears, and it says who signed in and grants nothing. authsu only *signs*; it never reads one, so there is no algorithm to confuse and no claim to trust, and the signer is a few lines of standard library with a fixed header. **If authsu ever has to read or verify a JWT, replace the signer with a vetted library; do not extend it to parse.** Parsing and verifying are where JWT vulnerabilities live, and a test makes that change a visible one.
+OpenID Connect requires a signed ID token, which says who signed in and grants nothing. authsu also signs queue messages, but only *signs*; it never verifies them, so there is no algorithm to confuse and no claim to trust, and the signer is a few lines of standard library with a fixed header. **If authsu ever has to read or verify a JWT, replace the signer with a vetted library; do not extend it to parse.** Parsing and verifying are where JWT vulnerabilities live, and a test makes that change a visible one.
 
-The signing key is its own secret, never derived from the root key, and is loaded only by the routes that need it because parsing it is expensive under wasm. Rotating it invalidates ID tokens already issued, which is accepted because they are short-lived and read once.
+The signing key is its own secret, never derived from the root key. Rotating it invalidates ID tokens already issued, which is accepted because they are short-lived and read once.
 
 ## The OAuth boundary differs from the rest of the API, deliberately
 

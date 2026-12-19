@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,6 +39,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/registration"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 var _ registration.Store = (*store.Store)(nil)
@@ -302,6 +304,17 @@ type rig struct {
 	approvals *fakeApprovals
 	// logged is every error the boundary turned into a response.
 	logged []*apierr.Error
+	// told is what the routes told the notifier, in order.
+	told []syncout.Subject
+}
+
+// wantTold checks what the routes told the notifier.
+func (r *rig) wantTold(want ...syncout.Subject) {
+	r.t.Helper()
+
+	if !slices.Equal(r.told, want) {
+		r.t.Errorf("told %v, want %v", r.told, want)
+	}
 }
 
 func newRig(t *testing.T) *rig {
@@ -357,6 +370,7 @@ func (r *rig) deps() registration.Deps {
 		Now:     func() time.Time { return r.now },
 		Entropy: readerFunc(func(p []byte) (int, error) { return r.entropy.Read(p) }),
 		NewID:   r.newID,
+		Notify:  func(_ context.Context, subjects ...syncout.Subject) { r.told = append(r.told, subjects...) },
 	}
 }
 

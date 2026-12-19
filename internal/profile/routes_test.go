@@ -40,7 +40,7 @@ func TestRouteDeclarations(t *testing.T) {
 
 	cases := wantRoutes()
 
-	declared := profile.Routes(profile.Deps{Store: &fakeStore{}, Now: time.Now})
+	declared := profile.Routes(profile.Deps{Store: &fakeStore{}, Now: time.Now, Notify: ignoreNotice})
 
 	if len(declared) != len(cases) {
 		t.Fatalf("Routes declared %d routes, want %d", len(declared), len(cases))
@@ -69,7 +69,7 @@ func TestRouteDeclarations(t *testing.T) {
 func TestRoutesRefuseMissingDependencies(t *testing.T) {
 	t.Parallel()
 
-	base := func() profile.Deps { return profile.Deps{Store: &fakeStore{}, Now: time.Now} }
+	base := func() profile.Deps { return profile.Deps{Store: &fakeStore{}, Now: time.Now, Notify: ignoreNotice} }
 
 	cases := []struct {
 		name string
@@ -77,6 +77,7 @@ func TestRoutesRefuseMissingDependencies(t *testing.T) {
 	}{
 		{name: "no store", edit: func(d *profile.Deps) { d.Store = nil }},
 		{name: "no clock", edit: func(d *profile.Deps) { d.Now = nil }},
+		{name: "no notifier", edit: func(d *profile.Deps) { d.Notify = nil }},
 	}
 
 	for _, tc := range cases {

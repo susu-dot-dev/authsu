@@ -23,6 +23,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/orgs"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 // *store.Store must satisfy the interfaces the routes and the boundary use.
@@ -287,11 +288,18 @@ type rig struct {
 	// signer is the entropy credentials are issued with, and signs the ids.
 	signer *sequence
 	signs  int
+	// told is what the routes told the notifier, in order.
+	told   []syncout.Subject
+	drains int
 	// logged records every error the boundary turned into a response.
 	logged  []*apierr.Error
 	env     map[string]string
 	handler http.Handler
 }
+
+func ignoreNotice(context.Context, ...syncout.Subject) {}
+
+func ignoreDrain(context.Context) {}
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
@@ -318,6 +326,10 @@ func newRig(t *testing.T) *rig {
 		Store: rg.store,
 		Now:   func() time.Time { return clockAt },
 		NewID: func() string { return newID },
+		Notify: func(_ context.Context, subjects ...syncout.Subject) {
+			rg.told = append(rg.told, subjects...)
+		},
+		Drain: func(context.Context) { rg.drains++ },
 	}), auth.Deps{
 		Credentials: rg.creds,
 		Resources:   audience.Select,

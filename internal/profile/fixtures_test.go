@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/profile"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 var _ profile.Store = (*store.Store)(nil)
@@ -128,15 +130,39 @@ func (fakeApprovals) CreateApproval(_ context.Context, _ store.NewApproval) erro
 	return nil
 }
 
+// notifications records what the handlers told the notifier, in order.
+type notifications struct{ told []syncout.Subject }
+
+func (n *notifications) notify(_ context.Context, subjects ...syncout.Subject) {
+	n.told = append(n.told, subjects...)
+}
+
+func ignoreNotice(context.Context, ...syncout.Subject) {}
+
+// wantNotified checks that only an update the store accepted told the notifier, and of the caller alone.
+func (r *rig) wantNotified(t *testing.T, updated bool) {
+	t.Helper()
+
+	var want []syncout.Subject
+	if updated {
+		want = []syncout.Subject{syncout.User(testUserID)}
+	}
+
+	if !slices.Equal(r.notified.told, want) {
+		t.Errorf("notified %v, want %v", r.notified.told, want)
+	}
+}
+
 type rig struct {
-	store   *fakeStore
-	creds   *fakeCreds
-	env     map[string]string
-	handler http.Handler
-	cookie  string
-	now     time.Time
-	entropy io.Reader
-	newID   func() string
+	notified *notifications
+	store    *fakeStore
+	creds    *fakeCreds
+	env      map[string]string
+	handler  http.Handler
+	cookie   string
+	now      time.Time
+	entropy  io.Reader
+	newID    func() string
 }
 
 func newRig(t *testing.T) *rig {
@@ -175,7 +201,8 @@ func newRig(t *testing.T) *rig {
 		config.VarUIOrigin:  "https://example.com",
 	}
 
-	deps := profile.Deps{Store: st, Now: func() time.Time { return now }}
+	notified := &notifications{}
+	deps := profile.Deps{Store: st, Now: func() time.Time { return now }, Notify: notified.notify}
 
 	h := auth.Handler(profile.Routes(deps), auth.Deps{
 		Credentials: creds,
@@ -187,7 +214,7 @@ func newRig(t *testing.T) *rig {
 	})
 
 	return &rig{
-		store: st, creds: creds, env: env,
+		notified: notified, store: st, creds: creds, env: env,
 		handler: h, cookie: issued.Token, now: now, entropy: entropy, newID: newID,
 	}
 }

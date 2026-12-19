@@ -16,6 +16,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 // Error codes of the agent routes. They are stable: clients may match on them.
@@ -65,7 +66,7 @@ const MaxBody = 8 << 10
 func Routes(deps Deps) []auth.Route {
 	for name, missing := range map[string]bool{
 		"Store": deps.Store == nil, "Now": deps.Now == nil, "NewID": deps.NewID == nil, "Entropy": deps.Entropy == nil,
-		"IssueAPIKey": deps.IssueAPIKey == nil, "Seal": deps.Seal == nil,
+		"IssueAPIKey": deps.IssueAPIKey == nil, "Seal": deps.Seal == nil, "Notify": deps.Notify == nil,
 	} {
 		if missing {
 			panic("agents: Deps." + name + " is required")
@@ -388,6 +389,8 @@ func parseRequest(body createBody) result.Result[request] {
 func (d Deps) write(call *auth.Call, plan creation) result.Result[creation] {
 	return result.Of(d.Store.CreateAgent(call.Request.Context, plan.agent)).
 		Map(func(stored store.CreatedAgent) creation {
+			d.Notify(call.Request.Context, syncout.Agent(plan.agent.ID))
+
 			plan.scopes = scope.Read(stored.Scopes)
 			plan.sandbox = stored.SandboxID
 			plan.appScopes = stored.AppScopes
@@ -683,6 +686,8 @@ func (d Deps) patch(call *auth.Call, c change) result.Result[httpapi.Response] {
 			MapErr(patchFailed).
 			Check(notRevoked).
 			Map(func(patched store.Agent) httpapi.Response {
+				d.Notify(call.Request.Context, syncout.Agent(patched.ID))
+
 				return httpapi.JSON(http.StatusOK, d.present(cfg.API.String, patched))
 			}).
 			Get()
@@ -811,7 +816,11 @@ func (d Deps) revoke(call *auth.Call, id input.ID) result.Result[httpapi.Respons
 
 		return result.Of(d.Store.RevokeAgent(call.Request.Context, call.Principal.UserID, id, now, event)).
 			MapErr(notFound).
-			Map(func(stored store.Agent) Agent { return d.present(cfg.API.String, stored) }).
+			Map(func(stored store.Agent) Agent {
+				d.Notify(call.Request.Context, syncout.Agent(stored.ID))
+
+				return d.present(cfg.API.String, stored)
+			}).
 			Map(func(out Agent) httpapi.Response { return httpapi.JSON(http.StatusOK, out) }).
 			Get()
 	})

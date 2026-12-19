@@ -25,6 +25,7 @@ func completePlatform() app.Platform {
 		Edge:   func(*http.Request) map[string]string { return nil },
 		Blobs:  fakeBlobs{},
 		Images: fakeImages{},
+		Queue:  &fakeQueue{}, WaitUntil: func(func()) {},
 	}
 }
 
@@ -37,13 +38,15 @@ func TestNewHandlerRequiresEveryResource(t *testing.T) {
 		without func(*app.Platform)
 		field   string
 	}{
-		"Exec":   {without: func(p *app.Platform) { p.Exec = nil }, field: "Exec"},
-		"Getenv": {without: func(p *app.Platform) { p.Getenv = nil }, field: "Getenv"},
-		"Log":    {without: func(p *app.Platform) { p.Log = nil }, field: "Log"},
-		"Fetch":  {without: func(p *app.Platform) { p.Fetch = nil }, field: "Fetch"},
-		"Edge":   {without: func(p *app.Platform) { p.Edge = nil }, field: "Edge"},
-		"Blobs":  {without: func(p *app.Platform) { p.Blobs = nil }, field: "Blobs"},
-		"Images": {without: func(p *app.Platform) { p.Images = nil }, field: "Images"},
+		"Exec":      {without: func(p *app.Platform) { p.Exec = nil }, field: "Exec"},
+		"Getenv":    {without: func(p *app.Platform) { p.Getenv = nil }, field: "Getenv"},
+		"Log":       {without: func(p *app.Platform) { p.Log = nil }, field: "Log"},
+		"Fetch":     {without: func(p *app.Platform) { p.Fetch = nil }, field: "Fetch"},
+		"Edge":      {without: func(p *app.Platform) { p.Edge = nil }, field: "Edge"},
+		"Blobs":     {without: func(p *app.Platform) { p.Blobs = nil }, field: "Blobs"},
+		"Images":    {without: func(p *app.Platform) { p.Images = nil }, field: "Images"},
+		"Queue":     {without: func(p *app.Platform) { p.Queue = nil }, field: "Queue"},
+		"WaitUntil": {without: func(p *app.Platform) { p.WaitUntil = nil }, field: "WaitUntil"},
 	}
 
 	for name, tt := range tests {

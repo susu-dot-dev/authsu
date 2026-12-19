@@ -76,11 +76,14 @@ func oauthWorstNonce(t *testing.T) input.Nonce {
 	return mustNonce(t, strings.Repeat("~", input.MaxNonceBytes))
 }
 
+// worstAgentID is the agent an oauthWorstGrant names.
+const worstAgentID = "agent"
+
 func oauthWorstGrant(t *testing.T, farthest time.Time) store.AgentGrant {
 	t.Helper()
 
 	return store.AgentGrant{
-		GrantRequest: oauthWorstRequest(t, farthest), AgentID: "agent",
+		GrantRequest: oauthWorstRequest(t, farthest), AgentID: worstAgentID,
 		NewAgent: &store.GrantAgent{
 			Name: agentWorstName(t), MaxActive: 1 << 30,
 			Picture: mustPicture(t, "monogram:"+strings.Repeat("t", input.MaxMonogramThemeBytes)+":123"),

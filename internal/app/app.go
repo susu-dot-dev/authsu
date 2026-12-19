@@ -5,6 +5,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"net/http"
 	"slices"
@@ -33,6 +34,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/session"
 	"github.com/susu-dot-dev/authsu/internal/stepup"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 	"github.com/susu-dot-dev/authsu/internal/users"
 )
 
@@ -56,52 +58,80 @@ type Platform struct {
 	Blobs media.BlobStore
 	// Images validates and resizes uploaded images (Cloudflare Images in production).
 	Images media.ImageProcessor
+	// Queue accepts one signed message and returns once the queue has stored it (Cloudflare Queues in production),
+	// or the reason it did not.
+	Queue syncout.Queue
+	// WaitUntil keeps the Worker alive for a task that may continue after the response.
+	WaitUntil func(task func())
+}
+
+// Handlers is what the Worker serves: the HTTP handler and the scheduled pass.
+type Handlers struct {
+	// HTTP serves requests.
+	HTTP http.Handler
+	// Scheduled sends the notifications still pending. It returns an error when some could not be sent, which
+	// only records the failure: they stay pending for the next tick.
+	Scheduled func(ctx context.Context) error
 }
 
 // NewHandler returns the Worker's HTTP handler, built from platform. It panics
 // when a Platform field is nil.
 func NewHandler(platform Platform) http.Handler {
+	return New(platform).HTTP
+}
+
+// checkPlatform panics naming the first Platform field that is nil: there is no degraded mode.
+func checkPlatform(platform Platform) {
 	for name, missing := range map[string]bool{
 		"Exec": platform.Exec == nil, "Getenv": platform.Getenv == nil, "Log": platform.Log == nil,
 		"Fetch": platform.Fetch == nil, "Edge": platform.Edge == nil,
 		"Blobs": platform.Blobs == nil, "Images": platform.Images == nil,
+		"Queue": platform.Queue == nil, "WaitUntil": platform.WaitUntil == nil,
 	} {
 		if missing {
 			panic("app: Platform." + name + " is required")
 		}
 	}
+}
+
+// New builds the HTTP handler and the scheduled pass from platform. It panics when a Platform field is nil.
+func New(platform Platform) Handlers {
+	checkPlatform(platform)
 
 	db := store.New(platform.Exec, newID)
+	dispatcher := newDispatcher(platform, db)
+	notify := dispatcher.Notify(platform.WaitUntil)
+	drain := dispatcher.NotifyDrain(platform.WaitUntil)
 
 	routes := slices.Concat(
 		[]auth.Route{healthRoute()},
 		firstrun.Routes(firstrun.Deps{Store: db}),
-		registration.Routes(registration.Deps{Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID}),
+		registration.Routes(registration.Deps{Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, Notify: notify}),
 		login.Routes(login.Deps{
 			Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, IssueSession: auth.IssueSession,
 		}),
 		session.Routes(session.Deps{Store: db, Now: time.Now}),
 		agents.Routes(agents.Deps{
 			Store: db, Now: time.Now, NewID: newID, Entropy: rand.Reader, IssueAPIKey: auth.IssueAPIKey,
-			Seal: seal.Seal,
+			Seal: seal.Seal, Notify: notify,
 		}),
 		keys.Routes(keys.Deps{
 			Store: db, Now: time.Now, NewID: newID, Entropy: rand.Reader, IssueUserAPIKey: auth.IssueUserAPIKey,
 			Seal: seal.Seal,
 		}),
 		invitations.Routes(invitations.Deps{Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, Seal: seal.Seal}),
-		users.Routes(users.Deps{Store: db, Now: time.Now}),
-		profile.Routes(profile.Deps{Store: db, Now: time.Now}),
+		users.Routes(users.Deps{Store: db, Now: time.Now, Notify: notify, Drain: drain}),
+		profile.Routes(profile.Deps{Store: db, Now: time.Now, Notify: notify}),
 		pictures.Routes(pictures.Deps{
 			Store: db, Blobs: platform.Blobs, Images: platform.Images,
 			Now: time.Now, NewID: newID, Entropy: rand.Reader, Log: platform.Log,
 		}),
 		stepup.Routes(stepup.Deps{Store: db, Now: time.Now, Entropy: rand.Reader}),
-		orgs.Routes(orgs.Deps{Store: db, Now: time.Now, NewID: newID}),
+		orgs.Routes(orgs.Deps{Store: db, Now: time.Now, NewID: newID, Notify: notify, Drain: drain}),
 		oauth.Routes(oauth.Deps{
 			Store: db, Resources: audience.Select, Fetch: platform.Fetch, Now: time.Now, Entropy: rand.Reader,
 			NewID: newID, MaxAgents: agents.MaxAgentsPerUser, Log: platform.Log,
-			AppClientSecret: func() string { return config.AppClientSecret(platform.Getenv) },
+			AppClientSecret: func() string { return config.AppClientSecret(platform.Getenv) }, Notify: notify,
 		}),
 	)
 
@@ -123,7 +153,9 @@ func NewHandler(platform Platform) http.Handler {
 		None: oauth.NoCORSPaths(), Split: oauth.SplitPaths(),
 	}
 
-	return withEdge(platform.Edge, httpapi.CORS(func() string { return allowedOrigin(platform.Getenv) }, paths, handler))
+	serve := withEdge(platform.Edge, httpapi.CORS(func() string { return allowedOrigin(platform.Getenv) }, paths, handler))
+
+	return Handlers{HTTP: serve, Scheduled: scheduled(dispatcher)}
 }
 
 // withEdge puts what the platform reports of each request's connection on its context, where the HTTP

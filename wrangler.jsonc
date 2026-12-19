@@ -47,5 +47,16 @@
 	],
 	"images": {
 		"binding": "IMAGES"
+	},
+	"queues": {
+		"producers": [
+			{
+				"queue": "authsu-sync",
+				"binding": "SYNC_QUEUE"
+			}
+		]
+	},
+	"triggers": {
+		"crons": ["*/10 * * * *"]
 	}
 }

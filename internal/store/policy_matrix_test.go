@@ -23,7 +23,7 @@ import (
 const pmMemberRole = "member"
 
 // pmTables are the tables a world writes, children first.
-var pmTables = []string{"org_admins", "orgs", "users", tableInvitations, "secrets"} //nolint:gochecknoglobals // a fixed list
+var pmTables = []string{tableOrgAdmins, tableOrgs, tableUsers, tableInvitations, tableSecrets} //nolint:gochecknoglobals // a fixed list
 
 // pmTrait is what distinguishes one account of a world from another.
 type pmTrait struct {

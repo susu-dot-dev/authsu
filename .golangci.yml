@@ -57,6 +57,9 @@ linters:
             - "**/internal/jws/**"
             - "**/internal/fetch/**"
             - "**/internal/media/**"
+            # syncout turns outbox rows into signed messages over its own small ports, and imports
+            # nothing of the service in production code.
+            - "**/internal/syncout/**"
           deny:
             - pkg: github.com/susu-dot-dev/authsu/internal/input
               desc: "foundation packages are the lowest layer and import nothing above it: no input, store, auth, feature or app"

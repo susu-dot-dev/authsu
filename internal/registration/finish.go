@@ -15,6 +15,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 	"github.com/susu-dot-dev/authsu/internal/webauthn"
 )
 
@@ -184,7 +185,7 @@ func (h *handlers) createAccount(
 ) (FinishResponse, error) {
 	userID := h.newID()
 
-	err := h.store.CreateAccount(call.Request.Context, store.NewAccount{
+	account := store.NewAccount{
 		UserID:         userID,
 		UserHandle:     ok.handle,
 		Role:           ok.role,
@@ -209,7 +210,9 @@ func (h *handlers) createAccount(
 		CreatedAt:    now,
 		// No caller is authenticated yet: the new account is the one the event belongs to.
 		Audit: auth.AuditNoCaller(store.EventAccountRegister, call.Request.Client).ForUser(userID).Target(userID),
-	})
+	}
+
+	err := h.store.CreateAccount(call.Request.Context, account)
 	if errors.Is(err, store.ErrConflict) {
 		return FinishResponse{}, apierr.Wrap(err, apierr.Conflict, CodeAcceptFailed, descConflict)
 	}
@@ -217,6 +220,10 @@ func (h *handlers) createAccount(
 	if err != nil {
 		return FinishResponse{}, err //nolint:wrapcheck // the store classifies its own failures
 	}
+
+	// The organization is named too: it exists only when the invitation named none, and a subject with nothing
+	// pending is no work.
+	h.notify(call.Request.Context, syncout.User(userID), syncout.Org(account.OrgID))
 
 	return FinishResponse{UserID: userID, Role: ok.role}, nil
 }

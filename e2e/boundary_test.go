@@ -324,6 +324,9 @@ func bndSeedMember(t *testing.T) passkey {
 func bndRaw(t *testing.T, raw string) reply {
 	t.Helper()
 
+	method, _, _ := strings.Cut(raw, " ")
+	countWrite(method)
+
 	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(
 		t.Context(),
 		"tcp",
@@ -370,12 +373,79 @@ func bndNoCookies(t *testing.T, what string, r reply) {
 	}
 }
 
+// bndFeedSnapshot is the pending markers as text, every column: marker numbers are never reused, so a subject
+// marked again shows even when its row looks the same. It first waits for the Worker's own pass (awaitDelivery),
+// which legitimately clears the markers of an earlier accepted write after its response; what remains is only what a
+// request left pending, so a refused request must leave it exactly as it found it.
+func bndFeedSnapshot(t *testing.T) string {
+	t.Helper()
+
+	awaitDelivery(t)
+
+	return bndFeedRead(t)
+}
+
+// bndFeedRead is the pending markers as bndFeedSnapshot shows them, without waiting for the Worker. For a test that
+// keeps a marker pending on purpose: the wait runs the schedule for a marker left pending, which would send it.
+func bndFeedRead(t *testing.T) string {
+	t.Helper()
+
+	pending := rowsOf(t, "SELECT marker||'|'||subject_kind||'|'||subject_id FROM profile_pending ORDER BY marker")
+	sequence := scalar(t, "SELECT ifnull((SELECT seq FROM sqlite_sequence WHERE name = 'profile_pending'), 0)")
+
+	return "pending:\n" + strings.Join(pending, "\n") + "\nsequence:" + sequence
+}
+
+// bndExpectFeed fails the test when the pending markers differ from the snapshot taken before the request.
+func bndExpectFeed(t *testing.T, what, before string) {
+	t.Helper()
+
+	if after := bndFeedSnapshot(t); after != before {
+		t.Errorf("%s changed the pending markers:\n before %s\n after  %s", what, before, after)
+	}
+}
+
+// bndState is what a refused request must leave as it found it: the rows the core snapshot counts and the whole
+// pending markers, which the core snapshot cannot count (see bndSnapshot).
+type bndState struct{ core, feed string }
+
+// bndTake records the state before a request.
+func bndTake(t *testing.T) bndState {
+	t.Helper()
+
+	return bndState{core: bndSnapshot(t), feed: bndFeedSnapshot(t)}
+}
+
+// bndExpectUnchanged fails the test when the request left the database or the pending markers different from before.
+// what names the request, as in "a refused body".
+func (before bndState) expectUnchanged(t *testing.T, what string) {
+	t.Helper()
+
+	if after := bndSnapshot(t); after != before.core {
+		t.Errorf("%s changed the database:\n before %s\n after  %s", what, before.core, after)
+	}
+
+	if after := bndFeedSnapshot(t); after != before.feed {
+		t.Errorf("%s changed the pending markers:\n before %s\n after  %s", what, before.feed, after)
+	}
+}
+
+// bndSnapshot counts the rows of every table but the pending markers, and records the fields a request could change.
+// The markers are left to bndFeedSnapshot: its triggers mark every write to the tables counted here, including the
+// seeds bndRestore makes between cases, so a count of it would say nothing about what a request wrote.
 func bndSnapshot(t *testing.T) string {
 	t.Helper()
 
 	parts := make([]string, 0, len(tables())+9)
 
 	for _, table := range tables() {
+		// The markers are derived: triggers mark every write to the tables above, including the seeds that
+		// bndRestore makes between cases, so their count says nothing about what a request wrote. Their own refusal
+		// guarantee is pinned against their full contents (bndFeedSnapshot).
+		if table == tableProfilePending {
+			continue
+		}
+
 		parts = append(parts, table+"="+count(t, table))
 	}
 
@@ -821,6 +891,9 @@ func TestBndContentTypeOnEveryUnsafeRoute(t *testing.T) {
 
 			for _, credential := range credentials {
 				t.Run(route.name+"/"+ct.name+"/"+credential.name, func(t *testing.T) {
+					// The feed is taken around this one request: the restore after an accepted type seeds changes of its
+					// own, so only what the request itself did can be told apart.
+					feed := bndFeedSnapshot(t)
 					got := bndContentTypeRequest(t, route, credential.token, ct.values, route.body)
 
 					if ct.ok {
@@ -842,6 +915,8 @@ func TestBndContentTypeOnEveryUnsafeRoute(t *testing.T) {
 					if after := bndSnapshot(t); after != before {
 						t.Errorf("a refused content type changed the database:\n before %s\n after  %s", before, after)
 					}
+
+					bndExpectFeed(t, "a refused content type", feed)
 				})
 			}
 		}
@@ -992,6 +1067,7 @@ func TestBndBodyLimitOnEveryRoute(t *testing.T) {
 			})
 
 			t.Run(route.name+"/"+credential.name+"/cap+1", func(t *testing.T) {
+				feed := bndFeedSnapshot(t)
 				got := send(
 					t,
 					request{method: route.method, path: path, token: credential.token, body: bndBodyOfLen(route.maxBody + 1)},
@@ -1001,6 +1077,7 @@ func TestBndBodyLimitOnEveryRoute(t *testing.T) {
 				}
 
 				bndNoCookies(t, "413", got)
+				bndExpectFeed(t, "a refused body", feed)
 			})
 		}
 	}
@@ -1185,6 +1262,9 @@ func TestBndMalformedPathIDs(t *testing.T) {
 
 			for _, credential := range credentials {
 				t.Run(route.name+"/"+bad.name+"/"+credential.name, func(t *testing.T) {
+					feed := bndFeedSnapshot(t)
+					defer func() { t.Helper(); bndExpectFeed(t, "a malformed id", feed) }()
+
 					path := strings.ReplaceAll(route.pattern, bndIDToken, bad.segment)
 					got := send(t, request{
 						method: route.method, path: path, token: credential.token, body: bndBodyOf(route), keepRedirect: true,
@@ -1220,6 +1300,9 @@ func TestBndMalformedPathIDs(t *testing.T) {
 		}
 
 		t.Run(route.name+"/empty segment is not an id", func(t *testing.T) {
+			feed := bndFeedSnapshot(t)
+			defer func() { t.Helper(); bndExpectFeed(t, "an empty id segment", feed) }()
+
 			// A trailing empty segment is a 404; a middle one is redirected. Never an id error.
 			path := strings.ReplaceAll(route.pattern, bndIDToken, "")
 			got := send(t, request{
@@ -1659,6 +1742,9 @@ func TestBndAuthenticationMatrix(t *testing.T) {
 	for _, route := range bndSessionRoutes() {
 		for _, c := range cases {
 			t.Run(route.name+"/"+c.name, func(t *testing.T) {
+				feed := bndFeedSnapshot(t)
+				defer func() { t.Helper(); bndExpectFeed(t, "an unauthenticated request", feed) }()
+
 				got := bndAuthRequest(t, route, c)
 
 				if got.status != http.StatusUnauthorized || got.body != bndErrUnauth {
@@ -1876,7 +1962,7 @@ func TestBndPermissionMatrix(t *testing.T) {
 			t.Run(route.name+"/"+credential.name, func(t *testing.T) {
 				want := bndExpected(route.access, credential.who)
 
-				before := bndSnapshot(t)
+				before := bndTake(t)
 				id := world.idFor(route.pattern)
 
 				got := send(t, request{method: route.method, path: route.path(id), token: credential.token, body: bndBodyOf(route)})
@@ -1894,9 +1980,7 @@ func TestBndPermissionMatrix(t *testing.T) {
 						)
 					}
 
-					if after := bndSnapshot(t); after != before {
-						t.Errorf("a refused request changed the database:\n before %s\n after  %s", before, after)
-					}
+					before.expectUnchanged(t, "a refused request")
 
 					return
 				}
@@ -2555,6 +2639,44 @@ func TestBndRuntimeErrorPagesAreNotTheWorkers(t *testing.T) {
 
 		if leaks := bndLeaks(got.body); len(leaks) != 0 {
 			t.Errorf("GET %s leaks %v: %q", target, leaks, got.body)
+		}
+	}
+}
+
+// TestBndFeedSnapshotSeesWhatItIsMeantTo pins the snapshot the refusal matrices rely on, so that their marker checks
+// cannot pass for want of looking: an accepted write that stays pending moves it, and so does a marker's number, a
+// marker removed and one added. The writes are raw seeds (seedRaw) that leave their markers as the triggers wrote them.
+//
+//nolint:paralleltest // shares one database
+func TestBndFeedSnapshotSeesWhatItIsMeantTo(t *testing.T) {
+	world := bndNewWorld(t)
+
+	post(t, pathAgent, []byte(`{"name":"control"}`), world.adminToken).
+		expect(t, "an accepted write", http.StatusCreated, "")
+
+	// An accepted write is sent and cleared by the Worker, so what the snapshot sees afterwards is settled.
+	settled := bndFeedSnapshot(t)
+	if bndFeedSnapshot(t) != settled {
+		t.Fatal("a settled snapshot is not stable")
+	}
+
+	seedRaw(t, "UPDATE users SET name = 'moved' WHERE id = ?", world.admin.userID)
+
+	marked := bndFeedSnapshot(t)
+	if marked == settled {
+		t.Fatal("a raw write that raises a marker did not move the snapshot")
+	}
+
+	for _, tt := range []struct{ name, query string }{
+		{"a marker's number", "UPDATE users SET name = 'moved again' WHERE id = '" + world.admin.userID + "'"},
+		{"a marker removed", "DELETE FROM profile_pending WHERE marker = (SELECT max(marker) FROM profile_pending)"},
+	} {
+		before := bndFeedSnapshot(t)
+
+		seedRaw(t, tt.query)
+
+		if bndFeedSnapshot(t) == before {
+			t.Errorf("%s did not move the snapshot", tt.name)
 		}
 	}
 }

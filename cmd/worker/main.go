@@ -19,6 +19,7 @@ import (
 
 	"github.com/syumai/workers-go"
 	"github.com/syumai/workers-go/cloudflare"
+	"github.com/syumai/workers-go/cloudflare/cron"
 	"github.com/syumai/workers-go/cloudflare/d1" // also registers the "d1" database/sql driver
 	workersfetch "github.com/syumai/workers-go/cloudflare/fetch"
 	"github.com/syumai/workers-go/cloudflare/r2"
@@ -40,10 +41,19 @@ func main() {
 		log.Fatalf("open D1 binding: %v", err)
 	}
 
-	workers.Serve(app.NewHandler(app.Platform{
+	handlers := app.New(app.Platform{
 		Exec: batch(db), Getenv: cloudflare.Getenv, Log: logError, Fetch: outbound(), Edge: edge,
 		Blobs: r2Blobs("PICTURES"), Images: cfImages("IMAGES"),
-	}))
+		Queue: queueSender(syncQueueBinding), WaitUntil: waitUntil,
+	})
+
+	// The Worker is a producer only: it registers no queue consumer. Both triggers are registered before Ready,
+	// which is the runtime's signal that every handler exists.
+	workers.ServeNonBlock(handlers.HTTP)
+	cron.ScheduleTaskNonBlock(handlers.Scheduled)
+	workers.Ready()
+
+	<-workers.Done()
 }
 
 // edge reads what Cloudflare reports of the request's connection, from the cf object of the request being

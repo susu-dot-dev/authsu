@@ -9,6 +9,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 type createBody struct {
@@ -33,7 +34,9 @@ func (d scoped) createSandbox(call *auth.Call) result.Result[httpapi.Response] {
 
 			return asOrg(err)
 		}).
-		Map(func(stored store.Org) httpapi.Response { return created(presentOrg(stored, now)) })
+		Map(func(stored store.Org) httpapi.Response {
+			return created(presentOrg(stored, now))
+		})
 }
 
 // ListResponse is the body of GET /api/org: one page, newest first.
@@ -105,7 +108,13 @@ func (d scoped) renameOrg(call *auth.Call, name input.OrgName) result.Result[htt
 
 	return result.Of(d.Store.RenameOrg(call.Request.Context, call.ID(), name, d.caller(call), now)).
 		MapErr(asOrg).
-		Map(func(stored store.Org) httpapi.Response { return ok(presentOrg(stored, now)) })
+		Map(func(stored store.Org) httpapi.Response {
+			if stored.Kind == store.OrgKindStandard {
+				d.Notify(call.Request.Context, syncout.Org(stored.ID))
+			}
+
+			return ok(presentOrg(stored, now))
+		})
 }
 
 // deleteSubject is what an approval of deleting a sandbox covers.
@@ -131,6 +140,8 @@ func (d scoped) deleteSandbox(call *auth.Call, id input.ID) result.Result[httpap
 	return result.Of(d.Store.DeleteSandbox(call.Request.Context, id, d.caller(call), now, event)).
 		MapErr(asOrg).
 		Map(func(gone store.Org) httpapi.Response {
+			d.Drain(call.Request.Context)
+
 			deleted := presentOrg(gone, now)
 			deleted.Status = StatusDeleted
 

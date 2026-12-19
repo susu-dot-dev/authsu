@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"testing"
+	"time"
 )
 
 func shardCount() int {
@@ -215,25 +217,102 @@ func passThrough() []string {
 // runShard runs one slice and reports whether it passed. Output is written in
 // one piece at the end so slices never interleave.
 func runShard(ctx context.Context, exe string, shard, count int, state string, out *sync.Mutex) bool {
-	cmd := exec.CommandContext(ctx, exe, passThrough()...)
+	args := append(passThrough(), "-test.v=true")
+	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = append(os.Environ(),
 		shardIndexEnv+"="+strconv.Itoa(shard),
 		shardTotalEnv+"="+strconv.Itoa(count),
 		stateDirEnv+"="+state)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	var buf bytes.Buffer
-
-	cmd.Stdout, cmd.Stderr = &buf, &buf
+	progress := &shardProgress{}
+	cmd.Stdout, cmd.Stderr = progress, progress
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go progress.report(shard, out, stop, done)
 
 	err := cmd.Run()
+	close(stop)
+	<-done
 
 	out.Lock()
 	defer out.Unlock()
 
-	report(os.Stdout, shard, buf.Bytes(), err == nil)
+	report(os.Stdout, shard, progress.output.Bytes(), err == nil)
 
 	return err == nil
+}
+
+type shardProgress struct {
+	mu      sync.Mutex
+	output  bytes.Buffer
+	partial string
+	current string
+}
+
+func (p *shardProgress) Write(data []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	n, _ := p.output.Write(data)
+	p.partial += string(data)
+
+	for {
+		line, rest, found := strings.Cut(p.partial, "\n")
+		if !found {
+			break
+		}
+
+		p.partial = rest
+		if name, ok := strings.CutPrefix(line, "=== RUN   "); ok {
+			p.current = name
+		}
+	}
+
+	return n, nil
+}
+
+func (p *shardProgress) report(shard int, out *sync.Mutex, stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			p.mu.Lock()
+			current := p.current
+			p.mu.Unlock()
+
+			out.Lock()
+			_, _ = fmt.Fprintf(os.Stdout, "[shard %d] running %s\n", shard, current)
+			out.Unlock()
+		}
+	}
+}
+
+func TestShardProgressTracksSplitLines(t *testing.T) {
+	t.Parallel()
+
+	var progress shardProgress
+
+	for _, chunk := range []string{"=== RU", "N   TestOne\n=== RUN   TestTwo/", "case\n--- PASS: TestTwo\n"} {
+		_, err := progress.Write([]byte(chunk))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if progress.current != "TestTwo/case" {
+		t.Errorf("current = %q, want TestTwo/case", progress.current)
+	}
+
+	if got := progress.output.String(); got != "=== RUN   TestOne\n=== RUN   TestTwo/case\n--- PASS: TestTwo\n" {
+		t.Errorf("captured output = %q", got)
+	}
 }
 
 func report(dst io.Writer, shard int, output []byte, passed bool) {

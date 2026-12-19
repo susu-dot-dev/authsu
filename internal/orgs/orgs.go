@@ -10,6 +10,7 @@ import (
 
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 const (
@@ -78,4 +79,9 @@ type Deps struct {
 
 	// NewID returns a fresh UUIDv7 in canonical text form.
 	NewID func() string
+
+	// Notify is told of each known profile a successful write touched.
+	Notify syncout.Notifier
+	// Drain schedules recovery of profiles changed by a cascade.
+	Drain func(context.Context)
 }
