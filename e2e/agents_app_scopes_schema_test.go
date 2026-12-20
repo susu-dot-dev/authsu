@@ -150,7 +150,7 @@ func TestSchemaAgentsHaveNoFirstPartyRemnants(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if !refused(t, tt.query, idN(famAppScopes, 3), idUserB) {
+			if !refusedAsMissing(t, tt.query, idN(famAppScopes, 3), idUserB) {
 				t.Errorf("an agent naming %s was accepted", tt.name)
 			}
 		})

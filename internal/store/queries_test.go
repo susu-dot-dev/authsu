@@ -275,6 +275,9 @@ var mayDelete = map[string]string{
 	"deleteSandboxQuery": "orgs",
 	"demoteMemberQuery":  "org_admins",
 
+	// A pending profile mark is removed once its message was accepted by the queue; it is a to-do, not a record.
+	"ackProfileQuery": "profile_pending",
+
 	// An approval is short-lived and nothing refers to it: a rejection deletes it, and every write deletes a few
 	// expired ones, so the table needs no cleanup job.
 	// The approval a request holds is deleted when it is used, so it covers one attempt.
@@ -724,6 +727,7 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 	maps.Copy(ops, approvalOperations(t))
 	maps.Copy(ops, pictureOperations(t))
 	maps.Copy(ops, recoveryOperations(t))
+	maps.Copy(ops, profilePendingOperations(t))
 
 	return ops
 }
@@ -1071,6 +1075,24 @@ func approvalOperations(t *testing.T) map[string]func(*store.Store) {
 				ID: "approval", UserID: "owner", RequestHash: mustRequestHash(t, reqHash(1)), At: farthest,
 				Audit: anEvent(store.EventApprovalUse),
 			})
+		},
+	}
+}
+
+func profilePendingOperations(t *testing.T) map[string]func(*store.Store) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	return map[string]func(*store.Store){
+		"ProfilePending": func(s *store.Store) {
+			_, _, _ = s.ProfilePending(ctx, store.SubjectUser, "id")
+		},
+		"PendingProfiles": func(s *store.Store) {
+			_, _ = s.PendingProfiles(ctx, input.MaxSafeInteger, 10)
+		},
+		"AckProfile": func(s *store.Store) {
+			_, _ = s.AckProfile(ctx, store.SubjectUser, "id", input.MaxSafeInteger)
 		},
 	}
 }

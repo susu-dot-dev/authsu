@@ -11,6 +11,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 // Paths of the routes.
@@ -42,6 +43,10 @@ type Deps struct {
 	Store Store
 	// Now is the clock, read once per revocation.
 	Now func() time.Time
+	// Notify is told of the account a successful revocation touched.
+	Notify syncout.Notifier
+	// Drain schedules recovery of profiles changed by a cascade.
+	Drain func(context.Context)
 }
 
 // Routes returns the account routes. It panics when a dependency is missing.
@@ -54,7 +59,15 @@ func Routes(deps Deps) []auth.Route {
 		panic("users: Deps.Now is required")
 	}
 
-	api := handlers{store: deps.Store, now: deps.Now}
+	if deps.Notify == nil {
+		panic("users: Deps.Notify is required")
+	}
+
+	if deps.Drain == nil {
+		panic("users: Deps.Drain is required")
+	}
+
+	api := handlers{store: deps.Store, now: deps.Now, notify: deps.Notify, drain: deps.Drain}
 
 	return []auth.Route{
 		{

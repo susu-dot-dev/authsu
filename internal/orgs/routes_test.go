@@ -113,7 +113,7 @@ func TestRouteDeclarations(t *testing.T) {
 	t.Parallel()
 
 	declared := orgs.Routes(orgs.Deps{
-		Store: &fakeStore{}, Now: time.Now, NewID: func() string { return newID },
+		Store: &fakeStore{}, Now: time.Now, NewID: func() string { return newID }, Notify: ignoreNotice, Drain: ignoreDrain,
 	})
 
 	cases := catalog()
@@ -220,9 +220,14 @@ func TestRoutesRefuseMissingDependencies(t *testing.T) {
 		name string
 		deps orgs.Deps
 	}{
-		{name: "no store", deps: orgs.Deps{Store: nil, Now: time.Now, NewID: id}},
-		{name: "no clock", deps: orgs.Deps{Store: &fakeStore{}, Now: nil, NewID: id}},
-		{name: "no id source", deps: orgs.Deps{Store: &fakeStore{}, Now: time.Now, NewID: nil}},
+		{name: "no store", deps: orgs.Deps{Store: nil, Now: time.Now, NewID: id, Notify: ignoreNotice, Drain: ignoreDrain}},
+		{name: "no clock", deps: orgs.Deps{
+			Store: &fakeStore{}, Now: nil, NewID: id, Notify: ignoreNotice, Drain: ignoreDrain}},
+		{name: "no id source", deps: orgs.Deps{
+			Store: &fakeStore{}, Now: time.Now, NewID: nil, Notify: ignoreNotice, Drain: ignoreDrain}},
+		{name: "no notifier", deps: orgs.Deps{
+			Store: &fakeStore{}, Now: time.Now, NewID: id, Notify: nil, Drain: ignoreDrain}},
+		{name: "no drain", deps: orgs.Deps{Store: &fakeStore{}, Now: time.Now, NewID: id, Notify: ignoreNotice}},
 		{name: "nothing", deps: orgs.Deps{}},
 	}
 

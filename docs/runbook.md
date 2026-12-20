@@ -56,8 +56,8 @@ Local runs never use the committed values: `make dev` overrides them with `local
 `OAUTH_SIGNING_KEY` is the RSA private key ID tokens are signed with ([oauth_design.md](oauth_design.md)). It is a secret of its own and is never derived from `AUTH_HMAC_SECRET`; the public half is served at `/.well-known/jwks.json`.
 
 - **Format.** The base64url encoding, without padding, of the key's PKCS#8 DER, on one line, so it fits a `.dev.vars` line and a stdin pipe. It must be RSA, 2048 to 4096 bits, with public exponent 65537; anything else, including a PKCS#1 key, a trailing newline or trailing data, is refused. `make config-set-signing-key` generates one in this form with `openssl`, piped end to end so the key is in no file and on no command line. To supply your own, produce the same encoding and `wrangler secret put OAUTH_SIGNING_KEY` it on stdin.
-- **Missing or invalid.** Only the token and key-set routes read it, and they answer 503 `not_configured`; the rest of the service works. If sign-in works and a client cannot get a token, check `make config-get`.
-- **Rotating.** There is no overlap: the key set publishes one key, so rotating invalidates every ID token already issued. They are short-lived (five minutes) and clients read them once, so the effect is a client that is mid-flow, and it succeeds when it starts again. Prefer a quiet moment, as for the other secret. Access and refresh tokens are not signed and are not affected.
+- **Missing or invalid.** The token and key-set routes answer 503 `not_configured`, and profile changes remain pending until the key is fixed. The rest of the service works. If sign-in works and a client cannot get a token, check `make config-get`.
+- **Rotating.** There is no overlap: the key set publishes one key, so rotating invalidates every ID token already issued. They are short-lived (five minutes) and clients read them once, so the effect is a client that is mid-flow, and it succeeds when it starts again. Prefer a quiet moment, as for the other secret. Access and refresh tokens are not signed and are not affected. Profile messages in the sync queue are signed with this key too; see [Profile sync queue](#profile-sync-queue) before rotating.
 - **Locally.** `make setup-local` creates one, so `make dev` works at once. A `.dev.vars` that predates it needs `make config-set-signing-key ARGS=--local`.
 - **Which resources.** The two OAuth resources a deployment is the authorization server for (authsu's own API and the Pages app) are chosen as a pair by `API_ORIGIN`: an `http://localhost` origin selects the development pair, every other value the production pair ([oauth_design.md](oauth_design.md)). No setting is involved beyond the origin.
 
@@ -98,6 +98,30 @@ Uploaded pictures require an R2 bucket (`PICTURES`) and a Cloudflare Images bind
 - **Production R2 bucket:** create `authsu-pictures` once before the first deploy that serves picture uploads (`npx wrangler r2 bucket create authsu-pictures`). Keep the bucket private with no public `r2.dev` or custom domain; the Worker serves variants through its own endpoints with immutable cache and security headers.
 - **Images binding:** Cloudflare Workers serves the `IMAGES` binding in production automatically once declared in `wrangler.jsonc`. Locally (`make dev` and e2e), Miniflare simulates both `PICTURES` and `IMAGES` in memory/local state.
 - **Existing uploads:** pictures uploaded before the picture library are not in it. Their owners keep seeing them but cannot list or delete them, and replacing one leaves its objects in the bucket (delete `pictures/<token>/` by hand if the space matters). Uploading the image again brings it into the library.
+
+## Profile sync queue
+
+This Worker produces signed invalidations to the Cloudflare Queue `authsu-sync` for users, agents (including sandbox agents) and standard organizations, not sandbox organizations. It does not consume them. Consumer topology, delivery to an app and an authorized read for refreshing all subjects, including detecting deletions, are not implemented; the queue alone does not synchronize the Pages app.
+
+### First deployment
+
+Before deploying the producer:
+
+1. **Create the queue**, once: `npx wrangler queues create authsu-sync`. The binding in `wrangler.jsonc` names a queue that must already exist, so a deploy without it fails.
+2. **Apply the migration** to the target database, as under [Database migrations](#database-migrations): `npx wrangler d1 migrations apply DB --remote`.
+3. **Deploy the Worker** (see [Deploying](#deploying)). Request changes can trigger immediate `waitUntil` sends; cascades trigger a bounded drain that may process older markers instead. A bounded scheduled pass retries pending markers every ten minutes, so a backlog can take multiple passes.
+
+If enabling preview builds, use separate D1, R2 and queue resources for previews; a preview bound to the production queue can add messages to it.
+
+Queue acceptance clears the producer's pending marker, not proof of consumption. Unconsumed messages expire after the queue's configured retention period. A separate consumer must verify signatures and refresh current state safely despite duplicate or out-of-order messages; sandbox expiry emits no notification. Its retry and dead-letter handling must be configured separately. Catch-up of existing entries is the Pages app's responsibility and is not implemented here. Deleted subjects cannot be reconstructed once their pending marker is cleared; a lost deletion message requires reconciliation against the consumer's inventory. The message contract is in `internal/syncout`.
+
+### Checking and recovering
+
+- **Messages are not reaching the queue.** Check the queue's backlog in the Cloudflare dashboard and Worker logs for `profile_sync_failed`. Failed sends leave their markers pending for scheduled retry. Persistent failures among the earliest markers can block newer ones indefinitely; inspect Worker logs before changing markers. Check them with `npx wrangler d1 execute DB --remote --command "SELECT count(*) AS pending FROM profile_pending"`. A zero count does not mean a consumer processed the messages.
+
+### Rotating the signing key with the queue
+
+Rotating `OAUTH_SIGNING_KEY` (see [The OAuth signing key](#the-oauth-signing-key)) changes the key used for new notifications, while the published key set contains only the current key. For routine rotation, preserve the current public key from `/.well-known/jwks.json` for any separate consumer to verify messages signed before rotation, including messages in any dead-letter queue. If the private key is compromised, do not treat signatures under it as authenticated. Without a consumer, queued messages cannot be drained, and still expire at the retention limit.
 
 ## Deploying
 

@@ -300,13 +300,11 @@ func TestAgentLabelsRefused(t *testing.T) {
 
 	for _, c := range lbRefusals(t) {
 		t.Run(c.name, func(t *testing.T) {
-			before := bndSnapshot(t)
+			before := bndTake(t)
 
 			patch(t, item, []byte(c.body), world.tokenB).expect(t, c.name, http.StatusBadRequest, c.code)
 
-			if after := bndSnapshot(t); after != before {
-				t.Errorf("a refused patch wrote:\n before %s\n after  %s", before, after)
-			}
+			before.expectUnchanged(t, "a refused patch")
 		})
 	}
 
@@ -595,7 +593,7 @@ func TestAgentLabelsOwnership(t *testing.T) {
 			seedAgent(t, idAgentB, world.b.userID, "mine")
 			seed(t, "INSERT INTO agent_labels (agent_id, label) VALUES (?, 'shared')", idAgentB)
 
-			before := bndSnapshot(t)
+			before := bndTake(t)
 
 			attempts := []struct {
 				name string
@@ -619,9 +617,7 @@ func TestAgentLabelsOwnership(t *testing.T) {
 				}
 			}
 
-			if after := bndSnapshot(t); after != before {
-				t.Errorf("a refused request changed state:\n before %s\n after  %s", before, after)
-			}
+			before.expectUnchanged(t, "a refused request")
 
 			// 'secret' is A's alone; 'shared' is on both users' agents but each sees one.
 			secret := agDecode[agPage](t, get(t, pathAgent+"?label=secret", world.tokenB))
@@ -848,13 +844,11 @@ func TestAgentCreateWithBadLabelsWritesNothing(t *testing.T) {
 
 	for _, c := range refusals {
 		t.Run(c.name, func(t *testing.T) {
-			before := bndSnapshot(t)
+			before := bndTake(t)
 
 			post(t, pathAgent, []byte(c.body), world.tokenB).expect(t, c.name, http.StatusBadRequest, c.code)
 
-			if after := bndSnapshot(t); after != before {
-				t.Errorf("a refused create wrote:\n before %s\n after  %s", before, after)
-			}
+			before.expectUnchanged(t, "a refused create")
 		})
 	}
 
@@ -872,16 +866,18 @@ func TestAgentCreateWithLabelsAtTheAgentLimit(t *testing.T) {
 
 	agSeedMany(t, owner, 1, agMaxAgents)
 
-	before := bndSnapshot(t)
+	before := bndTake(t)
 
 	post(t, pathAgent, lbCreate(t, "one too many", "a", "b", "c"), world.tokenB).
 		expect(t, "over the limit", http.StatusConflict, agCodeLimit)
 
 	// Asking for the approval and the owner's decision are recorded, so the audit trail is left out of the comparison:
 	// what the refused create must not write is any row of the agent, its key or its labels.
-	if after := withoutAudit(bndSnapshot(t)); after != withoutAudit(before) {
-		t.Errorf("a create over the limit wrote:\n before %s\n after  %s", before, after)
+	if after := withoutAudit(bndSnapshot(t)); after != withoutAudit(before.core) {
+		t.Errorf("a create over the limit wrote:\n before %s\n after  %s", before.core, after)
 	}
+
+	bndExpectFeed(t, "a create over the limit", before.feed)
 
 	expectCount(t, "agent_labels", "0")
 

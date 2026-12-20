@@ -32,7 +32,7 @@ func TestRouteDeclarations(t *testing.T) {
 		},
 	}
 
-	declared := users.Routes(users.Deps{Store: &fakeStore{}, Now: time.Now})
+	declared := users.Routes(users.Deps{Store: &fakeStore{}, Now: time.Now, Notify: ignoreNotice, Drain: ignoreDrain})
 
 	if len(declared) != len(cases) {
 		t.Fatalf("Routes declares %d routes, want %d", len(declared), len(cases))
@@ -82,8 +82,10 @@ func TestRoutesRefuseMissingDependencies(t *testing.T) {
 		name string
 		deps users.Deps
 	}{
-		{name: "no store", deps: users.Deps{Store: nil, Now: time.Now}},
-		{name: "no clock", deps: users.Deps{Store: &fakeStore{}, Now: nil}},
+		{name: "no store", deps: users.Deps{Store: nil, Now: time.Now, Notify: ignoreNotice, Drain: ignoreDrain}},
+		{name: "no clock", deps: users.Deps{Store: &fakeStore{}, Now: nil, Notify: ignoreNotice, Drain: ignoreDrain}},
+		{name: "no notifier", deps: users.Deps{Store: &fakeStore{}, Now: time.Now, Notify: nil, Drain: ignoreDrain}},
+		{name: "no drain", deps: users.Deps{Store: &fakeStore{}, Now: time.Now, Notify: ignoreNotice}},
 		{name: "nothing", deps: users.Deps{Store: nil, Now: nil}},
 	}
 

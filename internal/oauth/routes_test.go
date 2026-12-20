@@ -258,6 +258,7 @@ func TestRoutesPanicOnAMissingDependency(t *testing.T) {
 		{name: "entropy", without: func(d *oauth.Deps) { d.Entropy = nil }, mention: "Entropy"},
 		{name: "ids", without: func(d *oauth.Deps) { d.NewID = nil }, mention: "NewID"},
 		{name: "agent limit unset", without: func(d *oauth.Deps) { d.MaxAgents = 0 }, mention: "MaxAgents"},
+		{name: "no notifier", without: func(d *oauth.Deps) { d.Notify = nil }, mention: "Notify"},
 		{name: "agent limit negative", without: func(d *oauth.Deps) { d.MaxAgents = -1 }, mention: "MaxAgents"},
 		{name: "log", without: func(d *oauth.Deps) { d.Log = nil }, mention: "Log"},
 	}

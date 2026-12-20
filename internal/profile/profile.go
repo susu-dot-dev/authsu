@@ -17,6 +17,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 const (
@@ -48,6 +49,8 @@ type Store interface {
 type Deps struct {
 	Store Store
 	Now   func() time.Time
+	// Notify is told of the user whose profile a successful update changed.
+	Notify syncout.Notifier
 }
 
 // Profile is the JSON representation of the caller's own profile.
@@ -88,6 +91,8 @@ func checkDeps(deps Deps) {
 		panic("profile: Deps.Store is required")
 	case deps.Now == nil:
 		panic("profile: Deps.Now is required")
+	case deps.Notify == nil:
+		panic("profile: Deps.Notify is required")
 	}
 }
 
@@ -114,6 +119,8 @@ func (d Deps) patch(call *auth.Call) result.Result[httpapi.Response] {
 			}).
 			MapErr(mapWriteErr).
 			Map(func(updated store.Profile) httpapi.Response {
+				d.Notify(call.Request.Context, syncout.User(updated.ID))
+
 				return httpapi.JSON(http.StatusOK, present(cfg.API.String, updated))
 			}).
 			Get()

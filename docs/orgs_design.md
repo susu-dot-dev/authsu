@@ -36,30 +36,30 @@ An organization is not a lifecycle thing; its accounts are. A standard organizat
 
 A user wants to hand some agents a small, temporary place to work, guaranteed unable to reach the user's own, wider access. An agent borrows its user's authority, and narrowing it with scopes does not help, because scopes say which actions are allowed, not which resources they apply to.
 
-So a sandbox is a boundary, and the only one. An agent of a sandbox reaches a resource only if the resource belongs to the sandbox, and nothing outside is reachable from it, whoever shared what. It is fully self-contained in both directions: nothing outside can name its agents, and nothing inside outlives it. A standard organization is not a boundary: it groups users, and nothing is confined to it.
+So a sandbox is a boundary, and the only one. An agent of a sandbox reaches a resource only if the resource belongs to the sandbox, and nothing outside is reachable from it, whoever shared what. Its authority stays contained even when an agent's display identity appears elsewhere. A standard organization is not a boundary: it groups users, and nothing is confined to it.
 
 A sandbox is an organization and not a tag on an agent because a tag is bookkeeping that nothing enforces, so an agent could never be proven contained. It has exactly one administrator, the user who made it, who keeps their own organization. It has no members, and its agents cannot create one, so there is no nesting. There is no getting out: an agent stays in its sandbox until deleted with it.
 
 An app may manage a user's sandboxes on the user's behalf with an OAuth access token ([oauth_design.md](oauth_design.md)). That is the user acting as the sandbox's administrator, so nothing else about a sandbox changes. Platform reach belongs to a route declared for it, not to the credential, so an app's token manages only the sandboxes its user administers, even when its user is a platform administrator.
 
-A sandbox expires. The service does no scheduled work, and does not need to for the boundary to hold: whether a sandbox still stands is read when a credential is used, so an expired one is inert on the next request.
+A sandbox expires. Authorization checks expiry when a credential is used rather than relying on cleanup; a request authorized before expiry may finish afterwards.
 
 An app finds colleagues by stable id through a narrow read-only directory, visible only within the caller's own organization, so that it can share with them.
 
 ### 5. Ending a sandbox must not lose who did what
 
-Shared documents will outlive the groups around them, and an edit must still say who made it. That is why users, agents and standard organizations are **never deleted**: attribution points at them, and it must always resolve.
+Shared documents will outlive the groups around them, and an edit must still say who made it. That is why users, standard organizations and agents outside sandboxes are **never deleted**: attribution points at them, and it must always resolve.
 
-The one exception is a sandbox, with the agents inside it. It is fully self-contained (principle 4), so nothing outside can be attributed to it or pinned to it, and deleting it, by hand or on expiry, leaves no authentication data behind. Its administrator stays.
+The one exception is a sandbox, with the agents inside it. Deleting it leaves no authentication data behind; its administrator stays. A display projection can retain an agent's attribution without retaining its authority, at the cost of losing names it never captured before deletion.
 
 A restriction must never fall back to "unrestricted" when what it points at disappears. An agent whose sandbox vanished would otherwise read as an ordinary agent of its user, with all of the user's reach. So the agent is deleted with its sandbox, not released from it.
 
 ### 6. Self-serve creation of sandboxes needs abuse controls
 
-Anyone can create sandboxes, so one user must not be able to fill the service with them. A sandbox is deleted without trace, so nothing accumulates, and the bound is how many a user holds at once, as for their agents ([agents_design.md](agents_design.md)). An expired one stops counting, since nothing may have removed it yet. The limit is decided in the write that creates the sandbox, so two requests at once cannot both pass.
+Anyone can create sandboxes, so one user must not be able to fill the service with active ones. The bound is how many a user holds at once, as for their agents ([agents_design.md](agents_design.md)). An expired one stops counting because it cannot be used. The limit is decided in the write that creates the sandbox, so two requests at once cannot both pass.
 
 ## What is deliberately not here
 
 - **Several organizations per account, and joining, leaving or moving**, for the reason in principle 2.
 - **Binding agents to a standard organization**, for the reason in principle 2.
-- **Scheduled deletion of expired sandboxes**, because an expired sandbox is inert when read.
+- **Relying on scheduled work for expiry**, because authorization must enforce expiry whether or not any job has run.

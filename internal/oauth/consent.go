@@ -16,6 +16,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/result"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 type consentBody struct {
@@ -294,14 +295,21 @@ func (d Deps) create(
 			GrantRequest: approved, Trusted: audience.TrustedClients(),
 		}))
 	case chosen.newAgent != nil:
-		return refused(d.Store.CreateAgentGrant(ctx, store.AgentGrant{
-			GrantRequest: approved, AgentID: d.NewID(),
+		agentID := d.NewID()
+
+		err := refused(d.Store.CreateAgentGrant(ctx, store.AgentGrant{
+			GrantRequest: approved, AgentID: agentID,
 			NewAgent: &store.GrantAgent{
 				Name: chosen.newAgent.name, Scopes: scope.Unbounded(chosen.newAgent.scopes),
 				AppScopes: chosen.newAgent.appScopes.AppScopes(),
 				Picture:   chosen.newAgent.picture, MaxActive: d.MaxAgents,
 			},
 		}))
+		if err == nil {
+			d.Notify(ctx, syncout.Agent(agentID))
+		}
+
+		return err
 	default:
 		return refused(d.Store.CreateAgentGrant(ctx, store.AgentGrant{
 			GrantRequest: approved, AgentID: chosen.agentID.String(),

@@ -14,6 +14,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/media"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 // MaxAgentsPerUser is how many active agents one user may have.
@@ -62,6 +63,9 @@ type Deps struct {
 
 	// Seal seals the first key's token to the caller's public key.
 	Seal auth.Sealer
+
+	// Notify is told of each agent a successful create, change or revocation touched.
+	Notify syncout.Notifier
 }
 
 // Status is derived from the row, never stored.

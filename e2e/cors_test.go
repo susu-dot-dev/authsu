@@ -634,7 +634,7 @@ func TestCORSBeforeRouting(t *testing.T) {
 //nolint:paralleltest // shares one database
 func TestCORSAllowedOriginsDoNotBypassTheContentTypeRule(t *testing.T) {
 	world := bndNewWorld(t)
-	before := bndSnapshot(t)
+	before := bndTake(t)
 
 	origins := []string{"", target.origin, "https://evil.example", "null"}
 	types := []string{"", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"}
@@ -663,9 +663,7 @@ func TestCORSAllowedOriginsDoNotBypassTheContentTypeRule(t *testing.T) {
 		}
 	}
 
-	if after := bndSnapshot(t); after != before {
-		t.Errorf("a cross-site simple request changed the database:\n before %s\n after  %s", before, after)
-	}
+	before.expectUnchanged(t, "a cross-site simple request")
 }
 
 // TestCORSSessionCookieIsNotSetOrReadCrossOrigin: a stranger's request carrying a valid

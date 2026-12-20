@@ -242,15 +242,15 @@ func TestSchemaUsersBelongOnlyToAStandardOrganization(t *testing.T) {
 	t.Run("an organization cannot be written before its creator", func(t *testing.T) {
 		err := inTx(t, sqlStmt(personal, idN(famOrg, 4), idN(famDeletion, 3)),
 			sqlStmt(born, idN(famDeletion, 3), idInvitationA, idN(famOrg, 4)))
-		if err == nil {
-			t.Error("an organization of an account that did not exist yet was accepted")
+		if !isForeignKeyError(err) {
+			t.Errorf("an organization written before its creator returned %v, want a foreign-key constraint", err)
 		}
 	})
 
 	t.Run("an account whose organization is never written is refused at the commit", func(t *testing.T) {
 		err := inTx(t, sqlStmt(born, idN(famDeletion, 4), idInvitationA, idN(famOrg, 5)))
-		if err == nil {
-			t.Error("an account without its organization was committed")
+		if !isForeignKeyError(err) {
+			t.Errorf("committing an account without its organization returned %v, want a foreign-key constraint", err)
 		}
 
 		expectCount(t, "users WHERE id = ?", "0", idN(famDeletion, 4))

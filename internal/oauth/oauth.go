@@ -20,6 +20,7 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/scope"
 	"github.com/susu-dot-dev/authsu/internal/store"
+	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
 // The routes' paths, named once because the discovery documents repeat them.
@@ -166,6 +167,9 @@ type Deps struct {
 	// in production); passed in because features do not import each other.
 	MaxAgents int
 
+	// Notify is told of the agent a successful consent created.
+	Notify syncout.Notifier
+
 	// AppClientSecret returns the secret the app client authenticates the token
 	// exchange and introspection with. It is a function because the Worker's
 	// environment only exists while a request is handled.
@@ -200,6 +204,7 @@ func Routes(deps Deps) []auth.Route {
 		"Store": deps.Store == nil, "Resources": deps.Resources == nil, "Fetch": deps.Fetch == nil,
 		"Now": deps.Now == nil, "Entropy": deps.Entropy == nil, "NewID": deps.NewID == nil,
 		"MaxAgents": deps.MaxAgents <= 0, "AppClientSecret": deps.AppClientSecret == nil, "Log": deps.Log == nil,
+		"Notify": deps.Notify == nil,
 	} {
 		if missing {
 			panic("oauth: Deps." + name + " is required")

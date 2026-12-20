@@ -210,7 +210,7 @@ func serve(ctx context.Context, root, state string, m *testing.M) int {
 
 	cmd := command(ctx, root, "npx", "wrangler", "dev", "--config", wranglerConfig, "--local",
 		"--port", port, "--inspector-port", inspector,
-		"--persist-to", state, "--env-file", envFile, "--show-interactive-dev-session=false")
+		"--persist-to", state, "--env-file", envFile, "--test-scheduled", "--show-interactive-dev-session=false")
 
 	var logs bytes.Buffer
 
