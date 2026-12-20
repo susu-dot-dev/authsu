@@ -59,7 +59,7 @@ func keyReadRow() []any {
 
 // agentReadRow is the row the database returns for an agent.
 func agentReadRow() []any {
-	return []any{someID, "assistant", `["agent:read"]`, nil, int64(1_700_000_000), "[]", nil, "{}", "[]"}
+	return []any{someID, "assistant", `["agent:read"]`, nil, int64(1_700_000_000), "[]", nil, "{}", "[]", memberID}
 }
 
 // userRow is the row the database returns for an account.

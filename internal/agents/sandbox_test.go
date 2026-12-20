@@ -322,7 +322,7 @@ func TestAgentJSONShowsItsSandbox(t *testing.T) {
 	t.Parallel()
 
 	withSandboxJSON := func(id, name string, createdAt int64, sandbox string) string {
-		plain := agentJSON(id, name, createdAt, nil)
+		plain := agentJSON(userA, id, name, createdAt, nil)
 
 		return strings.TrimSuffix(plain, "}") + `,"sandboxId":"` + sandbox + `"}`
 	}
@@ -336,11 +336,11 @@ func TestAgentJSONShowsItsSandbox(t *testing.T) {
 		{"read an agent in a sandbox", http.MethodGet, itemPrefix + agentInMine1, "",
 			withSandboxJSON(agentInMine1, "in mine one", 300, sandboxMine)},
 		{"read an ordinary agent", http.MethodGet, itemPrefix + agentA1, "",
-			agentJSON(agentA1, "ordinary one", 100, nil)},
+			agentJSON(userA, agentA1, "ordinary one", 100, nil)},
 		{"rename an agent in a sandbox", http.MethodPatch, itemPrefix + agentInSecond, bodyRenamed,
 			withSandboxJSON(agentInSecond, "renamed", 500, sandboxSecond)},
 		{"rename an ordinary agent", http.MethodPatch, itemPrefix + agentA1, bodyRenamed,
-			agentJSON(agentA1, "renamed", 100, nil)},
+			agentJSON(userA, agentA1, "renamed", 100, nil)},
 	}
 
 	for _, tt := range tests {

@@ -157,15 +157,19 @@ func TestListsHoldOnlyTheCallersAgents(t *testing.T) {
 	}{
 		{
 			name: "A", who: userA, target: collection,
-			want: `{"agents":[` + agentJSON(agentA2, "alpha two", 3, nil) + `,` + agentJSON(agentA1, nameAlpha, 1, nil) + `]}`,
+			want: `{"agents":[` +
+				agentJSON(userA, agentA2, "alpha two", 3, nil) + `,` +
+				agentJSON(userA, agentA1, nameAlpha, 1, nil) + `]}`,
 		},
 		{
 			name: "B", who: userB, target: collection,
-			want: `{"agents":[` + agentJSON(agentB1, "bravo", 2, nil) + `,` + agentJSON(agentB0, "zero", 4, nil) + `]}`,
+			want: `{"agents":[` +
+				agentJSON(userB, agentB1, "bravo", 2, nil) + `,` +
+				agentJSON(userB, agentB0, "zero", 4, nil) + `]}`,
 		},
 		{
 			name: "B with a cursor that is A's agent", who: userB, target: collection + "?cursor=" + agentA2,
-			want: `{"agents":[` + agentJSON(agentB0, "zero", 4, nil) + `]}`,
+			want: `{"agents":[` + agentJSON(userB, agentB0, "zero", 4, nil) + `]}`,
 		},
 		{name: "a user with none", who: "00000000-0000-7000-8000-0000000000dd", target: collection, want: bodyNoAgents},
 	}

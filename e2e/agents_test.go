@@ -48,6 +48,7 @@ const (
 type agView struct {
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
+	UserID    string   `json:"userId"`
 	Scopes    []string `json:"scopes"`
 	AppScopes []string `json:"appScopes"`
 	Status    string   `json:"status"`
@@ -294,7 +295,7 @@ func TestAgentCreateStoresExactlyWhatItReturns(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 
-	wantAgentKeys := []string{"appScopes", "createdAt", "id", "labels", "name", "scopes", "status"}
+	wantAgentKeys := []string{"appScopes", "createdAt", "id", "labels", "name", "scopes", "status", "userId"}
 	wantKeyKeys := []string{"expiresAt", "id", "scopes", "token"}
 
 	if slices.Sorted(mapKeys(generic["agent"])) == nil || !slices.Equal(slices.Sorted(mapKeys(generic["agent"])), wantAgentKeys) {
@@ -642,8 +643,8 @@ func TestAgentCreateNames(t *testing.T) {
 			}
 
 			created := agDecode[agCreated](t, got)
-			if created.Agent.Name != c.name {
-				t.Errorf("response name = %q, want %q", created.Agent.Name, c.name)
+			if created.Agent.Name != c.name || created.Agent.UserID != world.b.userID {
+				t.Errorf("response agent = %+v, want name %q and owner %q", created.Agent, c.name, world.b.userID)
 			}
 
 			if stored := agNameHex(t, created.Agent.ID); stored != agHex(c.name) {
@@ -651,8 +652,8 @@ func TestAgentCreateNames(t *testing.T) {
 			}
 
 			one := agDecode[agView](t, get(t, agItem(created.Agent.ID), world.tokenB))
-			if one.Name != c.name {
-				t.Errorf("GET name = %q, want %q", one.Name, c.name)
+			if one.Name != c.name || one.UserID != world.b.userID {
+				t.Errorf("GET agent = %+v, want name %q and owner %q", one, c.name, world.b.userID)
 			}
 
 			expectCount(t, "agents WHERE user_id = ?", "1", world.b.userID)
@@ -943,7 +944,13 @@ func TestAgentListShapes(t *testing.T) {
 		t.Errorf("revokedAt appears %d times, want once (only the revoked agent): %s", strings.Count(list.body, "revokedAt"), list.body)
 	}
 
-	for _, leak := range []string{"userId", "user_id", world.b.userID, world.a.userID, "token", "hash", "susu_key_", "agent_id"} {
+	for _, a := range page.Agents {
+		if a.UserID != world.b.userID {
+			t.Errorf("agent %s owner = %q, want %q", a.ID, a.UserID, world.b.userID)
+		}
+	}
+
+	for _, leak := range []string{"user_id", "token", "hash", "susu_key_", "agent_id"} {
 		if strings.Contains(list.body, leak) {
 			t.Errorf("list leaks %q: %s", leak, list.body)
 		}
@@ -953,12 +960,13 @@ func TestAgentListShapes(t *testing.T) {
 		one := get(t, agItem(a.ID), world.tokenB)
 		one.expect(t, "get", http.StatusOK, "")
 
-		if got := agDecode[agView](t, one); !reflect.DeepEqual(got, a) {
+		got := agDecode[agView](t, one)
+		if !reflect.DeepEqual(got, a) {
 			t.Errorf("GET %s = %+v, list had %+v", a.ID, got, a)
 		}
 
-		if strings.Contains(one.body, "userId") || strings.Contains(one.body, world.b.userID) {
-			t.Errorf("GET leaks the owner: %s", one.body)
+		if got.UserID != world.b.userID {
+			t.Errorf("GET owner = %q, want %q", got.UserID, world.b.userID)
 		}
 	}
 
@@ -1261,6 +1269,42 @@ func TestAgentListWalkWhileCreating(t *testing.T) {
 
 	if dup := agDuplicates(seen); dup != "" {
 		t.Errorf("duplicate in the walk: %s", dup)
+	}
+}
+
+//nolint:paralleltest // shares one database
+func TestAdminAgentListAndGetAcrossOwners(t *testing.T) {
+	world := agNewPair(t, roleMember)
+	adminAgent := idN(agIDPrefix, 71)
+	memberAgent := idN(agIDPrefix, 72)
+	seedAgent(t, adminAgent, world.a.userID, "admin-owned")
+	seedAgent(t, memberAgent, world.b.userID, "member-owned")
+
+	first := get(t, "/api/admin/agent?limit=1", world.tokenA)
+	first.expect(t, "admin agent first page", http.StatusOK, "")
+	page := agDecode[agPage](t, first)
+	if len(page.Agents) != 1 || page.Agents[0].ID != memberAgent || page.Agents[0].UserID != world.b.userID ||
+		page.Next != memberAgent {
+		t.Fatalf("first admin page = %+v, want member's agent and cursor", page)
+	}
+
+	last := get(t, "/api/admin/agent?limit=1&cursor="+page.Next, world.tokenA)
+	last.expect(t, "admin agent last page", http.StatusOK, "")
+	page = agDecode[agPage](t, last)
+	if len(page.Agents) != 1 || page.Agents[0].ID != adminAgent || page.Agents[0].UserID != world.a.userID || page.Next != "" {
+		t.Fatalf("last admin page = %+v, want admin's agent without a cursor", page)
+	}
+
+	other := get(t, "/api/admin/agent/"+memberAgent, world.tokenA)
+	other.expect(t, "admin agent get", http.StatusOK, "")
+	got := agDecode[agView](t, other)
+	if got.ID != memberAgent || got.UserID != world.b.userID {
+		t.Errorf("admin agent get = %+v, want member's agent", got)
+	}
+
+	denied := get(t, "/api/admin/agent", world.tokenB)
+	if denied.status != http.StatusForbidden {
+		t.Errorf("member global list = %d %s, want 403", denied.status, denied.body)
 	}
 }
 

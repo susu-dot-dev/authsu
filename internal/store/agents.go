@@ -32,9 +32,10 @@ const agentsDescription = "agents are temporarily unavailable"
 // agentsFirstPage sorts above every id (lowercase hex and dashes).
 const agentsFirstPage = "g"
 
-// Agent is one agent as stored; the owner is not part of it.
+// Agent is one stored agent, including its owner.
 type Agent struct {
 	ID     string
+	UserID string
 	Name   string
 	Scopes string
 
@@ -116,6 +117,11 @@ func (r AgentReach) args() (string, int64, any) {
 	return r.owner, int64(r.mode), sandbox
 }
 
+const agentColumns = `id, name, scopes, revoked_at, created_at,
+  (SELECT json_group_array(label)
+   FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
+  sandbox_id, ` + shownAgentPicture + ` AS picture, app_scopes, user_id`
+
 // readAgent reads the labels column as a JSON array computed by a subselect, not a
 // join, which would repeat the agent once per label and break keyset paging.
 func readAgent(r *row) Agent {
@@ -130,6 +136,7 @@ func readAgent(r *row) Agent {
 	agent.SandboxID = r.optText()
 	agent.Picture = r.text()
 	agent.AppScopes = audience.ReadAppScopes(r.text())
+	agent.UserID = r.text()
 
 	return agent
 }
@@ -150,10 +157,7 @@ const (
 // stay in the match; the label filter is a semi-join so labels do not repeat the
 // agent, and ?7 can only narrow the reach.
 const agentListQuery = `
-SELECT id, name, scopes, revoked_at, created_at,
-  (SELECT json_group_array(label)
-   FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, ` + shownAgentPicture + ` AS picture, app_scopes
+SELECT ` + agentColumns + `
 FROM agents
 WHERE user_id = ?1 AND id < ?2
   AND (?4 IS NULL OR EXISTS (SELECT 1 FROM agent_labels f WHERE f.agent_id = agents.id AND f.label = ?4))
@@ -162,13 +166,21 @@ WHERE user_id = ?1 AND id < ?2
 ORDER BY id DESC
 LIMIT ?3`
 
+const adminAgentListQuery = `
+SELECT ` + agentColumns + `
+FROM agents
+WHERE id < ?1
+  AND (?3 IS NULL OR sandbox_id = ?3)
+ORDER BY id DESC
+LIMIT ?2`
+
 // AgentFilter narrows a list by label, sandbox or both; the zero value is no filter.
 type AgentFilter struct {
 	Label   input.LabelFilter
 	Sandbox input.SandboxFilter
 }
 
-// AgentPage is one page of a user's agents, newest first.
+// AgentPage is one page of agents, newest first.
 type AgentPage struct {
 	Agents []Agent
 
@@ -223,15 +235,39 @@ func (s *Store) ListAgents(
 	return AgentPage{Agents: agents, Next: agents[len(agents)-1].ID}, nil
 }
 
+// ListAdminAgents returns a page of agents across all accounts, revoked included, newest first.
+func (s *Store) ListAdminAgents(
+	ctx context.Context, cursor input.Cursor, limit input.PageLimit, sandboxFilter input.SandboxFilter,
+) (AgentPage, error) {
+	o := op{failed: CodeAgentListFailed, rejected: CodeAgentListRejected, description: agentsDescription}
+
+	before, size := pageWindow(cursor, limit)
+	var sandbox any
+
+	if filtered, ok := sandboxFilter.Sandbox(); ok {
+		sandbox = filtered.String()
+	}
+
+	return pageOf(o,
+		result.Of(queryAll(ctx, s, o,
+			Statement{Query: adminAgentListQuery, Args: []any{before, int64(size + 1), sandbox}}, readAgent)),
+		size, func(agent Agent) string { return agent.ID },
+		func(agents []Agent, next string) AgentPage {
+			return AgentPage{Agents: agents, Next: next}
+		})
+}
+
 // agentGetQuery keeps the owner and the reach in the match, so another user's or an
 // out-of-reach agent is indistinguishable from an unknown id.
 const agentGetQuery = `
-SELECT id, name, scopes, revoked_at, created_at,
-  (SELECT json_group_array(label)
-   FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, ` + shownAgentPicture + ` AS picture, app_scopes
+SELECT ` + agentColumns + `
 FROM agents
 WHERE id = ?1 AND user_id = ?2 AND ` + agentGetReach
+
+const adminAgentGetQuery = `
+SELECT ` + agentColumns + `
+FROM agents
+WHERE id = ?1`
 
 // GetAgent returns one of the agents the reach allows, or ErrNotFound.
 func (s *Store) GetAgent(ctx context.Context, reach AgentReach, id input.ID) (Agent, error) {
@@ -241,6 +277,13 @@ func (s *Store) GetAgent(ctx context.Context, reach AgentReach, id input.ID) (Ag
 
 	return queryOne(ctx, s, o,
 		Statement{Query: agentGetQuery, Args: []any{id.String(), owner, mode, confinedTo, OrgKindSandbox}}, readAgent)
+}
+
+// GetAdminAgent returns an agent by id across all accounts, or ErrNotFound.
+func (s *Store) GetAdminAgent(ctx context.Context, id input.ID) (Agent, error) {
+	o := op{failed: CodeAgentLookupFailed, rejected: CodeAgentLookupRejected, description: agentsDescription}
+
+	return queryOne(ctx, s, o, Statement{Query: adminAgentGetQuery, Args: []any{id.String()}}, readAgent)
 }
 
 // ownerHasRoomForAgent is shared by both creates. Agents of an expired sandbox are
@@ -495,10 +538,7 @@ func readCreated(r *row) CreatedAgent {
 // agentPatchReadQuery is a SELECT of its own because the patch's writes are separate
 // statements. No row is no such agent; revoked_at set means every write skipped it.
 const agentPatchReadQuery = `
-SELECT id, name, scopes, revoked_at, created_at,
-  (SELECT json_group_array(label)
-   FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, ` + shownAgentPicture + ` AS picture, app_scopes
+SELECT ` + agentColumns + `
 FROM agents
 WHERE id = ?1 AND user_id = ?2`
 
@@ -656,10 +696,7 @@ const agentRevokeQuery = `
 UPDATE agents
 SET revoked_at = COALESCE(revoked_at, ?1)
 WHERE id = ?2 AND user_id = ?3
-RETURNING id, name, scopes, revoked_at, created_at,
-  (SELECT json_group_array(label)
-   FROM (SELECT label FROM agent_labels WHERE agent_id = agents.id ORDER BY label)) AS labels,
-  sandbox_id, ` + shownAgentPicture + ` AS picture, app_scopes`
+RETURNING ` + agentColumns
 
 // agentRevokeFirstQuery revokes an agent only if it is not revoked yet, so its change count says
 // whether this call is the one that revoked it. A revoked agent shows no library picture, which the schema holds.

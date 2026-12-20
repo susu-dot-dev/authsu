@@ -32,6 +32,10 @@ func TestRouteDeclarations(t *testing.T) {
 			true, true, false, agents.MaxBody, 0},
 		{http.MethodGet, itemPattern, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(),
 			false, false, false, agents.MaxBody, 0},
+		{http.MethodGet, adminCollectionPattern, auth.Needs(scope.AgentRead).Admin().FromOAuth(),
+			false, false, false, agents.MaxBody, 0},
+		{http.MethodGet, adminItemPattern, auth.Needs(scope.AgentRead).Admin().FromOAuth(),
+			false, false, false, agents.MaxBody, 0},
 		// Only the change is spared the app: it cannot widen what an agent may do.
 		{http.MethodPatch, itemPattern, auth.Needs(scope.AgentUpdate).FromOAuth(), true, true, true, agents.MaxBody, 0},
 		{http.MethodDelete, itemPattern, auth.Needs(scope.AgentRevoke).FromOAuth(), true, true, false, agents.MaxBody, 0},

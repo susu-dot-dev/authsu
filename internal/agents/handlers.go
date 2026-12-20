@@ -49,12 +49,16 @@ const (
 
 	CodeLabelLimit = "agent_label_limit_reached"
 
+	CodeLabelFilterUnsupported = "admin_agent_label_filter_unsupported"
+
 	CodePictureNotFound = store.CodePictureNotFound
 )
 
 const (
-	collectionPath = "/api/agent"
-	itemPath       = "/api/agent/{id}"
+	collectionPath      = "/api/agent"
+	itemPath            = "/api/agent/{id}"
+	adminCollectionPath = "/api/admin/agent"
+	adminItemPath       = "/api/admin/agent/{id}"
 )
 
 // MaxBody is the largest JSON request body any agent route reads, in bytes.
@@ -74,10 +78,12 @@ func Routes(deps Deps) []auth.Route {
 	}
 
 	return []auth.Route{
-		declare(http.MethodGet, collectionPath, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), deps.list),
+		declare(collectionPath, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), deps.list),
 		gated(http.MethodPost, collectionPath, auth.Needs(scope.AgentCreate).InSandbox().FromOAuth(),
 			auth.WithApproval(auth.LevelUser(), deps.parseCreateRequest, refuseAgent, deps.create).Except(auth.Sessions)),
-		declare(http.MethodGet, itemPath, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), deps.get),
+		declare(itemPath, auth.Needs(scope.AgentRead).InSandbox().FromOAuth(), deps.get),
+		declare(adminCollectionPath, auth.Needs(scope.AgentRead).Admin().FromOAuth(), deps.adminList),
+		declare(adminItemPath, auth.Needs(scope.AgentRead).Admin().FromOAuth(), deps.adminGet),
 		gated(http.MethodPatch, itemPath, auth.Needs(scope.AgentUpdate).FromOAuth(),
 			auth.WithApproval(auth.LevelUser(), parsePatchRequest, refuseAgent, deps.patch).
 				Except(auth.Sessions, auth.FirstParty)),
@@ -96,15 +102,13 @@ func gated(method, path string, access auth.Access, approved *auth.Gate) auth.Ro
 	}
 }
 
-func declare(
-	method, path string, access auth.Access, handle func(*auth.Call) result.Result[httpapi.Response],
-) auth.Route {
+func declare(path string, access auth.Access, handle func(*auth.Call) result.Result[httpapi.Response]) auth.Route {
 	return auth.Route{
-		Method: method, Path: path, MaxBody: MaxBody, Credential: auth.Authenticated, Access: access, Handle: handle,
+		Method: http.MethodGet, Path: path, MaxBody: MaxBody, Credential: auth.Authenticated, Access: access, Handle: handle,
 	}
 }
 
-// ListResponse is the body of GET /api/agent: one page, newest first.
+// ListResponse is one page of agents, newest first.
 type ListResponse struct {
 	Agents []Agent `json:"agents"`
 
@@ -136,6 +140,15 @@ func parsePage(query map[string][]string) result.Result[page] {
 				Map(func(filter input.SandboxFilter) page { p.filter.Sandbox = filter; return p }).
 				Get()
 		})
+}
+
+func parseAdminPage(query map[string][]string) result.Result[page] {
+	if _, hasLabel := query["label"]; hasLabel {
+		return result.Fail[page](apierr.New(apierr.BadRequest, CodeLabelFilterUnsupported,
+			"admin agent listings do not support filtering by label"))
+	}
+
+	return parsePage(query)
 }
 
 // reach is which agents the caller may reach, decided from the credential and
@@ -176,6 +189,36 @@ func (d Deps) list(call *auth.Call) result.Result[httpapi.Response] {
 func (d Deps) get(call *auth.Call) result.Result[httpapi.Response] {
 	return result.Of(call.Config()).Then(func(cfg config.Config) (httpapi.Response, error) {
 		return result.Of(d.Store.GetAgent(call.Request.Context, reach(call.Principal), call.ID())).
+			MapErr(notFound).
+			Map(func(stored store.Agent) Agent { return d.present(cfg.API.String, stored) }).
+			Map(func(out Agent) httpapi.Response { return httpapi.JSON(http.StatusOK, out) }).
+			Get()
+	})
+}
+
+func (d Deps) adminList(call *auth.Call) result.Result[httpapi.Response] {
+	return result.Of(call.Config()).Then(func(cfg config.Config) (httpapi.Response, error) {
+		return parseAdminPage(call.Request.Query).
+			Then(func(p page) (store.AgentPage, error) {
+				return d.Store.ListAdminAgents(call.Request.Context, p.cursor, p.limit, p.filter.Sandbox)
+			}).
+			Map(func(stored store.AgentPage) ListResponse {
+				out := ListResponse{Agents: make([]Agent, 0, len(stored.Agents)), Next: stored.Next}
+
+				for _, agent := range stored.Agents {
+					out.Agents = append(out.Agents, d.present(cfg.API.String, agent))
+				}
+
+				return out
+			}).
+			Map(func(out ListResponse) httpapi.Response { return httpapi.JSON(http.StatusOK, out) }).
+			Get()
+	})
+}
+
+func (d Deps) adminGet(call *auth.Call) result.Result[httpapi.Response] {
+	return result.Of(call.Config()).Then(func(cfg config.Config) (httpapi.Response, error) {
+		return result.Of(d.Store.GetAdminAgent(call.Request.Context, call.ID())).
 			MapErr(notFound).
 			Map(func(stored store.Agent) Agent { return d.present(cfg.API.String, stored) }).
 			Map(func(out Agent) httpapi.Response { return httpapi.JSON(http.StatusOK, out) }).
@@ -572,7 +615,8 @@ func respondCreated(apiOrigin string, plan creation) CreateResponse {
 
 	return CreateResponse{
 		Agent: Agent{
-			ID: agent.ID, Name: agent.Name.String(), Scopes: plan.scopes.Claim(), AppScopes: plan.appScopes.Claim(),
+			ID: agent.ID, UserID: agent.Owner, Name: agent.Name.String(),
+			Scopes: plan.scopes.Claim(), AppScopes: plan.appScopes.Claim(),
 			Status: StatusActive, RevokedAt: nil, CreatedAt: agent.CreatedAt.Unix(), Labels: sortedLabels(agent.Labels),
 			SandboxID: sandbox, Picture: media.FormatURL(apiOrigin, plan.picture),
 		},

@@ -140,9 +140,9 @@ func TestListPages(t *testing.T) {
 	newest := stored(agentA3, "newest", 400, nil)
 
 	// The three as a client sees them, newest first.
-	jsonNewest := agentJSON(agentA3, "newest", 400, nil)
-	jsonMiddle := agentJSON(agentA2, "middle", 200, new(int64(300)))
-	jsonOldest := agentJSON(agentA1, "oldest", 100, nil)
+	jsonNewest := agentJSON(userA, agentA3, "newest", 400, nil)
+	jsonMiddle := agentJSON(userA, agentA2, "middle", 200, new(int64(300)))
+	jsonOldest := agentJSON(userA, agentA1, "oldest", 100, nil)
 
 	tests := []struct {
 		name  string
@@ -364,9 +364,9 @@ func TestListFiltersByLabel(t *testing.T) {
 	two := labelled(stored(agentA2, "two", 200, new(int64(250))), "prod")
 	three := labelled(stored(agentA3, "three", 300, nil), "staging", "web")
 
-	jsonOne := agentJSONWith(agentA1, "one", 100, nil, `["prod","web"]`)
-	jsonTwo := agentJSONWith(agentA2, "two", 200, new(int64(250)), `["prod"]`)
-	jsonThree := agentJSONWith(agentA3, "three", 300, nil, `["staging","web"]`)
+	jsonOne := agentJSONWith(userA, agentA1, "one", 100, nil, `["prod","web"]`)
+	jsonTwo := agentJSONWith(userA, agentA2, "two", 200, new(int64(250)), `["prod"]`)
+	jsonThree := agentJSONWith(userA, agentA3, "three", 300, nil, `["staging","web"]`)
 
 	tests := []struct {
 		name  string
