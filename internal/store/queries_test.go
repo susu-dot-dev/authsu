@@ -810,9 +810,13 @@ func coreOperations(t *testing.T) map[string]func(*store.Store) {
 			_, _ = s.ListAgents(ctx, store.SandboxAgents("owner", agentSandbox),
 				mustAgentCursor(t, agentIDAt(1)), mustAgentLimit(t, "100"), filter)
 		},
+		"ListAdminAgents": func(s *store.Store) {
+			_, _ = s.ListAdminAgents(ctx, mustAgentCursor(t, agentIDAt(1)), mustAgentLimit(t, "100"), input.SandboxFilter{})
+		},
 		"GetAgent": func(s *store.Store) {
 			_, _ = s.GetAgent(ctx, store.SandboxAgents("owner", agentSandbox), agentID)
 		},
+		"GetAdminAgent": func(s *store.Store) { _, _ = s.GetAdminAgent(ctx, agentID) },
 		"CreateAgent": func(s *store.Store) {
 			_, _ = s.CreateAgent(ctx, store.NewAgent{
 				ID: "id", Owner: "owner", Name: mustAgentName(t, "agent"), Scopes: issuedOf(), KeyScope: issuedOf(),

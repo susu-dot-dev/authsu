@@ -41,7 +41,7 @@ func TestRevoke(t *testing.T) {
 
 			rec := rg.as(rg.signIn(userA, roleMember), http.MethodDelete, itemPrefix+agentA1, "")
 
-			wantOK(t, rg, rec, http.StatusOK, agentJSON(agentA1, nameAlpha, 100, new(tt.revokedAt(rg)))+"\n")
+			wantOK(t, rg, rec, http.StatusOK, agentJSON(userA, agentA1, nameAlpha, 100, new(tt.revokedAt(rg)))+"\n")
 
 			want := storeCall{method: methodRevoke, owner: userA, id: agentA1, now: rg.now}
 			if len(rg.store.calls) != 1 || !rg.store.calls[0].now.Equal(want.now) ||

@@ -1,7 +1,6 @@
-// Package agents implements the agent API: list, create, read, change and
-// revoke a user's agents, with their labels, picture and app scopes. Every route
-// acts only on the signed-in user's own agents. See docs/agents_design.md,
-// docs/permissions_design.md and docs/orgs_design.md.
+// Package agents implements agent creation, maintenance and reads for users and
+// platform administrators. See docs/agents_design.md, docs/permissions_design.md
+// and docs/orgs_design.md.
 package agents
 
 import (
@@ -24,15 +23,21 @@ const MaxAgentsPerUser = 25
 // request names none (docs/permissions_design.md).
 func DefaultScopes() scope.List { return scope.DefaultAgentList() }
 
-// Store is the part of the database the agent routes use, scoped to one owner.
+// Store is the part of the database the agent routes use.
 // A failure must come back classified, because it is sent as is.
 type Store interface {
 	// ListAgents returns a page of the agents the reach allows, newest first.
 	ListAgents(
 		ctx context.Context, reach store.AgentReach, cursor input.Cursor, limit input.PageLimit, filter store.AgentFilter,
 	) (store.AgentPage, error)
+	// ListAdminAgents returns a page across all owners, newest first.
+	ListAdminAgents(
+		ctx context.Context, cursor input.Cursor, limit input.PageLimit, sandbox input.SandboxFilter,
+	) (store.AgentPage, error)
 	// GetAgent returns one of the agents the reach allows, or store.ErrNotFound.
 	GetAgent(ctx context.Context, reach store.AgentReach, id input.ID) (store.Agent, error)
+	// GetAdminAgent returns one agent across all owners, or store.ErrNotFound.
+	GetAdminAgent(ctx context.Context, id input.ID) (store.Agent, error)
 	// CreateAgent writes an agent, its first key and its labels as one batch,
 	// or writes nothing and returns store.ErrSandboxUnavailable or
 	// store.ErrConflict.
@@ -78,9 +83,10 @@ const (
 	StatusRevoked Status = "revoked"
 )
 
-// Agent is one agent as its user sees it.
+// Agent is one agent returned by the API.
 type Agent struct {
-	ID string `json:"id"`
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
 
 	Name string `json:"name"`
 
@@ -113,7 +119,8 @@ func (d Deps) present(apiOrigin string, stored store.Agent) Agent {
 	}
 
 	return Agent{
-		ID: stored.ID, Name: stored.Name, Scopes: scope.Read(stored.Scopes).Claim(), AppScopes: stored.AppScopes.Claim(),
+		ID: stored.ID, UserID: stored.UserID, Name: stored.Name,
+		Scopes: scope.Read(stored.Scopes).Claim(), AppScopes: stored.AppScopes.Claim(),
 		Status:    status,
 		RevokedAt: stored.RevokedAt, CreatedAt: stored.CreatedAt, Labels: stored.Labels, SandboxID: stored.SandboxID,
 		Picture: media.FormatURL(apiOrigin, stored.Picture),

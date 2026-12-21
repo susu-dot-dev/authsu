@@ -15,9 +15,9 @@ func TestGet(t *testing.T) {
 		agent string
 		want  string
 	}{
-		{name: "an active agent", agent: agentA1, want: agentJSON(agentA1, nameAlpha, 100, nil)},
-		{name: "a revoked agent", agent: agentA2, want: agentJSON(agentA2, "beta", 200, new(int64(250)))},
-		{name: "a revoked agent at the epoch", agent: agentA3, want: agentJSON(agentA3, "gamma", 300, new(int64(0)))},
+		{name: "an active agent", agent: agentA1, want: agentJSON(userA, agentA1, nameAlpha, 100, nil)},
+		{name: "a revoked agent", agent: agentA2, want: agentJSON(userA, agentA2, "beta", 200, new(int64(250)))},
+		{name: "a revoked agent at the epoch", agent: agentA3, want: agentJSON(userA, agentA3, "gamma", 300, new(int64(0)))},
 	}
 
 	for _, tt := range tests {

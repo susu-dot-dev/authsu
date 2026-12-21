@@ -39,6 +39,7 @@ const (
 // sbView is the JSON view of an agent with its sandbox.
 type sbView struct {
 	ID        string   `json:"id"`
+	UserID    string   `json:"userId"`
 	Name      string   `json:"name"`
 	Scopes    []string `json:"scopes"`
 	AppScopes []string `json:"appScopes"`

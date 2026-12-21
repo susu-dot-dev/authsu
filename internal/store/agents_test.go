@@ -40,11 +40,12 @@ func agentIDAt(n int) string { return fmt.Sprintf("01900000-0000-7000-8000-%012d
 
 func agentRowAt(n int) []any {
 	return row(agentIDAt(n), "agent "+strconv.Itoa(n), `["default:agent"]`, nil, int64(1_700_000_000+n), "[]", nil,
-		"", "[]")
+		"", "[]", "user-"+strconv.Itoa(n))
 }
 
 func agentRow() []any {
-	return row(agentTarget, "build bot", `["default:agent"]`, nil, int64(1_700_000_000), "[]", nil, "", "[]")
+	return row(agentTarget, "build bot", `["default:agent"]`, nil, int64(1_700_000_000), "[]", nil,
+		"", "[]", agentOwner)
 }
 
 func agentRevokedRow() []any { return with(agentRow(), 3, int64(1_700_000_100)) }
@@ -371,6 +372,8 @@ func TestAgentDecoding(t *testing.T) {
 
 	for _, op := range agentReadOps(t) {
 		for _, test := range agentDecodingCases() {
+			test.want.UserID = agentOwner
+
 			t.Run(op.name+"/"+test.name, func(t *testing.T) {
 				t.Parallel()
 
@@ -425,6 +428,10 @@ func agentDefectCases() []agentDefectCase {
 		{name: "app_scopes is an integer", row: with(agentRow(), 8, int64(1))},
 		{name: "app_scopes is a blob", row: with(agentRow(), 8, []byte("[]"))},
 		{name: "app_scopes is missing", row: agentRow()[:8]},
+		{name: "owner is NULL", row: with(agentRow(), 9, nil)},
+		{name: "owner is not text", row: with(agentRow(), 9, int64(1))},
+		{name: "owner is a blob", row: with(agentRow(), 9, []byte(agentOwner))},
+		{name: "owner is missing", row: agentRow()[:9]},
 		{name: "id is an integer", row: with(agentRow(), 0, int64(1))},
 		{name: "id is NULL", row: with(agentRow(), 0, nil)},
 		{name: "name is NULL", row: with(agentRow(), 1, nil)},
@@ -695,6 +702,45 @@ func TestListAgentsFailures(t *testing.T) {
 		})
 }
 
+func TestListAdminAgentsPaging(t *testing.T) {
+	t.Parallel()
+
+	fake := newFake(returning(agentRowAt(9), agentRowAt(8), agentRowAt(7)))
+	sandbox := mustAgentSandboxFilter(t, agentSandbox).Sandbox
+	page, err := fake.store().ListAdminAgents(
+		context.Background(), mustAgentCursor(t), mustAgentLimit(t, "2"), sandbox)
+	checkErr(t, err, nil)
+
+	if len(page.Agents) != 2 || page.Agents[0].UserID != "user-9" || page.Agents[1].UserID != "user-8" ||
+		page.Next != agentIDAt(8) {
+		t.Fatalf("admin page = %+v, want two globally ordered rows with the last id as cursor", page)
+	}
+
+	checkBatch(t, fake, wantStatement{
+		fragments: []string{
+			"FROM agents",
+			"WHERE id < ?1",
+			"AND (?3 IS NULL OR sandbox_id = ?3)",
+			"ORDER BY id DESC",
+			"LIMIT ?2",
+		},
+		args: []any{store.AgentsFirstPage, int64(3), agentSandbox},
+	})
+	if strings.Contains(fake.calls[0][0].Query, "f.label =") {
+		t.Fatal("admin list query filters by label")
+	}
+}
+
+func TestListAdminAgentsFailures(t *testing.T) {
+	t.Parallel()
+
+	runFailures(t, 1, store.CodeAgentListFailed, store.CodeAgentListRejected, agentsUnavailable,
+		func(s *store.Store) error {
+			return lastErr(s.ListAdminAgents(
+				context.Background(), mustAgentCursor(t), mustAgentLimit(t), input.SandboxFilter{}))
+		})
+}
+
 func TestGetAgentStatement(t *testing.T) {
 	t.Parallel()
 
@@ -722,7 +768,7 @@ func TestGetAgentStatement(t *testing.T) {
 			checkBatch(t, fake, wantStatement{
 				fragments: []string{
 					"SELECT id, name, scopes, revoked_at, created_at,",
-					"sandbox_id, " + shownAgentPictureFragment + " AS picture, app_scopes FROM agents",
+					"sandbox_id, " + shownAgentPictureFragment + " AS picture, app_scopes, user_id FROM agents",
 					"WHERE id = ?1 AND user_id = ?2 AND " + reachSQL("?3", "?4", "?5"),
 				},
 				args: []any{agentTarget, agentOwner, test.mode, test.confinedTo, store.OrgKindSandbox},
@@ -769,6 +815,35 @@ func TestGetAgentFailures(t *testing.T) {
 	runFailures(t, 1, store.CodeAgentLookupFailed, store.CodeAgentLookupRejected, agentsUnavailable,
 		func(s *store.Store) error {
 			return lastErr(s.GetAgent(context.Background(), store.OwnAgents(agentOwner), mustAgentID(t)))
+		})
+}
+
+func TestGetAdminAgentStatement(t *testing.T) {
+	t.Parallel()
+
+	fake := newFake(returning(agentRowAt(42)))
+	agent, err := fake.store().GetAdminAgent(context.Background(), mustAgentID(t))
+	checkErr(t, err, nil)
+	if agent.UserID != "user-42" || agent.ID != agentTarget {
+		t.Errorf("admin agent = %+v, want owner user-42", agent)
+	}
+
+	checkBatch(t, fake, wantStatement{
+		fragments: []string{
+			"SELECT id, name, scopes, revoked_at, created_at,",
+			"sandbox_id, " + shownAgentPictureFragment + " AS picture, app_scopes, user_id FROM agents",
+			"WHERE id = ?1",
+		},
+		args: []any{agentTarget},
+	})
+}
+
+func TestGetAdminAgentFailures(t *testing.T) {
+	t.Parallel()
+
+	runFailures(t, 1, store.CodeAgentLookupFailed, store.CodeAgentLookupRejected, agentsUnavailable,
+		func(s *store.Store) error {
+			return lastErr(s.GetAdminAgent(context.Background(), mustAgentID(t)))
 		})
 }
 
@@ -1491,6 +1566,10 @@ func TestPatchAgentOutcomes(t *testing.T) {
 	}
 
 	for _, test := range tests {
+		if len(test.rows) > 0 {
+			test.want.UserID = agentOwner
+		}
+
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -1555,7 +1634,8 @@ func patchReadStatement() wantStatement {
 		fragments: []string{
 			"SELECT id, name, scopes, revoked_at, created_at,",
 			agentLabelsColumn,
-			"sandbox_id, " + shownAgentPictureFragment + " AS picture, app_scopes FROM agents WHERE id = ?1 AND user_id = ?2",
+			"sandbox_id, " + shownAgentPictureFragment + " AS picture, app_scopes, user_id " +
+				"FROM agents WHERE id = ?1 AND user_id = ?2",
 		},
 		args: []any{agentTarget, agentOwner},
 	}
@@ -1833,7 +1913,7 @@ func TestRevokeAgent(t *testing.T) {
 
 	revokedAt := int64(1_700_000_100)
 	revoked := store.Agent{
-		ID: agentTarget, Picture: "",
+		ID: agentTarget, UserID: agentOwner, Picture: "",
 		Name: "build bot", Scopes: `["default:agent"]`, RevokedAt: &revokedAt, CreatedAt: 1_700_000_000,
 		Labels: []string{},
 	}
@@ -1897,7 +1977,8 @@ func TestAgentQueriesAreChecked(t *testing.T) {
 	queries := packageQueries(t)
 
 	for _, name := range []string{
-		"agentListQuery", "agentGetQuery", "insertAgentQuery", "insertAgentKeyQuery", "insertAgentLabelQuery",
+		"agentListQuery", "adminAgentListQuery", "agentGetQuery", "adminAgentGetQuery",
+		"insertAgentQuery", "insertAgentKeyQuery", "insertAgentLabelQuery",
 		"insertSecretQuery",
 		"agentPatchRenameQuery", "agentPatchReadQuery", "agentLabelAddQuery", "agentLabelRemoveQuery",
 		"agentRevokeQuery", "agentRevokeFirstQuery", "agentRevokeKeysQuery", "agentPatchAppScopesQuery",

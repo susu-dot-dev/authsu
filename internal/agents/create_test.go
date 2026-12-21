@@ -167,7 +167,8 @@ func checkToken(t *testing.T, token string, key agents.Key, written store.NewAge
 // createdAgent is the agent a create returns.
 func createdAgent(id, name string, createdAt int64) agents.Agent {
 	return agents.Agent{
-		ID: id, Name: name, Scopes: []string{scope.DefaultAgent}, AppScopes: []string{}, Status: agents.StatusActive,
+		ID: id, UserID: userA, Name: name, Scopes: []string{scope.DefaultAgent},
+		AppScopes: []string{}, Status: agents.StatusActive,
 		RevokedAt: nil, CreatedAt: createdAt, Labels: []string{},
 	}
 }
@@ -185,7 +186,7 @@ func TestCreateResponseJSON(t *testing.T) {
 	}
 
 	sealed := created(t, rec.Body.Bytes()).Key.Sealed
-	want := `{"agent":` + agentJSON(newAgentID, "assistant", rg.now.Unix(), nil) + `,"key":{"id":"` + newKeyID +
+	want := `{"agent":` + agentJSON(userA, newAgentID, "assistant", rg.now.Unix(), nil) + `,"key":{"id":"` + newKeyID +
 		`","sealed":"` + sealed + `","scopes":["default:agent"],"expiresAt":` +
 		strconv.FormatInt(rg.now.Add(auth.AgentKeyLifetime).Unix(), 10) + `}}` + "\n"
 

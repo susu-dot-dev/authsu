@@ -108,16 +108,23 @@ const (
 
 	collection = "/api/agent"
 	itemPrefix = "/api/agent/"
+
+	adminCollection        = "/api/admin/agent"
+	adminItemPrefix        = "/api/admin/agent/"
+	adminCollectionPattern = "/api/admin/agent"
+	adminItemPattern       = "/api/admin/agent/{id}"
 )
 
 // Names of the methods of fakeStore, for its call log and its programmed
 // failures.
 const (
-	methodList   = "ListAgents"
-	methodGet    = "GetAgent"
-	methodCreate = "CreateAgent"
-	methodPatch  = "PatchAgent"
-	methodRevoke = "RevokeAgent"
+	methodList      = "ListAgents"
+	methodAdminList = "ListAdminAgents"
+	methodGet       = "GetAgent"
+	methodAdminGet  = "GetAdminAgent"
+	methodCreate    = "CreateAgent"
+	methodPatch     = "PatchAgent"
+	methodRevoke    = "RevokeAgent"
 )
 
 // unavailableErr is how the store reports a database that failed: 503 under
@@ -229,6 +236,46 @@ func (f *fakeStore) ListAgents(
 	return store.AgentPage{Agents: mine, Next: mine[len(mine)-1].ID}, nil
 }
 
+func (f *fakeStore) ListAdminAgents(
+	_ context.Context, cursor input.Cursor, limit input.PageLimit, sandboxFilter input.SandboxFilter,
+) (store.AgentPage, error) {
+	before := ""
+	if id, ok := cursor.ID(); ok {
+		before = id.String()
+	}
+
+	inSandbox := ""
+	if sandbox, ok := sandboxFilter.Sandbox(); ok {
+		inSandbox = sandbox.String()
+	}
+
+	f.calls = append(f.calls, storeCall{
+		method: methodAdminList, cursor: before, limit: limit.Int(), sandbox: inSandbox,
+	})
+
+	err := f.fail(methodAdminList)
+	if err != nil {
+		return store.AgentPage{}, err
+	}
+
+	var all []store.Agent
+	for _, row := range f.rows {
+		if listed(row.agent, before, "", inSandbox) {
+			all = append(all, f.shown(row.owner, normalised(row.agent)))
+		}
+	}
+
+	slices.SortFunc(all, func(a, b store.Agent) int { return cmp.Compare(b.ID, a.ID) })
+
+	if len(all) <= limit.Int() {
+		return store.AgentPage{Agents: all}, nil
+	}
+
+	all = all[:limit.Int()]
+
+	return store.AgentPage{Agents: all, Next: all[len(all)-1].ID}, nil
+}
+
 // GetAgent is the contract of store.GetAgent.
 func (f *fakeStore) GetAgent(_ context.Context, reach store.AgentReach, id input.ID) (store.Agent, error) {
 	f.calls = append(f.calls, storeCall{
@@ -246,6 +293,23 @@ func (f *fakeStore) GetAgent(_ context.Context, reach store.AgentReach, id input
 	}
 
 	return f.shown(reach.Owner(), normalised(f.rows[at].agent)), nil
+}
+
+func (f *fakeStore) GetAdminAgent(_ context.Context, id input.ID) (store.Agent, error) {
+	f.calls = append(f.calls, storeCall{method: methodAdminGet, id: id.String()})
+
+	err := f.fail(methodAdminGet)
+	if err != nil {
+		return store.Agent{}, err
+	}
+
+	at := slices.IndexFunc(f.rows, func(row ownedAgent) bool { return row.agent.ID == id.String() })
+	if at < 0 {
+		return store.Agent{}, store.ErrNotFound
+	}
+
+	row := f.rows[at]
+	return f.shown(row.owner, normalised(row.agent)), nil
 }
 
 // normalised returns agent with a non-nil, sorted label list, as the store
@@ -293,7 +357,8 @@ func (f *fakeStore) CreateAgent(_ context.Context, agent store.NewAgent) (store.
 	}
 
 	f.rows = append(f.rows, ownedAgent{owner: agent.Owner, agent: store.Agent{
-		ID: agent.ID, Name: agent.Name.String(), Scopes: scopes, RevokedAt: nil, CreatedAt: agent.CreatedAt.Unix(),
+		ID: agent.ID, UserID: agent.Owner, Name: agent.Name.String(), Scopes: scopes,
+		RevokedAt: nil, CreatedAt: agent.CreatedAt.Unix(),
 		Labels: labels, SandboxID: sandbox, Picture: agent.Picture.String(), AppScopes: agent.AppScopes,
 	}})
 
@@ -446,6 +511,8 @@ func (f *fakeStore) mayShow(owner, descriptor string, set bool) bool {
 // shown is the contract of a read of a picture column: a library descriptor is the stored-object descriptor of the
 // picture it names, which is none if the picture is gone.
 func (f *fakeStore) shown(owner string, agent store.Agent) store.Agent {
+	agent.UserID = owner
+
 	if id, library := strings.CutPrefix(agent.Picture, input.LibraryPrefix); library {
 		agent.Picture = ""
 		if token := f.library[owner][id]; token != "" {
@@ -578,7 +645,7 @@ func (f *fakeStore) agent(t *testing.T, id string) store.Agent {
 // stored is a stored agent with the fixture's name and scopes, and no labels.
 func stored(id, name string, createdAt int64, revokedAt *int64) store.Agent {
 	return store.Agent{
-		ID: id, Name: name, Scopes: agents.DefaultScopes().JSON(), RevokedAt: revokedAt, CreatedAt: createdAt,
+		ID: id, UserID: userA, Name: name, Scopes: agents.DefaultScopes().JSON(), RevokedAt: revokedAt, CreatedAt: createdAt,
 		Labels: []string{},
 	}
 }
@@ -838,6 +905,7 @@ func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 // seed puts agents in the store for owner.
 func (r *rig) seed(owner string, agent ...store.Agent) {
 	for _, one := range agent {
+		one.UserID = owner
 		r.store.rows = append(r.store.rows, ownedAgent{owner: owner, agent: one})
 	}
 }
@@ -1019,21 +1087,23 @@ func wantOK(t *testing.T, r *rig, rec *httptest.ResponseRecorder, status int, bo
 }
 
 // agentJSON is the exact JSON of an agent in a response, with no labels.
-func agentJSON(id, name string, createdAt int64, revokedAt *int64) string {
-	return agentJSONWith(id, name, createdAt, revokedAt, "[]")
+func agentJSON(userID, id, name string, createdAt int64, revokedAt *int64) string {
+	return agentJSONWith(userID, id, name, createdAt, revokedAt, "[]")
 }
 
 // agentJSONWith is agentJSON with the JSON text of the labels, such as `["a","b"]`.
-func agentJSONWith(id, name string, createdAt int64, revokedAt *int64, labels string) string {
+func agentJSONWith(userID, id, name string, createdAt int64, revokedAt *int64, labels string) string {
 	if revokedAt != nil {
-		return fmt.Sprintf(`{"id":%q,"name":%q,"scopes":["default:agent"],"appScopes":[],"status":"revoked","revokedAt":%d,`+
+		return fmt.Sprintf(`{"id":%q,"userId":%q,"name":%q,"scopes":["default:agent"],`+
+			`"appScopes":[],"status":"revoked","revokedAt":%d,`+
 			`"createdAt":%d,"labels":%s}`,
-			id, name, *revokedAt, createdAt, labels)
+			id, userID, name, *revokedAt, createdAt, labels)
 	}
 
-	return fmt.Sprintf(`{"id":%q,"name":%q,"scopes":["default:agent"],"appScopes":[],"status":"active",`+
+	return fmt.Sprintf(`{"id":%q,"userId":%q,"name":%q,"scopes":["default:agent"],`+
+		`"appScopes":[],"status":"active",`+
 		`"createdAt":%d,"labels":%s}`,
-		id, name, createdAt, labels)
+		id, userID, name, createdAt, labels)
 }
 
 // wantBadRequest is wantCode for the common case, a 400.

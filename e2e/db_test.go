@@ -49,7 +49,8 @@ func database(t *testing.T) *sql.DB {
 		}
 
 		// D1 enforces foreign keys, so seeds must too.
-		dsn := "file:" + file + "?_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)"
+		dsn := "file:" + file + "?_txlock=immediate" +
+			"&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)"
 
 		dbPool, errDB = sql.Open("sqlite", dsn)
 	})

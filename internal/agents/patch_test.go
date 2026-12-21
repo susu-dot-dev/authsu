@@ -49,7 +49,7 @@ const bodyRevoked = `{"error":{"code":"agent_revoked","message":"the agent is re
 func ok(name string, agent store.Agent, body string, want, after store.Agent) patchCase {
 	return patchCase{
 		name: name, agent: agent, body: body, status: http.StatusOK,
-		want: agentJSONWith(want.ID, want.Name, want.CreatedAt, want.RevokedAt, labelsText(want.Labels)), code: "",
+		want: agentJSONWith(userA, want.ID, want.Name, want.CreatedAt, want.RevokedAt, labelsText(want.Labels)), code: "",
 		after: after,
 	}
 }
@@ -461,7 +461,7 @@ func TestPatchAcceptsTheMostLabelsARequestMay(t *testing.T) {
 
 	rec := rg.as(rg.signIn(userA, roleMember), http.MethodPatch, itemPrefix+agentA1, body)
 
-	wantOK(t, rg, rec, http.StatusOK, agentJSONWith(agentA1, nameAlpha, 100, nil, sortedJSON(all))+"\n")
+	wantOK(t, rg, rec, http.StatusOK, agentJSONWith(userA, agentA1, nameAlpha, 100, nil, sortedJSON(all))+"\n")
 }
 
 // TestPatchStoreFailures: the ways the store fails a patch reach the client
