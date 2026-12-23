@@ -11,32 +11,38 @@
     {
       "name": "user",
       "claims": {
+        "aud": "https://app.susu.dev",
         "id": "11111111-1111-4111-8111-111111111111",
+        "iss": "https://auth.susu.dev",
         "kind": "user",
-        "typ": "authsu.change.v1",
-        "v": 1
+        "typ": "authsu.change",
+        "v": 2
       },
-      "jws": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxVck5aX2ltdmowIiwidHlwIjoiSldUIn0.eyJ0eXAiOiJhdXRoc3UuY2hhbmdlLnYxIiwidiI6MSwia2luZCI6InVzZXIiLCJpZCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSJ9.kOGUBo4740aFLeHpJegFmem0bGf_KHPWldjVjO5h8XFBTxlD3WqCaqJVoPwiuEk94_ge7wPrzCVdplZ9r3IeXyqClc9RWnSpMu-YMKFckGqw_NCeB39EXJ7o3aA9BedmEf-PP1F7EIp7V2XOU6FE2J5ps45SBhuvvMSApGrxJm_YQj3UQEwofMRlmMvKbCyJ4RFK32C4SPjQQwPYBXM4TiG2-XP_CoTOMSYkaa9yZ5zgYVf0LtTx_3THZ6TizNukeo0HNnNtlLuxY9coD60YYUr1N165XiR0V8NkANQGkCKgeGJiKe-wa94R8VFTliC30AhxrspV1ZF7gdkquyxBxQ"
+      "jws": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxVck5aX2ltdmowIiwidHlwIjoiSldUIn0.eyJ0eXAiOiJhdXRoc3UuY2hhbmdlIiwidiI6MiwiaXNzIjoiaHR0cHM6Ly9hdXRoLnN1c3UuZGV2IiwiYXVkIjoiaHR0cHM6Ly9hcHAuc3VzdS5kZXYiLCJraW5kIjoidXNlciIsImlkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0.FZhHXxO5_tWazznTOiuQiaVXnJWqHHfF8LDxTI5CSVbp7v2pJEDkjgS5wUA54YleUIFuZC2_twZhvqNpOMIRekahEa39hNB-Zp2FqVWYhm7UcPNDZwMatN8CASYBZvj8rRmJ1-0A11L-r-BHA1au_DT3R6xgyTvrWyoI5DXkeg5cPcKXsL-y4khJytPz_8SGVHzF4nF0hMF3txoe6bGT8X7ylROvw9WTboI_0P1EJvkhMxDq3XC3PhEx359mtRATSyDTTAucoAWmWsK1Xh86hWZrQaauy3Bzn2eHWYmC7linrKYfVB6nPXKz-CSw30gYVcxs42JpwpMOAPjIGOpplw"
     },
     {
       "name": "agent",
       "claims": {
+        "aud": "https://app.susu.dev",
         "id": "33333333-3333-4333-8333-333333333333",
+        "iss": "https://auth.susu.dev",
         "kind": "agent",
-        "typ": "authsu.change.v1",
-        "v": 1
+        "typ": "authsu.change",
+        "v": 2
       },
-      "jws": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxVck5aX2ltdmowIiwidHlwIjoiSldUIn0.eyJ0eXAiOiJhdXRoc3UuY2hhbmdlLnYxIiwidiI6MSwia2luZCI6ImFnZW50IiwiaWQiOiIzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMifQ.umRynN0kx7NHUm9eS7-Z8oOX53mXzRe6JNk0p4ZdGX42h6s6GsFCATnFWVuFNRqucxlDvaBgsDCv7uonNDbqSZLC7QSvnYQHXzIOBYwRIfe8buC16kfRHa_7IGZ9HJHhIzS3D_GOaqaRFfxDTrP711g0gPy2w1Uv30MecSnpgrnCUiG6XRnrmU3zfxWyo39-X0zDUHk4imZ3jE74nNH68NWK_u5wqr3RvwbGTU613QO-GfG9hBrut9Xi3vtt0KJa59Hd8zYmu6XyIU_5cOrotqvqA-BxwyGHzu7nharoKRNwB8rU6GppZP-XbRAZmpHqz1JiZ1Eb0_cPjK2DJd1F3g"
+      "jws": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxVck5aX2ltdmowIiwidHlwIjoiSldUIn0.eyJ0eXAiOiJhdXRoc3UuY2hhbmdlIiwidiI6MiwiaXNzIjoiaHR0cHM6Ly9hdXRoLnN1c3UuZGV2IiwiYXVkIjoiaHR0cHM6Ly9hcHAuc3VzdS5kZXYiLCJraW5kIjoiYWdlbnQiLCJpZCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyJ9.kyUEe9m2wwM8LAVHR9f8HLLMqKi71pyuwe_OwE3-KHbCcpY8mZVFJ8VTQ544G2mnegVZjnYwrVW1kYdKvug1r9SbG037-9-VCjgwrHXGE7oyCSp7T6sGJClcy_m6r9p5VrjqJby3ikoiKgoWC83uEmXgSuVapQmMXdx8ljxq-lIQQ3GIklkHVMNQhorvjo4m0GBw1eaAPoySdbvZy9Xb94AVQqY5IIYwmlF2Jk9tcaMVsHIUNkKS5nW6iLqV_W1KqbQoZJRN1r351jytCIRJihW-6s2pfm1UFWg0_fX1GfRcP0kFkeulrb3XYi2YE2F_F79gI9AvYiO57OlxmRN2Ow"
     },
     {
       "name": "org",
       "claims": {
+        "aud": "https://app.susu.dev",
         "id": "22222222-2222-4222-8222-222222222222",
+        "iss": "https://auth.susu.dev",
         "kind": "org",
-        "typ": "authsu.change.v1",
-        "v": 1
+        "typ": "authsu.change",
+        "v": 2
       },
-      "jws": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxVck5aX2ltdmowIiwidHlwIjoiSldUIn0.eyJ0eXAiOiJhdXRoc3UuY2hhbmdlLnYxIiwidiI6MSwia2luZCI6Im9yZyIsImlkIjoiMjIyMjIyMjItMjIyMi00MjIyLTgyMjItMjIyMjIyMjIyMjIyIn0.D9Q5kfdopR9GdTpQe6OZoMQI90Lt2pQZmvgPmRVTRljX7aeS7XWTsSr50Yuj_4HDTLfANz9wWEyMAlQEKF8ASMK-UyFk9ZEc-utmfffo_qidN5ZGhWzGCpBW3F27jObcKeaW-DTB5m8WDgntMu6g5ghZyqurC_3ZkqrAGilYvyCXrHwZ6GaZkE7MgAxWI-D4088v0O9qKcO3YTn-SCMKQBvWfc8Hxh5YFOP5E6jxv91bYZBmqjDo4cVJLLLBEPtxdExehL_oUg3_E5FLWaXWuyjH1Y-B-sEiIq06DiGPRcSMk73I4HTI9aw3tNZ613GquT38GZmAMVzn69ViX3YXCw"
+      "jws": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxVck5aX2ltdmowIiwidHlwIjoiSldUIn0.eyJ0eXAiOiJhdXRoc3UuY2hhbmdlIiwidiI6MiwiaXNzIjoiaHR0cHM6Ly9hdXRoLnN1c3UuZGV2IiwiYXVkIjoiaHR0cHM6Ly9hcHAuc3VzdS5kZXYiLCJraW5kIjoib3JnIiwiaWQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIifQ.FouRiSsrtyq35-W8Ea_NTY5ZXdHnhQkDeSzIrMn8HVzz_wASviyvN3eF-gxjXyMPyt7CUOsyR-rFw9Hu2ykRkUlNkN68W3-_Mad5IPjRApdmp8a_NmFsf63rx-V0F_MzA7AiqDZub4zFkyVLLAOwcQgvY0xpo7DPw7NNQP44uopxfMwRVq5NJ8h8qLW0NmuLv3ArXP1Q-lcGZLAUF7zyXTQlMjobBl4vpltGu1renaDEzfETWNlBTuWAnHFpeuLBdMt9MpNHaAQ2jIUkRk_KmaB0CK7NpHrrbUU1VIaEMqEZRNJc_34NcQLnGcwYpAiEgv5iglyNe1C-Pb3Xjy66VA"
     }
   ]
 }

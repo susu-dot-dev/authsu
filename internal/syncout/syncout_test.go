@@ -42,7 +42,10 @@ func TestSendDeliversTheSubjectsMarkerAndClearsIt(t *testing.T) {
 	}
 
 	claims := claimsOf(t, h.queue.bodies[0])
-	want := map[string]any{"typ": syncout.Type, "v": 1.0, "kind": syncout.KindUser, "id": userID}
+	want := map[string]any{
+		"typ": syncout.Type, "v": 2.0, "iss": testIssuer, "aud": testAudience,
+		"kind": syncout.KindUser, "id": userID,
+	}
 
 	if len(claims) != len(want) {
 		t.Errorf("claims %v, want exactly %v", claims, want)
@@ -70,7 +73,7 @@ func TestMessageCarriesNoMarkerAndNoState(t *testing.T) {
 
 	for _, name := range []string{
 		"version", "profile", "name", "picture", "revoked", "deleted", "ownerId", "orgId", "seq", "marker", "sentAt",
-		"iss", "aud", "sub", "exp", "iat", "nonce", "email", "role", "secret", "created_at",
+		"sub", "exp", "iat", "nonce", "email", "role", "secret", "created_at",
 	} {
 		if _, found := claims[name]; found {
 			t.Errorf("claim %q must never be sent", name)
@@ -144,15 +147,24 @@ func TestFailuresLeaveTheMarkerPendingAndAreLogged(t *testing.T) {
 		outbox func(*fakeOutbox)
 		queue  func(*fakeQueue)
 		deps   func(*syncout.Deps)
+		cause  error
 	}{
-		"queue rejects": {queue: func(q *fakeQueue) { q.fail = func(string) error { return errBoom } }},
-		"clear fails":   {outbox: func(o *fakeOutbox) { o.clearErr = errBoom }},
+		"queue rejects": {
+			queue: func(q *fakeQueue) { q.fail = func(string) error { return errBoom } }, cause: errBoom,
+		},
+		"clear fails": {outbox: func(o *fakeOutbox) { o.clearErr = errBoom }, cause: errBoom},
 		"signer fails to load": {deps: func(d *syncout.Deps) {
 			d.Sign = func() (syncout.Signer, error) { return nil, errBoom }
+		}, cause: errBoom},
+		"issuer and audience fail to load": {deps: func(d *syncout.Deps) {
+			d.IssuerAudience = func() (string, string, error) { return "", "", errBoom }
+		}, cause: errBoom},
+		"issuer and audience are empty": {deps: func(d *syncout.Deps) {
+			d.IssuerAudience = func() (string, string, error) { return "", "", nil }
 		}},
 		"signing fails": {deps: func(d *syncout.Deps) {
 			d.Sign = signerOf(func(any) (string, error) { return "", errBoom })
-		}},
+		}, cause: errBoom},
 	}
 
 	for name, arrange := range cases {
@@ -179,7 +191,7 @@ func TestFailuresLeaveTheMarkerPendingAndAreLogged(t *testing.T) {
 				t.Error("a failed marker must stay pending")
 			}
 
-			if len(h.log.errs) != 1 || !errors.Is(h.log.errs[0], errBoom) {
+			if len(h.log.errs) != 1 || (arrange.cause != nil && !errors.Is(h.log.errs[0], arrange.cause)) {
 				t.Errorf("logged %v", h.log.errs)
 			}
 		})
@@ -612,17 +624,19 @@ func TestNewDispatcherRefusesMissingDependencies(t *testing.T) {
 	good := func() syncout.Deps {
 		return syncout.Deps{
 			Outbox: newOutbox(), Queue: &fakeQueue{}, Sign: signerOf(func(any) (string, error) { return "", nil }),
-			Log: func(error) {}, Batch: 1, MaxIOFailures: 1,
+			IssuerAudience: func() (string, string, error) { return testIssuer, testAudience, nil },
+			Log:            func(error) {}, Batch: 1, MaxIOFailures: 1,
 		}
 	}
 
 	cases := map[string]func(*syncout.Deps){
-		"Outbox":        func(d *syncout.Deps) { d.Outbox = nil },
-		"Queue":         func(d *syncout.Deps) { d.Queue = nil },
-		"Sign":          func(d *syncout.Deps) { d.Sign = nil },
-		"Log":           func(d *syncout.Deps) { d.Log = nil },
-		"Batch":         func(d *syncout.Deps) { d.Batch = 0 },
-		"MaxIOFailures": func(d *syncout.Deps) { d.MaxIOFailures = 0 },
+		"Outbox":         func(d *syncout.Deps) { d.Outbox = nil },
+		"Queue":          func(d *syncout.Deps) { d.Queue = nil },
+		"Sign":           func(d *syncout.Deps) { d.Sign = nil },
+		"IssuerAudience": func(d *syncout.Deps) { d.IssuerAudience = nil },
+		"Log":            func(d *syncout.Deps) { d.Log = nil },
+		"Batch":          func(d *syncout.Deps) { d.Batch = 0 },
+		"MaxIOFailures":  func(d *syncout.Deps) { d.MaxIOFailures = 0 },
 	}
 
 	for name, breakIt := range cases {

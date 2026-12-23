@@ -25,6 +25,11 @@ import (
 
 var errBoom = errors.New("boom")
 
+const (
+	testIssuer   = "https://auth.susu.dev"
+	testAudience = "https://app.susu.dev"
+)
+
 // signingKey is made once per test run: generating an RSA key is slow.
 //
 //nolint:gochecknoglobals // one key shared by every test
@@ -291,6 +296,7 @@ func newHarness(t *testing.T, outbox *fakeOutbox, mutate func(*syncout.Deps)) ha
 
 	deps := syncout.Deps{
 		Outbox: outbox, Queue: h.queue, Sign: realSigner(t), Log: h.log.log, Batch: 10, MaxIOFailures: 3,
+		IssuerAudience: func() (string, string, error) { return testIssuer, testAudience, nil },
 	}
 
 	if mutate != nil {

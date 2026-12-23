@@ -171,13 +171,15 @@ func assertConsumerChecks(t *testing.T, name string, jwk config.JWK, verified ve
 		t.Errorf("%s: header %v", name, verified.Header)
 	}
 
-	if verified.Claims["typ"] != "authsu.change.v1" || verified.Claims["v"] != 1.0 {
-		t.Errorf("%s: typ %v v %v", name, verified.Claims["typ"], verified.Claims["v"])
+	if verified.Claims["typ"] != "authsu.change" || verified.Claims["v"] != 2.0 ||
+		verified.Claims["iss"] != testIssuer || verified.Claims["aud"] != testAudience {
+		t.Errorf("%s: typ %v v %v iss %v aud %v", name,
+			verified.Claims["typ"], verified.Claims["v"], verified.Claims["iss"], verified.Claims["aud"])
 	}
 
 	for claim := range verified.Claims {
 		switch claim {
-		case "typ", "v", "kind", "id":
+		case "typ", "v", "iss", "aud", "kind", "id":
 		default:
 			t.Errorf("%s: claim %q is not part of the contract", name, claim)
 		}
