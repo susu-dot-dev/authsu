@@ -15,10 +15,10 @@
         "id": "11111111-1111-4111-8111-111111111111",
         "iss": "https://auth.susu.dev",
         "kind": "user",
-        "typ": "authsu.change.v1",
-        "v": 1
+        "typ": "authsu.change",
+        "v": 2
       },
-      "jws": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxVck5aX2ltdmowIiwidHlwIjoiSldUIn0.eyJ0eXAiOiJhdXRoc3UuY2hhbmdlLnYxIiwidiI6MSwiaXNzIjoiaHR0cHM6Ly9hdXRoLnN1c3UuZGV2IiwiYXVkIjoiaHR0cHM6Ly9hcHAuc3VzdS5kZXYiLCJraW5kIjoidXNlciIsImlkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0.QvAr0LY8XlmhiCeBU6YONQEfdjx7ashXB6JtwzJN4NQvGy1Vn5w1x79mSjYjrdQ9pYpqFQ5AqIt2o05PtlE6otDPOmHNKTX9TehEVDjPNoqpX3yCmgHaIIdXgbhVNPOlAbka-lqRkPwjrG8HwebFgQ5rdBQeumDMr0IC3MU1m3hFqt0cR5fCwxJBAgvyrKlm4wg48U0Kf9AeN27XDSPZIgdcnPQKdFEh6jJvu2xB9pSR-gvI_BfJ6fSVnvkaXAMgoc0-cpkNkOkirKozhih61iWKSWWgV4H1w10jiPq5mQGp3Ldv_UV8vj24y_i8YSbZ9MJ_kgglTkCHjnTx9XkTmg"
+      "jws": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxVck5aX2ltdmowIiwidHlwIjoiSldUIn0.eyJ0eXAiOiJhdXRoc3UuY2hhbmdlIiwidiI6MiwiaXNzIjoiaHR0cHM6Ly9hdXRoLnN1c3UuZGV2IiwiYXVkIjoiaHR0cHM6Ly9hcHAuc3VzdS5kZXYiLCJraW5kIjoidXNlciIsImlkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIn0.FZhHXxO5_tWazznTOiuQiaVXnJWqHHfF8LDxTI5CSVbp7v2pJEDkjgS5wUA54YleUIFuZC2_twZhvqNpOMIRekahEa39hNB-Zp2FqVWYhm7UcPNDZwMatN8CASYBZvj8rRmJ1-0A11L-r-BHA1au_DT3R6xgyTvrWyoI5DXkeg5cPcKXsL-y4khJytPz_8SGVHzF4nF0hMF3txoe6bGT8X7ylROvw9WTboI_0P1EJvkhMxDq3XC3PhEx359mtRATSyDTTAucoAWmWsK1Xh86hWZrQaauy3Bzn2eHWYmC7linrKYfVB6nPXKz-CSw30gYVcxs42JpwpMOAPjIGOpplw"
     },
     {
       "name": "agent",
@@ -27,10 +27,10 @@
         "id": "33333333-3333-4333-8333-333333333333",
         "iss": "https://auth.susu.dev",
         "kind": "agent",
-        "typ": "authsu.change.v1",
-        "v": 1
+        "typ": "authsu.change",
+        "v": 2
       },
-      "jws": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxVck5aX2ltdmowIiwidHlwIjoiSldUIn0.eyJ0eXAiOiJhdXRoc3UuY2hhbmdlLnYxIiwidiI6MSwiaXNzIjoiaHR0cHM6Ly9hdXRoLnN1c3UuZGV2IiwiYXVkIjoiaHR0cHM6Ly9hcHAuc3VzdS5kZXYiLCJraW5kIjoiYWdlbnQiLCJpZCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyJ9.gutijTClE8A6i_7YVgGhdSnLxrXdj1xBmyHhrm72E0TdDz11AIxJTZ4zSwZtptjSuM5wtnBDMdEsm3QXwFWDJzL_ICwgSTR65EfgpXbvB_fYJN-b1yIKW4ccTYarwjPCrbMg3xpYnRIk3GDZDJ-dLBDYJmtZHJ-5iKRbCaJOLvDLVaJ_HQJFWfcO6m1B--qfZTJHHft1VdFJ7CmmNC5ZAUAA9UbuPI6gy7HUCh5ya9aXCXiR2fKlRump9fG8l-Y4PBIZpxFT7rTVxVAN31oinvulyDF6Ni_GYCanxLGo2LBVpe6slCeERuHZm08miVoAx0v2j6uJQhpqtb4iqIzGdg"
+      "jws": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxVck5aX2ltdmowIiwidHlwIjoiSldUIn0.eyJ0eXAiOiJhdXRoc3UuY2hhbmdlIiwidiI6MiwiaXNzIjoiaHR0cHM6Ly9hdXRoLnN1c3UuZGV2IiwiYXVkIjoiaHR0cHM6Ly9hcHAuc3VzdS5kZXYiLCJraW5kIjoiYWdlbnQiLCJpZCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyJ9.kyUEe9m2wwM8LAVHR9f8HLLMqKi71pyuwe_OwE3-KHbCcpY8mZVFJ8VTQ544G2mnegVZjnYwrVW1kYdKvug1r9SbG037-9-VCjgwrHXGE7oyCSp7T6sGJClcy_m6r9p5VrjqJby3ikoiKgoWC83uEmXgSuVapQmMXdx8ljxq-lIQQ3GIklkHVMNQhorvjo4m0GBw1eaAPoySdbvZy9Xb94AVQqY5IIYwmlF2Jk9tcaMVsHIUNkKS5nW6iLqV_W1KqbQoZJRN1r351jytCIRJihW-6s2pfm1UFWg0_fX1GfRcP0kFkeulrb3XYi2YE2F_F79gI9AvYiO57OlxmRN2Ow"
     },
     {
       "name": "org",
@@ -39,10 +39,10 @@
         "id": "22222222-2222-4222-8222-222222222222",
         "iss": "https://auth.susu.dev",
         "kind": "org",
-        "typ": "authsu.change.v1",
-        "v": 1
+        "typ": "authsu.change",
+        "v": 2
       },
-      "jws": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxVck5aX2ltdmowIiwidHlwIjoiSldUIn0.eyJ0eXAiOiJhdXRoc3UuY2hhbmdlLnYxIiwidiI6MSwiaXNzIjoiaHR0cHM6Ly9hdXRoLnN1c3UuZGV2IiwiYXVkIjoiaHR0cHM6Ly9hcHAuc3VzdS5kZXYiLCJraW5kIjoib3JnIiwiaWQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIifQ.JLMS4eHv_6VzIYVvdAtZCTewWRDsF1SZj8g1MGrqDlLTv3EvGMgYbVtC-Hi3Qf5mX0L-WG8ezarH9KMhBF54sCMrHkksmIKgwVadCjD6wr58SToDYX9bsdzsHGhjen6JSpdr86LRRcDHkVXi2VVwfL7kdS039ABYw0JxKGpjmrGfVmHHDB0WKYJGb_xXxDc17Y9wtGvJL6Rav40tm13BC40u_X3iFw4II9vlCNpjMOVJnIdr1C43fVAMLRskHm1bbYJgAILvUgXAK2vw4ca1QMhjNDw-qpo83uwN1AgA0lO8VKOtrB-tCMSkPfgEOlfNtNFUJ0rS2pHmBtl7f0gOTg"
+      "jws": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxVck5aX2ltdmowIiwidHlwIjoiSldUIn0.eyJ0eXAiOiJhdXRoc3UuY2hhbmdlIiwidiI6MiwiaXNzIjoiaHR0cHM6Ly9hdXRoLnN1c3UuZGV2IiwiYXVkIjoiaHR0cHM6Ly9hcHAuc3VzdS5kZXYiLCJraW5kIjoib3JnIiwiaWQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIifQ.FouRiSsrtyq35-W8Ea_NTY5ZXdHnhQkDeSzIrMn8HVzz_wASviyvN3eF-gxjXyMPyt7CUOsyR-rFw9Hu2ykRkUlNkN68W3-_Mad5IPjRApdmp8a_NmFsf63rx-V0F_MzA7AiqDZub4zFkyVLLAOwcQgvY0xpo7DPw7NNQP44uopxfMwRVq5NJ8h8qLW0NmuLv3ArXP1Q-lcGZLAUF7zyXTQlMjobBl4vpltGu1renaDEzfETWNlBTuWAnHFpeuLBdMt9MpNHaAQ2jIUkRk_KmaB0CK7NpHrrbUU1VIaEMqEZRNJc_34NcQLnGcwYpAiEgv5iglyNe1C-Pb3Xjy66VA"
     }
   ]
 }

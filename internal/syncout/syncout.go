@@ -12,12 +12,12 @@ import (
 	"fmt"
 )
 
-// Version is the "v" claim of every message of this contract.
-const Version = 1
+// Version is the schema version in the "v" claim of every message of this contract.
+const Version = 2
 
 // Type is the "typ" claim of every message. It separates these messages from the ID tokens and other JWTs the same
 // key signs, so a receiver must check it before trusting a message.
-const Type = "authsu.change.v1"
+const Type = "authsu.change"
 
 // The values of a message's "kind" claim.
 const (

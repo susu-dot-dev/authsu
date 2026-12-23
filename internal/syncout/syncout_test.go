@@ -43,7 +43,7 @@ func TestSendDeliversTheSubjectsMarkerAndClearsIt(t *testing.T) {
 
 	claims := claimsOf(t, h.queue.bodies[0])
 	want := map[string]any{
-		"typ": syncout.Type, "v": 1.0, "iss": testIssuer, "aud": testAudience,
+		"typ": syncout.Type, "v": 2.0, "iss": testIssuer, "aud": testAudience,
 		"kind": syncout.KindUser, "id": userID,
 	}
 
