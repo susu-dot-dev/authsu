@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
+	"github.com/susu-dot-dev/authsu/internal/audience"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/jws"
@@ -63,6 +64,14 @@ func (p pendingStore) Clear(ctx context.Context, marker syncout.Marker) (bool, e
 func newDispatcher(platform Platform, db *store.Store) *syncout.Dispatcher {
 	return syncout.NewDispatcher(syncout.Deps{
 		Outbox: pendingStore{db: db}, Queue: platform.Queue, Sign: signerFor(platform.Getenv), Log: logSync(platform),
+		IssuerAudience: func() (string, string, error) {
+			api, err := config.ParseOrigin(platform.Getenv(config.VarAPIOrigin))
+			if err != nil {
+				return "", "", fmt.Errorf("parse API origin: %w", err)
+			}
+
+			return api.String, audience.Select(api.String).App().String(), nil
+		},
 		Batch: syncBatch, MaxIOFailures: syncIOFailures,
 	})
 }

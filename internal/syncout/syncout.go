@@ -1,5 +1,5 @@
 // Package syncout tells another service that a profile changed. It sends an invalidation signal, never state: a
-// signed message names the subject (kind and id) and nothing else, and the receiver fetches whatever it needs.
+// signed message names the issuer, recipient and subject, and the receiver fetches whatever it needs.
 //
 // A change leaves one pending marker per subject. A sender reads the marker, sends, and clears exactly the marker it
 // read, so a change made meanwhile (which replaces the marker) stays pending. Delivery is at least once and
@@ -26,15 +26,17 @@ const (
 	KindOrg   = "org"
 )
 
-// Message is the claim set of a signed message: the subject that changed, nothing more. Besides the protocol version
-// "v" it carries no profile, no version of the subject, no marker, no timestamp and no secret, and no iss, aud, sub
-// or exp, so it cannot pass as an ID token.
+// Message is the claim set of a signed message: the intended recipient and subject that changed, nothing more. It
+// carries no profile, no version of the subject, no marker, no timestamp and no secret, or identity-token claims.
 type Message struct {
 	// Typ is always [Type].
 	Typ string `json:"typ"`
 
 	// V is always [Version].
 	V int `json:"v"`
+
+	Iss string `json:"iss"`
+	Aud string `json:"aud"`
 
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
@@ -75,11 +77,15 @@ type Signer func(claims any) (string, error)
 // leaves every marker of the pass pending.
 type SignerFor func() (Signer, error)
 
+// IssuerAudience resolves the issuer and intended recipient for one pass.
+type IssuerAudience func() (issuer, audience string, err error)
+
 // Deps are the collaborators of a Dispatcher. All are required.
 type Deps struct {
-	Outbox Outbox
-	Queue  Queue
-	Sign   SignerFor
+	Outbox         Outbox
+	Queue          Queue
+	Sign           SignerFor
+	IssuerAudience IssuerAudience
 
 	// Log records a failure the dispatcher absorbed.
 	Log func(error)
@@ -106,6 +112,8 @@ func NewDispatcher(deps Deps) *Dispatcher {
 		panic("syncout: Deps.Queue is required")
 	case deps.Sign == nil:
 		panic("syncout: Deps.Sign is required")
+	case deps.IssuerAudience == nil:
+		panic("syncout: Deps.IssuerAudience is required")
 	case deps.Log == nil:
 		panic("syncout: Deps.Log is required")
 	case deps.Batch < 1:
@@ -170,11 +178,15 @@ func (d *Dispatcher) Drain(ctx context.Context) Stats {
 
 // pass is the state of one Send or Drain: its statistics and its signer, obtained at the first marker that needs it.
 type pass struct {
-	d      *Dispatcher
-	stats  Stats
-	signer Signer
-	err    error
-	loaded bool
+	d              *Dispatcher
+	stats          Stats
+	signer         Signer
+	err            error
+	loaded         bool
+	identityLoaded bool
+	issuer         string
+	audience       string
+	identityErr    error
 
 	// ioFailures is how many failures of the queue, the outbox or the signer have come in a row.
 	ioFailures int
@@ -226,6 +238,22 @@ func (p *pass) sign(claims any) (string, error) {
 	return p.signer(claims)
 }
 
+func (p *pass) resolveIssuerAudience() (string, string, error) {
+	if !p.identityLoaded {
+		p.issuer, p.audience, p.identityErr = p.d.deps.IssuerAudience()
+		p.identityLoaded = true
+	}
+
+	if p.identityErr != nil {
+		return "", "", fmt.Errorf("resolve issuer and audience: %w", p.identityErr)
+	}
+	if p.issuer == "" || p.audience == "" {
+		return "", "", errEmptyIssuerAudience
+	}
+
+	return p.issuer, p.audience, nil
+}
+
 // deliver signs, sends and clears one marker. It reports whether this pass cleared it.
 func (p *pass) deliver(ctx context.Context, marker Marker) (bool, error) {
 	err := checkMarker(marker)
@@ -233,7 +261,14 @@ func (p *pass) deliver(ctx context.Context, marker Marker) (bool, error) {
 		return false, err
 	}
 
-	body, err := p.sign(Message{Typ: Type, V: Version, Kind: marker.Kind, ID: marker.ID})
+	issuer, audience, err := p.resolveIssuerAudience()
+	if err != nil {
+		return false, fmt.Errorf("syncout: %w", err)
+	}
+
+	body, err := p.sign(Message{
+		Typ: Type, V: Version, Iss: issuer, Aud: audience, Kind: marker.Kind, ID: marker.ID,
+	})
 	if err != nil {
 		return false, fmt.Errorf("syncout: sign %s %s: %w", marker.Kind, marker.ID, err)
 	}
@@ -254,6 +289,8 @@ func (p *pass) deliver(ctx context.Context, marker Marker) (bool, error) {
 // ErrMarker means a marker cannot be a message. It is a defect of the stored data, not of the services around it, so
 // the marker stays pending and is logged on every pass.
 var ErrMarker = errors.New("syncout: marker is not a valid subject")
+
+var errEmptyIssuerAudience = errors.New("issuer and audience are empty")
 
 func checkMarker(marker Marker) error {
 	switch {

@@ -3,12 +3,16 @@ package app_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/susu-dot-dev/authsu/internal/app"
+	"github.com/susu-dot-dev/authsu/internal/audience"
+	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -57,6 +61,7 @@ func TestScheduledDeliversWhatIsPending(t *testing.T) {
 	if len(queue.bodies) != 1 || strings.Count(queue.bodies[0], ".") != 2 {
 		t.Fatalf("bodies = %v", queue.bodies)
 	}
+	assertSyncIdentity(t, queue.bodies[0], apiOrigin, audience.ProductionApp)
 
 	if h.exec.callCount() != 2 || len(h.logged) != 0 {
 		t.Errorf("Exec calls = %d, logged %v", h.exec.callCount(), h.logged)
@@ -78,6 +83,61 @@ func TestScheduledUsesBoundedRead(t *testing.T) {
 	if got := h.exec.calls[0][0].Args[1]; got != int64(20) {
 		t.Errorf("pending limit = %v, want 20", got)
 	}
+}
+
+func TestScheduledUsesDevelopmentSyncAudience(t *testing.T) {
+	t.Parallel()
+
+	queue := &fakeQueue{}
+	h := &harness{t: t, exec: &fakeExec{t: t, script: []step{
+		{match: pendingQuery, results: rows(pendingRow(5, "org", orgID))},
+		{match: clearQuery, results: []store.Result{{Changes: 1}}},
+	}}}
+	env := fullEnv()
+	env[config.VarAPIOrigin] = "http://localhost:8787"
+	platform := platformFor(h, queue)
+	platform.Getenv = getenv(env)
+
+	err := app.New(platform).Scheduled(context.Background())
+	if err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if len(queue.bodies) != 1 {
+		t.Fatalf("bodies = %d, want one", len(queue.bodies))
+	}
+
+	assertSyncIdentity(t, queue.bodies[0], "http://localhost:8787", audience.DevelopmentApp)
+}
+
+func assertSyncIdentity(t *testing.T, body, issuer, audience string) {
+	t.Helper()
+
+	claims := syncClaims(t, body)
+	if claims["iss"] != issuer || claims["aud"] != audience {
+		t.Errorf("sync claims iss %v aud %v", claims["iss"], claims["aud"])
+	}
+}
+
+func syncClaims(t *testing.T, body string) map[string]any {
+	t.Helper()
+
+	parts := strings.Split(body, ".")
+	if len(parts) != 3 {
+		t.Fatalf("body has %d JWS parts", len(parts))
+	}
+
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode claims: %v", err)
+	}
+
+	var claims map[string]any
+	err = json.Unmarshal(payload, &claims)
+	if err != nil {
+		t.Fatalf("parse claims: %v", err)
+	}
+
+	return claims
 }
 
 // TestScheduledReportsFailuresAndKeepsMarkersPending: a queue that refuses is an error of the tick, which records
@@ -115,11 +175,31 @@ func TestScheduledWithoutTheSigningKey(t *testing.T) {
 	}}}
 
 	platform := platformFor(h, queue)
-	platform.Getenv = getenv(map[string]string{})
+	env := fullEnv()
+	delete(env, config.SecretOAuthSigningKey)
+	platform.Getenv = getenv(env)
 
 	err := app.New(platform).Scheduled(context.Background())
 	if !errors.Is(err, app.ErrSyncFailed) || len(queue.bodies) != 0 || cleared(h.exec) {
 		t.Errorf("tick = %v, bodies %d", err, len(queue.bodies))
+	}
+}
+
+func TestScheduledWithoutAPIOriginLeavesMarkerPending(t *testing.T) {
+	t.Parallel()
+
+	queue := &fakeQueue{}
+	h := &harness{t: t, exec: &fakeExec{t: t, script: []step{
+		{match: pendingQuery, results: rows(pendingRow(5, "org", orgID))},
+	}}}
+	env := fullEnv()
+	delete(env, config.VarAPIOrigin)
+	platform := platformFor(h, queue)
+	platform.Getenv = getenv(env)
+
+	err := app.New(platform).Scheduled(context.Background())
+	if !errors.Is(err, app.ErrSyncFailed) || len(queue.bodies) != 0 || cleared(h.exec) {
+		t.Errorf("tick = %v, bodies %d, cleared %v", err, len(queue.bodies), cleared(h.exec))
 	}
 }
 
