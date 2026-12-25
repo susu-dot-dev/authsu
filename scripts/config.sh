@@ -20,8 +20,9 @@
 #   config.sh set-app-client-secret --local
 #                                      write it to .dev.vars instead of Cloudflare
 #   config.sh setup-local              create .dev.vars with AUTH_HMAC_SECRET,
-#                                      OAUTH_SIGNING_KEY, FIRST_RUN_SECRET and
-#                                      APP_CLIENT_SECRET, unless it already exists
+#                                      OAUTH_SIGNING_KEY, FIRST_RUN_SECRET,
+#                                      APP_CLIENT_SECRET and default
+#                                      SYNC_WEBHOOK_URL, unless it already exists
 #
 # A secret is never put on a command line (where `ps` shows it) or written to
 # disk unless --local says so. OAUTH_SIGNING_KEY is base64url (no padding) PKCS#8
@@ -42,6 +43,8 @@ SECRET=AUTH_HMAC_SECRET
 SIGNING_KEY=OAUTH_SIGNING_KEY
 FIRST_RUN=FIRST_RUN_SECRET
 APP_CLIENT=APP_CLIENT_SECRET
+SYNC_WEBHOOK=SYNC_WEBHOOK_URL
+DEFAULT_SYNC_WEBHOOK_URL=http://localhost:9894/dev/authsu-sync
 VARS=(API_ORIGIN UI_ORIGIN)
 
 # Must match registration.MinSecretLen.
@@ -173,6 +176,11 @@ cmd_get() {
       echo "Local dev ($DEV_VARS): $SIGNING_KEY set"
     else
       echo "Local dev ($DEV_VARS): $SIGNING_KEY missing (make config-set-signing-key ARGS=--local)"
+    fi
+    if grep -q -E "^$SYNC_WEBHOOK=.+" "$DEV_VARS"; then
+      echo "Local dev ($DEV_VARS): $SYNC_WEBHOOK set (local dev queue relay enabled)"
+    else
+      echo "Local dev ($DEV_VARS): $SYNC_WEBHOOK not set (relay disabled; default: $DEFAULT_SYNC_WEBHOOK_URL)"
     fi
   else
     echo "Local dev ($DEV_VARS): not present (make config-set-secret ARGS=--local)"
@@ -360,6 +368,11 @@ cmd_setup_local() {
       echo "It has no $SIGNING_KEY, which the Worker needs: make config-set-signing-key ARGS=--local"
     grep -q -E "^$APP_CLIENT=" "$DEV_VARS" ||
       echo "It has no $APP_CLIENT, which the token exchange and introspection need: make config-set-app-client-secret ARGS=--local"
+    if ! grep -q -E "^#?[[:space:]]*$SYNC_WEBHOOK=" "$DEV_VARS"; then
+      [ -z "$(tail -c1 "$DEV_VARS")" ] || printf '\n' >>"$DEV_VARS"
+      printf '%s=%s\n' "$SYNC_WEBHOOK" "$DEFAULT_SYNC_WEBHOOK_URL" >>"$DEV_VARS"
+      echo "Added default $SYNC_WEBHOOK to $DEV_VARS."
+    fi
     return
   fi
 
@@ -371,9 +384,10 @@ cmd_setup_local() {
   [ "${#key}" -ge "$MIN_SIGNING_KEY_LEN" ] || die "openssl did not produce a signing key"
 
   umask 077
-  printf '%s=%s\n%s=%s\n%s=%s\n%s=%s\n' "$SECRET" "$hmac" "$SIGNING_KEY" "$key" FIRST_RUN_SECRET "$first" \
-    "$APP_CLIENT" "$app" >"$DEV_VARS"
-  echo "$DEV_VARS created (git-ignored) with $SECRET, $SIGNING_KEY, FIRST_RUN_SECRET and $APP_CLIENT."
+  printf '%s=%s\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n' \
+    "$SECRET" "$hmac" "$SIGNING_KEY" "$key" FIRST_RUN_SECRET "$first" \
+    "$APP_CLIENT" "$app" "$SYNC_WEBHOOK" "$DEFAULT_SYNC_WEBHOOK_URL" >"$DEV_VARS"
+  echo "$DEV_VARS created (git-ignored) with $SECRET, $SIGNING_KEY, FIRST_RUN_SECRET, $APP_CLIENT and default $SYNC_WEBHOOK."
 }
 
 main() {

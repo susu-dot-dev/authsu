@@ -6,10 +6,15 @@ SHELL := /bin/bash
 include tools.env
 
 DEV_STATE := .wrangler/state
+DEV_VARS  := .dev.vars
 # --var overrides the origins in wrangler.jsonc; see docs/runbook.md.
 DEV_PORT := 8787
 DEV_UI_PORT := 3000
 DEV_ORIGIN_VARS := --var API_ORIGIN:http://localhost:$(DEV_PORT) --var UI_ORIGIN:http://localhost:$(DEV_UI_PORT)
+SYNC_RELAY_DIR := scripts/sync-relay
+ifneq ($(origin SYNC_WEBHOOK_URL),undefined)
+export SYNC_WEBHOOK_URL
+endif
 
 E2E_STATE := .wrangler/e2e-state
 
@@ -128,9 +133,23 @@ migrate-local: ## Apply D1 migrations to the local dev database
 db-reset: ## Delete local dev database state
 	rm -rf $(DEV_STATE)
 
+# Wrangler only applies --var to the primary Worker, so the relay target is written to scripts/sync-relay/.dev.vars.
 .PHONY: dev
-dev: migrate-local ## Run the Worker locally on :8787 (local D1, UI origin on :3000)
-	npx wrangler dev --local --port $(DEV_PORT) --persist-to $(DEV_STATE) $(DEV_ORIGIN_VARS)
+dev: migrate-local ## Run the Worker locally on :8787 (local D1, UI origin on :3000; opt-in SYNC_WEBHOOK_URL relay)
+	@set -euo pipefail; \
+	url="$${SYNC_WEBHOOK_URL-$$(if [ -f "$(DEV_VARS)" ]; then sed -n -E 's/^SYNC_WEBHOOK_URL=(.*)/\1/p' "$(DEV_VARS)" | tail -n1; fi)}"; \
+	if [ -z "$$url" ]; then \
+	  exec npx wrangler dev --local --port $(DEV_PORT) --persist-to $(DEV_STATE) $(DEV_ORIGIN_VARS); \
+	fi; \
+	SYNC_WEBHOOK_URL="$$url" node -e 'import("./$(SYNC_RELAY_DIR)/index.js").then(({ validateWebhookUrl }) => { const r = validateWebhookUrl(process.env.SYNC_WEBHOOK_URL); if (!r.ok) { console.error("sync-relay:", r.reason); process.exit(1); } });'; \
+	relay_vars="$(SYNC_RELAY_DIR)/.dev.vars"; \
+	trap 'rm -f "$$relay_vars"' EXIT; \
+	umask 077; \
+	printf 'SYNC_WEBHOOK_URL=%s\n' "$$url" >"$$relay_vars"; \
+	npx wrangler dev \
+	  -c wrangler.jsonc \
+	  -c $(SYNC_RELAY_DIR)/wrangler.jsonc \
+	  --local --port $(DEV_PORT) --persist-to $(DEV_STATE) $(DEV_ORIGIN_VARS)
 
 # ---- configuration ----------------------------------------------------------
 # See docs/runbook.md. scripts/config.sh does the work.
