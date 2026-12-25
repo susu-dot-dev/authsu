@@ -3,6 +3,7 @@
  * wrangler.jsonc without `build`: the Worker is built once by `make build` and
  * wrangler serves that build/ as is, instead of running the TinyGo build again
  * on every start. Local-only, so no observability or source-map upload.
+ * Uses a separate queue name so e2e runs do not conflict with `make dev`.
  * See docs/TESTING.md, "End-to-end tests".
  */
 {
@@ -29,7 +30,7 @@
 	"queues": {
 		"producers": [
 			{
-				"queue": "authsu-sync",
+				"queue": "authsu-sync-e2e",
 				"binding": "SYNC_QUEUE"
 			}
 		]
