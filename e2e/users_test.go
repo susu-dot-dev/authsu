@@ -283,15 +283,15 @@ func TestUserListShape(t *testing.T) {
 
 		usrDecode(t, string(item["id"]), &id)
 
-		// A seeded account has a name and no email, and an account omits what it lacks rather than serving it empty.
-		// The administrator registered through the real flow, so it has both.
+		// A seeded account has a name and no email or picture, and an account omits what it lacks rather than serving it empty.
+		// The administrator registered through the real flow, so it has email and a default monogram picture.
 		want := []string{"createdAt", "id", "invitationId", "name", "role", "status"}
 		if string(item["revokedAt"]) != "" {
 			want = append(want, "revokedAt")
 		}
 
 		if id == admin.userID {
-			want = append(want, "email")
+			want = append(want, "email", "picture")
 		}
 
 		slices.Sort(want)

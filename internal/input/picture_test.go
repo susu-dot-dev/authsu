@@ -328,6 +328,72 @@ func TestLibraryPictureValues(t *testing.T) {
 	}
 }
 
+// TestDefaultPictureOf pins the default monogram descriptor to the frontend's
+// suggestMonogramText + DEFAULT_MONOGRAM_THEME rules and verifies every output
+// round-trips through ParsePicture.
+func TestDefaultPictureOf(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"two words", "Ada Lovelace", "AL"},
+		{"single word", "Cher", "CH"},
+		{"single character", "K", "K"},
+		{"three words", "Alice Bob Carol", "AB"},
+		{"punctuation only", "...", "SU"},
+		{"symbols only", "!@# $%^", "SU"},
+		{"punctuation with words", "!a !b", "AB"},
+		{"punctuation inside word", "a!!b", "AB"},
+		{"apostrophe in single word", "O'Brien", "OB"},
+		{"apostrophe with second word", "O'Brien Smith", "OS"},
+		{"hyphen separator", "jean-luc picard", "JL"},
+		{"underscore separator", "bob_smith", "BS"},
+		{"repeated separators", "  bob  _  smith  ", "BS"},
+		{"leading separators", "--a", "A"},
+		{"unicode spaces", "ada\u00a0lovelace", "AL"},
+		{"ideographic space", "ada\u3000lovelace", "AL"},
+		{"only digits", "42 99", "49"},
+		{"single digit", "7", "7"},
+		{"superscript number ignored", "²", "SU"},
+		{"superscript before letters", "²a b", "AB"},
+		{"roman numeral ignored", "Ⅳ", "SU"},
+		{"non-ASCII single word", "étoile", "ÉT"},
+		{"non-ASCII two words", "zoë ångström", "ZÅ"},
+		{"sharp s single", "ß", "ß"},
+		{"sharp s two words", "ßa ßb", "ßß"},
+		{"sharp s inside word", "straße", "ST"},
+		{"CJK two words", "\u7530\u4e2d \u592a\u90ce", "\u7530\u592a"},
+		{"emoji only", "😀", "SU"},
+		{"trailing spaces after two words", "Ada Lovelace   ", "AL"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			accountName, err := input.ParseAccountName(tt.raw)
+			if err != nil {
+				t.Fatalf("ParseAccountName(%q): %v", tt.raw, err)
+			}
+
+			got := input.DefaultPictureOf(accountName)
+			want := "monogram:" + input.DefaultMonogramTheme + ":" + tt.want
+
+			if got.String() != want {
+				t.Errorf("DefaultPictureOf(%q) = %q, want %q", tt.raw, got.String(), want)
+			}
+
+			parsed, err := input.ParsePicture(got.String())
+			if err != nil || parsed.String() != want {
+				t.Errorf("ParsePicture(%q) = (%q, %v), want %q", got.String(), parsed.String(), err, want)
+			}
+		})
+	}
+}
+
 // FuzzParsePicture holds an accepted descriptor to its one spelling, and a refused one to the type's code.
 func FuzzParsePicture(f *testing.F) {
 	for _, seed := range []string{

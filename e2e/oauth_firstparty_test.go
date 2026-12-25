@@ -141,7 +141,8 @@ func TestFirstPartyLogin(t *testing.T) {
 
 	want := map[string]any{
 		"iss": target.apiOrigin, "sub": holder.userID, "aud": client.id, "nonce": query.Get("nonce"),
-		"name": "Admin", "email": testEmail, "email_verified": false,
+		"name": "Admin", "picture": target.apiOrigin + "/picture/monogram?text=AD&theme=vermilion",
+		"email": testEmail, "email_verified": false,
 		"oid": scalar(t, "SELECT org_id FROM users WHERE id = ?", holder.userID),
 	}
 	for name, value := range want {

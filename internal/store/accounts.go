@@ -145,8 +145,8 @@ WHERE EXISTS (SELECT 1 FROM secrets WHERE id = ? AND kind = ?)`
 // type the caller read, stay in the insert so concurrent redemptions cannot both pass.
 // See docs/registration_design.md.
 const insertUserQuery = `
-INSERT INTO users (id, user_handle, role, invitation_id, name, email, created_at, org_id)
-SELECT ?, ?, ?, i.id, ?, ?, ?,
+INSERT INTO users (id, user_handle, role, invitation_id, name, email, picture, created_at, org_id)
+SELECT ?, ?, ?, i.id, ?, ?, ?, ?,
        COALESCE((SELECT o.org_id FROM invitation_orgs o WHERE o.invitation_id = i.id), ?)
 FROM secrets s
 JOIN invitations i ON i.id = s.id AND i.kind = s.kind
@@ -220,6 +220,9 @@ type NewAccount struct {
 
 	Email input.Email
 
+	// Picture is the account's initial built-in picture descriptor, or zero for none.
+	Picture input.Picture
+
 	// InvitationType is the type read with RedeemableInvitationType; the write
 	// refuses an invitation that no longer has it.
 	Token          input.InvitationToken
@@ -274,7 +277,7 @@ func (s *Store) CreateAccount(ctx context.Context, account NewAccount) error {
 		}},
 		Statement{Query: insertUserQuery, Args: []any{
 			account.UserID, account.UserHandle, account.Role, account.Name.String(), account.Email.String(),
-			created, account.OrgID,
+			account.Picture.Stored().Descriptor, created, account.OrgID,
 			account.Token.Hash(), KindInvitation, account.InvitationType, created, created, InvitationFirstRun,
 		}},
 		Statement{Query: insertPersonalOrgQuery, Args: []any{

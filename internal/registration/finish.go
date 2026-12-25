@@ -192,6 +192,7 @@ func (h *handlers) createAccount(
 		OrgName:        cmd.orgName.OrNameOf(cmd.name),
 		Name:           cmd.name,
 		Email:          cmd.email,
+		Picture:        input.DefaultPictureOf(cmd.name),
 		Token:          cmd.token,
 		InvitationType: ok.invitationType,
 		// FirstRun* create the first-run invitation when the write finds the database empty.
