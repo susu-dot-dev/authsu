@@ -1,0 +1,28 @@
+/**
+ * Local-development-only queue consumer that relays `authsu-sync` messages
+ * over HTTP to a loopback webhook endpoint. Do not deploy.
+ */
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "authsu-sync-relay-local-only",
+	"main": "./index.js",
+	"compatibility_date": "2026-10-18",
+	"workers_dev": false,
+	"preview_urls": false,
+	"build": {
+		"command": "node -e \"if (process.env.WRANGLER_COMMAND !== 'dev') { console.error('authsu-sync-relay is local-development only and cannot be deployed.'); process.exit(1); }\""
+	},
+	"vars": {
+		"SYNC_WEBHOOK_URL": ""
+	},
+	"queues": {
+		"consumers": [
+			{
+				"queue": "authsu-sync",
+				"max_batch_size": 10,
+				"max_batch_timeout": 1,
+				"max_retries": 24
+			}
+		]
+	}
+}
