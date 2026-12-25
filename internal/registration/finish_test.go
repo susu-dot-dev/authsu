@@ -607,13 +607,13 @@ func TestFinishSucceeds(t *testing.T) {
 			}
 
 			wantAccount := store.NewAccount{
-				UserID:          userID1,
-				UserHandle:      unb64(t, options.PublicKey.User.ID),
-				Role:            roleAdmin,
-				OrgID:           orgID4,
-				OrgName:         mustOrgName(t, testName+"'s org"),
-				Name:            mustName(t, testName),
-				Email:           mustEmail(t, testEmail),
+				UserID:     userID1,
+				UserHandle: unb64(t, options.PublicKey.User.ID),
+				Role:       roleAdmin,
+				OrgID:      orgID4,
+				OrgName:    mustOrgName(t, testName+"'s org"),
+				Name:       mustName(t, testName), Email: mustEmail(t, testEmail),
+				Picture:         input.DefaultPictureOf(mustName(t, testName)),
 				Token:           mustToken(t, testCode),
 				InvitationType:  firstRun,
 				CredentialRowID: rowID2,
@@ -765,9 +765,12 @@ func TestFinishNamesTheAccountsOrganizationAfterIt(t *testing.T) {
 			}
 
 			got := r.store.created[0]
-			if got.OrgID != orgID4 || got.OrgName.String() != name+"'s org" || got.Name.String() != name {
-				t.Errorf("organization %q named %q for the account %q, want %q named %q",
-					got.OrgID, got.OrgName.String(), got.Name.String(), orgID4, name+"'s org")
+			wantPicture := input.DefaultPictureOf(mustName(t, name))
+			if got.OrgID != orgID4 || got.OrgName.String() != name+"'s org" ||
+				got.Name.String() != name || got.Picture != wantPicture {
+				t.Errorf("organization %q named %q with picture %q for %q, want %q named %q with picture %q",
+					got.OrgID, got.OrgName.String(), got.Picture.String(), got.Name.String(),
+					orgID4, name+"'s org", wantPicture.String())
 			}
 		})
 	}

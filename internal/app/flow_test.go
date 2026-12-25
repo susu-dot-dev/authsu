@@ -26,15 +26,17 @@ import (
 // Where the values are in the statements the account batch binds (see
 // store.CreateAccount). The user and the credential are what accountOf returns.
 const (
-	userArgID     = 0
-	userArgHandle = 1
-	userArgRole   = 2
-	userArgName   = 3
-	userArgEmail  = 4
-	userArgOrg    = 6
-	userArgHash   = 7
-	userArgKind   = 8
-	userArgType   = 9
+	userArgID      = 0
+	userArgHandle  = 1
+	userArgRole    = 2
+	userArgName    = 3
+	userArgEmail   = 4
+	userArgPicture = 5
+	userArgCreated = 6
+	userArgOrg     = 7
+	userArgHash    = 8
+	userArgKind    = 9
+	userArgType    = 10
 
 	credArgRowID    = 0
 	credArgID       = 1
@@ -275,6 +277,7 @@ func TestRegistrationWritesWhatTheSchemaAndLoginExpect(t *testing.T) {
 			{"user handle", `length\(user_handle\) BETWEEN 1 AND (\d+)`, user[userArgHandle], false},
 			{"user name", `length\(cast\(name AS BLOB\)\) <= (\d+)`, user[userArgName], false},
 			{"user email", `length\(cast\(email AS BLOB\)\) <= (\d+)`, user[userArgEmail], false},
+			{"user picture", `length\(cast\(picture AS BLOB\)\) <= (\d+)`, user[userArgPicture], false},
 			{"metadata", `length\(metadata\) <= (\d+)`, credential[credArgMetadata], false},
 			{"role", `length\(role\) BETWEEN 1 AND (\d+)`, user[userArgRole], false},
 			{"invitation type", `length\(type\) BETWEEN 1 AND (\d+)`, user[userArgType], false},
@@ -301,7 +304,7 @@ func checkOrgBinds(t *testing.T, batch []store.Statement, user []any) {
 			user[userArgOrg], org[5], org[0])
 	}
 
-	if admin[0] != user[5] || admin[1] != user[userArgID] || admin[2] != store.OrgRoleAdmin {
+	if admin[0] != user[userArgCreated] || admin[1] != user[userArgID] || admin[2] != store.OrgRoleAdmin {
 		t.Errorf("the administrator insert binds %v, want the creation time, the account and %s", admin, store.OrgRoleAdmin)
 	}
 }
@@ -317,9 +320,10 @@ func checkOrgInsert(t *testing.T, org, user []any) {
 
 	wantName := registeredName + "'s org"
 
-	if org[1] != store.OrgKindStandard || org[2] != wantName || org[3] != user[5] || org[4] != user[userArgID] {
+	if org[1] != store.OrgKindStandard || org[2] != wantName ||
+		org[3] != user[userArgCreated] || org[4] != user[userArgID] {
 		t.Errorf("the organization binds %v, want %s named %q, created with the account %v at %v",
-			org[1:], store.OrgKindStandard, wantName, user[userArgID], user[5])
+			org[1:], store.OrgKindStandard, wantName, user[userArgID], user[userArgCreated])
 	}
 
 	const nameBound = `length\(cast\(name AS BLOB\)\) BETWEEN 1 AND (\d+)\), created_by TEXT NOT NULL REFERENCES users`
@@ -463,12 +467,23 @@ func checkCeremonyValues(t *testing.T, pk passkey, user, credential []any) {
 
 	checkInvitationLookup(t, user)
 
+	checkUserProfile(t, user)
+
+	if credential[credArgFlags] != int64(0x05) {
+		t.Errorf("flags = %#v, want the int64 UP|UV", credential[credArgFlags])
+	}
+}
+
+func checkUserProfile(t *testing.T, user []any) {
+	t.Helper()
+
 	if user[userArgName] != registeredName || user[userArgEmail] != registeredEmail {
 		t.Errorf("name/email = (%v, %v)", user[userArgName], user[userArgEmail])
 	}
 
-	if credential[credArgFlags] != int64(0x05) {
-		t.Errorf("flags = %#v, want the int64 UP|UV", credential[credArgFlags])
+	wantPicture := "monogram:" + input.DefaultMonogramTheme + ":AL"
+	if user[userArgPicture] != wantPicture {
+		t.Errorf("picture = %v, want %q", user[userArgPicture], wantPicture)
 	}
 }
 

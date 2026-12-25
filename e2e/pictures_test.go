@@ -250,8 +250,9 @@ func assertBuiltinProfilePictures(t *testing.T, token string) string {
 
 	// A profile accepts built-ins, and its public URL points to an image.
 	initProf := decodeProfile(t, get(t, pathProfile, token).body)
-	if initProf.Name != "Admin" || initProf.Email != testEmail || initProf.Picture != "" {
-		t.Fatalf("initial profile = %+v", initProf)
+	wantInitPicture := target.apiOrigin + "/picture/monogram?text=AD&theme=vermilion"
+	if initProf.Name != "Admin" || initProf.Email != testEmail || initProf.Picture != wantInitPicture {
+		t.Fatalf("initial profile = %+v, want picture %q", initProf, wantInitPicture)
 	}
 
 	patched := patch(t, pathProfile, []byte(`{"name":"Ada","picture":"sprite:courier"}`), token)

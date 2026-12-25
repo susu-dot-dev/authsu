@@ -184,7 +184,7 @@ func TestRegistrationStoresEveryColumn(t *testing.T) {
 		"typeof(role)":        "text",
 		"name":                "Alice",
 		"email":               "alice@example.com",
-		"picture":             "",
+		"picture":             "monogram:vermilion:AL",
 		"typeof(user_handle)": "blob",
 		"hex(user_handle)":    strings.ToUpper(hex.EncodeToString(handle)),
 		"length(user_handle)": "32",

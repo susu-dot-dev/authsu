@@ -10,6 +10,14 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/media"
 )
 
+// Default monogram picture settings for newly created accounts.
+const (
+	// DefaultMonogramTheme is the theme of a new account's default monogram picture.
+	DefaultMonogramTheme = "vermilion"
+	defaultMonogramText  = "SU"
+	monogramInitialsLen  = 2
+)
+
 // Picture bounds, fitting within `length(cast(picture AS BLOB)) <= 256` on
 // users.picture and agents.picture (migration 0011). A library picture is held as its id in picture_id and not in
 // that column.
@@ -156,6 +164,77 @@ func (p Picture) String() string { return p.v }
 
 // Stored returns the picture as the columns that hold it take it.
 func (p Picture) Stored() Stored { return storedOf(p.v) }
+
+// DefaultPictureOf returns the default monogram picture for an account name, matching
+// the frontend's suggestion: "monogram:vermilion:<text>", where text is the uppercase
+// initials of the first two words (or first two letters/digits of one word), or "SU"
+// when the name has no letters or digits.
+func DefaultPictureOf(n AccountName) Picture {
+	return Picture{v: monogramPrefix + DefaultMonogramTheme + ":" + suggestMonogramText(n.v)}
+}
+
+func suggestMonogramText(name string) string {
+	var (
+		words [monogramInitialsLen][monogramInitialsLen]rune
+		lens  [monogramInitialsLen]int
+		count int
+		cur   int
+	)
+
+	finishWord := func() {
+		if cur > 0 {
+			lens[count] = cur
+			count++
+			cur = 0
+		}
+	}
+
+	for _, r := range name {
+		if isMonogramSep(r) {
+			finishWord()
+			if count == monogramInitialsLen {
+				break
+			}
+
+			continue
+		}
+
+		if cur < monogramInitialsLen && isMonogramChar(r) {
+			words[count][cur] = r
+			cur++
+		}
+	}
+
+	finishWord()
+
+	if count == 0 {
+		return defaultMonogramText
+	}
+
+	if count == 1 {
+		return uppercaseMonogram(words[0][:lens[0]])
+	}
+
+	return uppercaseMonogram([]rune{words[0][0], words[1][0]})
+}
+
+func isMonogramSep(r rune) bool {
+	return unicode.IsSpace(r) || r == '_' || r == '-'
+}
+
+func isMonogramChar(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+func uppercaseMonogram(runes []rune) string {
+	var out strings.Builder
+
+	for _, r := range runes {
+		out.WriteRune(unicode.ToUpper(r))
+	}
+
+	return norm.NFC.String(out.String())
+}
 
 // PicturePatch is a parsed update to a picture field: absent, null (clear), or
 // a validated client-settable descriptor.

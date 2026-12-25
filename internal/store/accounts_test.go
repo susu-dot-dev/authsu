@@ -296,8 +296,8 @@ func TestCreateAccountStatements(t *testing.T) {
 	t.Parallel()
 
 	userFragments := []string{
-		"INSERT INTO users (id, user_handle, role, invitation_id, name, email, created_at, org_id)",
-		"SELECT ?, ?, ?, i.id, ?, ?, ?, COALESCE((SELECT o.org_id FROM invitation_orgs o " +
+		"INSERT INTO users (id, user_handle, role, invitation_id, name, email, picture, created_at, org_id)",
+		"SELECT ?, ?, ?, i.id, ?, ?, ?, ?, COALESCE((SELECT o.org_id FROM invitation_orgs o " +
 			"WHERE o.invitation_id = i.id), ?) FROM secrets s",
 		"JOIN invitations i ON i.id = s.id AND i.kind = s.kind",
 		"WHERE s.hash = ?",
@@ -340,6 +340,7 @@ func TestCreateAccountStatements(t *testing.T) {
 		edit     func(*store.NewAccount)
 		accName  string
 		accEmail string
+		picture  string
 		metadata string
 
 		orgName string
@@ -347,6 +348,19 @@ func TestCreateAccountStatements(t *testing.T) {
 		configuredHash any
 	}{
 		{name: "a member with one transport", metadata: metadataOf(`["usb"]`)},
+		{name: "with a default monogram picture",
+			edit:     func(a *store.NewAccount) { a.Picture = input.DefaultPictureOf(a.Name) },
+			picture:  "monogram:vermilion:AN",
+			metadata: metadataOf(`["usb"]`)},
+		{name: "a library picture descriptor is not written to the built-in picture column",
+			edit: func(a *store.NewAccount) {
+				pic, err := input.ParsePicture(input.LibraryPrefix + "01234567-89ab-cdef-0123-456789abcdef")
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.Picture = pic
+			},
+			metadata: metadataOf(`["usb"]`)},
 		{name: "the presented token is the configured first-run secret",
 			edit:           func(a *store.NewAccount) { a.FirstRun = &configured },
 			metadata:       metadataOf(`["usb"]`),
@@ -413,7 +427,7 @@ func TestCreateAccountStatements(t *testing.T) {
 				wantStatement{
 					fragments: userFragments,
 					args: []any{
-						"user-1", []byte{1, 2, 3}, "admin", accName, accEmail, created, "org-1",
+						"user-1", []byte{1, 2, 3}, "admin", accName, accEmail, test.picture, created, "org-1",
 						account.Token.Hash(), store.KindInvitation, account.InvitationType, created, created,
 						store.InvitationFirstRun,
 					},
