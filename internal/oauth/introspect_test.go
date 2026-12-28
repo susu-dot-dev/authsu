@@ -75,7 +75,7 @@ func TestIntrospectActive(t *testing.T) {
 	got := decodeNumbers(t, rec.Body.Bytes())
 
 	want := map[string]any{
-		"active": true, "oid": orgA, "scope": "mcp:read", "client_id": clientURL, "token_type": "Bearer",
+		"active": true, "oid": orgA, "roles": []any{}, "scope": "mcp:read", "client_id": clientURL, "token_type": "Bearer",
 		"sub": userA, "act": map[string]any{"sub": newAgentID}, "aud": resourceURL, "iss": apiOrigin,
 	}
 
@@ -154,6 +154,90 @@ func TestOrganizationClaim(t *testing.T) {
 				t.Errorf("introspected oid = %v for sub %v, want %s for %s", answer["oid"], answer["sub"], tt.want, tt.user)
 			}
 		})
+	}
+}
+
+// TestRolesClaim: the ID token, UserInfo and introspection emit the same sorted,
+// namespaced roles array and never pass unknown stored role names through.
+func TestRolesClaim(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		role     string
+		orgAdmin bool
+		want     []any
+	}{
+		"ordinary member":               {role: auth.RoleMember, orgAdmin: false, want: []any{}},
+		"org admin only":                {role: auth.RoleMember, orgAdmin: true, want: []any{oauth.RoleOrgAdmin}},
+		"platform admin only":           {role: auth.RoleAdmin, orgAdmin: false, want: []any{oauth.RolePlatformAdmin}},
+		"platform and org admin":        {role: auth.RoleAdmin, orgAdmin: true, want: []any{oauth.RoleOrgAdmin, oauth.RolePlatformAdmin}},
+		"unknown role is not emitted":   {role: "owner", orgAdmin: false, want: []any{}},
+		"unknown role with org admin":   {role: "owner", orgAdmin: true, want: []any{oauth.RoleOrgAdmin}},
+		"empty role with no org admin":  {role: "", orgAdmin: false, want: []any{}},
+		"mixed-case Admin is not admin": {role: "Admin", orgAdmin: false, want: []any{}},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			r.store.roles[userA] = tt.role
+			r.store.orgAdmins[userA] = tt.orgAdmin
+
+			code := r.approve(setParam("scope", "openid mcp:read"))
+			tokens := wantTokens(t, r.postForm(oauth.PathToken, codeForm(code)))
+
+			claims := verifiedIDToken(t, tokens.idToken)
+			if !reflect.DeepEqual(claims["roles"], tt.want) {
+				t.Errorf("ID token roles = %#v, want %#v", claims["roles"], tt.want)
+			}
+
+			intro := r.introspected(tokens.access)
+			if !reflect.DeepEqual(intro["roles"], tt.want) {
+				t.Errorf("introspection roles = %#v, want %#v", intro["roles"], tt.want)
+			}
+
+			info := decodeObject(t, r.userInfo(http.MethodGet, "Bearer "+tokens.access))
+			if !reflect.DeepEqual(info["roles"], tt.want) {
+				t.Errorf("userinfo roles = %#v, want %#v", info["roles"], tt.want)
+			}
+		})
+	}
+}
+
+// TestRolesClaimLiveUpdates: introspection and UserInfo read the user's current
+// roles live after promotion or demotion.
+func TestRolesClaimLiveUpdates(t *testing.T) {
+	t.Parallel()
+
+	r, tokens, _ := liveRig(t)
+
+	if got := r.introspected(tokens.access)["roles"]; !reflect.DeepEqual(got, []any{}) {
+		t.Fatalf("initial roles = %#v, want []", got)
+	}
+
+	r.store.roles[userA] = auth.RoleAdmin
+	r.store.orgAdmins[userA] = true
+
+	wantBoth := []any{oauth.RoleOrgAdmin, oauth.RolePlatformAdmin}
+	if got := r.introspected(tokens.access)["roles"]; !reflect.DeepEqual(got, wantBoth) {
+		t.Errorf("after promotion introspection roles = %#v, want %#v", got, wantBoth)
+	}
+
+	if got := decodeObject(t, r.userInfo(http.MethodGet, "Bearer "+tokens.access))["roles"]; !reflect.DeepEqual(got, wantBoth) {
+		t.Errorf("after promotion userinfo roles = %#v, want %#v", got, wantBoth)
+	}
+
+	r.store.roles[userA] = auth.RoleMember
+	r.store.orgAdmins[userA] = false
+
+	if got := r.introspected(tokens.access)["roles"]; !reflect.DeepEqual(got, []any{}) {
+		t.Errorf("after demotion introspection roles = %#v, want []", got)
+	}
+
+	if got := decodeObject(t, r.userInfo(http.MethodGet, "Bearer "+tokens.access))["roles"]; !reflect.DeepEqual(got, []any{}) {
+		t.Errorf("after demotion userinfo roles = %#v, want []", got)
 	}
 }
 

@@ -364,7 +364,9 @@ func signIDToken(
 
 	claims := idClaims{
 		identityClaims: newIdentityClaims(
-			grant.UserID, grant.AgentID, grant.OrgID, tc.cfg.API.String, scopes.Resource(),
+			grant.UserID, grant.AgentID, grant.OrgID,
+			roleSet{role: grant.Role, orgAdmin: grant.OrgAdmin},
+			tc.cfg.API.String, scopes.Resource(),
 			store.Identity{Name: grant.Name, Email: grant.Email, Picture: grant.Picture},
 		),
 		Issuer:   tc.cfg.API.String,

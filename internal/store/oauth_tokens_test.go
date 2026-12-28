@@ -22,7 +22,7 @@ const tokensUnavailable = "tokens are temporarily unavailable"
 
 func exchangedRow() []any {
 	return row(grantOwner, grantAgent, oauthClient, oauthAppResource, "mcp:read openid", "n-1",
-		int64(1_699_999_000), exchangedName, exchangedEmail, exchangedPicture, grantOrg)
+		int64(1_699_999_000), exchangedName, exchangedEmail, exchangedPicture, grantOrg, "member", int64(0))
 }
 
 const (
@@ -37,7 +37,10 @@ const grantOrg = "01900000-0000-7000-8000-0000000000b1"
 
 // exchangedKinds are the column kinds of exchangedRow, for defectResults.
 func exchangedKinds() []string {
-	return []string{"text", "optText", "text", "text", "text", "optText", "integer", "text", "text", "text", "text"}
+	return []string{
+		"text", "optText", "text", "text", "text", "optText", "integer", "text", "text", "text", "text",
+		"text", "boolean",
+	}
 }
 
 // tokensRotated is a rotation batch of n statements: the rotation's rows, an
@@ -220,6 +223,9 @@ func exchangeStatements(ex store.CodeExchange) []wantStatement {
 					"WHERE g.id = secrets.id) AS picture",
 				// The subject's organization, in the same statement, for the ID token's oid.
 				"(SELECT u.org_id FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id",
+				"(SELECT u.role FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS role",
+				"(SELECT EXISTS (SELECT 1 FROM org_admins oa WHERE oa.org_id = u.org_id AND oa.user_id = u.id) " +
+					"FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_admin",
 			},
 			args: append(append([]any{}, conditions...), tokens.RefreshHash, tokens.RefreshExpiresAt.Unix()),
 		},
@@ -338,24 +344,33 @@ func TestExchangeCodeDecoding(t *testing.T) {
 		{name: "a grant with a nonce", row: exchangedRow(), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
 			Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: &nonce, AuthTime: time.Unix(1_699_999_000, 0),
-			Name: exchangedName, Email: exchangedEmail, Picture: exchangedPicture, OrgID: grantOrg,
+			Name: exchangedName, Email: exchangedEmail, Picture: exchangedPicture, OrgID: grantOrg, Role: "member",
 		}},
 		{name: "a grant with none", row: with(exchangedRow(), 5, nil), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
 			Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: nil, AuthTime: time.Unix(1_699_999_000, 0),
-			Name: exchangedName, Email: exchangedEmail, Picture: exchangedPicture, OrgID: grantOrg,
+			Name: exchangedName, Email: exchangedEmail, Picture: exchangedPicture, OrgID: grantOrg, Role: "member",
 		}},
 		{name: "an empty picture is kept as it is", row: with(exchangedRow(), 9, ""), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
 			Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: &nonce,
-			AuthTime: time.Unix(1_699_999_000, 0), Name: exchangedName, Email: exchangedEmail, Picture: "", OrgID: grantOrg,
+			AuthTime: time.Unix(1_699_999_000, 0), Name: exchangedName, Email: exchangedEmail, Picture: "",
+			OrgID: grantOrg, Role: "member",
 		}},
 		{name: "another organization", row: with(exchangedRow(), 10, "org-2"), want: store.Exchanged{
 			UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
 			Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: &nonce,
 			AuthTime: time.Unix(1_699_999_000, 0),
-			Name:     exchangedName, Email: exchangedEmail, Picture: exchangedPicture, OrgID: "org-2",
+			Name:     exchangedName, Email: exchangedEmail, Picture: exchangedPicture, OrgID: "org-2", Role: "member",
 		}},
+		{name: "platform and organization administrator", row: with(with(exchangedRow(), 11, "admin"), 12, int64(1)),
+			want: store.Exchanged{
+				UserID: grantOwner, AgentID: grantAgent, ClientID: oauthClient,
+				Resource: oauthAppResource, Scope: "mcp:read openid", Nonce: &nonce,
+				AuthTime: time.Unix(1_699_999_000, 0),
+				Name:     exchangedName, Email: exchangedEmail, Picture: exchangedPicture, OrgID: grantOrg,
+				Role: "admin", OrgAdmin: true,
+			}},
 	}
 
 	for callName, call := range rotationCalls(t) {
@@ -699,7 +714,7 @@ func TestRotationQueryGuards(t *testing.T) {
 
 func introspectRow() []any {
 	return row(grantOwner, grantAgent, oauthClient, oauthAppResource, "mcp:read openid", `["mcp:read"]`,
-		`["pages:read","mcp:read"]`, int64(1_700_000_000), int64(1_700_000_900), grantOrg)
+		`["pages:read","mcp:read"]`, int64(1_700_000_000), int64(1_700_000_900), grantOrg, "member", int64(0))
 }
 
 func TestIntrospectAccessToken(t *testing.T) {
@@ -717,6 +732,7 @@ func TestIntrospectAccessToken(t *testing.T) {
 		Resource: oauthAppResource, Scope: "mcp:read openid", AgentScopes: `["mcp:read"]`,
 		AgentAppScopes: appScopesNamed("pages:read", "mcp:read"),
 		IssuedAt:       time.Unix(1_700_000_000, 0), ExpiresAt: time.Unix(1_700_000_900, 0), OrgID: grantOrg,
+		Role: "member", OrgAdmin: false,
 	}
 
 	if !found || !reflect.DeepEqual(got, want) {
@@ -775,7 +791,10 @@ func TestIntrospectAccessTokenOutcomes(t *testing.T) {
 		}
 	})
 
-	kinds := []string{"text", "optText", "text", "text", "text", "optText", "optText", "integer", "integer", "text"}
+	kinds := []string{
+		"text", "optText", "text", "text", "text", "optText", "optText", "integer", "integer", "text",
+		"text", "boolean",
+	}
 
 	for name, rows := range defectResults(introspectRow(), kinds...) {
 		t.Run(name, func(t *testing.T) {
@@ -821,7 +840,7 @@ func TestIntrospectAccessTokenFailures(t *testing.T) {
 // resolveGrantRow is the row of a grant an agent holds.
 func resolveGrantRow() []any {
 	return row("access-1", grantOwner, "member", int64(1_700_000_900), "org-1", grantAgent, `["agent:read"]`,
-		"openid profile agent:read", nil, int64(0))
+		"openid profile agent:read", nil, int64(0), int64(0))
 }
 
 // userHeldGrantRow is resolveGrantRow for a grant the user holds.
@@ -905,12 +924,12 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 
 	queries := packageQueries(t)
 	// The shared text follows the select list, up to the audience condition.
-	_, whole, found := strings.Cut(squash(queries["introspectQuery"]), " FROM ")
+	_, whole, found := strings.Cut(squash(queries["introspectQuery"]), " FROM secrets s ")
 	if !found {
-		t.Fatal("introspectQuery has no FROM")
+		t.Fatal("introspectQuery has no FROM secrets s")
 	}
 
-	live, ok := strings.CutSuffix("FROM "+whole, anyOfAudience)
+	live, ok := strings.CutSuffix("FROM secrets s "+whole, anyOfAudience)
 	if !ok {
 		t.Fatal("introspectQuery does not end in the condition on the token's resource")
 	}
@@ -924,17 +943,21 @@ func TestTheReadsAndTheWriteOfAnAccessTokenShareOneLiveness(t *testing.T) {
 		{"introspection", "introspectQuery",
 			"SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.client_id AS client_id, " +
 				"t.resource AS resource, t.scope AS scope, a.scopes AS agent_scopes, a.app_scopes AS agent_app_scopes, " +
-				"s.created_at AS issued_at, s.expires_at AS expires_at, u.org_id AS org_id", anyOfAudience},
+				"s.created_at AS issued_at, s.expires_at AS expires_at, u.org_id AS org_id, u.role AS role, " +
+				"EXISTS (SELECT 1 FROM org_admins oa WHERE oa.org_id = u.org_id AND oa.user_id = u.id) AS org_admin",
+			anyOfAudience},
 		{"resolution", "resolveAPIAccessTokenQuery",
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
 				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id, " +
-				"(g.held_by = 'user') AS held_by_user",
+				"(g.held_by = 'user') AS held_by_user, " +
+				"EXISTS (SELECT 1 FROM org_admins oa WHERE oa.org_id = u.org_id AND oa.user_id = u.id) AS org_admin",
 			anyOfAudience},
 		// UserInfo's read has no condition on the resource.
 		{"the read of any resource", "resolveAccessTokenQuery",
 			"SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id, " +
 				"g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope, a.sandbox_id AS sandbox_id, " +
-				"(g.held_by = 'user') AS held_by_user",
+				"(g.held_by = 'user') AS held_by_user, " +
+				"EXISTS (SELECT 1 FROM org_admins oa WHERE oa.org_id = u.org_id AND oa.user_id = u.id) AS org_admin",
 			" AND (?4 IS NULL OR t.resource = ?4)"},
 	}
 
@@ -1001,7 +1024,9 @@ func TestResolveGrantOutcomes(t *testing.T) {
 		}
 	})
 
-	kinds := []string{"text", "text", "text", "integer", "text", "optText", "optText", "text", "optText", "boolean"}
+	kinds := []string{
+		"text", "text", "text", "integer", "text", "optText", "optText", "text", "optText", "boolean", "boolean",
+	}
 
 	for name, rows := range defectResults(resolveGrantRow(), kinds...) {
 		t.Run(name, func(t *testing.T) {
@@ -1126,7 +1151,9 @@ func TestResolveAccessTokenOutcomes(t *testing.T) {
 		}
 	})
 
-	kinds := []string{"text", "text", "text", "integer", "text", "optText", "optText", "text", "optText", "boolean"}
+	kinds := []string{
+		"text", "text", "text", "integer", "text", "optText", "optText", "text", "optText", "boolean", "boolean",
+	}
 
 	for name, rows := range defectResults(resolveGrantRow(), kinds...) {
 		t.Run(name, func(t *testing.T) {

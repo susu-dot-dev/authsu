@@ -692,7 +692,7 @@ func TestLoginAndSessionFollowRegistration(t *testing.T) {
 	checkSessionRow(t, login, account, challenge)
 
 	// The boundary accepts the session from exactly what login wrote, typed as D1 returns it.
-	sessionRow := []any{login.secret[secretArgID], login.UserID, "admin", login.secret[secretArgExpires], ""}
+	sessionRow := []any{login.secret[secretArgID], login.UserID, "admin", login.secret[secretArgExpires], "", int64(0)}
 	stored := step{match: readSession, results: rows(sessionRow), err: nil}
 
 	h.expect(stored, profileStep())
@@ -1141,7 +1141,7 @@ func agentKeyRow(batch []store.Statement) []any {
 
 	return []any{
 		secretArgs[secretArgID], memberID, roleMember, secretArgs[secretArgExpires],
-		agent[agentArgID], agent[agentArgScopes], key[keyArgScopes], "", "",
+		agent[agentArgID], agent[agentArgScopes], key[keyArgScopes], "", "", int64(0),
 	}
 }
 

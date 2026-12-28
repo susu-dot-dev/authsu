@@ -1497,17 +1497,18 @@ type actor struct {
 
 //nolint:tagliatelle // RFC 7662 section 2.2 names these members
 type introspection struct {
-	Active    bool   `json:"active"`
-	Scope     string `json:"scope"`
-	ClientID  string `json:"client_id"`
-	TokenType string `json:"token_type"`
-	Exp       int64  `json:"exp"`
-	Iat       int64  `json:"iat"`
-	Sub       string `json:"sub"`
-	Act       actor  `json:"act"`
-	Aud       string `json:"aud"`
-	Iss       string `json:"iss"`
-	Oid       string `json:"oid"`
+	Active    bool     `json:"active"`
+	Scope     string   `json:"scope"`
+	ClientID  string   `json:"client_id"`
+	TokenType string   `json:"token_type"`
+	Exp       int64    `json:"exp"`
+	Iat       int64    `json:"iat"`
+	Sub       string   `json:"sub"`
+	Act       actor    `json:"act"`
+	Aud       string   `json:"aud"`
+	Iss       string   `json:"iss"`
+	Oid       string   `json:"oid"`
+	Roles     []string `json:"roles"`
 }
 
 const inactiveAnswer = `{"active":false}`

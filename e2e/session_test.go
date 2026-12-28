@@ -92,7 +92,7 @@ func TestSessionRead(t *testing.T) {
 		t.Fatal("the registered account has no organization")
 	}
 
-	expected := `{"sub":"` + pk.userID + `","oid":"` + org + `","name":"` + profileMember(t, pk, "name") + `","picture":"` +
+	expected := `{"sub":"` + pk.userID + `","oid":"` + org + `","roles":["org:admin","platform:admin"],"name":"` + profileMember(t, pk, "name") + `","picture":"` +
 		target.apiOrigin + `/picture/monogram?text=AD\u0026theme=vermilion` + `","email":"` +
 		profileMember(t, pk, "email") + `","email_verified":false}` + "\n"
 	if got.status != http.StatusOK || got.body != expected {

@@ -17,7 +17,7 @@ const (
 )
 
 func sessionRow() []any {
-	return row("session-1", "user-1", "admin", int64(1_700_000_600), "")
+	return row("session-1", "user-1", "admin", int64(1_700_000_600), "", int64(0))
 }
 
 func TestResolveSessionDecoding(t *testing.T) {
@@ -31,6 +31,8 @@ func TestResolveSessionDecoding(t *testing.T) {
 	member.Role = "member"
 	inOrg := active
 	inOrg.OrgID = "org-1"
+	orgAdmin := active
+	orgAdmin.OrgAdmin = true
 
 	tests := []struct {
 		name  string
@@ -43,6 +45,8 @@ func TestResolveSessionDecoding(t *testing.T) {
 			want: member, found: true},
 		{name: "the organization is the account's current one", rows: [][]any{with(sessionRow(), 4, "org-1")},
 			want: inOrg, found: true},
+		{name: "an organization administrator", rows: [][]any{with(sessionRow(), 5, int64(1))},
+			want: orgAdmin, found: true},
 		{name: "unknown, wrong kind, expired, revoked or its account revoked", rows: nil},
 		{name: "an empty result", rows: [][]any{}},
 	}
@@ -73,7 +77,7 @@ func TestResolveSessionDecoding(t *testing.T) {
 func TestResolveSessionDefects(t *testing.T) {
 	t.Parallel()
 
-	for name, rows := range defectResults(sessionRow(), "text", "text", "text", "integer", "text") {
+	for name, rows := range defectResults(sessionRow(), "text", "text", "text", "integer", "text", "boolean") {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -113,6 +117,7 @@ func TestResolveSessionStatement(t *testing.T) {
 			"AND u.revoked_at IS NULL",
 			"u.role AS role",
 			"u.org_id AS org_id",
+			"EXISTS (SELECT 1 FROM org_admins oa WHERE oa.org_id = u.org_id AND oa.user_id = u.id) AS org_admin",
 		},
 		args: []any{token.Hash(), store.KindSession, now.Unix(), now.Unix()},
 	})
@@ -128,7 +133,7 @@ func TestResolveSessionFailures(t *testing.T) {
 }
 
 func apiKeyRow() []any {
-	return row("key-1", "user-1", "member", int64(1_700_000_600), "", "", `["agent:read"]`, "", "")
+	return row("key-1", "user-1", "member", int64(1_700_000_600), "", "", `["agent:read"]`, "", "", int64(0))
 }
 
 // TestResolveAPIKeyDecoding: a user's own key reads no agent; an agent's key reads
@@ -146,6 +151,8 @@ func TestResolveAPIKeyDecoding(t *testing.T) {
 	member.OrgID = "org-1"
 	sandboxed := agent
 	sandboxed.SandboxID = "sandbox-1"
+	orgAdmin := own
+	orgAdmin.OrgAdmin = true
 
 	tests := []struct {
 		name  string
@@ -161,6 +168,8 @@ func TestResolveAPIKeyDecoding(t *testing.T) {
 		{name: "an agent in a sandbox reads the sandbox",
 			rows: [][]any{with(with(with(apiKeyRow(), 4, "agent-1"), 5, `["default:agent"]`), 8, "sandbox-1")},
 			want: sandboxed, found: true},
+		{name: "an organization administrator", rows: [][]any{with(apiKeyRow(), 9, int64(1))},
+			want: orgAdmin, found: true},
 		{name: "unknown, wrong kind, expired, revoked, or its account or agent revoked", rows: nil},
 		{name: "an empty result", rows: [][]any{}},
 	}
@@ -189,7 +198,7 @@ func TestResolveAPIKeyDecoding(t *testing.T) {
 func TestResolveAPIKeyDefects(t *testing.T) {
 	t.Parallel()
 
-	columns := []string{"text", "text", "text", "integer", "text", "text", "text", "text", "text"}
+	columns := []string{"text", "text", "text", "integer", "text", "text", "text", "text", "text", "boolean"}
 
 	for name, rows := range defectResults(apiKeyRow(), columns...) {
 		t.Run(name, func(t *testing.T) {
@@ -236,6 +245,7 @@ func TestResolveAPIKeyStatement(t *testing.T) {
 			"AND (k.agent_id IS NULL OR (a.id IS NOT NULL AND a.revoked_at IS NULL))",
 			"u.org_id AS org_id",
 			"COALESCE(a.sandbox_id, '') AS sandbox_id",
+			"EXISTS (SELECT 1 FROM org_admins oa WHERE oa.org_id = u.org_id AND oa.user_id = u.id) AS org_admin",
 			// A sandboxed agent's key needs a standing, unexpired sandbox of the agent's kind.
 			"AND (a.sandbox_id IS NULL OR EXISTS (SELECT 1 FROM orgs g " +
 				"WHERE g.id = a.sandbox_id AND g.kind = a.sandbox_kind AND g.expires_at > ?))",

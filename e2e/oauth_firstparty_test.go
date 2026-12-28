@@ -155,13 +155,17 @@ func TestFirstPartyLogin(t *testing.T) {
 		t.Errorf("the ID token of a grant the user holds has act %v, want none", claims["act"])
 	}
 
-	if len(claims) != len(want)+3 {
-		t.Errorf("the ID token has claims %v, want %d members and iat, exp, auth_time", claims, len(want))
+	if len(claims) != len(want)+4 {
+		t.Errorf("the ID token has claims %v, want %d members and iat, exp, auth_time, roles", claims, len(want))
+	}
+
+	if got := oaStrings(claims["roles"]); !slices.Equal(got, []string{"org:admin", "platform:admin"}) {
+		t.Errorf("claim roles = %v, want [org:admin platform:admin]", claims["roles"])
 	}
 
 	live, _ := introspect(t, issued.AccessToken)
 	if !live.Active || live.Aud != loginResource || live.Sub != holder.userID || live.Act.Sub != "" ||
-		live.Oid != want["oid"] {
+		live.Oid != want["oid"] || !slices.Equal(live.Roles, []string{"org:admin", "platform:admin"}) {
 		t.Errorf("introspection = %+v", live)
 	}
 
@@ -312,7 +316,7 @@ func TestFirstPartyDiscovery(t *testing.T) {
 		}
 	}
 
-	for _, claim := range []string{"name", "email", "email_verified"} {
+	for _, claim := range []string{"roles", "name", "email", "email_verified"} {
 		if !slices.Contains(list("claims_supported"), claim) {
 			t.Errorf("claims_supported = %v, want %s", list("claims_supported"), claim)
 		}

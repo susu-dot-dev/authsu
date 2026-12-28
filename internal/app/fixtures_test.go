@@ -455,7 +455,7 @@ func approvedSteps() []step {
 
 // activeSessionStep is the answer to the session lookup of the auth boundary, as D1 returns it.
 func (s session) activeSessionStep(role string) step {
-	return s.activeSessionRow([]any{s.issued.ID, s.userID, role, s.issued.ExpiresAt.Unix(), ""})
+	return s.activeSessionRow([]any{s.issued.ID, s.userID, role, s.issued.ExpiresAt.Unix(), "", int64(0)})
 }
 
 // activeSessionRow is activeSessionStep with a row of the test's own making.
@@ -503,7 +503,9 @@ func bearer(token string) map[string]string { return authorization("Bearer " + t
 
 // keyStep is the answer to the API key lookup of the auth boundary.
 func (k apiKey) keyStep(userID, role, agentID, agentScopes, keyScope string) step {
-	return k.keyRow([]any{k.issued.ID, userID, role, k.issued.ExpiresAt.Unix(), agentID, agentScopes, keyScope, "", ""})
+	return k.keyRow([]any{
+		k.issued.ID, userID, role, k.issued.ExpiresAt.Unix(), agentID, agentScopes, keyScope, "", "", int64(0),
+	})
 }
 
 // keyRow is keyStep with a row of the test's own making.
@@ -548,7 +550,7 @@ func (a accessToken) tokenStep(userID, role, agentID, agentScopes, tokenScope st
 	}
 
 	return step{match: readAccessToken, results: []store.Result{{Changes: 0, Rows: [][]any{{
-		a.issued.ID, userID, role, a.issued.ExpiresAt.Unix(), "", agent, agentList, tokenScope, nil, heldByUser,
+		a.issued.ID, userID, role, a.issued.ExpiresAt.Unix(), "", agent, agentList, tokenScope, nil, heldByUser, int64(0),
 	}}}}, err: nil}
 }
 

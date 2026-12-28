@@ -111,7 +111,7 @@ func consentAt(t *testing.T, r *rig, target, scopes string) tokenBody {
 // userInfoClaims is the claims an access token of a login with the scope gets, for
 // userA, whose organization is orgA and whose profile is profileBoth.
 func userInfoClaims(held string, agent bool) map[string]any {
-	claims := map[string]any{"sub": userA, "oid": orgA}
+	claims := map[string]any{"sub": userA, "oid": orgA, "roles": []any{}}
 
 	if agent {
 		claims["act"] = map[string]any{"sub": newAgentID}
@@ -555,7 +555,7 @@ func TestUserInfoMethodsAndMedia(t *testing.T) {
 			method: http.MethodPost, contentType: formType, body: url.Values{"access_token": {"x"}}.Encode(),
 		})
 
-		wantUserInfo(t, rec, map[string]any{"sub": userA, "oid": orgA})
+		wantUserInfo(t, rec, map[string]any{"sub": userA, "oid": orgA, "roles": []any{}})
 	})
 
 	t.Run("a body too large", func(t *testing.T) {

@@ -74,6 +74,8 @@ type Principal struct {
 
 	// OrgID is the standard organization the account belongs to.
 	OrgID string
+	// OrgAdmin reports whether the account administers OrgID now.
+	OrgAdmin bool
 	// AgentID is the agent acting, or "" when the user is.
 	AgentID string
 	// SandboxID is the sandbox the acting agent is confined to, or "". A route
