@@ -1161,7 +1161,7 @@ func TestNewAgentIsInsertedWithTheUsersList(t *testing.T) {
 		"an app scope":   "mcp:write",
 		"openid alone":   "openid mcp:read",
 		"the claims":     "profile email pages:read",
-		"every app name": "pages:read pages:write pages:share mcp:read mcp:write",
+		"every app name": "pages:read pages:write pages:share pages:policy mcp:read mcp:write",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

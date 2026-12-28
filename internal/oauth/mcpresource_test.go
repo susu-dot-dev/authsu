@@ -44,7 +44,7 @@ func TestEitherIdentifierOfTheAppIsGrantedTheAppsScopes(t *testing.T) {
 	}{
 		"the origin, with a scope of each kind":       {resourceURL, "openid pages:read mcp:write", "pages:read mcp:write"},
 		"the MCP endpoint, with a scope of each kind": {mcpResourceURL, "openid pages:read mcp:write", "pages:read mcp:write"},
-		"the MCP endpoint, with every app scope":      {mcpResourceURL, "pages:read pages:write pages:share mcp:read mcp:write", "pages:read pages:write pages:share mcp:read mcp:write"},
+		"the MCP endpoint, with every app scope":      {mcpResourceURL, "pages:read pages:write pages:share pages:policy mcp:read mcp:write", "pages:read pages:write pages:share pages:policy mcp:read mcp:write"},
 		"the MCP endpoint, with profile and email":    {mcpResourceURL, "openid profile email mcp:read", "profile email mcp:read"},
 	}
 

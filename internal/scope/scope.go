@@ -93,6 +93,8 @@ const (
 	PagesWrite Scope = "pages:write"
 	// PagesShare changes who a Page is shared with.
 	PagesShare Scope = "pages:share"
+	// PagesPolicy manages policy rules for Pages.
+	PagesPolicy Scope = "pages:policy"
 	// MCPRead reads through the Pages app's MCP endpoint.
 	MCPRead Scope = "mcp:read"
 	// MCPWrite writes through the Pages app's MCP endpoint.

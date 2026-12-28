@@ -91,7 +91,7 @@ func TestOAuthDiscovery(t *testing.T) {
 			// Spelled out: e2e is HTTP only and does not import internal/audience.
 			"scopes_supported": {
 				"openid", "profile", "email",
-				"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write",
+				"pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write",
 				"agent:read", "agent:create", "agent:update", "agent:revoke",
 				"key:read", "key:create", "key:update", "key:revoke",
 				"profile:read", "profile:update",

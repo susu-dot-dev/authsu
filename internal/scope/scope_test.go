@@ -884,7 +884,8 @@ func TestTheVocabulary(t *testing.T) {
 	others := map[scope.Scope]string{
 		scope.Profile: "profile", scope.Email: "email",
 		scope.PagesRead: "pages:read", scope.PagesWrite: "pages:write", scope.PagesShare: "pages:share",
-		scope.MCPRead: "mcp:read", scope.MCPWrite: "mcp:write",
+		scope.PagesPolicy: "pages:policy",
+		scope.MCPRead:     "mcp:read", scope.MCPWrite: "mcp:write",
 	}
 
 	for s, want := range others {
@@ -904,7 +905,7 @@ var namePatternOther = regexp.MustCompile(`^[a-z]+(_[a-z]+)*(:[a-z]+(_[a-z]+)*)?
 func outsideNames() []string {
 	return []string{
 		string(scope.Profile), string(scope.Email),
-		string(scope.PagesRead), string(scope.PagesWrite), string(scope.PagesShare),
+		string(scope.PagesRead), string(scope.PagesWrite), string(scope.PagesShare), string(scope.PagesPolicy),
 		string(scope.MCPRead), string(scope.MCPWrite),
 		scope.OpenID, scope.OfflineAccess,
 	}

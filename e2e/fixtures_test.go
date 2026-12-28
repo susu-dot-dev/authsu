@@ -1059,7 +1059,7 @@ func seedUserWithOrg(t *testing.T, id, role, org, name string) {
 
 // allAppScopes is every scope the App resource owns. Introspection reports only
 // the app scopes the agent holds, so seeded agents hold them all by default.
-const allAppScopes = `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`
+const allAppScopes = `["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`
 
 func seedAgent(t *testing.T, id, owner, name string) {
 	t.Helper()

@@ -2290,8 +2290,8 @@ func TestIntrospectedAppScopesAreTheAgentsRowNow(t *testing.T) {
 		want  []string
 		agent bool
 	}{
-		{name: "every app scope", list: `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`,
-			want: []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}, agent: true},
+		{name: "every app scope", list: `["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`,
+			want: []string{"pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write"}, agent: true},
 		{name: "some", list: `["mcp:write","pages:read"]`, want: []string{"pages:read", "mcp:write"}, agent: true},
 		{name: "none", list: `[]`, want: nil, agent: true},
 		{name: "damaged text", list: `not json`, want: nil, agent: true},

@@ -222,7 +222,9 @@ func authScopes() []scope.Scope {
 }
 
 func appScopes() []scope.Scope {
-	return []scope.Scope{scope.PagesRead, scope.PagesWrite, scope.PagesShare, scope.MCPRead, scope.MCPWrite}
+	return []scope.Scope{
+		scope.PagesRead, scope.PagesWrite, scope.PagesShare, scope.PagesPolicy, scope.MCPRead, scope.MCPWrite,
+	}
 }
 
 // Allowed returns the scopes the resource defines: the OpenID Connect scopes
