@@ -4,8 +4,8 @@ package app_test
 import (
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -42,14 +42,15 @@ func TestSessionRowSeam(t *testing.T) {
 		wantStatus int
 		wantBody   string
 		wantLogged []string
+		wantRoles  []any
 	}{
 		"member, as D1 produces it": {
 			row:        func(s session) step { return s.activeSessionStep(roleMember) },
-			wantStatus: http.StatusOK, wantBody: `"oid":"`,
+			wantStatus: http.StatusOK, wantBody: `"oid":"`, wantRoles: []any{},
 		},
 		"admin, as D1 produces it": {
 			row:        func(s session) step { return s.activeSessionStep(roleAdmin) },
-			wantStatus: http.StatusOK, wantBody: `"sub":"` + adminID + `"`,
+			wantStatus: http.StatusOK, wantBody: `"sub":"` + adminID + `"`, wantRoles: []any{"platform:admin"},
 		},
 		"expires_at as float64": {
 			row: func(s session) step {
@@ -108,7 +109,7 @@ func TestSessionRowSeam(t *testing.T) {
 		"a column too many": {
 			row: func(s session) step {
 				return s.activeSessionRow([]any{
-					s.issued.ID, s.userID, roleMember, s.issued.ExpiresAt.Unix(), "", "extra",
+					s.issued.ID, s.userID, roleMember, s.issued.ExpiresAt.Unix(), "", int64(0), "extra",
 				})
 			},
 			wantStatus: http.StatusInternalServerError, wantBody: bodyServerError, wantLogged: rejected,
@@ -186,7 +187,7 @@ func TestSessionRowSeam(t *testing.T) {
 			}
 
 			if rec.Code == http.StatusOK {
-				assertUserInfo(t, rec.Body.Bytes(), signedIn)
+				assertUserInfo(t, rec.Body.Bytes(), signedIn, tt.wantRoles)
 			}
 		})
 	}
@@ -285,7 +286,7 @@ func TestAPIKeyRowSeam(t *testing.T) {
 		"a column too many": {
 			row: func(k apiKey) step {
 				return k.keyRow([]any{
-					k.issued.ID, memberID, roleMember, k.issued.ExpiresAt.Unix(), "", "", keyScope, "", "", "extra",
+					k.issued.ID, memberID, roleMember, k.issued.ExpiresAt.Unix(), "", "", keyScope, "", "", int64(0), "extra",
 				})
 			},
 			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantLogged: rejected,
@@ -345,9 +346,8 @@ func TestAPIKeyRowSeam(t *testing.T) {
 	}
 }
 
-// assertUserInfo checks the body of GET /oauth/userinfo against the session: the
-// profile claims it holds, and no member of authority.
-func assertUserInfo(t *testing.T, body []byte, signedIn session) {
+// assertUserInfo checks the body of GET /oauth/userinfo against the session.
+func assertUserInfo(t *testing.T, body []byte, signedIn session, roles []any) {
 	t.Helper()
 
 	var got map[string]any
@@ -358,10 +358,11 @@ func assertUserInfo(t *testing.T, body []byte, signedIn session) {
 	}
 
 	want := map[string]any{
-		"sub": signedIn.userID, "oid": "", memberName: registeredName, "email": registeredEmail, "email_verified": false,
+		"sub": signedIn.userID, "oid": "", "roles": roles,
+		memberName: registeredName, "email": registeredEmail, "email_verified": false,
 	}
 
-	if !maps.Equal(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("body = %v, want exactly %v", got, want)
 	}
 }

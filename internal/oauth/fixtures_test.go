@@ -291,6 +291,11 @@ type fakeStore struct {
 	// report.
 	orgs map[string]string
 
+	// roles is users.role by user id, and orgAdmins records users who administer
+	// their standard organization.
+	roles     map[string]string
+	orgAdmins map[string]bool
+
 	// authTimes is when each session was created: a grant's auth_time.
 	authTimes map[string]time.Time
 
@@ -321,6 +326,8 @@ func newFakeStore() *fakeStore {
 		agentAppScopes: map[string][]string{}, damagedAppLists: map[string]string{},
 		identities: map[string]store.Identity{userA: {Name: "Alice A", Email: "alice@example.com"}},
 		orgs:       map[string]string{userA: orgA, userB: orgB},
+		roles:      map[string]string{userA: roleMember, userB: roleMember},
+		orgAdmins:  map[string]bool{},
 	}
 }
 
@@ -455,6 +462,7 @@ func (f *fakeStore) IntrospectAccessToken(
 				Resource: held.resource, Scope: held.scope, AgentScopes: f.agentList(g.grant.AgentID),
 				AgentAppScopes: audience.ReadAppScopes(f.agentAppList(g.grant.AgentID)),
 				IssuedAt:       held.created, ExpiresAt: held.expires, OrgID: f.orgs[g.grant.Owner],
+				Role: f.roles[g.grant.Owner], OrgAdmin: f.orgAdmins[g.grant.Owner],
 			}, true, nil
 		}
 	}
@@ -757,6 +765,7 @@ func (f *fakeStore) exchanged(g *grantRow) store.Exchanged {
 		UserID: g.grant.Owner, AgentID: g.grant.AgentID, ClientID: g.grant.ClientID.String(),
 		Resource: g.grant.Resource.String(), Scope: g.accessScope, AuthTime: g.authTime,
 		Name: id.Name, Email: id.Email, Picture: id.Picture, OrgID: f.orgs[g.grant.Owner],
+		Role: f.roles[g.grant.Owner], OrgAdmin: f.orgAdmins[g.grant.Owner],
 	}
 
 	if g.grant.Nonce != nil {
@@ -1019,9 +1028,15 @@ func (f *fakeCredentials) resolve(
 			continue
 		}
 
+		role := f.grants.roles[g.grant.Owner]
+		if role == "" {
+			role = roleMember
+		}
+
 		return store.ActiveOAuthAccess{
-			ID: held.id, UserID: g.grant.Owner, Role: roleMember, ExpiresAt: held.expires, OrgID: f.grants.orgs[g.grant.Owner],
+			ID: held.id, UserID: g.grant.Owner, Role: role, ExpiresAt: held.expires, OrgID: f.grants.orgs[g.grant.Owner],
 			AgentID: g.grant.AgentID, AgentScopes: f.grants.agentList(g.grant.AgentID), Scope: held.scope,
+			OrgAdmin: f.grants.orgAdmins[g.grant.Owner],
 		}, true, nil
 	}
 

@@ -2376,3 +2376,126 @@ func TestIntrospectedAppScopesAreReadLive(t *testing.T) {
 		}
 	}
 }
+
+// TestRoleAndOrgAdminOnTheRealSchema: introspection, UserInfo resolution, and
+// code exchange read users.role and org_admins for the user's own organization
+// only, so administering a sandbox never grants org:admin.
+func TestRoleAndOrgAdminOnTheRealSchema(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		role     string
+		stdAdmin bool
+		sandbox  bool
+	}{
+		{name: "ordinary member", role: "member"},
+		{name: "sandbox admin only", role: "member", sandbox: true},
+		{name: "standard org admin", role: "member", stdAdmin: true},
+		{name: "platform admin only", role: "admin"},
+		{name: "platform and standard org admin", role: "admin", stdAdmin: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			world := newRoleWorld(t, test.role, test.stdAdmin, test.sandbox)
+			checkRoleAndOrgAdminReads(t, world, test.role, test.stdAdmin)
+		})
+	}
+}
+
+func newRoleWorld(t *testing.T, role string, stdAdmin, sandbox bool) exchangeWorld {
+	t.Helper()
+
+	world := newExchangeWorld(t)
+	world.must("UPDATE users SET role = ? WHERE id = ?", role, sqOwner)
+
+	if sandbox {
+		world.must("INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at) "+
+			"VALUES (?, 'sandbox', 's', ?, ?, ?)", exSandbox, sqOwner, farFuture.Unix(), now.Unix())
+		world.must("INSERT INTO org_admins (org_id, user_id, created_at) VALUES (?, ?, ?)",
+			exSandbox, sqOwner, now.Unix())
+	}
+
+	if stdAdmin {
+		world.must("INSERT INTO org_admins (org_id, user_id, created_at) VALUES (?, ?, ?)",
+			sqOrg, sqOwner, now.Unix())
+	}
+
+	return world
+}
+
+func checkRoleAndOrgAdminReads(t *testing.T, world exchangeWorld, wantRole string, wantOrgAdmin bool) {
+	t.Helper()
+
+	assertRole := func(op, role string, orgAdmin bool) {
+		t.Helper()
+
+		if role != wantRole || orgAdmin != wantOrgAdmin {
+			t.Errorf("%s role/orgAdmin = %q/%t, want %q/%t", op, role, orgAdmin, wantRole, wantOrgAdmin)
+		}
+	}
+
+	intro, found, err := world.store().IntrospectAccessToken(t.Context(), world.agentToken, appIdentifiers(t), now)
+	if err != nil || !found {
+		t.Fatalf("IntrospectAccessToken = %v, %v", found, err)
+	}
+
+	assertRole("IntrospectAccessToken", intro.Role, intro.OrgAdmin)
+
+	resolved, found, err := world.store().ResolveAccessToken(t.Context(), world.agentToken, now)
+	if err != nil || !found {
+		t.Fatalf("ResolveAccessToken = %v, %v", found, err)
+	}
+
+	assertRole("ResolveAccessToken", resolved.Role, resolved.OrgAdmin)
+
+	exchanged, err := world.store().Refresh(t.Context(), store.RefreshExchange{
+		Token: world.userRefresh, ClientID: mustClientID(t, oauthTrustedClient, oauthTable),
+		Tokens: store.NewTokens{
+			RefreshHash: hashOf(91), RefreshExpiresAt: farFuture,
+			AccessID: grantIDAt(991), AccessHash: hashOf(92), AccessExpiresAt: now.Add(15 * time.Minute),
+		},
+	}, now)
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	assertRole("Refresh", exchanged.Role, exchanged.OrgAdmin)
+
+	got := exchangeFreshCode(t, world)
+	assertRole("ExchangeCode", got.Role, got.OrgAdmin)
+}
+
+func exchangeFreshCode(t *testing.T, world exchangeWorld) store.Exchanged {
+	t.Helper()
+
+	code := mustAuthorizationCode(t, 93)
+	req := ownedBy(grantRequestOf(t))
+	req.ID, req.GrantedFrom, req.CodeHash = grantIDAt(992), hashOf(90), code.Hash()
+	req.RetainUntil = farFuture
+	req.ClientID = mustClientID(t, oauthClient, oauthTable)
+
+	err := world.store().CreateAgentGrant(t.Context(), store.AgentGrant{GrantRequest: req, AgentID: exAgent})
+	if err != nil {
+		t.Fatalf("CreateAgentGrant: %v", err)
+	}
+
+	got, err := world.store().ExchangeCode(t.Context(), store.CodeExchange{
+		Code: code, ClientID: req.ClientID, RedirectURI: req.RedirectURI,
+		Verifier: mustVerifier(t, strings.Repeat("a", 43)), Resource: nil, CodeLifetime: time.Minute,
+		Resources: resourceClasses(t),
+		Tokens: store.NewTokens{
+			RefreshHash: hashOf(94), RefreshExpiresAt: farFuture,
+			AccessID: grantIDAt(993), AccessHash: hashOf(95), AccessExpiresAt: now.Add(15 * time.Minute),
+		},
+		Audit: anEvent(store.EventCodeExchange),
+	}, now)
+	if err != nil {
+		t.Fatalf("ExchangeCode: %v", err)
+	}
+
+	return got
+}

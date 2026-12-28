@@ -47,10 +47,14 @@ func insertSecret(id, kind string, hash []byte, expiresAt, createdAt int64) Stat
 	return Statement{Query: insertSecretQuery, Args: []any{id, kind, hash, expiresAt, createdAt}}
 }
 
+// userOrgAdminExpr reports whether the joined user u administers their standard
+// organization.
+const userOrgAdminExpr = `EXISTS (SELECT 1 FROM org_admins oa WHERE oa.org_id = u.org_id AND oa.user_id = u.id)`
+
 // See docs/secrets_design.md.
 const resolveSessionQuery = `
 SELECT s.id AS id, x.user_id AS user_id, u.role AS role, s.expires_at AS expires_at,
-       u.org_id AS org_id
+       u.org_id AS org_id, ` + userOrgAdminExpr + ` AS org_admin
 FROM secrets s
 JOIN sessions x ON x.id = s.id AND x.kind = s.kind
 JOIN users u ON u.id = x.user_id
@@ -71,6 +75,9 @@ type ActiveSession struct {
 	ExpiresAt time.Time
 
 	OrgID string
+
+	// OrgAdmin reports whether the account administers OrgID.
+	OrgAdmin bool
 }
 
 // ResolveSession reads the session the token names if it is active at now. It
@@ -88,6 +95,7 @@ func (s *Store) ResolveSession(
 		func(r *row) ActiveSession {
 			return ActiveSession{
 				ID: r.text(), UserID: r.text(), Role: r.text(), ExpiresAt: r.timestamp(), OrgID: r.text(),
+				OrgAdmin: r.boolean(),
 			}
 		})
 }
@@ -98,7 +106,7 @@ func (s *Store) ResolveSession(
 const resolveAPIKeyQuery = `
 SELECT s.id AS id, k.user_id AS user_id, u.role AS role, s.expires_at AS expires_at,
        COALESCE(k.agent_id, '') AS agent_id, COALESCE(a.scopes, '') AS agent_scopes, k.scope AS scope,
-       u.org_id AS org_id, COALESCE(a.sandbox_id, '') AS sandbox_id
+       u.org_id AS org_id, COALESCE(a.sandbox_id, '') AS sandbox_id, ` + userOrgAdminExpr + ` AS org_admin
 FROM secrets s
 JOIN api_keys k ON k.id = s.id AND k.kind = s.kind
 JOIN users u ON u.id = k.user_id
@@ -134,6 +142,9 @@ type ActiveAPIKey struct {
 
 	// SandboxID is "" for a user's own key and for an ordinary agent.
 	SandboxID string
+
+	// OrgAdmin reports whether the account administers OrgID.
+	OrgAdmin bool
 }
 
 // ResolveAPIKey reads the API key the token names if it is active at now. It
@@ -152,6 +163,7 @@ func (s *Store) ResolveAPIKey(
 			return ActiveAPIKey{
 				ID: r.text(), UserID: r.text(), Role: r.text(), ExpiresAt: r.timestamp(),
 				AgentID: r.text(), AgentScopes: r.text(), Scope: r.text(), OrgID: r.text(), SandboxID: r.text(),
+				OrgAdmin: r.boolean(),
 			}
 		})
 }

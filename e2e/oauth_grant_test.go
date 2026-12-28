@@ -182,7 +182,7 @@ func TestOAuthGrantBeforeExchange(t *testing.T) {
 }
 
 // idTokenBase is how many claims every ID token has; a nonce is one more.
-const idTokenBase = 8
+const idTokenBase = 9
 
 // TestOAuthOrganizationClaimIsTheUsers: the oid of an ID token and of an introspection
 // answer is the signed-in account's organization, never another account's.

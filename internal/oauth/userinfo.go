@@ -48,5 +48,9 @@ func (d Deps) userinfo(call *auth.Call) result.Result[httpapi.Response] {
 }
 
 func claimsResponse(who auth.Principal, held []string, apiOrigin string, id store.Identity) httpapi.Response {
-	return httpapi.JSON(http.StatusOK, newIdentityClaims(who.UserID, who.AgentID, who.OrgID, apiOrigin, held, id))
+	return httpapi.JSON(http.StatusOK, newIdentityClaims(
+		who.UserID, who.AgentID, who.OrgID,
+		roleSet{role: who.Role, orgAdmin: who.OrgAdmin},
+		apiOrigin, held, id,
+	))
 }

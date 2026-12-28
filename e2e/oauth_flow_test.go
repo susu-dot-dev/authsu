@@ -357,7 +357,7 @@ func TestOAuthFullFlow(t *testing.T) {
 			}
 
 			if len(claims) != idTokenBase+1 {
-				t.Errorf("the ID token has claims %v, want exactly iss, sub, aud, iat, exp, auth_time, nonce, act and oid", claims)
+				t.Errorf("the ID token has claims %v, want exactly iss, sub, aud, iat, exp, auth_time, nonce, act, oid and roles", claims)
 			}
 
 			oaNear(t, "iat", oaInt(t, claims, "iat"), exchanged)

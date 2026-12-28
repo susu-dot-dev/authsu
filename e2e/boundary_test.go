@@ -2110,8 +2110,9 @@ func TestBndRoleChangeTakesEffectOnTheNextRequest(t *testing.T) {
 	check(world.memberToken, http.StatusOK, "member promoted mid-session")
 
 	got := get(t, pathUserInfo, world.memberToken)
-	if got.status != http.StatusOK || strings.Contains(got.body, "role") {
-		t.Errorf("session after promotion = %d %s, want the user and no role", got.status, got.body)
+	if got.status != http.StatusOK || !strings.Contains(got.body, `"roles":["platform:admin"]`) ||
+		!strings.Contains(got.body, world.member.userID) {
+		t.Errorf("session after promotion = %d %s, want the user with platform:admin", got.status, got.body)
 	}
 
 	seed(t, "UPDATE users SET revoked_at = strftime('%s','now') - 1 WHERE id = ?", world.member.userID)

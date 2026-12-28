@@ -248,8 +248,9 @@ func wantIDToken(t *testing.T, r *rig, got tokenBody, tt exchangeCase) {
 	issued := wantInteger(t, "iat", claims["iat"])
 
 	if !all(claims["iss"] == apiOrigin, claims["sub"] == userA, claims["aud"] == clientURL, claims["oid"] == orgA,
+		reflect.DeepEqual(claims["roles"], []any{}),
 		reflect.DeepEqual(claims["act"], map[string]any{"sub": newAgentID})) {
-		t.Errorf("claims = %v, want iss %s, sub %s, act.sub %s, aud %s, oid %s",
+		t.Errorf("claims = %v, want iss %s, sub %s, act.sub %s, aud %s, oid %s, roles []",
 			claims, apiOrigin, userA, newAgentID, clientURL, orgA)
 	}
 
@@ -263,8 +264,8 @@ func wantIDToken(t *testing.T, r *rig, got tokenBody, tt exchangeCase) {
 }
 
 // idTokenMembers is how many members every ID token has: iss, sub, aud, iat, exp,
-// auth_time, act and oid. The nonce is the ninth, when the client sent one.
-const idTokenMembers = 8
+// auth_time, act, oid and roles. The nonce is the tenth, when the client sent one.
+const idTokenMembers = 9
 
 // wantNonce asserts that the claims carry the nonce, and no other member than
 // the idTokenMembers and the nonce, or carry none when there was none.

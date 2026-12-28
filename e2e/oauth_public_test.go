@@ -128,7 +128,7 @@ func TestOAuthDiscovery(t *testing.T) {
 		lists := map[string][]string{
 			"id_token_signing_alg_values_supported": {"RS256"},
 			"subject_types_supported":               {"public"},
-			"claims_supported":                      {"iss", "sub", "aud", "iat", "exp", "auth_time", "nonce", "act", "oid", "name", "picture", "email", "email_verified"},
+			"claims_supported":                      {"iss", "sub", "aud", "iat", "exp", "auth_time", "nonce", "act", "oid", "roles", "name", "picture", "email", "email_verified"},
 		}
 
 		for name, wantList := range lists {

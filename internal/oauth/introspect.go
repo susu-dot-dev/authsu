@@ -31,6 +31,9 @@ type Introspection struct {
 	Aud       string `json:"aud,omitempty"`
 	Iss       string `json:"iss,omitempty"`
 	Oid       string `json:"oid,omitempty"`
+	// Roles is a pointer so an inactive answer omits it while an active answer
+	// without roles writes [].
+	Roles *[]string `json:"roles,omitempty"`
 }
 
 // Actor is the RFC 8693 actor claim: Sub is the id of the agent acting for the
@@ -91,10 +94,11 @@ func (d Deps) answer(call *auth.Call, cfg config.Config, raw string, now time.Ti
 }
 
 func activeIntrospection(cfg config.Config, live store.ActiveAccessToken, resource input.ResourceID) Introspection {
+	roles := userRoles(roleSet{role: live.Role, orgAdmin: live.OrgAdmin})
 	out := Introspection{
 		Active: true, Scope: effectiveScope(live, resource), ClientID: live.ClientID, TokenType: bearer,
 		Exp: live.ExpiresAt.Unix(), Iat: live.IssuedAt.Unix(), Sub: live.UserID, Act: nil,
-		Aud: live.Resource, Iss: cfg.API.String, Oid: live.OrgID,
+		Aud: live.Resource, Iss: cfg.API.String, Oid: live.OrgID, Roles: &roles,
 	}
 
 	if live.AgentID != "" {

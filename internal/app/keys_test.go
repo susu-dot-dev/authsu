@@ -167,7 +167,7 @@ func TestUserKeyIsAcceptedAsABearerWithTheScopesItWasGiven(t *testing.T) {
 	// The row the database would return for the lookup.
 	row := []any{
 		secretArgs[secretArgID], memberID, roleMember, secretArgs[secretArgExpires], "", "", key[userKeyArgScope],
-		"", "",
+		"", "", int64(0),
 	}
 
 	h := newHarness(t, fullEnv(),

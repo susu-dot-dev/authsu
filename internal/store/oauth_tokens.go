@@ -90,6 +90,11 @@ type Exchanged struct {
 	Picture string
 
 	OrgID string
+
+	// Role is the account's current platform role, and OrgAdmin whether it
+	// administers OrgID.
+	Role     string
+	OrgAdmin bool
 }
 
 func readExchanged(r *row) Exchanged {
@@ -97,6 +102,7 @@ func readExchanged(r *row) Exchanged {
 		UserID: r.text(), AgentID: r.optString(), ClientID: r.text(), Resource: r.text(),
 		Scope: r.text(), Nonce: r.optText(), AuthTime: r.timestamp(),
 		Name: r.text(), Email: r.text(), Picture: r.text(), OrgID: r.text(),
+		Role: r.text(), OrgAdmin: r.boolean(),
 	}
 }
 
@@ -116,7 +122,10 @@ const exchangedReturningRest = `,
   (SELECT u.email FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS email,
   (SELECT ` + shownColleaguePicture + ` FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id
    WHERE g.id = secrets.id) AS picture,
-  (SELECT u.org_id FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id`
+  (SELECT u.org_id FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS org_id,
+  (SELECT u.role FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id WHERE g.id = secrets.id) AS role,
+  (SELECT ` + userOrgAdminExpr + ` FROM oauth_grants_v4 g JOIN users u ON u.id = g.user_id
+   WHERE g.id = secrets.id) AS org_admin`
 
 const grantScopeReturning = `(SELECT g.scope FROM oauth_grants_v4 g WHERE g.id = secrets.id) AS scope`
 
@@ -515,7 +524,8 @@ const introspectQuery = `
 SELECT g.user_id AS user_id, g.agent_id AS agent_id, g.client_id AS client_id,
        t.resource AS resource, t.scope AS scope, a.scopes AS agent_scopes,
        a.app_scopes AS agent_app_scopes,
-       s.created_at AS issued_at, s.expires_at AS expires_at, u.org_id AS org_id
+       s.created_at AS issued_at, s.expires_at AS expires_at, u.org_id AS org_id,
+       u.role AS role, ` + userOrgAdminExpr + ` AS org_admin
 ` + liveAccessTokenConditions + tokenForAnyOf
 
 // ActiveAccessToken is an access token that may be used, with what it was granted.
@@ -540,6 +550,11 @@ type ActiveAccessToken struct {
 	ExpiresAt time.Time
 
 	OrgID string
+
+	// Role is the account's current platform role, and OrgAdmin whether it
+	// administers OrgID.
+	Role     string
+	OrgAdmin bool
 }
 
 // IntrospectAccessToken reads the access token if it is live at now for exactly
@@ -559,6 +574,7 @@ func (s *Store) IntrospectAccessToken(
 				UserID: r.text(), AgentID: r.optString(), ClientID: r.text(), Resource: r.text(),
 				Scope: r.text(), AgentScopes: r.optString(), AgentAppScopes: audience.ReadAppScopes(r.optString()),
 				IssuedAt: r.timestamp(), ExpiresAt: r.timestamp(), OrgID: r.text(),
+				Role: r.text(), OrgAdmin: r.boolean(),
 			}
 		})
 }
@@ -605,7 +621,8 @@ func identifiersJSON(identifiers []input.ResourceID) string {
 const resolveAPIAccessTokenQuery = `
 SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id,
        g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope,
-       a.sandbox_id AS sandbox_id, (g.held_by = 'user') AS held_by_user
+       a.sandbox_id AS sandbox_id, (g.held_by = 'user') AS held_by_user,
+       ` + userOrgAdminExpr + ` AS org_admin
 ` + liveAccessTokenConditions + tokenForAnyOf
 
 // ActiveOAuthAccess is an OAuth access token that may be used at authsu's own API,
@@ -633,6 +650,9 @@ type ActiveOAuthAccess struct {
 
 	// HeldByUser is whether the user holds the grant and no agent does.
 	HeldByUser bool
+
+	// OrgAdmin reports whether the account administers OrgID.
+	OrgAdmin bool
 }
 
 // ResolveAPIAccessToken reads the access token as a credential of authsu's own API
@@ -654,6 +674,7 @@ func readActiveOAuthAccess(r *row) ActiveOAuthAccess {
 	grant := ActiveOAuthAccess{
 		ID: r.text(), UserID: r.text(), Role: r.text(), ExpiresAt: r.timestamp(), OrgID: r.text(),
 		AgentID: r.optString(), AgentScopes: r.optString(), Scope: r.text(), SandboxID: "", HeldByUser: false,
+		OrgAdmin: false,
 	}
 
 	if sandbox := r.optText(); sandbox != nil {
@@ -661,6 +682,7 @@ func readActiveOAuthAccess(r *row) ActiveOAuthAccess {
 	}
 
 	grant.HeldByUser = r.boolean()
+	grant.OrgAdmin = r.boolean()
 
 	return grant
 }
@@ -670,7 +692,8 @@ func readActiveOAuthAccess(r *row) ActiveOAuthAccess {
 const resolveAccessTokenQuery = `
 SELECT s.id AS id, g.user_id AS user_id, u.role AS role, s.expires_at AS expires_at, u.org_id AS org_id,
        g.agent_id AS agent_id, a.scopes AS agent_scopes, t.scope AS scope,
-       a.sandbox_id AS sandbox_id, (g.held_by = 'user') AS held_by_user
+       a.sandbox_id AS sandbox_id, (g.held_by = 'user') AS held_by_user,
+       ` + userOrgAdminExpr + ` AS org_admin
 ` + liveAccessTokenConditions + tokenForAnyResource
 
 //nolint:gosec // SQL naming the token's resource column, not a credential
