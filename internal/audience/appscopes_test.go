@@ -24,7 +24,7 @@ func TestAppScopeTables(t *testing.T) {
 		{"none", audience.NoAppScopes(), []string{}, `[]`},
 		{"the zero value", audience.AppScopes{}, []string{}, `[]`},
 		{"all of them, in the table's order", audience.AllAppScopes(), wantAppOwn(),
-			`["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`},
+			`["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`},
 	}
 
 	for _, test := range tests {
@@ -53,7 +53,7 @@ func TestReadAppScopes(t *testing.T) {
 		stored string
 		want   []string
 	}{
-		{"every app scope", `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`, wantAppOwn()},
+		{"every app scope", `["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`, wantAppOwn()},
 		{"one", `["mcp:write"]`, []string{"mcp:write"}},
 		{"out of order", `["mcp:write","mcp:read","pages:read"]`, []string{"pages:read", "mcp:read", "mcp:write"}},
 		{"a repeat", `["pages:share","pages:share"]`, []string{"pages:share"}},

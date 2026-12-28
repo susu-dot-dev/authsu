@@ -322,7 +322,7 @@ func appScopeRows() map[string]scopeRow {
 
 	maps.Copy(rows, map[string]scopeRow{
 		"no scope is the app's defaults":        {absent: true, want: "pages:read pages:write"},
-		"every pages and mcp scope":             {scope: "pages:read pages:write pages:share mcp:read mcp:write", want: "pages:read pages:write pages:share mcp:read mcp:write"},
+		"every pages and mcp scope":             {scope: "pages:read pages:write pages:share pages:policy mcp:read mcp:write", want: "pages:read pages:write pages:share pages:policy mcp:read mcp:write"},
 		"the share scope":                       {scope: "pages:share", want: "pages:share"},
 		"the mcp scopes":                        {scope: "openid mcp:write mcp:read", want: "openid mcp:write mcp:read"},
 		"an admin scope of authsu":              {scope: "user:read"},

@@ -226,7 +226,7 @@ func appScopeApprovals() map[string]approved {
 		"app scopes empty are none":                 with(map[string]any{"appScopes": []string{}}, []string{}),
 		"one app scope":                             with(map[string]any{"appScopes": []string{"pages:read"}}, []string{"pages:read"}),
 		"several":                                   with(map[string]any{"appScopes": []string{"mcp:write", "pages:read"}}, []string{"mcp:write", "pages:read"}),
-		"every app scope":                           with(map[string]any{"appScopes": []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}}, []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}),
+		"every app scope":                           with(map[string]any{"appScopes": []string{"pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write"}}, []string{"pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write"}),
 		"app scopes the grant did not ask for": {
 			edit:  func(v url.Values) { v.Set("scope", "mcp:read") },
 			agent: newAgentWith("A", map[string]any{"appScopes": []string{"pages:share", "mcp:write"}}), wantState: "xyz",

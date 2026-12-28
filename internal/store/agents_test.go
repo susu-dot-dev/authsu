@@ -258,8 +258,8 @@ func agentDecodingAppScopeCases() []agentDecodingCase {
 		stored string
 		want   []string
 	}{
-		{"every app scope", `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`,
-			[]string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}},
+		{"every app scope", `["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`,
+			[]string{"pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write"}},
 		{"one app scope", `["mcp:read"]`, []string{"mcp:read"}},
 		{"stored out of order is read in the table's order", `["mcp:write","pages:read"]`,
 			[]string{"pages:read", "mcp:write"}},

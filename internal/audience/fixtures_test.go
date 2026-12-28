@@ -31,7 +31,7 @@ func wantAuthOwn() []string {
 
 // wantAppOwn is the App resource's own scopes, spelled out.
 func wantAppOwn() []string {
-	return []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}
+	return []string{"pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write"}
 }
 
 // wantAuth and wantApp are what each resource allows: the claims, then its own.
@@ -42,7 +42,7 @@ func wantApp() []string  { return append(wantClaims(), wantAppOwn()...) }
 func everyConstant() []scope.Scope {
 	return []scope.Scope{
 		scope.Profile, scope.Email,
-		scope.PagesRead, scope.PagesWrite, scope.PagesShare, scope.MCPRead, scope.MCPWrite,
+		scope.PagesRead, scope.PagesWrite, scope.PagesShare, scope.PagesPolicy, scope.MCPRead, scope.MCPWrite,
 		scope.AgentRead, scope.AgentCreate, scope.AgentUpdate, scope.AgentRevoke,
 		scope.KeyRead, scope.KeyCreate, scope.KeyUpdate, scope.KeyRevoke,
 		scope.ProfileRead, scope.ProfileUpdate,

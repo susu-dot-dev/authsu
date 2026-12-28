@@ -76,7 +76,7 @@ func (d testDB) childAppScopes() string {
 func TestAgentCreateAppScopesAreBoundedInTheWrite(t *testing.T) {
 	t.Parallel()
 
-	const all = `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`
+	const all = `["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`
 
 	tests := []struct {
 		name    string
@@ -93,9 +93,9 @@ func TestAgentCreateAppScopesAreBoundedInTheWrite(t *testing.T) {
 		{"equal sets in another order", `["pages:read","mcp:read"]`, []string{"mcp:read", "pages:read"}, true},
 		{"one inside and one outside", `["pages:read"]`, []string{"pages:read", "pages:write"}, false},
 		{"every scope of an agent with every scope", all,
-			[]string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}, true},
-		{"every scope of an agent with all but one", `["pages:read","pages:write","pages:share","mcp:read"]`,
-			[]string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}, false},
+			[]string{"pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write"}, true},
+		{"every scope of an agent with all but one", `["pages:read","pages:write","pages:share","pages:policy","mcp:read"]`,
+			[]string{"pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write"}, false},
 		// The write judges the stored bytes, which is the strict reading.
 		{"a creator list with a name the app does not own", `["pages:read","nope"]`, []string{"pages:read"}, true},
 		{"a creator list with another case of the name", `["Pages:read"]`, []string{"pages:read"}, false},

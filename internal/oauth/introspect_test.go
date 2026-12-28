@@ -630,9 +630,9 @@ type effectiveCase struct {
 // to the agent's app scopes; OpenID Connect words and user-held grants are not bounded.
 func effectiveCases() map[string]effectiveCase {
 	const (
-		all     = "openid profile email pages:read pages:write pages:share mcp:read mcp:write"
-		allApp  = "pages:read pages:write pages:share mcp:read mcp:write"
-		allList = `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`
+		all     = "openid profile email pages:read pages:write pages:share pages:policy mcp:read mcp:write"
+		allApp  = "pages:read pages:write pages:share pages:policy mcp:read mcp:write"
+		allList = `["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`
 	)
 
 	wholeList := strings.Fields(allApp)
@@ -860,7 +860,7 @@ func TestEffectiveScopeBoundsNamesByTheAgentsLists(t *testing.T) {
 		"authsu: a grant the user holds": {resource: table.Auth(), scope: token, want: "profile agent:read agent:create org:read key:read"},
 
 		// The app's names are bounded by the agent's app scopes.
-		"app: every name held":                 app(appToken, `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`, "profile email mcp:write pages:read pages:share mcp:read"),
+		"app: every name held":                 app(appToken, `["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`, "profile email mcp:write pages:read pages:share mcp:read"),
 		"app: some held, in the token's order": app(appToken, `["mcp:read","pages:read"]`, "profile email pages:read mcp:read"),
 		"app: one held":                        app(appToken, `["mcp:write"]`, "profile email mcp:write"),
 		"app: none held":                       app(appToken, `[]`, "profile email"),

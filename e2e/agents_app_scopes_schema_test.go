@@ -50,7 +50,7 @@ type appScopesCase struct {
 // bytes taken from the schema this database has.
 func appScopesCases(bound int) []appScopesCase {
 	longest := appScopesOfBytes(bound)
-	all := `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`
+	all := `["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`
 
 	// "é" is two bytes and one character: the CHECK counts bytes.
 	multibyte := func(pairs int) string { return `["` + strings.Repeat("é", pairs) + `"]` }

@@ -22,7 +22,7 @@ type appScopeListCase struct {
 // appScopeNames are the names the App resource owns, spelled out here and not
 // derived from the package under test.
 func appScopeNames() []string {
-	return []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}
+	return []string{"pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write"}
 }
 
 // appScopeListCases are the lists ParseAppScopeList is held to.

@@ -15,9 +15,14 @@ import (
 // This file holds the schema of agents.app_scopes (migrations/0006): the bound and the
 // backfill literal against the migrations' text, and the SQL against a real SQLite.
 
-// appScopeNamesInOrder is written out, not derived: adding an App scope must change this list
-// and the backfill's literal with it.
+// appScopeNamesInOrder is written out, not derived: adding an App scope must change this list.
 func appScopeNamesInOrder() []string {
+	return []string{"pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write"}
+}
+
+// backfillAppScopeNames is the literal list migrations/0006_agent_app_scopes.sql wrote; it is
+// frozen at the scopes that existed when that migration ran.
+func backfillAppScopeNames() []string {
 	return []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}
 }
 
@@ -49,9 +54,10 @@ func TestAppScopesBackfillIsEveryAppScope(t *testing.T) {
 		got  []string
 		want []string
 	}{
-		{"the migration's literal is the list written out here", names, appScopeNamesInOrder()},
+		{"the migration's literal is the list it backfilled", names, backfillAppScopeNames()},
 		{"audience.OwnOf(KindApp) is the list written out here", audience.AllAppScopes().Claim(), appScopeNamesInOrder()},
-		{"the literal is the list the store writes", []string{literal}, []string{audience.AllAppScopes().JSON()}},
+		{"the store writes the current list", []string{audience.AllAppScopes().JSON()},
+			[]string{`["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`}},
 	}
 
 	for _, test := range tests {

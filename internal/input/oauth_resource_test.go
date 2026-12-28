@@ -170,8 +170,8 @@ func appScopeCases() []scopeCase {
 		{"one scope", "pages:read", true, true, "pages:read", false},
 		{"the share scope", "pages:share", true, true, "pages:share", false},
 		{"the mcp scopes", "mcp:read mcp:write", true, true, "mcp:read mcp:write", false},
-		{"every own scope, in the table's order", "pages:read pages:write pages:share mcp:read mcp:write", true, true,
-			"pages:read pages:write pages:share mcp:read mcp:write", false},
+		{"every own scope, in the table's order", "pages:read pages:write pages:share pages:policy mcp:read mcp:write", true, true,
+			"pages:read pages:write pages:share pages:policy mcp:read mcp:write", false},
 		{"in another order, kept", "mcp:write pages:read", true, true, "mcp:write pages:read", false},
 		{"openid alone", "openid", true, true, "openid", true},
 		{"openid first", "openid pages:read", true, true, "openid pages:read", true},
@@ -577,7 +577,7 @@ func TestWidestRequestsFitWhatAGrantStores(t *testing.T) {
 	}{
 		"the app asks for everything it defines": {
 			appResource(),
-			[]string{"openid", "profile", "email", "pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write", "offline_access"},
+			[]string{"openid", "profile", "email", "pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write", "offline_access"},
 		},
 		"the trusted client asks for authsu's sandbox and agent scopes": {
 			authResource(),

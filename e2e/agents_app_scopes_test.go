@@ -94,8 +94,8 @@ func TestAgentAppScopesOfAUserCreate(t *testing.T) {
 		{"empty is none", "[]", "[]"},
 		{"one", `["pages:read"]`, `["pages:read"]`},
 		{"several", `["mcp:write","pages:read"]`, `["mcp:write","pages:read"]`},
-		{"every scope", `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`,
-			`["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`},
+		{"every scope", `["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`,
+			`["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`},
 	}
 
 	for _, test := range accepted {
@@ -207,8 +207,8 @@ func TestAgentAppScopesOfAnAgentCreate(t *testing.T) {
 		{"a subset in another order", `["pages:read","mcp:read","mcp:write"]`, `["mcp:write","pages:read"]`, `["mcp:write","pages:read"]`, true},
 		{"one asked of an agent with none", `[]`, `["pages:read"]`, "", false},
 		{"one it holds and one it does not", `["pages:read"]`, `["pages:read","pages:write"]`, "", false},
-		{"everything of an agent with all but one", `["pages:read","pages:write","pages:share","mcp:read"]`,
-			`["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`, "", false},
+		{"everything of an agent with all but one", `["pages:read","pages:write","pages:share","pages:policy","mcp:read"]`,
+			`["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`, "", false},
 	}
 
 	for i, test := range tests {
@@ -329,8 +329,8 @@ func TestAgentAppScopesPatch(t *testing.T) {
 		{"entries at the bound are repeats", `{"appScopes":[` + strings.Repeat(`"mcp:write",`, 15) + `"mcp:write"]}`, `["mcp:write"]`, http.StatusBadRequest},
 		{"clear them", `{"appScopes":[]}`, `[]`, http.StatusOK},
 		{"clearing again is a no-op", `{"appScopes":[]}`, `[]`, http.StatusOK},
-		{"every scope", `{"appScopes":["pages:read","pages:write","pages:share","mcp:read","mcp:write"]}`,
-			`["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`, http.StatusOK},
+		{"every scope", `{"appScopes":["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]}`,
+			`["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`, http.StatusOK},
 	}
 
 	for _, step := range steps {
@@ -357,7 +357,7 @@ func TestAgentAppScopesPatch(t *testing.T) {
 	patch(t, item, []byte(`{"appScopes":["pages:read"]}`), world.tokenB).
 		expect(t, "a revoked agent", http.StatusConflict, "agent_revoked")
 
-	if stored := asAppScopesInDB(t, idAgentA); !asSameScopes(t, stored, `["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`) {
+	if stored := asAppScopesInDB(t, idAgentA); !asSameScopes(t, stored, `["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`) {
 		t.Errorf("a revoked agent's list changed to %s", stored)
 	}
 
@@ -388,8 +388,8 @@ func TestAgentAppScopesConsent(t *testing.T) {
 		{"null", chosen(map[string]any{"appScopes": nil}), "[]"},
 		{"empty", chosen(map[string]any{"appScopes": []string{}}), "[]"},
 		{"some", chosen(map[string]any{"appScopes": []string{"mcp:write", "pages:read"}}), `["mcp:write","pages:read"]`},
-		{"every scope", chosen(map[string]any{"appScopes": []string{"pages:read", "pages:write", "pages:share", "mcp:read", "mcp:write"}}),
-			`["pages:read","pages:write","pages:share","mcp:read","mcp:write"]`},
+		{"every scope", chosen(map[string]any{"appScopes": []string{"pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write"}}),
+			`["pages:read","pages:write","pages:share","pages:policy","mcp:read","mcp:write"]`},
 	}
 
 	for _, test := range tests {
