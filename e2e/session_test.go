@@ -399,16 +399,22 @@ func TestSessionRoleIsLive(t *testing.T) {
 	pk := newAdmin(t)
 	token := login(t, pk)
 
-	if got := get(t, pathUserInfo, token).body; strings.Contains(got, "role") || !strings.Contains(got, pk.userID) {
-		t.Fatalf("session = %s, want the user and no role", got)
+	if got := get(t, pathUserInfo, token).body; !strings.Contains(got, `"roles":["org:admin","platform:admin"]`) ||
+		!strings.Contains(got, pk.userID) {
+		t.Fatalf("session = %s, want the user with org:admin and platform:admin", got)
 	}
 
 	for _, role := range []string{roleMember, "x", strings.Repeat("r", 64), roleAdmin} {
 		setRole(t, pk.userID, role)
 
+		wantRoles := `"roles":["org:admin"]`
+		if role == roleAdmin {
+			wantRoles = `"roles":["org:admin","platform:admin"]`
+		}
+
 		got := get(t, pathUserInfo, token).body
-		if strings.Contains(got, "role") || !strings.Contains(got, pk.userID) {
-			t.Errorf("after the role became %q the session says %s", role, got)
+		if !strings.Contains(got, wantRoles) || !strings.Contains(got, pk.userID) {
+			t.Errorf("after the role became %q the session says %s, want %s", role, got, wantRoles)
 		}
 
 		want := http.StatusForbidden
