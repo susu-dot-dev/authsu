@@ -179,15 +179,15 @@ func TestSyncTriggersMarkEverySubjectChange(t *testing.T) {
 		{"an agent's name", "UPDATE agents SET name = 'renamed' WHERE id = ?", []any{agent}, []string{"agent|" + agent}},
 		{"an agent's revocation", "UPDATE agents SET revoked_at = 1 WHERE id = ?", []any{agent}, []string{"agent|" + agent}},
 		{"an organization's name", "UPDATE orgs SET name = 'Acme Two' WHERE id = ?", []any{world.org}, []string{"org|" + world.org}},
-		{"a sandbox's creation", "INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at) VALUES (?, 'sandbox', 'new', ?, strftime('%s','now') + 60, strftime('%s','now'))", []any{newSandbox, world.admin}, nil},
-		{"a sandbox's name", "UPDATE orgs SET name = 'renamed' WHERE id = ?", []any{sandbox}, nil},
-		{"a sandbox's expiry", "UPDATE orgs SET expires_at = expires_at + 60 WHERE id = ?", []any{sandbox}, nil},
+		{"a sandbox's creation", "INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at) VALUES (?, 'sandbox', 'new', ?, strftime('%s','now') + 60, strftime('%s','now'))", []any{newSandbox, world.admin}, []string{"org|" + newSandbox}},
+		{"a sandbox's name", "UPDATE orgs SET name = 'renamed' WHERE id = ?", []any{sandbox}, []string{"org|" + sandbox}},
+		{"a sandbox's expiry", "UPDATE orgs SET expires_at = expires_at + 60 WHERE id = ?", []any{sandbox}, []string{"org|" + sandbox}},
 		{"a sandboxed agent's creation", "INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id) VALUES (?, ?, 'new', ?, strftime('%s','now'), ?)", []any{newBoxed, world.admin, sbAgentScope, newSandbox}, []string{"agent|" + newBoxed}},
 		{"a sandboxed agent's name", "UPDATE agents SET name = 'renamed' WHERE id = ?", []any{boxed}, []string{"agent|" + boxed}},
 		{"a sandboxed agent's deletion", "DELETE FROM agents WHERE id = ?", []any{newBoxed}, []string{"agent|" + newBoxed}},
-		{"an empty sandbox's deletion", "DELETE FROM orgs WHERE id = ?", []any{newSandbox}, nil},
+		{"an empty sandbox's deletion", "DELETE FROM orgs WHERE id = ?", []any{newSandbox}, []string{"org|" + newSandbox}},
 		{"an agent's deletion", "DELETE FROM agents WHERE id = ?", []any{agent}, []string{"agent|" + agent}},
-		{"a sandbox deleted with its agent", "DELETE FROM orgs WHERE id = ?", []any{sandbox}, []string{"agent|" + boxed}},
+		{"a sandbox deleted with its agent", "DELETE FROM orgs WHERE id = ?", []any{sandbox}, []string{"agent|" + boxed, "org|" + sandbox}},
 	}
 
 	for _, tc := range cases {
@@ -501,14 +501,14 @@ func TestSyncScheduleIsBounded(t *testing.T) {
 
 	runSchedule(t)
 	remaining := parseInt(t, count(t, "profile_pending"))
-	if remaining != 81 {
-		t.Fatalf("one schedule left %d of 101 markers, want 81 (at most 20 sent)", remaining)
+	if remaining != 1 {
+		t.Fatalf("one schedule left %d of 101 markers, want 1 (at most 100 sent)", remaining)
 	}
 
 	for remaining > 0 {
 		runSchedule(t)
 		next := parseInt(t, count(t, "profile_pending"))
-		if want := max(remaining-20, 0); next != want {
+		if want := max(remaining-100, 0); next != want {
 			t.Fatalf("a schedule left %d of %d markers, want %d", next, remaining, want)
 		}
 
@@ -516,7 +516,7 @@ func TestSyncScheduleIsBounded(t *testing.T) {
 	}
 }
 
-// A sandbox is not synchronized, but deleting it must mark each agent removed by the cascade.
+// Deleting a sandbox marks the sandbox and each agent removed by the cascade.
 //
 //nolint:paralleltest // shares one database
 func TestSyncSandboxCascadeMarksEverySubject(t *testing.T) {
@@ -541,8 +541,8 @@ func TestSyncSandboxCascadeMarksEverySubject(t *testing.T) {
 
 	expectCount(t, "agents WHERE sandbox_id = ?", "0", sandbox)
 
-	if got := syncSequence(t); got != before+int64(len(agents)) {
-		t.Errorf("the sequence rose from %d to %d, want exactly one marker per deleted agent", before, got)
+	if got := syncSequence(t); got != before+1+int64(len(agents)) {
+		t.Errorf("the sequence rose from %d to %d, want one marker for the sandbox and each deleted agent", before, got)
 	}
 
 	if left := syncMarkers(t, "", ""); len(left) != 0 {
@@ -603,49 +603,44 @@ func TestSyncMarkersArePrivate(t *testing.T) {
 	}
 }
 
-// Expiry alone does not announce the sandbox or its agents; deletion still announces the agents.
+// The scheduled pass removes expired sandboxes and marks the sandbox and its cascaded agents.
 //
 //nolint:paralleltest // shares one database
-func TestSyncExpiredSandboxStaysReadable(t *testing.T) {
+func TestSyncExpiredSandboxIsDeletedBySchedule(t *testing.T) {
 	world := orgNewWorld(t)
+	awaitDelivery(t)
 
 	sandbox := idN(syncFam, 30)
+	agent := idN(syncFam, 31)
 	sbSeedSandbox(t, sandbox, world.admin, -60)
-	sbSeedAgent(t, idN(syncFam, 31), world.admin, "boxed", sandbox)
+	sbSeedAgent(t, agent, world.admin, "boxed", sandbox)
 
-	awaitDelivery(t)
 	syncClear(t)
 
-	// Nothing marks an expiry by itself: no write has touched the sandbox since it was seeded.
 	before := syncSequence(t)
 
 	runSchedule(t)
 	awaitDelivery(t)
 
-	if marked := syncSequence(t); marked != before {
-		t.Errorf("the schedule marked an expiry: sequence changed from %d to %d", before, marked)
+	if marked := syncSequence(t); marked != before+2 {
+		t.Errorf("the schedule moved sequence from %d to %d, want markers for the sandbox and its agent", before, marked)
 	}
 
+	expectCount(t, "orgs WHERE id = ?", "0", sandbox)
+	expectCount(t, "agents WHERE id = ?", "0", agent)
+
+	get(t, orgItem(sandbox), world.adminToken).expect(t, "deleted expired sandbox", http.StatusNotFound, "")
+
+	if left := syncMarkers(t, "", ""); len(left) != 0 {
+		t.Errorf("markers left after schedule settled: %+v", left)
+	}
+
+	after := syncSequence(t)
 	runSchedule(t)
 	awaitDelivery(t)
 
-	if again := syncSequence(t); again != before {
-		t.Errorf("a second schedule marked an expiry: sequence changed from %d to %d", before, again)
-	}
-
-	view := orgDecode[orgView](t, get(t, orgItem(sandbox), world.adminToken))
-	if view.Status != "expired" {
-		t.Errorf("an expired sandbox reads as %q after the schedule, want expired", view.Status)
-	}
-
-	expectCount(t, "orgs WHERE id = ?", "1", sandbox)
-	expectCount(t, "agents WHERE id = ?", "1", idN(syncFam, 31))
-
-	del(t, orgItem(sandbox), world.adminToken).expect(t, "delete expired", http.StatusOK, "")
-	awaitDelivery(t)
-
-	if got := syncSequence(t); got != before+1 {
-		t.Errorf("deleting the expired sandbox changed the sequence from %d to %d, want one agent marker", before, got)
+	if again := syncSequence(t); again != after {
+		t.Errorf("a second schedule moved sequence from %d to %d, want no-op", after, again)
 	}
 }
 

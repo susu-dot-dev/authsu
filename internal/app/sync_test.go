@@ -21,6 +21,7 @@ var errQueueDown = errors.New("queue is down")
 
 // Fragments that tell the statements of the sender apart from a request's own.
 const (
+	cleanupQuery = "DELETE FROM orgs\nWHERE id IN"
 	pendingQuery = "WHERE marker > ?1"
 	oneQuery     = "WHERE subject_kind = ?1 AND subject_id = ?2"
 	clearQuery   = "DELETE FROM profile_pending"
@@ -36,7 +37,7 @@ func scheduledHarness(t *testing.T, script ...step) (*harness, *fakeQueue, func(
 	t.Helper()
 
 	queue := &fakeQueue{}
-	h := &harness{t: t, exec: &fakeExec{t: t, script: script}}
+	h := &harness{t: t, exec: &fakeExec{t: t, script: append([]step{{match: cleanupQuery, results: rows()}}, script...)}}
 
 	handlers := app.New(platformFor(h, queue))
 	h.handler = handlers.HTTP
@@ -63,10 +64,10 @@ func TestScheduledDeliversWhatIsPending(t *testing.T) {
 	}
 	assertSyncIdentity(t, queue.bodies[0], apiOrigin, audience.ProductionApp)
 
-	if h.exec.callCount() != 2 || len(h.logged) != 0 {
+	if h.exec.callCount() != 3 || len(h.logged) != 0 {
 		t.Errorf("Exec calls = %d, logged %v", h.exec.callCount(), h.logged)
 	}
-	removal := h.exec.calls[1][0]
+	removal := h.exec.calls[2][0]
 	if len(removal.Args) != 3 || removal.Args[0] != "org" || removal.Args[1] != orgID || removal.Args[2] != int64(5) {
 		t.Errorf("cleared %v, want exactly the marker that was sent", removal.Args)
 	}
@@ -80,8 +81,17 @@ func TestScheduledUsesBoundedRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tick: %v", err)
 	}
-	if got := h.exec.calls[0][0].Args[1]; got != int64(20) {
-		t.Errorf("pending limit = %v, want 20", got)
+	if got := h.exec.calls[0][0].Args[0]; got != store.OrgKindSandbox {
+		t.Errorf("cleanup kind = %v, want %q", got, store.OrgKindSandbox)
+	}
+	if got := h.exec.calls[0][0].Args[2]; got != int64(20) {
+		t.Errorf("cleanup limit = %v, want 20", got)
+	}
+	if got := h.exec.calls[1][0].Args[1]; got != int64(100) {
+		t.Errorf("pending limit = %v, want 100", got)
+	}
+	if len(h.info) != 0 {
+		t.Errorf("info = %v, want nothing logged when zero sandboxes deleted", h.info)
 	}
 }
 
@@ -90,6 +100,7 @@ func TestScheduledUsesDevelopmentSyncAudience(t *testing.T) {
 
 	queue := &fakeQueue{}
 	h := &harness{t: t, exec: &fakeExec{t: t, script: []step{
+		{match: cleanupQuery, results: rows()},
 		{match: pendingQuery, results: rows(pendingRow(5, "org", orgID))},
 		{match: clearQuery, results: []store.Result{{Changes: 1}}},
 	}}}
@@ -171,6 +182,7 @@ func TestScheduledWithoutTheSigningKey(t *testing.T) {
 
 	queue := &fakeQueue{}
 	h := &harness{t: t, exec: &fakeExec{t: t, script: []step{
+		{match: cleanupQuery, results: rows()},
 		{match: pendingQuery, results: rows(pendingRow(5, "org", orgID))},
 	}}}
 
@@ -190,6 +202,7 @@ func TestScheduledWithoutAPIOriginLeavesMarkerPending(t *testing.T) {
 
 	queue := &fakeQueue{}
 	h := &harness{t: t, exec: &fakeExec{t: t, script: []step{
+		{match: cleanupQuery, results: rows()},
 		{match: pendingQuery, results: rows(pendingRow(5, "org", orgID))},
 	}}}
 	env := fullEnv()
@@ -200,6 +213,49 @@ func TestScheduledWithoutAPIOriginLeavesMarkerPending(t *testing.T) {
 	err := app.New(platform).Scheduled(context.Background())
 	if !errors.Is(err, app.ErrSyncFailed) || len(queue.bodies) != 0 || cleared(h.exec) {
 		t.Errorf("tick = %v, bodies %d, cleared %v", err, len(queue.bodies), cleared(h.exec))
+	}
+}
+
+func TestScheduledCleanupFailureStillDrainsPendingMarkers(t *testing.T) {
+	t.Parallel()
+
+	queue := &fakeQueue{}
+	h := &harness{t: t, exec: &fakeExec{t: t, script: []step{
+		{match: cleanupQuery, err: errDB},
+		{match: pendingQuery, results: rows(pendingRow(5, "org", orgID))},
+		{match: clearQuery, results: []store.Result{{Changes: 1}}},
+	}}}
+
+	err := app.New(platformFor(h, queue)).Scheduled(context.Background())
+	if !errors.Is(err, app.ErrSandboxCleanupFailed) || errors.Is(err, app.ErrSyncFailed) {
+		t.Fatalf("tick = %v, want only ErrSandboxCleanupFailed", err)
+	}
+	if len(queue.bodies) != 1 || len(h.logged) != 1 || h.logged[0].Code != app.CodeSandboxCleanupFailed {
+		t.Errorf("bodies = %d, logged = %v", len(queue.bodies), h.logged)
+	}
+	if len(h.info) != 0 {
+		t.Errorf("info = %v, want nothing logged on cleanup failure", h.info)
+	}
+}
+
+func TestScheduledLogsDeletedExpiredSandboxes(t *testing.T) {
+	t.Parallel()
+
+	queue := &fakeQueue{}
+	h := &harness{t: t, exec: &fakeExec{t: t, script: []step{
+		{match: cleanupQuery, results: []store.Result{{
+			Changes: 2,
+			Rows:    [][]any{{orgID}, {someID}},
+		}}},
+		{match: pendingQuery, results: rows()},
+	}}}
+
+	err := app.New(platformFor(h, queue)).Scheduled(context.Background())
+	if err != nil {
+		t.Fatalf("tick = %v, want nil", err)
+	}
+	if len(h.info) != 1 || h.info[0].Code() != app.CodeExpiredSandboxesDeleted || h.info[0].Count() != 2 {
+		t.Errorf("info = %+v, want [{code:%s count:2}]", h.info, app.CodeExpiredSandboxesDeleted)
 	}
 }
 
@@ -236,8 +292,8 @@ func TestScheduledReadsForwardPastAMarkerItCannotSend(t *testing.T) {
 		t.Fatalf("tick = %v, bodies %d", err, len(queue.bodies))
 	}
 
-	if got := h.exec.callCount(); got != 2 {
-		t.Errorf("database calls = %d, want one read and one clear", got)
+	if got := h.exec.callCount(); got != 3 {
+		t.Errorf("database calls = %d, want cleanup, one read and one clear", got)
 	}
 }
 
@@ -417,15 +473,43 @@ func TestSandboxDeletionSchedulesBoundedCascade(t *testing.T) {
 	}
 	tasks := h.wait.take()
 	if len(tasks) != 1 {
-		t.Fatalf("tasks = %d, want one cascade drain", len(tasks))
+		t.Fatalf("tasks = %d, want one sequential notify-and-drain task", len(tasks))
 	}
 	h.expect(
+		step{match: oneQuery, results: rows(pendingRow(6, "org", someID))},
+		step{match: clearQuery, results: []store.Result{{Changes: 1}}},
 		step{match: pendingQuery, results: rows(pendingRow(7, "agent", agentRowID))},
 		step{match: clearQuery, results: []store.Result{{Changes: 1}}},
 	)
 	tasks[0]()
-	if len(queue.bodies) != 1 || h.exec.callCount() != 4 {
-		t.Errorf("bodies = %d, calls = %d, want one send and one bounded read", len(queue.bodies), h.exec.callCount())
+	if len(queue.bodies) != 2 || h.exec.callCount() != 6 {
+		t.Fatalf("bodies = %d, calls = %d, want two sends and both clears", len(queue.bodies), h.exec.callCount())
+	}
+
+	wantOrder := []struct {
+		query string
+		args  []any
+	}{
+		{oneQuery, []any{"org", someID}},
+		{clearQuery, []any{"org", someID, int64(6)}},
+		{pendingQuery, []any{int64(0), int64(100)}},
+		{clearQuery, []any{"agent", agentRowID, int64(7)}},
+	}
+	for i, want := range wantOrder {
+		call := h.exec.calls[2+i][0]
+		if !strings.Contains(call.Query, want.query) {
+			t.Errorf("call %d query = %q, want fragment %q", i, call.Query, want.query)
+		}
+		if len(call.Args) != len(want.args) {
+			t.Errorf("call %d args = %v, want %v", i, call.Args, want.args)
+
+			continue
+		}
+		for j := range want.args {
+			if call.Args[j] != want.args[j] {
+				t.Errorf("call %d arg[%d] = %v, want %v", i, j, call.Args[j], want.args[j])
+			}
+		}
 	}
 }
 

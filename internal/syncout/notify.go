@@ -42,3 +42,18 @@ func (d *Dispatcher) NotifyDrain(run func(task func())) func(context.Context) {
 		run(func() { d.Drain(detached) })
 	}
 }
+
+// NotifyAndDrain schedules direct sends followed by one bounded drain in a single task without inheriting request
+// cancellation, so each direct marker is cleared before Drain reads the pending table.
+func (d *Dispatcher) NotifyAndDrain(run func(task func())) Notifier {
+	return func(ctx context.Context, subjects ...Subject) {
+		detached := context.WithoutCancel(ctx)
+		run(func() {
+			for _, subject := range subjects {
+				d.Send(detached, subject.Kind, subject.ID)
+			}
+
+			d.Drain(detached)
+		})
+	}
+}

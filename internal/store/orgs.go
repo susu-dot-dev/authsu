@@ -401,3 +401,37 @@ func refusedDelete(o op, rows, callerRows [][]any) (Org, error) {
 		}
 	})
 }
+
+// deleteExpiredSandboxesQuery deletes expired sandboxes; foreign keys and triggers remove
+// their agents and everything behind them and mark the deleted subjects. See docs/orgs_design.md.
+const deleteExpiredSandboxesQuery = `
+DELETE FROM orgs
+WHERE id IN (
+    SELECT id FROM orgs
+    WHERE kind = ?1 AND expires_at <= ?2
+    ORDER BY expires_at, id
+    LIMIT ?3
+)
+RETURNING id`
+
+// DeleteExpiredSandboxes deletes up to limit sandboxes expired at now and returns how many were removed.
+func (s *Store) DeleteExpiredSandboxes(ctx context.Context, now time.Time, limit int) (int, error) {
+	o := op{failed: CodeOrgDeleteFailed, rejected: CodeOrgDeleteRejected, description: orgsDescription}
+	bounded := min(int64(max(limit, 0)), input.MaxSafeInteger)
+
+	return outcome(s.runChecked(ctx, o,
+		Write(deleteExpiredSandboxesQuery, OrgKindSandbox, now.Unix(), bounded),
+	).
+		Then(func(results []Result) (int, error) {
+			// Count RETURNING rows rather than Changes: D1's meta.changes includes trigger and cascade writes.
+			ids, err := all(results[0].Rows, o, func(r *row) string { return r.text() })
+			if err != nil {
+				return 0, err
+			}
+			if int64(len(ids)) > bounded {
+				return 0, o.defect(fmt.Errorf("%w: deleted %d rows, limit %d", errChanges, len(ids), bounded))
+			}
+
+			return len(ids), nil
+		}))
+}

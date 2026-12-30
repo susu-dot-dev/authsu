@@ -93,7 +93,7 @@ func TestNotifierKeepsTheWorkAliveAfterTheRequestEnds(t *testing.T) {
 	})
 	held := &heldTasks{}
 
-	ctx, end := context.WithCancel(context.WithValue(context.Background(), ctxKey{}, "kept"))
+	ctx, end := context.WithCancel(context.WithValue(context.Background(), ctxKey{}, keptCtxValue))
 
 	h.d.Notify(held.add)(ctx, syncout.User(userID))
 	end()
@@ -106,7 +106,7 @@ func TestNotifierKeepsTheWorkAliveAfterTheRequestEnds(t *testing.T) {
 		t.Errorf("sent %d, left %d: a request that has ended must not stop its notification", seen.sends, outbox.size())
 	}
 
-	if seen.cancelled || seen.value != "kept" {
+	if seen.cancelled || seen.value != keptCtxValue {
 		t.Errorf("the work saw cancelled=%v value=%v, want a live context that keeps the request's values",
 			seen.cancelled, seen.value)
 	}
@@ -194,7 +194,7 @@ func TestNotifyDrainSchedulesOneDetachedBoundedPass(t *testing.T) {
 		deps.Batch = 2
 	})
 	held := &heldTasks{}
-	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), ctxKey{}, "kept"))
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), ctxKey{}, keptCtxValue))
 	h.d.NotifyDrain(held.add)(ctx)
 	cancel()
 
@@ -203,8 +203,38 @@ func TestNotifyDrainSchedulesOneDetachedBoundedPass(t *testing.T) {
 	}
 	held.tasks[0]()
 
-	if seen.sends != 2 || outbox.size() != 1 || seen.cancelled || seen.value != "kept" {
+	if seen.sends != 2 || outbox.size() != 1 || seen.cancelled || seen.value != keptCtxValue {
 		t.Errorf("sends %d, pending %d, cancelled %v, value %v", seen.sends, outbox.size(), seen.cancelled, seen.value)
+	}
+}
+
+const keptCtxValue = "kept"
+
+func TestNotifyAndDrainSendsBeforeDrainingInOneTask(t *testing.T) {
+	t.Parallel()
+
+	outbox := newOutbox(syncout.Marker{Kind: syncout.KindOrg, ID: "org-1", Seq: 1}, userMarker(2))
+	seen := &contextRecorder{outbox: outbox}
+	h := newHarness(t, outbox, func(deps *syncout.Deps) {
+		deps.Outbox = seen
+		deps.Queue = seen
+		deps.Batch = 2
+	})
+	held := &heldTasks{}
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), ctxKey{}, keptCtxValue))
+	h.d.NotifyAndDrain(held.add)(ctx, syncout.Org("org-1"))
+	cancel()
+
+	if len(held.tasks) != 1 || seen.sends != 0 {
+		t.Fatalf("tasks %d, sends %d, want 1 task and 0 sends before running", len(held.tasks), seen.sends)
+	}
+	held.tasks[0]()
+
+	if seen.sends != 2 || outbox.size() != 0 || seen.cancelled || seen.value != keptCtxValue {
+		t.Errorf("sends %d, pending %d, cancelled %v, value %v", seen.sends, outbox.size(), seen.cancelled, seen.value)
+	}
+	if len(h.log.errs) != 0 {
+		t.Errorf("logged errors = %v, want none", h.log.errs)
 	}
 }
 

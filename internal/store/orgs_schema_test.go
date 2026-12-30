@@ -175,6 +175,8 @@ func TestOrgSchemaShape(t *testing.T) {
 			`CREATE INDEX agents_sandbox_id ON agents \(sandbox_id\) WHERE sandbox_id IS NOT NULL;`},
 		{"the sandbox limit is indexed",
 			`CREATE INDEX orgs_created_by ON orgs \(created_by, kind, expires_at\);`},
+		{"expired sandboxes are indexed for scheduled cleanup",
+			`CREATE INDEX orgs_sandbox_expires_at ON orgs \(expires_at, id\) WHERE expires_at IS NOT NULL;`},
 		{"the administrators of a user are indexed", `CREATE INDEX org_admins_user_id ON org_admins \(user_id\);`},
 	}
 

@@ -82,6 +82,6 @@ type Deps struct {
 
 	// Notify is told of each known profile a successful write touched.
 	Notify syncout.Notifier
-	// Drain schedules recovery of profiles changed by a cascade.
-	Drain func(context.Context)
+	// NotifyAndDrain sends each known profile and then schedules one bounded cascade drain in the same task.
+	NotifyAndDrain syncout.Notifier
 }

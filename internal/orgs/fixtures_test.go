@@ -299,8 +299,6 @@ type rig struct {
 
 func ignoreNotice(context.Context, ...syncout.Subject) {}
 
-func ignoreDrain(context.Context) {}
-
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
@@ -329,7 +327,10 @@ func newRig(t *testing.T) *rig {
 		Notify: func(_ context.Context, subjects ...syncout.Subject) {
 			rg.told = append(rg.told, subjects...)
 		},
-		Drain: func(context.Context) { rg.drains++ },
+		NotifyAndDrain: func(_ context.Context, subjects ...syncout.Subject) {
+			rg.told = append(rg.told, subjects...)
+			rg.drains++
+		},
 	}), auth.Deps{
 		Credentials: rg.creds,
 		Resources:   audience.Select,
