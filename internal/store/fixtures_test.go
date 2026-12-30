@@ -317,6 +317,19 @@ func wantEventIfChanged(a store.Audit, at time.Time) wantStatement {
 	}
 }
 
+// eventSecretArgs is eventArgs with credential_kind and secret_id replaced by kind and the secret's hash.
+func eventSecretArgs(a store.Audit, id string, at time.Time, kind string, hash []byte) []any {
+	args := eventArgs(a, id, at)
+	args[6], args[7] = kind, hash
+
+	return args
+}
+
+// secretSubselect is the SQL expression that resolves secret_id from secrets by hash and kind.
+//
+//nolint:gosec // SQL subselect naming the secrets table, not a credential
+const secretSubselect = "(SELECT id FROM secrets WHERE hash = ?8 AND kind = ?7)"
+
 // checkStatements asserts the fake saw exactly one batch of the wanted statements,
 // each with as many placeholders as arguments, so a numbering slip is caught.
 func checkStatements(t *testing.T, fake *fakeExec, want ...wantStatement) {

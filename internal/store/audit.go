@@ -81,6 +81,9 @@ type auditOf struct {
 	// from reads the account, agent and target from a row the write touched instead of from event, or "".
 	from     string
 	fromArgs []any
+	// secretKind and secretHash resolve credential_kind and secret_id from secrets in the batch.
+	secretKind string
+	secretHash []byte
 }
 
 // Target names the thing the change acted on when it is not the account itself: the new key, the revoked agent.
@@ -162,6 +165,16 @@ func (s Statement) AuditedFrom(event Audit, at time.Time, rows string, args ...a
 	return s
 }
 
+// withSecretHash sets credential_kind and resolves secret_id from secrets by hash and kind in the same batch.
+func (s Statement) withSecretHash(kind string, hash []byte) Statement {
+	audit := *s.audit
+	audit.secretKind = kind
+	audit.secretHash = hash
+	s.audit = &audit
+
+	return s
+}
+
 // unconditional is the condition of an event that is recorded whatever the statement before it did.
 const unconditional = "1"
 
@@ -169,8 +182,14 @@ const unconditional = "1"
 const auditColumns = `id, at, type, user_id, actor_user_id, actor_agent_id, credential_kind, secret_id, target_id,
                           ip, user_agent, ray_id, country, client, approval_id`
 
-// auditValues are the placeholders for auditColumns, starting at ?1.
-const auditValues = `?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15`
+// auditValuesPrefix and auditValuesSuffix surround the secret_id expression (?8 or secretByHash).
+//
+//nolint:gosec // SQL subselect naming the secrets table, not a credential
+const (
+	auditValuesPrefix = `?1, ?2, ?3, ?4, ?5, ?6, ?7, `
+	auditValuesSuffix = `, ?9, ?10, ?11, ?12, ?13, ?14, ?15`
+	secretByHash      = `(SELECT id FROM secrets WHERE hash = ?8 AND kind = ?7)`
+)
 
 // auditWhenChanged is the condition of an event recorded only if the statement just before it changed a row.
 // changes() is the row count of the last INSERT, UPDATE or DELETE that ran in the connection, so the event must
@@ -197,9 +216,19 @@ func (a *auditOf) stamped(id string) Statement {
 		return a.fromRow(id)
 	}
 
+	credentialKind := nullable(e.CredentialKind)
+	secret := nullable(e.SecretID)
+	secretExpr := "?8"
+
+	if a.secretKind != "" {
+		credentialKind = a.secretKind
+		secret = a.secretHash
+		secretExpr = secretByHash
+	}
+
 	args := []any{
 		id, a.at.Unix(), e.Type, e.UserID, nullable(e.ActorUserID), nullable(e.ActorAgentID),
-		nullable(e.CredentialKind), nullable(e.SecretID), nullable(e.TargetID),
+		credentialKind, secret, nullable(e.TargetID),
 		nullable(e.Client.IP()), nullable(e.Client.UserAgent()), nullable(e.Client.Ray()), nullable(e.Client.Country()),
 		nullable(e.Client.Detail()), nullable(e.ApprovalID),
 	}
@@ -216,7 +245,7 @@ func (a *auditOf) stamped(id string) Statement {
 	}
 
 	return Statement{Query: `INSERT INTO audit_events (` + auditColumns + `)
-SELECT ` + auditValues + ` WHERE ` + where, Args: args, audit: nil}
+SELECT ` + auditValuesPrefix + secretExpr + auditValuesSuffix + ` WHERE ` + where, Args: args, audit: nil}
 }
 
 // fromRowValues is how many values an event read from a row binds itself, before the row query's own.

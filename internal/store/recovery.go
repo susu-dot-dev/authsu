@@ -214,7 +214,9 @@ func (s *Store) RecoverAccount(ctx context.Context, key NewRecoveredPasskey) err
 		Write(insertRecoveredCredentialQuery, append(conditions,
 			key.CredentialRowID, key.CredentialID, key.UserID, key.PublicKey, int64(key.Flags), string(metadataJSON))...),
 		Write(deleteOtherCredentialsQuery, key.UserID, key.CredentialRowID),
-		Write(redeemRecoveryQuery, append(conditions, key.UserID)...).Audited(key.Audit, key.At),
+		Write(redeemRecoveryQuery, append(conditions, key.UserID)...).
+			Audited(key.Audit, key.At).
+			withSecretHash(KindInvitation, key.Token.Hash()),
 	)
 
 	return err

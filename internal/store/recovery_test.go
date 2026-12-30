@@ -329,8 +329,8 @@ func TestRecoverAccountStatements(t *testing.T) {
 			args: append(slicesClone(conditions), recoveryTarget),
 		},
 		wantStatement{
-			fragments: []string{"INSERT INTO audit_events (id, at, type, user_id", "WHERE changes() > 0"},
-			args:      eventArgs(accountRecoverEvent, firstEventID, now),
+			fragments: []string{"INSERT INTO audit_events (id, at, type, user_id", secretSubselect, "WHERE changes() > 0"},
+			args:      eventSecretArgs(accountRecoverEvent, firstEventID, now, store.KindInvitation, key.Token.Hash()),
 		},
 	)
 }

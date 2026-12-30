@@ -91,10 +91,17 @@ func TestAuditLoginIsRecordedWithTheSession(t *testing.T) {
 
 	expectCleanClientFacts(t)
 
-	// Registration is its own event, and the account it created is in its own history.
+	// Registration is its own event, in the new account's history, naming the invitation it spent.
+	invitationID := scalar(t, "SELECT invitation_id FROM users WHERE id = ?", admin.userID)
+
 	reg := auditEvents(t, "account.register")
-	if len(reg) != 1 || !strings.HasPrefix(reg[0], admin.userID+"|") {
-		t.Errorf("registration events = %v, want one in the new account's history", reg)
+	if len(reg) != 1 || !strings.HasPrefix(reg[0], admin.userID+"||invitation|"+admin.userID+"|") {
+		t.Errorf("registration events = %v, want one in the new account's history by invitation", reg)
+	}
+
+	secretID := scalar(t, "SELECT ifnull(secret_id, '') FROM audit_events WHERE type = 'account.register'")
+	if secretID != invitationID {
+		t.Errorf("registration event secret_id = %q, want %q", secretID, invitationID)
 	}
 }
 
@@ -109,6 +116,11 @@ func TestAuditAdminActionsAreRecordedWithTheAction(t *testing.T) {
 	created := post(t, pathInvitation, []byte(`{"type":"member","numInvites":1,"label":"audited"}`), world.tokenA)
 	created.expect(t, "create an invitation", http.StatusCreated, "")
 
+	var inv struct {
+		Code string `json:"code"`
+	}
+	accountJSON(t, created, &inv)
+
 	own := world.a.userID + "||session|"
 
 	if got := auditEvents(t, "invitation.create"); len(got) != 1 || !strings.HasPrefix(got[0], own) {
@@ -116,6 +128,11 @@ func TestAuditAdminActionsAreRecordedWithTheAction(t *testing.T) {
 	}
 
 	invitation := scalar(t, "SELECT id FROM invitations WHERE label = 'audited'")
+
+	member := registerWithCode(t, inv.Code, "Invited")
+	expectCount(t,
+		"audit_events WHERE type = 'account.register' AND user_id = ? AND credential_kind = 'invitation' AND secret_id = ?",
+		"1", member.userID, invitation)
 
 	del(t, pathInvitation+"/"+invitation, world.tokenA).expect(t, "revoke it", http.StatusOK, "")
 
