@@ -35,6 +35,8 @@ func (d scoped) createSandbox(call *auth.Call) result.Result[httpapi.Response] {
 			return asOrg(err)
 		}).
 		Map(func(stored store.Org) httpapi.Response {
+			d.Notify(call.Request.Context, syncout.Org(stored.ID))
+
 			return created(presentOrg(stored, now))
 		})
 }
@@ -109,9 +111,7 @@ func (d scoped) renameOrg(call *auth.Call, name input.OrgName) result.Result[htt
 	return result.Of(d.Store.RenameOrg(call.Request.Context, call.ID(), name, d.caller(call), now)).
 		MapErr(asOrg).
 		Map(func(stored store.Org) httpapi.Response {
-			if stored.Kind == store.OrgKindStandard {
-				d.Notify(call.Request.Context, syncout.Org(stored.ID))
-			}
+			d.Notify(call.Request.Context, syncout.Org(stored.ID))
 
 			return ok(presentOrg(stored, now))
 		})
@@ -140,7 +140,7 @@ func (d scoped) deleteSandbox(call *auth.Call, id input.ID) result.Result[httpap
 	return result.Of(d.Store.DeleteSandbox(call.Request.Context, id, d.caller(call), now, event)).
 		MapErr(asOrg).
 		Map(func(gone store.Org) httpapi.Response {
-			d.Drain(call.Request.Context)
+			d.NotifyAndDrain(call.Request.Context, syncout.Org(gone.ID))
 
 			deleted := presentOrg(gone, now)
 			deleted.Status = StatusDeleted

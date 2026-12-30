@@ -203,6 +203,7 @@ type harness struct {
 
 	mu     sync.Mutex
 	logged []*apierr.Error
+	info   []string
 
 	wait waitUntil
 }
@@ -290,6 +291,12 @@ func newHarness(t *testing.T, env map[string]string, script ...step) *harness {
 
 			harness.logged = append(harness.logged, failure)
 		},
+		Info: func(message string) {
+			harness.mu.Lock()
+			defer harness.mu.Unlock()
+
+			harness.info = append(harness.info, message)
+		},
 		// A call to the outbound fetch is a test bug: these tests only reach requests refused before it.
 		Fetch: func(*http.Request) (*http.Response, error) { return nil, errUnscripted },
 		// What Cloudflare would report of the connection, so a test can follow it into a stored event.
@@ -314,6 +321,12 @@ func platformFor(h *harness, queue *fakeQueue) app.Platform {
 			defer h.mu.Unlock()
 
 			h.logged = append(h.logged, failure)
+		},
+		Info: func(message string) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+
+			h.info = append(h.info, message)
 		},
 		Fetch:  func(*http.Request) (*http.Response, error) { return nil, errUnscripted },
 		Edge:   func(*http.Request) map[string]string { return edgeFacts() },

@@ -152,7 +152,7 @@ func TestCreationOfEverySubjectIsMarked(t *testing.T) {
 		pcSandbox, sqOwner, farFuture.Unix())
 	d.must("INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id) VALUES (?, ?, 'boxed', '[]', 1, ?)",
 		pcAgent2, sqOwner, pcSandbox)
-	d.wantMarked("a sandbox and its agent", user(sqOwner), org(sqOrg), agent(grantAgent), agent(pcAgent2))
+	d.wantMarked("a sandbox and its agent", user(sqOwner), org(sqOrg), agent(grantAgent), org(pcSandbox), agent(pcAgent2))
 }
 
 func TestRegistrationMarksTheUserAndItsOrganization(t *testing.T) {
@@ -198,6 +198,8 @@ func TestRelevantChangesMarkTheirSubjectAndNothingElse(t *testing.T) {
 		{"agent owner", "UPDATE agents SET user_id = ? WHERE id = ?", []any{sqOther, grantAgent}, []mark{agent(grantAgent)}},
 		{"agent sandbox", "UPDATE agents SET sandbox_id = NULL WHERE id = ?", []any{pcAgent2}, []mark{agent(pcAgent2)}},
 		{"org name", "UPDATE orgs SET name = 'renamed' WHERE id = ?", []any{sqOrg}, []mark{org(sqOrg)}},
+		{"sandbox name", "UPDATE orgs SET name = 'renamed' WHERE id = ?", []any{pcSandbox}, []mark{org(pcSandbox)}},
+		{"sandbox expiry moved", "UPDATE orgs SET expires_at = expires_at + 1 WHERE id = ?", []any{pcSandbox}, []mark{org(pcSandbox)}},
 		{"sandbox agent name", "UPDATE agents SET name = 'renamed' WHERE id = ?", []any{pcAgent2}, []mark{agent(pcAgent2)}},
 	}
 
@@ -231,8 +233,6 @@ func TestIrrelevantAndNoOpWritesMarkNothing(t *testing.T) {
 		{"agent app scopes", "UPDATE agents SET app_scopes = '[\"x\"]' WHERE id = ?", []any{grantAgent}},
 		{"agent matched by nothing", "UPDATE agents SET name = 'x' WHERE id = ?", []any{pcMissing}},
 		{"org rewritten", "UPDATE orgs SET name = name, kind = kind, expires_at = expires_at WHERE id = ?", []any{pcSandbox}},
-		{"sandbox expiry moved", "UPDATE orgs SET expires_at = expires_at + 1 WHERE id = ?", []any{pcSandbox}},
-		{"sandbox name", "UPDATE orgs SET name = 'renamed' WHERE id = ?", []any{pcSandbox}},
 		{"org creator is not shown", "UPDATE orgs SET created_at = 9 WHERE id = ?", []any{sqOrg}},
 		{"org matched by nothing", "UPDATE orgs SET name = 'x' WHERE id = ?", []any{pcMissing}},
 		{"a delete of nothing", "DELETE FROM agents WHERE id = ?", []any{pcMissing}},
@@ -369,7 +369,6 @@ func TestRevokingAnAgentMarksItOnce(t *testing.T) {
 	d.wantMarked("a repeated revocation")
 }
 
-// The cascade marks agents, but not the sandbox, in the deletion transaction.
 func TestDeletingASandboxMarksItsCascadedAgents(t *testing.T) {
 	t.Parallel()
 
@@ -384,7 +383,7 @@ func TestDeletingASandboxMarksItsCascadedAgents(t *testing.T) {
 		t.Fatalf("DeleteSandbox: %v", err)
 	}
 
-	d.wantMarked("deleting a sandbox", agent(pcAgent2), agent(pcAgent3))
+	d.wantMarked("deleting a sandbox", org(pcSandbox), agent(pcAgent2), agent(pcAgent3))
 
 	for _, table := range []string{"agents", "orgs"} {
 		for _, id := range []string{pcAgent2, pcAgent3, pcSandbox} {
@@ -419,18 +418,14 @@ func TestSandboxCascadeMarksRollBackWithDeletion(t *testing.T) {
 	}
 }
 
-func TestDeletingEmptySandboxDoesNotMarkOrConsumeSequence(t *testing.T) {
+func TestDeletingEmptySandboxMarksTheSandbox(t *testing.T) {
 	t.Parallel()
 
 	d := pcSandboxWorld(t, farFuture)
 	d.must("DELETE FROM agents WHERE id = ?", pcAgent2)
 	d.acknowledgeAll()
-	sequence := d.sequence()
 	d.must("DELETE FROM orgs WHERE id = ?", pcSandbox)
-	d.wantMarked("deleting an empty sandbox")
-	if got := d.sequence(); got != sequence {
-		t.Errorf("sequence = %d, want %d", got, sequence)
-	}
+	d.wantMarked("deleting an empty sandbox", org(pcSandbox))
 }
 
 // A hard delete of an account (which only tests do) cascades to its agents and pictures; each deleted subject is
@@ -502,7 +497,7 @@ func TestStoreWritesMarkTheirSubjects(t *testing.T) {
 		t.Fatalf("RenameOrg: %v", err)
 	}
 
-	d.wantMarked("a sandbox rename")
+	d.wantMarked("a sandbox rename", org(pcSandbox))
 }
 
 // -- The conditional clear --
@@ -1105,6 +1100,258 @@ func TestNoLedgerOrSnapshotRemainsInTheSchema(t *testing.T) {
 		if strings.Contains(text, forbidden) {
 			t.Errorf("migration 0015 still mentions %q", forbidden)
 		}
+	}
+}
+
+func TestMigration0016MarksSandboxesWithoutBackfill(t *testing.T) {
+	t.Parallel()
+
+	before := openDB(t, "0015_profile_changes.sql")
+	before.seedWorld()
+	before.must("INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at) VALUES (?, 'sandbox', 'sb', ?, ?, 1)",
+		pcSandbox, sqOwner, farFuture.Unix())
+	before.acknowledgeAll()
+	sequence := before.sequence()
+
+	before.apply("../../migrations/0016_sandbox_profile_changes.sql")
+
+	before.wantMarked("migration 0016")
+	if got := before.sequence(); got != sequence {
+		t.Errorf("migration 0016 moved sequence from %d to %d", sequence, got)
+	}
+
+	cases := []struct {
+		name  string
+		write string
+		args  []any
+		want  []mark
+	}{
+		{
+			name:  "sandbox create",
+			write: "INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at) VALUES (?, 'sandbox', 'new', ?, ?, 1)",
+			args:  []any{pcSandbox2, sqOwner, farFuture.Unix()},
+			want:  []mark{org(pcSandbox2)},
+		},
+		{
+			name:  "sandbox rename",
+			write: "UPDATE orgs SET name = 'renamed' WHERE id = ?",
+			args:  []any{pcSandbox},
+			want:  []mark{org(pcSandbox)},
+		},
+		{
+			name:  "sandbox expiry update",
+			write: "UPDATE orgs SET expires_at = expires_at + 60 WHERE id = ?",
+			args:  []any{pcSandbox},
+			want:  []mark{org(pcSandbox)},
+		},
+		{
+			name:  "sandbox delete",
+			write: "DELETE FROM orgs WHERE id = ?",
+			args:  []any{pcSandbox2},
+			want:  []mark{org(pcSandbox2)},
+		},
+	}
+
+	for _, tc := range cases {
+		before.must(tc.write, tc.args...)
+		before.wantMarked(tc.name+" after 0016", tc.want...)
+		before.acknowledgeAll()
+	}
+}
+
+const (
+	pcGrantID  = "01900000-0000-7000-8000-00000000e031"
+	pcAccessID = "01900000-0000-7000-8000-00000000e032"
+)
+
+type cleanupStep struct {
+	name        string
+	at          time.Time
+	limit       int
+	wantDeleted int
+	gone        []string
+	kept        []string
+	wantMarks   []mark
+}
+
+func seedExpiredCascade(d testDB) {
+	d.must("INSERT INTO agent_labels (agent_id, label) VALUES (?, 'env')", pcAgent2)
+	d.must("INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, 'api_key', ?, ?, 1)",
+		pcSecret, hashOf(11), farFuture.Unix())
+	d.must("INSERT INTO api_keys (id, kind, user_id, agent_id, name, scope) VALUES (?, 'api_key', ?, ?, 'k', '[]')",
+		pcSecret, sqOwner, pcAgent2)
+	d.must("INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, 'oauth_grant', ?, ?, 1)",
+		pcGrantID, hashOf(12), farFuture.Unix())
+	d.must("INSERT INTO oauth_grants_v4 (id, kind, user_id, held_by, agent_id, client_id, client_name, "+
+		"redirect_uri, resource, scope, code_challenge, auth_time, granted_from) VALUES ("+
+		"?, 'oauth_grant', ?, 'agent', ?, 'https://c.example', 'Client', 'https://c.example/cb', "+
+		"'https://r.example', 'read', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, ?)",
+		pcGrantID, sqOwner, pcAgent2, hashOf(13))
+	d.must("INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, 'oauth_access', ?, ?, 1)",
+		pcAccessID, hashOf(14), farFuture.Unix())
+	d.must("INSERT INTO oauth_access_tokens_v4 (id, kind, scope, grant_id, resource, exchanged) "+
+		"VALUES (?, 'oauth_access', 'read', ?, 'https://r.example', 0)", pcAccessID, pcGrantID)
+}
+
+func checkExpiredCascadeGone(t *testing.T, d testDB, stepName string) {
+	t.Helper()
+
+	for _, q := range []struct {
+		sql string
+		arg any
+	}{
+		{"SELECT count(*) FROM org_admins WHERE org_id = ?", pcSandbox},
+		{"SELECT count(*) FROM agents WHERE id = ?", pcAgent2},
+		{"SELECT count(*) FROM agent_labels WHERE agent_id = ?", pcAgent2},
+		{"SELECT count(*) FROM api_keys WHERE id = ?", pcSecret},
+		{"SELECT count(*) FROM secrets WHERE id = ?", pcSecret},
+		{"SELECT count(*) FROM oauth_grants_v4 WHERE id = ?", pcGrantID},
+		{"SELECT count(*) FROM secrets WHERE id = ?", pcGrantID},
+		{"SELECT count(*) FROM oauth_access_tokens_v4 WHERE id = ?", pcAccessID},
+		{"SELECT count(*) FROM secrets WHERE id = ?", pcAccessID},
+	} {
+		if got := d.count(q.sql, q.arg); got != 0 {
+			t.Errorf("%s: %s left %d rows", stepName, q.sql, got)
+		}
+	}
+	if d.count("SELECT count(*) FROM agents WHERE id = ?", pcAgent3) != 1 {
+		t.Errorf("%s: unexpired sandbox agent was deleted", stepName)
+	}
+}
+
+func checkCleanupStep(t *testing.T, d testDB, withFullChild bool, st cleanupStep) {
+	t.Helper()
+
+	deleted, err := d.store().DeleteExpiredSandboxes(context.Background(), st.at, st.limit)
+	if err != nil || deleted != st.wantDeleted {
+		t.Fatalf("%s: DeleteExpiredSandboxes = %d, %v, want %d", st.name, deleted, err, st.wantDeleted)
+	}
+
+	for _, id := range st.gone {
+		if d.count("SELECT count(*) FROM orgs WHERE id = ?", id) != 0 {
+			t.Errorf("%s: org %s survived cleanup", st.name, id)
+		}
+	}
+	for _, id := range st.kept {
+		if d.count("SELECT count(*) FROM orgs WHERE id = ?", id) != 1 {
+			t.Errorf("%s: org %s was deleted", st.name, id)
+		}
+	}
+	if withFullChild && st.wantDeleted > 0 {
+		checkExpiredCascadeGone(t, d, st.name)
+	}
+
+	d.wantMarked(st.name, st.wantMarks...)
+	d.acknowledgeAll()
+}
+
+type expiredSandboxCase struct {
+	name          string
+	firstExpires  time.Time
+	secondExpires time.Time
+	withFullChild bool
+	steps         []cleanupStep
+}
+
+func expiredSandboxCases() []expiredSandboxCase {
+	return []expiredSandboxCase{
+		{
+			name:          "limit zero and sub-second cutoff with full cascade",
+			firstExpires:  now,
+			secondExpires: now.Add(time.Second),
+			withFullChild: true,
+			steps: []cleanupStep{
+				{name: "limit 0", at: now, limit: 0, kept: []string{sqOrg, pcSandbox, pcSandbox2}},
+				{
+					name:        "sub-second now deletes expires_at <= now.Unix() only",
+					at:          now.Add(999 * time.Millisecond),
+					limit:       10,
+					wantDeleted: 1,
+					gone:        []string{pcSandbox},
+					kept:        []string{sqOrg, pcSandbox2},
+					wantMarks:   []mark{org(pcSandbox), agent(pcAgent2)},
+				},
+			},
+		},
+		{
+			name:          "oldest first within limit",
+			firstExpires:  now.Add(-10 * time.Second),
+			secondExpires: now.Add(-5 * time.Second),
+			steps: []cleanupStep{
+				{
+					name:        "first limited pass",
+					at:          now,
+					limit:       1,
+					wantDeleted: 1,
+					gone:        []string{pcSandbox},
+					kept:        []string{sqOrg, pcSandbox2},
+					wantMarks:   []mark{org(pcSandbox), agent(pcAgent2)},
+				},
+				{
+					name:        "second limited pass",
+					at:          now,
+					limit:       1,
+					wantDeleted: 1,
+					gone:        []string{pcSandbox, pcSandbox2},
+					kept:        []string{sqOrg},
+					wantMarks:   []mark{org(pcSandbox2)},
+				},
+			},
+		},
+	}
+}
+
+func TestDeleteExpiredSandboxesSQLite(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range expiredSandboxCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			d := pcSandboxWorld(t, tc.firstExpires)
+			d.must("INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at) "+
+				"VALUES (?, 'sandbox', 'second', ?, ?, 1)", pcSandbox2, sqOwner, tc.secondExpires.Unix())
+			if tc.withFullChild {
+				d.must("INSERT INTO agents (id, user_id, name, scopes, created_at, sandbox_id) "+
+					"VALUES (?, ?, 'live-agent', '[]', 1, ?)", pcAgent3, sqOwner, pcSandbox2)
+				seedExpiredCascade(d)
+			}
+			d.acknowledgeAll()
+
+			for _, st := range tc.steps {
+				checkCleanupStep(t, d, tc.withFullChild, st)
+			}
+		})
+	}
+}
+
+func TestExpiredSandboxCleanupRollsBackOnFailure(t *testing.T) {
+	t.Parallel()
+
+	d := pcSandboxWorld(t, now)
+	sequence := d.sequence()
+	_, err := d.exec(context.Background(),
+		store.Statement{
+			Query: "DELETE FROM orgs WHERE id IN " +
+				"(SELECT id FROM orgs WHERE kind = ?1 AND expires_at <= ?2 ORDER BY expires_at, id LIMIT ?3)",
+			Args: []any{store.OrgKindSandbox, now.Unix(), int64(10)},
+		},
+		store.Statement{
+			Query: "INSERT INTO agents (id, user_id, name, scopes, created_at) VALUES (?, ?, 'a', '[]', 1)",
+			Args:  []any{grantAgent, sqOwner},
+		},
+	)
+	if err == nil {
+		t.Fatal("the batch succeeded")
+	}
+
+	d.wantMarked("rolled-back expired sandbox cleanup")
+	if got := d.sequence(); got != sequence {
+		t.Errorf("sequence = %d, want %d", got, sequence)
+	}
+	if d.count("SELECT count(*) FROM orgs WHERE id = ?", pcSandbox) != 1 ||
+		d.count("SELECT count(*) FROM agents WHERE id = ? AND sandbox_id = ?", pcAgent2, pcSandbox) != 1 {
+		t.Error("expired sandbox or its agent did not survive rollback")
 	}
 }
 

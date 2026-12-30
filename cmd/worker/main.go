@@ -42,7 +42,7 @@ func main() {
 	}
 
 	handlers := app.New(app.Platform{
-		Exec: batch(db), Getenv: cloudflare.Getenv, Log: logError, Fetch: outbound(), Edge: edge,
+		Exec: batch(db), Getenv: cloudflare.Getenv, Log: logError, Info: logInfo, Fetch: outbound(), Edge: edge,
 		Blobs: r2Blobs("PICTURES"), Images: cfImages("IMAGES"),
 		Queue: queueSender(syncQueueBinding), WaitUntil: waitUntil,
 	})
@@ -101,6 +101,10 @@ func outbound() fetch.Doer {
 func logError(req httpapi.Request, failure *apierr.Error) {
 	log.Printf("request failed: code=%s status=%d method=%s path=%s ray=%s ua=%q err=%v",
 		failure.Code, failure.Kind.Status(), req.Method, req.Path, req.Client.Ray, req.Client.UserAgent, failure)
+}
+
+func logInfo(message string) {
+	log.Print(message)
 }
 
 // batch returns the database port: D1's batch call, which runs every statement

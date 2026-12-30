@@ -79,11 +79,40 @@ func TestAdminListCanFilterBySandbox(t *testing.T) {
 
 	page := decodeAdminList(t, rg.as(rg.signIn(userA, roleAdmin), http.MethodGet,
 		adminCollection+"?sandbox="+sandboxMine, ""))
-	if len(page.Agents) != 1 || page.Agents[0].ID != agentA1 {
-		t.Fatalf("sandbox-filtered admin page = %+v, want only the matching agent", page)
+	if len(page.Agents) != 1 || page.Agents[0].ID != agentA1 ||
+		page.Agents[0].SandboxID == nil || *page.Agents[0].SandboxID != sandboxMine {
+		t.Fatalf("sandbox-filtered admin page = %+v, want only the matching agent with sandboxId %s", page, sandboxMine)
 	}
 	if !reflect.DeepEqual(rg.store.calls, []storeCall{{method: methodAdminList, limit: 25, sandbox: sandboxMine}}) {
 		t.Errorf("store calls = %+v, want the sandbox filter forwarded", rg.store.calls)
+	}
+}
+
+func TestAdminGetReturnsSandboxIDOnlyForSandboxedAgents(t *testing.T) {
+	t.Parallel()
+
+	rg := newRig(t)
+	rg.seed(userA, stored(agentA1, "alpha", 1, nil))
+	rg.seed(userB, withSandbox(stored(agentB1, "boxed", 2, nil), sandboxOther))
+	session := rg.signIn(userA, roleAdmin)
+
+	ordinaryRec := rg.as(session, http.MethodGet, adminItemPrefix+agentA1, "")
+	if ordinaryRec.Code != http.StatusOK {
+		t.Fatalf("ordinary admin get status = %d, body = %s", ordinaryRec.Code, ordinaryRec.Body.String())
+	}
+
+	var ordinary map[string]any
+	err := json.Unmarshal(ordinaryRec.Body.Bytes(), &ordinary)
+	if err != nil {
+		t.Fatalf("decode ordinary admin agent: %v", err)
+	}
+	if _, present := ordinary["sandboxId"]; present {
+		t.Errorf("ordinary admin agent sandboxId = %v, want absent", ordinary["sandboxId"])
+	}
+
+	boxed := decodeAdminAgent(t, rg.as(session, http.MethodGet, adminItemPrefix+agentB1, ""))
+	if boxed.SandboxID == nil || *boxed.SandboxID != sandboxOther {
+		t.Errorf("sandboxed admin agent sandboxId = %v, want %s", boxed.SandboxID, sandboxOther)
 	}
 }
 

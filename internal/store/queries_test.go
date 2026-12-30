@@ -272,8 +272,9 @@ var mayDelete = map[string]string{
 
 	// A sandbox is the only organization ever deleted; an administrator row goes when its
 	// member is demoted.
-	"deleteSandboxQuery": "orgs",
-	"demoteMemberQuery":  "org_admins",
+	"deleteSandboxQuery":          "orgs",
+	"deleteExpiredSandboxesQuery": "orgs",
+	"demoteMemberQuery":           "org_admins",
 
 	// A pending profile mark is removed once its message was accepted by the queue; it is a to-do, not a record.
 	"ackProfileQuery": "profile_pending",
@@ -919,6 +920,9 @@ func coreOperations(t *testing.T) map[string]func(*store.Store) {
 		"DeleteSandbox": func(s *store.Store) {
 			_, _ = s.DeleteSandbox(
 				ctx, agentID, store.CallerFor("owner", store.AnyOrg()), farthest, anEvent(store.EventOrgDelete))
+		},
+		"DeleteExpiredSandboxes": func(s *store.Store) {
+			_, _ = s.DeleteExpiredSandboxes(ctx, farthest, 1<<30)
 		},
 		"Directory": func(s *store.Store) {
 			pick, err := input.ParseDirectoryLookup(strings.Repeat("x", input.MaxAccountNameBytes), "")

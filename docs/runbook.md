@@ -101,23 +101,24 @@ Uploaded pictures require an R2 bucket (`PICTURES`) and a Cloudflare Images bind
 
 ## Profile sync queue
 
-This Worker produces signed invalidations to the Cloudflare Queue `authsu-sync` for users, agents (including sandbox agents) and standard organizations, not sandbox organizations. It does not consume them. Consumer topology, delivery to an app and an authorized read for refreshing all subjects, including detecting deletions, are not implemented; the queue alone does not synchronize the Pages app.
+This Worker produces signed invalidations to the Cloudflare Queue `authsu-sync` for users, agents (including sandbox agents) and organizations (both standard and sandbox). It does not consume them. Consumer topology, delivery to an app and an authorized read for refreshing all subjects, including detecting deletions, are not implemented; the queue alone does not synchronize the Pages app.
 
 ### First deployment
 
 Before deploying the producer:
 
 1. **Create the queue**, once: `npx wrangler queues create authsu-sync`. The binding in `wrangler.jsonc` names a queue that must already exist, so a deploy without it fails.
-2. **Apply the migration** to the target database, as under [Database migrations](#database-migrations): `npx wrangler d1 migrations apply DB --remote`.
-3. **Deploy the Worker** (see [Deploying](#deploying)). Request changes can trigger immediate `waitUntil` sends; cascades trigger a bounded drain that may process older markers instead. A bounded scheduled pass retries pending markers every ten minutes, so a backlog can take multiple passes.
+2. **Apply pending migrations** to the target database, as under [Database migrations](#database-migrations): `npx wrangler d1 migrations apply DB --remote` (applies `0015` and `0016` in order).
+3. **Deploy the Worker** (see [Deploying](#deploying)). Request changes can trigger immediate `waitUntil` sends; cascades trigger a bounded drain that may process older markers instead. A bounded scheduled pass runs every ten minutes to delete expired sandboxes and retry pending markers, so a backlog can take multiple passes.
 
 If enabling preview builds, use separate D1, R2 and queue resources for previews; a preview bound to the production queue can add messages to it.
 
-Queue acceptance clears the producer's pending marker, not proof of consumption. Unconsumed messages expire after the queue's configured retention period. A separate consumer must verify signatures and refresh current state safely despite duplicate or out-of-order messages; sandbox expiry emits no notification. Its retry and dead-letter handling must be configured separately. Catch-up of existing entries is the Pages app's responsibility and is not implemented here. Deleted subjects cannot be reconstructed once their pending marker is cleared; a lost deletion message requires reconciliation against the consumer's inventory. The message contract is in `internal/syncout`.
+Queue acceptance clears the producer's pending marker, not proof of consumption. Unconsumed messages expire after the queue's configured retention period. A separate consumer must verify signatures and refresh current state safely despite duplicate or out-of-order messages; sandbox expiry emits notifications when the scheduled pass deletes the sandbox and its cascaded agents. Its retry and dead-letter handling must be configured separately. Catch-up of existing entries is the Pages app's responsibility and is not implemented here. Deleted subjects cannot be reconstructed once their pending marker is cleared; a lost deletion message requires reconciliation against the consumer's inventory. The message contract is in `internal/syncout`.
 
 ### Checking and recovering
 
 - **Messages are not reaching the queue.** Check the queue's backlog in the Cloudflare dashboard and Worker logs for `profile_sync_failed`. Failed sends leave their markers pending for scheduled retry. Persistent failures among the earliest markers can block newer ones indefinitely; inspect Worker logs before changing markers. Check them with `npx wrangler d1 execute DB --remote --command "SELECT count(*) AS pending FROM profile_pending"`. A zero count does not mean a consumer processed the messages.
+- **Expired sandboxes are not being deleted.** Check Worker logs for `sandbox_cleanup_failed`. Expired sandboxes stay in place and unmarked until cleanup succeeds, while existing pending sync markers continue to drain.
 
 ### Rotating the signing key with the queue
 

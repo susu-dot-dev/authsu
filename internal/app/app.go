@@ -49,6 +49,8 @@ type Platform struct {
 	Getenv func(name string) string
 	// Log records an error the HTTP boundary turned into a response.
 	Log httpapi.Logger
+	// Info records a non-error operational event.
+	Info func(message string)
 	// Fetch sends an outbound HTTP request; it must not follow redirects.
 	Fetch fetch.Doer
 	// Edge reads what Cloudflare reports of a request's connection, by the httpapi.Edge names. It returns nil
@@ -69,8 +71,7 @@ type Platform struct {
 type Handlers struct {
 	// HTTP serves requests.
 	HTTP http.Handler
-	// Scheduled sends the notifications still pending. It returns an error when some could not be sent, which
-	// only records the failure: they stay pending for the next tick.
+	// Scheduled deletes a bounded batch of expired sandboxes and sends notifications still pending.
 	Scheduled func(ctx context.Context) error
 }
 
@@ -84,7 +85,7 @@ func NewHandler(platform Platform) http.Handler {
 func checkPlatform(platform Platform) {
 	for name, missing := range map[string]bool{
 		"Exec": platform.Exec == nil, "Getenv": platform.Getenv == nil, "Log": platform.Log == nil,
-		"Fetch": platform.Fetch == nil, "Edge": platform.Edge == nil,
+		"Info": platform.Info == nil, "Fetch": platform.Fetch == nil, "Edge": platform.Edge == nil,
 		"Blobs": platform.Blobs == nil, "Images": platform.Images == nil,
 		"Queue": platform.Queue == nil, "WaitUntil": platform.WaitUntil == nil,
 	} {
@@ -102,6 +103,7 @@ func New(platform Platform) Handlers {
 	dispatcher := newDispatcher(platform, db)
 	notify := dispatcher.Notify(platform.WaitUntil)
 	drain := dispatcher.NotifyDrain(platform.WaitUntil)
+	notifyAndDrain := dispatcher.NotifyAndDrain(platform.WaitUntil)
 
 	routes := slices.Concat(
 		[]auth.Route{healthRoute()},
@@ -127,7 +129,9 @@ func New(platform Platform) Handlers {
 			Now: time.Now, NewID: newID, Entropy: rand.Reader, Log: platform.Log,
 		}),
 		stepup.Routes(stepup.Deps{Store: db, Now: time.Now, Entropy: rand.Reader}),
-		orgs.Routes(orgs.Deps{Store: db, Now: time.Now, NewID: newID, Notify: notify, Drain: drain}),
+		orgs.Routes(orgs.Deps{
+			Store: db, Now: time.Now, NewID: newID, Notify: notify, NotifyAndDrain: notifyAndDrain,
+		}),
 		oauth.Routes(oauth.Deps{
 			Store: db, Resources: audience.Select, Fetch: platform.Fetch, Now: time.Now, Entropy: rand.Reader,
 			NewID: newID, MaxAgents: agents.MaxAgentsPerUser, Log: platform.Log,
@@ -155,7 +159,7 @@ func New(platform Platform) Handlers {
 
 	serve := withEdge(platform.Edge, httpapi.CORS(func() string { return allowedOrigin(platform.Getenv) }, paths, handler))
 
-	return Handlers{HTTP: serve, Scheduled: scheduled(dispatcher)}
+	return Handlers{HTTP: serve, Scheduled: scheduled(platform, db, dispatcher, time.Now)}
 }
 
 // withEdge puts what the platform reports of each request's connection on its context, where the HTTP

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -816,4 +817,65 @@ func TestThePlatformReachIsBoundFromTheCaller(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestDeleteExpiredSandboxes(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		limit       int
+		rows        [][]any
+		wantDeleted int
+		wantLimit   int64
+		wantDefect  bool
+	}{
+		{
+			name: "returns count and binds args", limit: 10, wantDeleted: 2, wantLimit: 10,
+			rows: [][]any{{orgTestID}, {"01890000-0000-7000-8000-0000000000b0"}},
+		},
+		{name: "zero limit", limit: 0, wantLimit: 0},
+		{name: "clamps negative limit to zero", limit: -3, wantLimit: 0},
+		{name: "clamps limit above JS safe max", limit: math.MaxInt, wantLimit: input.MaxSafeInteger},
+		{name: "rejects non-text returning row", limit: 1, rows: [][]any{{int64(42)}}, wantDefect: true},
+		{
+			name: "rejects returned rows exceeding limit", limit: 1, wantDefect: true,
+			rows: [][]any{{orgTestID}, {"01890000-0000-7000-8000-0000000000b0"}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFake(returning(tc.rows...))
+			deleted, err := fake.store().DeleteExpiredSandboxes(context.Background(), now, tc.limit)
+			if tc.wantDefect {
+				checkErr(t, err, &wantErr{kind: apierr.Internal, code: store.CodeOrgDeleteRejected, description: "internal error"})
+
+				return
+			}
+
+			checkErr(t, err, nil)
+			if deleted != tc.wantDeleted {
+				t.Fatalf("deleted = %d, want %d", deleted, tc.wantDeleted)
+			}
+
+			checkBatch(t, fake, wantStatement{
+				fragments: []string{
+					"DELETE FROM orgs WHERE id IN (",
+					"SELECT id FROM orgs WHERE kind = ?1 AND expires_at <= ?2 ORDER BY expires_at, id LIMIT ?3",
+					") RETURNING id",
+				},
+				args: []any{store.OrgKindSandbox, now.Unix(), tc.wantLimit},
+			})
+		})
+	}
+
+	t.Run("failures", func(t *testing.T) {
+		t.Parallel()
+
+		runDefectFailures(t, 1, store.CodeOrgDeleteFailed, store.CodeOrgDeleteRejected, orgsDescription,
+			func(s *store.Store) error { return lastErr(s.DeleteExpiredSandboxes(context.Background(), now, 10)) })
+	})
 }

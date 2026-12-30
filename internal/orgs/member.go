@@ -112,8 +112,7 @@ func (d scoped) revokeMember(call *auth.Call, id input.ID) result.Result[httpapi
 	return result.Of(d.Store.RevokeMember(call.Request.Context, id, d.caller(call), now, event)).
 		MapErr(asMember).
 		Map(func(stored store.Member) httpapi.Response {
-			d.Notify(call.Request.Context, syncout.User(stored.ID))
-			d.Drain(call.Request.Context)
+			d.NotifyAndDrain(call.Request.Context, syncout.User(stored.ID))
 
 			return ok(presentMember("", stored))
 		})

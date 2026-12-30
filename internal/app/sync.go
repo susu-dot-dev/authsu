@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/audience"
@@ -14,17 +15,28 @@ import (
 	"github.com/susu-dot-dev/authsu/internal/syncout"
 )
 
-// CodeSyncFailed is the log code of a profile change that could not be delivered.
-const CodeSyncFailed = "profile_sync_failed"
-
 const (
-	syncBatch      = 20
-	syncIOFailures = 3
+	// CodeSyncFailed is the log code of a profile change that could not be delivered.
+	CodeSyncFailed = "profile_sync_failed"
+
+	// CodeSandboxCleanupFailed is the log code of an expired sandbox cleanup pass that failed.
+	CodeSandboxCleanupFailed = "sandbox_cleanup_failed"
 )
 
-// ErrSyncFailed is what the scheduled pass returns when some change could not be delivered. The change stays
-// pending, so the error is only for the schedule's record.
-var ErrSyncFailed = errors.New("app: some profile changes were not delivered")
+const (
+	syncBatch           = 100
+	syncIOFailures      = 3
+	expiredSandboxBatch = 20
+)
+
+var (
+	// ErrSyncFailed is what the scheduled pass returns when some change could not be delivered. The change stays
+	// pending, so the error is only for the schedule's record.
+	ErrSyncFailed = errors.New("app: some profile changes were not delivered")
+
+	// ErrSandboxCleanupFailed is what the scheduled pass returns when expired sandboxes could not be deleted.
+	ErrSandboxCleanupFailed = errors.New("app: expired sandboxes could not be deleted")
+)
 
 // pendingStore is the store's pending marks, which is all the sender reads and clears.
 type pendingStore struct{ db *store.Store }
@@ -84,6 +96,10 @@ func syncFailure(err error) *apierr.Error {
 	return apierr.New(apierr.Internal, CodeSyncFailed, "profile synchronization failed").WithCause(err)
 }
 
+func sandboxCleanupFailure(err error) *apierr.Error {
+	return apierr.New(apierr.Internal, CodeSandboxCleanupFailed, "expired sandbox cleanup failed").WithCause(err)
+}
+
 // signerFor loads the OAuth signing key when a message is first signed, never for a pass with nothing to send.
 func signerFor(getenv func(string) string) syncout.SignerFor {
 	return func() (syncout.Signer, error) {
@@ -96,14 +112,25 @@ func signerFor(getenv func(string) string) syncout.SignerFor {
 	}
 }
 
-func scheduled(dispatcher *syncout.Dispatcher) func(context.Context) error {
+func scheduled(
+	platform Platform, db *store.Store, dispatcher *syncout.Dispatcher, now func() time.Time,
+) func(context.Context) error {
 	return func(ctx context.Context) error {
-		stats := dispatcher.Drain(ctx)
+		var errs []error
 
-		if stats.Failed > 0 {
-			return fmt.Errorf("%w: %d failed", ErrSyncFailed, stats.Failed)
+		deleted, err := db.DeleteExpiredSandboxes(ctx, now(), expiredSandboxBatch)
+		if err != nil {
+			platform.Log(httpapi.Request{}, sandboxCleanupFailure(err))
+			errs = append(errs, fmt.Errorf("%w: %w", ErrSandboxCleanupFailed, err))
+		} else if deleted > 0 {
+			platform.Info(fmt.Sprintf("expired sandboxes deleted: count=%d", deleted))
 		}
 
-		return nil
+		stats := dispatcher.Drain(ctx)
+		if stats.Failed > 0 {
+			errs = append(errs, fmt.Errorf("%w: %d failed", ErrSyncFailed, stats.Failed))
+		}
+
+		return errors.Join(errs...)
 	}
 }

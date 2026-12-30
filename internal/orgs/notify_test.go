@@ -34,7 +34,7 @@ func orgCases() []notifyCase {
 		{
 			name: "a sandbox is created", method: http.MethodPost, target: pathOrgs, body: bodySandboxName,
 			program: func(s *fakeStore) { s.create.value = storedSandbox(newID, inAWeek) },
-			status:  http.StatusCreated,
+			status:  http.StatusCreated, want: []syncout.Subject{syncout.Org(newID)},
 		},
 		{
 			name: "a sandbox the store refuses", method: http.MethodPost, target: pathOrgs, body: bodySandboxName,
@@ -58,7 +58,7 @@ func orgCases() []notifyCase {
 		{
 			name: "a sandbox is renamed", method: http.MethodPatch, target: pathOrgs + "/" + sandboxID,
 			body: bodyOrgName, program: func(s *fakeStore) { s.rename.value = storedSandbox(sandboxID, inAWeek) },
-			status: http.StatusOK,
+			status: http.StatusOK, want: []syncout.Subject{syncout.Org(sandboxID)},
 		},
 		{
 			name: "a rename the store refuses", method: http.MethodPatch, target: pathOrgs + "/" + orgID, body: bodyOrgName,
@@ -76,13 +76,13 @@ func sandboxCases() []notifyCase {
 		{
 			name: "a sandbox is deleted", method: http.MethodDelete, target: pathOrgs + "/" + sandboxID,
 			program: func(s *fakeStore) { s.remove.value = storedSandbox(sandboxID, inAWeek) },
-			status:  http.StatusOK, drains: 1,
+			status:  http.StatusOK, want: []syncout.Subject{syncout.Org(sandboxID)}, drains: 1,
 		},
 		{
 			name: "a sandbox is deleted by an administrator", method: http.MethodDelete,
 			target:  "/api/admin/org/" + sandboxID,
 			program: func(s *fakeStore) { s.remove.value = storedSandbox(sandboxID, inAWeek) },
-			status:  http.StatusOK, drains: 1,
+			status:  http.StatusOK, want: []syncout.Subject{syncout.Org(sandboxID)}, drains: 1,
 		},
 		{
 			name: "a deletion the store refuses", method: http.MethodDelete, target: pathOrgs + "/" + sandboxID,
