@@ -49,8 +49,8 @@ type Platform struct {
 	Getenv func(name string) string
 	// Log records an error the HTTP boundary turned into a response.
 	Log httpapi.Logger
-	// Info records a non-error operational event.
-	Info func(message string)
+	// Info records a structured non-error operational event.
+	Info func(Event)
 	// Fetch sends an outbound HTTP request; it must not follow redirects.
 	Fetch fetch.Doer
 	// Edge reads what Cloudflare reports of a request's connection, by the httpapi.Edge names. It returns nil

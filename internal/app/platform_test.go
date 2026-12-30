@@ -21,7 +21,7 @@ func completePlatform() app.Platform {
 		},
 		Getenv: func(string) string { return "" },
 		Log:    func(httpapi.Request, *apierr.Error) {},
-		Info:   func(string) {},
+		Info:   func(app.Event) {},
 		Fetch:  func(*http.Request) (*http.Response, error) { return nil, errUnscripted },
 		Edge:   func(*http.Request) map[string]string { return nil },
 		Blobs:  fakeBlobs{},

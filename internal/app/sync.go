@@ -21,7 +21,28 @@ const (
 
 	// CodeSandboxCleanupFailed is the log code of an expired sandbox cleanup pass that failed.
 	CodeSandboxCleanupFailed = "sandbox_cleanup_failed"
+
+	// CodeExpiredSandboxesDeleted is the log code of a scheduled pass that deleted expired sandboxes.
+	CodeExpiredSandboxesDeleted = "expired_sandboxes_deleted"
 )
+
+// Event is a structured non-error operational record that only package constructors can build, so callers cannot
+// log free-form text, identifiers, or secrets.
+type Event struct {
+	code  string
+	count int
+}
+
+// Code returns the stable log code of the event.
+func (e Event) Code() string { return e.code }
+
+// Count returns the numeric count of the event.
+func (e Event) Count() int { return e.count }
+
+// ExpiredSandboxesDeleted records how many expired sandboxes a scheduled pass removed.
+func ExpiredSandboxesDeleted(count int) Event {
+	return Event{code: CodeExpiredSandboxesDeleted, count: count}
+}
 
 const (
 	syncBatch           = 100
@@ -123,7 +144,7 @@ func scheduled(
 			platform.Log(httpapi.Request{}, sandboxCleanupFailure(err))
 			errs = append(errs, fmt.Errorf("%w: %w", ErrSandboxCleanupFailed, err))
 		} else if deleted > 0 {
-			platform.Info(fmt.Sprintf("expired sandboxes deleted: count=%d", deleted))
+			platform.Info(ExpiredSandboxesDeleted(deleted))
 		}
 
 		stats := dispatcher.Drain(ctx)

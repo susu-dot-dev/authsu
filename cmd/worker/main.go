@@ -103,8 +103,8 @@ func logError(req httpapi.Request, failure *apierr.Error) {
 		failure.Code, failure.Kind.Status(), req.Method, req.Path, req.Client.Ray, req.Client.UserAgent, failure)
 }
 
-func logInfo(message string) {
-	log.Print(message)
+func logInfo(event app.Event) {
+	log.Printf("event: code=%s count=%d", event.Code(), event.Count())
 }
 
 // batch returns the database port: D1's batch call, which runs every statement

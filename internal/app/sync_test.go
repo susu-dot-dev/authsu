@@ -254,8 +254,8 @@ func TestScheduledLogsDeletedExpiredSandboxes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tick = %v, want nil", err)
 	}
-	if len(h.info) != 1 || h.info[0] != "expired sandboxes deleted: count=2" {
-		t.Errorf("info = %v, want [expired sandboxes deleted: count=2]", h.info)
+	if len(h.info) != 1 || h.info[0].Code() != app.CodeExpiredSandboxesDeleted || h.info[0].Count() != 2 {
+		t.Errorf("info = %+v, want [{code:%s count:2}]", h.info, app.CodeExpiredSandboxesDeleted)
 	}
 }
 
