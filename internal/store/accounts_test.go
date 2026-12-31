@@ -447,7 +447,10 @@ func TestCreateAccountStatements(t *testing.T) {
 						int64(0x45), test.metadata, created,
 					},
 				},
-				wantEvent(accountRegisterEvent, now),
+				wantStatement{
+					fragments: []string{"INSERT INTO audit_events (id, at, type, user_id", secretSubselect},
+					args:      eventSecretArgs(accountRegisterEvent, firstEventID, now, store.KindInvitation, account.Token.Hash()),
+				},
 			)
 		})
 	}

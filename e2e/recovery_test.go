@@ -74,6 +74,9 @@ func TestRecoverAccount(t *testing.T) {
 	expectCount(t, "credentials WHERE user_id = ?", "1", member.userID)
 	expectCount(t, "credentials WHERE user_id = ?", "1", bystander.userID)
 	expectCount(t, "invitations WHERE id = ? AND redeemed_at IS NOT NULL", "1", second.ID)
+	expectCount(t,
+		"audit_events WHERE type = 'account.recover' AND user_id = ? AND credential_kind = 'invitation' AND secret_id = ?",
+		"1", member.userID, second.ID)
 
 	lgExpectRefused(t, member.assertion().sign(t, beginLogin(t), nil).body(t, nil))
 
