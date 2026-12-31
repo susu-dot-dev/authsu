@@ -48,9 +48,7 @@ One wide table was the alternative. Most columns would be nullable, constraints 
 
 **The kind is the source of truth, enforced by the database.** Each kind's table fixes its own kind and references the base table on identifier and kind together, so a row cannot attach to a secret of another kind, two tables cannot claim one secret, and a kind has at most one row per secret. The set of kinds is a closed invariant ([DATABASE.md](DATABASE.md)).
 
-**Deletion cascades both ways.** Deleting a secret cascades to its kind's row; deleting the kind's row removes the secret through a trigger. A foreign key cascades only from referenced to referencing, and the secret is the referenced side (it cannot point at its owner, since an invitation has none). Without the trigger, deleting a user would strand secrets that belong to nothing: inert, but still counted and kept. Refusing to delete a user because they have sessions is not acceptable, so the cascade must complete.
-
-There is one trigger fewer than kinds, because of D1. An access token exists only under its grant, so the grant's trigger removes both. D1 refuses a delete whose triggers nest too deep, which a host SQLite does not, and nesting grows with each trigger. The accepted cost is that deleting an access token's row alone, which nothing does, leaves an inert secret. The end-to-end suite finds the limit again if a kind is added.
+**Deletion flows top-down.** Deleting a secret cascades to its kind's row. When an owner (a user, a passkey, an agent, or a sandbox cascading to its agents) is deleted, a before-delete trigger on the owner removes its owned secrets so no orphan secret rows are left behind. Only grants keep an after-delete trigger, to remove their access tokens' secrets when a grant itself is deleted from the base table. Putting cleanup on owners instead of every secret subtype keeps trigger nesting constant even as new secret kinds are added, staying well below D1's trigger-depth limit. The accepted cost is that deleting a subtype row directly rather than through the base table or its owner leaves an inert secret row.
 
 ## Lifecycle
 
@@ -59,7 +57,7 @@ Every operation is one statement or batch, with its conditions inside the write 
 - **Issue** writes the secret and its kind's row together, with any conditions (active account, active agent, a single-use guard) inside that write.
 - **Revoke** is a time, not a flag, and revoking again keeps the first time, so retries are safe.
 - **Every secret expires**, and expired is refused exactly as revoked is.
-- **Rows are removed only once expired, never when revoked.** Some kinds hang a single-use guard on their row, and the guard must outlive whatever it guards. So expiry is set from how long the guard is needed, not the working life: an authorization code is kept as long as the request it came from could be replayed, its short working life enforced separately. Invitations are never removed, because accounts refer to them.
+- **Rows are removed only once expired, never when revoked.** Some kinds hang a single-use guard on their row, and the guard must outlive whatever it guards. So expiry is set from how long the guard is needed, not the working life: an authorization code is kept as long as the request it came from could be replayed, its short working life enforced separately. A scheduled pass deletes expired secrets of every kind in bounded batches so the base table does not grow without limit.
 
 ### Rotation is once only and keeps no history
 
@@ -79,7 +77,7 @@ The base table has no "consumed" state. A kind needing single use gets it from s
 
 - No verification without authsu, and no claims in tokens.
 - A stolen refresh token is not detected as theft.
-- A trigger limit the host database does not share, found only end to end.
+- Deleting a secret subtype row directly (outside the base table or owner deletion) leaves an inert secret.
 
 ## What is deliberately not here
 

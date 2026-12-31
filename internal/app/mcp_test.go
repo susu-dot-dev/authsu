@@ -64,7 +64,7 @@ func agentReadRow() []any {
 
 // userRow is the row the database returns for an account.
 func userRow(id string) []any {
-	return []any{id, "member", someID, "Ada", "", "", nil, int64(1_700_000_000)}
+	return []any{id, "member", "Ada", "", "", nil, int64(1_700_000_000)}
 }
 
 // orgRow is the row the database returns for an organization.
@@ -226,7 +226,7 @@ func toolCases() []toolCase {
 		{
 			tool: "get_user", arguments: `{"id":"` + someID + `"}`, scope: "user:read",
 			db:             step{match: fromUsers, results: rows(userRow(someID)), err: nil},
-			wantStructured: "invitationId",
+			wantStructured: memberStatus,
 		},
 		{
 			tool: "revoke_user", arguments: `{"id":"` + someID + `"}`, scope: scopeUserRevoke, stepUp: true,
@@ -318,7 +318,7 @@ func toolCases() []toolCase {
 			db: step{
 				match: "UPDATE invitations",
 				results: []store.Result{
-					{Changes: 0, Rows: [][]any{append([]any{int64(1)}, invitationRow()...)}}, {Changes: 1, Rows: nil},
+					{Changes: 0, Rows: [][]any{append([]any{int64(1)}, invitationRow()...)}}, {Changes: 1, Rows: nil}, {},
 				},
 				err: nil,
 			},

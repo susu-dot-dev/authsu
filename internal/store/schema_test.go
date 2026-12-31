@@ -61,7 +61,7 @@ func migrations(t *testing.T) string {
 		text.WriteString("\n")
 	}
 
-	return withoutDroppedColumns(withoutDroppedIndexes(withoutDropped(withRenamed(squash(text.String())))))
+	return withoutDroppedColumns(withoutDroppedIndexes(withRenamed(withoutDropped(squash(text.String())))))
 }
 
 var renameTable = regexp.MustCompile(`ALTER TABLE (\w+) RENAME TO (\w+);`)
@@ -80,6 +80,8 @@ func withRenamed(text string) string {
 
 		before = regexp.MustCompile(`CREATE TABLE `+regexp.QuoteMeta(from)+` \(`).
 			ReplaceAllString(before, "CREATE TABLE "+to+" (")
+		before = regexp.MustCompile(`REFERENCES `+regexp.QuoteMeta(from)+` \(`).
+			ReplaceAllString(before, "REFERENCES "+to+" (")
 		before = regexp.MustCompile(`(CREATE (?:UNIQUE )?INDEX \w+ ON )`+regexp.QuoteMeta(from)+` \(`).
 			ReplaceAllString(before, "${1}"+to+" (")
 
@@ -90,19 +92,27 @@ func withRenamed(text string) string {
 var dropTable = regexp.MustCompile(`DROP TABLE (\w+);`)
 
 func withoutDropped(text string) string {
-	for _, drop := range dropTable.FindAllStringSubmatch(text, -1) {
-		table := regexp.QuoteMeta(drop[1])
+	for {
+		match := dropTable.FindStringSubmatchIndex(text)
+		if match == nil {
+			return text
+		}
+
+		table := regexp.QuoteMeta(text[match[2]:match[3]])
+		before, after := text[:match[0]], text[match[1]:]
 
 		for _, declaration := range []*regexp.Regexp{
-			regexp.MustCompile(`CREATE TABLE ` + table + ` \(.*?\n?\) ?;`),
-			regexp.MustCompile(`CREATE (?:UNIQUE )?INDEX \w+ ON ` + table + ` \(.*?\);`),
-			regexp.MustCompile(`CREATE TRIGGER \w+ AFTER DELETE ON ` + table + ` BEGIN .*? END;`),
+			regexp.MustCompile(`CREATE TABLE ` + table + ` \(.*?\)(?: WITHOUT ROWID)?(?:, STRICT| STRICT)? ?;`),
+			regexp.MustCompile(`ALTER TABLE ` + table + ` ADD COLUMN [^;]*;`),
+			regexp.MustCompile(`CREATE (?:UNIQUE )?INDEX \w+ ON ` + table + ` \(.*?\)(?: WHERE [^;]*)?;`),
+			regexp.MustCompile(`CREATE TRIGGER \w+ (?:AFTER|BEFORE) (?:INSERT|UPDATE|DELETE)[^;]* ` +
+				`ON ` + table + ` [^;]*?BEGIN .*? END;`),
 		} {
-			text = declaration.ReplaceAllString(text, "")
+			before = declaration.ReplaceAllString(before, "")
 		}
-	}
 
-	return text
+		text = before + after
+	}
 }
 
 var dropIndex = regexp.MustCompile(`DROP INDEX (\w+);`)
@@ -208,7 +218,7 @@ func worstNewAccount(t *testing.T) (string, string, string) {
 		transports[i] = strings.Repeat(`"`, 32)
 	}
 
-	fake := newFake(applied(7))
+	fake := newFake(applied(8))
 
 	err := fake.store().CreateAccount(context.Background(), store.NewAccount{
 		UserID: "u", UserHandle: []byte{1}, Role: "admin", OrgID: "o",
@@ -225,17 +235,17 @@ func worstNewAccount(t *testing.T) (string, string, string) {
 
 	statements := fake.calls[0]
 
-	name, _ := statements[2].Args[3].(string)
-	email, _ := statements[2].Args[4].(string)
-	metadata, _ := statements[5].Args[5].(string)
+	name, _ := statements[3].Args[3].(string)
+	email, _ := statements[3].Args[4].(string)
+	metadata, _ := statements[6].Args[5].(string)
 
 	return name, email, metadata
 }
 
-// secretHashCheck: a BLOB, since length() counts a TEXT value in characters.
+// secretHashCheck: a BLOB on a STRICT table.
 //
 //nolint:gosec // a pattern naming the hash column, not a credential
-const secretHashCheck = `CHECK \(typeof\(hash\) = 'blob' AND length\(hash\) = (\d+)\)`
+const secretHashCheck = `CHECK \(length\(hash\) = (\d+)\)`
 
 func schemaBounds(t *testing.T) []bound {
 	t.Helper()
@@ -256,7 +266,7 @@ func coreBounds(t *testing.T) []bound {
 		{name: "agent name bytes", pattern: `length\(cast\(name AS BLOB\)\) BETWEEN (\d+) AND (\d+)`,
 			lowest: 1, highest: input.MaxAgentNameRunes * utf8.UTFMax, exact: false},
 		{name: "invitation label bytes",
-			pattern: `CHECK \(typeof\(label\) = 'text' AND instr\(label, char\(0\)\) = 0 ` +
+			pattern: `CHECK \(instr\(label, char\(0\)\) = 0 ` +
 				`AND length\(cast\(label AS BLOB\)\) <= (\d+)\)`,
 			lowest: 0, highest: input.MaxInvitationLabelRunes * utf8.UTFMax, exact: false},
 
@@ -281,21 +291,23 @@ func coreBounds(t *testing.T) []bound {
 		{name: "credential flags are one byte", pattern: `flags BETWEEN (\d+) AND (\d+)`,
 			lowest: 0, highest: 255, exact: false},
 		{name: "credential metadata JSON of the longest transport list",
-			pattern: `metadata TEXT NOT NULL CHECK \(typeof\(metadata\) = 'text' ` +
-				`AND json_valid\(metadata\) AND length\(metadata\) <= (\d+)\)`,
-			lowest: 0, highest: len(metadata), exact: false},
+			pattern: `metadata TEXT NOT NULL DEFAULT '\{\}' CHECK \(instr\(metadata, char\(0\)\) = 0 ` +
+				`AND json_valid\(metadata\) AND json_type\(metadata\) = 'object' ` +
+				`AND length\(cast\(metadata AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
+			lowest: len("{}"), highest: len(metadata), exact: false},
 
-		{name: "secret kind", pattern: `typeof\(kind\) = 'text' AND length\(kind\) BETWEEN (\d+) AND (\d+)`,
-			lowest: min(len(store.KindInvitation), len(store.KindSession), len(store.KindAPIKey),
+		{name: "secret kind",
+			pattern: `instr\(kind, char\(0\)\) = 0 AND length\(cast\(kind AS BLOB\)\) BETWEEN (\d+) AND (\d+)`,
+			lowest: min(len(store.KindInvitation), len(store.KindRecovery), len(store.KindSession), len(store.KindAPIKey),
 				len(store.KindOAuthGrant), len(store.KindOAuthAccess)),
-			highest: max(len(store.KindInvitation), len(store.KindSession), len(store.KindAPIKey),
+			highest: max(len(store.KindInvitation), len(store.KindRecovery), len(store.KindSession), len(store.KindAPIKey),
 				len(store.KindOAuthGrant), len(store.KindOAuthAccess)), exact: false},
 
 		// Also matches an OAuth grant's column, the hash of the sealed pending request.
-		{name: "login grant hash", pattern: `typeof\(granted_from\) = 'blob' AND length\(granted_from\) = (\d+)`,
+		{name: "login grant hash", pattern: `CHECK \(length\(granted_from\) = (\d+)\)`,
 			lowest: sha256.Size, highest: sha256.Size, exact: true},
 		{name: "completed passkey enrollment hash",
-			pattern: `typeof\(enrollment_challenge\) = 'blob' AND length\(enrollment_challenge\) = (\d+)`,
+			pattern: `enrollment_challenge IS NULL OR length\(enrollment_challenge\) = (\d+)`,
 			lowest:  sha256.Size, highest: sha256.Size, exact: true},
 	}
 }
@@ -385,7 +397,7 @@ func auditBounds() []bound {
 	}
 
 	kinds := []int{
-		len(store.KindInvitation), len(store.KindSession), len(store.KindAPIKey),
+		len(store.KindInvitation), len(store.KindRecovery), len(store.KindSession), len(store.KindAPIKey),
 		len(store.KindOAuthGrant), len(store.KindOAuthAccess),
 	}
 
@@ -397,11 +409,13 @@ func auditBounds() []bound {
 		{name: "audit ray id", pattern: text("ray_id"), lowest: 1, highest: input.MaxClientRayBytes, exact: false},
 		{name: "audit country", pattern: text("country"), lowest: 1, highest: input.MaxClientCountryBytes, exact: false},
 		{name: "audit client detail JSON",
-			pattern: `typeof\(client\) = 'text' AND json_valid\(client\) AND length\(client\) <= (\d+)`,
-			lowest:  0, highest: input.MaxClientDetailBytes, exact: false},
+			pattern: `instr\(client, char\(0\)\) = 0 AND json_valid\(client\) AND json_type\(client\) = 'object' ` +
+				`AND length\(cast\(client AS BLOB\)\) BETWEEN (\d+) AND (\d+)`,
+			lowest: len("{}"), highest: input.MaxClientDetailBytes, exact: false},
 		{name: "audit credential kind",
-			pattern: `typeof\(credential_kind\) = 'text' AND length\(credential_kind\) BETWEEN (\d+) AND (\d+)`,
-			lowest:  slices.Min(kinds), highest: slices.Max(kinds), exact: false},
+			pattern: `instr\(credential_kind, char\(0\)\) = 0 ` +
+				`AND length\(cast\(credential_kind AS BLOB\)\) BETWEEN (\d+) AND (\d+)`,
+			lowest: slices.Min(kinds), highest: slices.Max(kinds), exact: false},
 	}
 }
 
@@ -413,7 +427,7 @@ func approvalBounds() []bound {
 	}
 
 	kinds := []int{
-		len(store.KindInvitation), len(store.KindSession), len(store.KindAPIKey),
+		len(store.KindInvitation), len(store.KindRecovery), len(store.KindSession), len(store.KindAPIKey),
 		len(store.KindOAuthGrant), len(store.KindOAuthAccess),
 	}
 
@@ -422,19 +436,20 @@ func approvalBounds() []bound {
 		{name: "approval details", pattern: text("details"), lowest: len("{}"), highest: input.MaxApprovalDetailsBytes,
 			exact: false},
 		{name: "approval request hash",
-			pattern: `typeof\(request_hash\) = 'blob' AND length\(request_hash\) = (\d+)`,
+			pattern: `CHECK \(length\(request_hash\) = (\d+)\)`,
 			lowest:  input.RequestHashLen, highest: input.RequestHashLen, exact: true},
 		{name: "approval level", pattern: text("level"), lowest: 1, highest: input.MaxApprovalLevelBytes, exact: false},
 		{name: "approval target kind", pattern: text("target_kind"), lowest: 1,
 			highest: input.MaxApprovalTargetKindBytes, exact: false},
-		{name: "approval sealing key", pattern: `typeof\(sealing_key\) = 'blob' AND length\(sealing_key\) = (\d+)`,
+		{name: "approval sealing key", pattern: `sealing_key IS NULL OR length\(sealing_key\) = (\d+)`,
 			lowest: seal.RecipientLen, highest: seal.RecipientLen, exact: true},
 		{name: "approval proof challenge",
-			pattern: `typeof\(proof_challenge\) = 'blob' AND length\(proof_challenge\) = (\d+)`,
+			pattern: `proof_challenge IS NULL OR length\(proof_challenge\) = (\d+)`,
 			lowest:  sha256.Size, highest: sha256.Size, exact: true},
 		{name: "approval requester credential kind",
-			pattern: `typeof\(requester_kind\) = 'text' AND length\(requester_kind\) BETWEEN (\d+) AND (\d+)`,
-			lowest:  slices.Min(kinds), highest: slices.Max(kinds), exact: false},
+			pattern: `instr\(requester_kind, char\(0\)\) = 0 ` +
+				`AND length\(cast\(requester_kind AS BLOB\)\) BETWEEN (\d+) AND (\d+)`,
+			lowest: slices.Min(kinds), highest: slices.Max(kinds), exact: false},
 		{name: "approval requester IP", pattern: text("requester_ip"), lowest: 1, highest: input.MaxClientIPBytes,
 			exact: false},
 		{name: "approval requester user agent", pattern: text("requester_user_agent"), lowest: 1,

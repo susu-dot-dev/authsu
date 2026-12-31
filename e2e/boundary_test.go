@@ -311,8 +311,8 @@ func bndSeedMember(t *testing.T) passkey {
 
 	cose := coseES256(t, priv.X.FillBytes(make([]byte, 32)), priv.Y.FillBytes(make([]byte, 32)))
 
-	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, created_at) "+
-		"VALUES (?, ?, 'e2e_member', (SELECT id FROM invitations LIMIT 1), strftime('%s','now'))", userID, handle)
+	seedAccount(t, "INSERT INTO users (id, user_handle, role, created_at) "+
+		"VALUES (?, ?, 'e2e_member', strftime('%s','now'))", userID, handle)
 	seed(t, "INSERT INTO credentials (id, user_id, credential_id, public_key, flags, metadata, created_at) "+
 		"VALUES (?, ?, ?, ?, 5, '{}', strftime('%s','now'))", idN("0c00", 77), userID, credID, cose)
 
@@ -1833,12 +1833,11 @@ func bndStateBreaks() []struct {
 				"WHERE id = (SELECT user_id FROM sessions WHERE id = '{ID}')",
 		},
 		{
-			// Organizations and invitations naming them go first; the deferred key is checked at commit.
 			"user deleted",
 			"DELETE FROM invitation_orgs; " +
 				"DELETE FROM org_admins WHERE user_id = (SELECT user_id FROM sessions WHERE id = '{ID}'); " +
-				"DELETE FROM orgs WHERE created_by = (SELECT user_id FROM sessions WHERE id = '{ID}'); " +
-				"DELETE FROM users WHERE id = (SELECT user_id FROM sessions WHERE id = '{ID}')",
+				"DELETE FROM users WHERE id = (SELECT user_id FROM sessions WHERE id = '{ID}'); " +
+				"DELETE FROM orgs WHERE id NOT IN (SELECT org_id FROM users)",
 		},
 	}
 }
@@ -2041,8 +2040,9 @@ func bndRestore(t *testing.T, world bndWorld) {
 	)
 	seed(t, "UPDATE agents SET revoked_at = NULL, name = 'seeded' WHERE id = ?", world.agentID)
 	seed(t, "DELETE FROM agents WHERE id <> ?", world.agentID)
-	seed(t, "UPDATE invitations SET num_invites = 3 WHERE id = ?", world.invitationID)
-	seed(t, "DELETE FROM invitations WHERE id <> ? AND type <> 'first_run'", world.invitationID)
+	seed(t, "UPDATE invitations SET num_invites = 3, uses = 0 WHERE id = ?", world.invitationID)
+	seed(t, "DELETE FROM secrets WHERE kind = 'invitation' AND id <> ? "+
+		"AND id NOT IN (SELECT id FROM invitations WHERE type = 'first_run')", world.invitationID)
 	seed(t, "UPDATE users SET revoked_at = NULL WHERE id IN (?, ?)", world.admin.userID, world.member.userID)
 
 	seed(t, "DELETE FROM invitation_orgs")
@@ -2062,8 +2062,8 @@ func bndSeedExtraAccount(t *testing.T, n int, role string) passkey {
 
 	cose := coseES256(t, priv.X.FillBytes(make([]byte, 32)), priv.Y.FillBytes(make([]byte, 32)))
 
-	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, created_at) "+
-		"VALUES (?, ?, ?, (SELECT id FROM invitations LIMIT 1), strftime('%s','now'))", userID, handle, role)
+	seedAccount(t, "INSERT INTO users (id, user_handle, role, created_at) "+
+		"VALUES (?, ?, ?, strftime('%s','now'))", userID, handle, role)
 	seed(t, "INSERT INTO credentials (id, user_id, credential_id, public_key, flags, metadata, created_at) "+
 		"VALUES (?, ?, ?, ?, 5, '{}', strftime('%s','now'))", idN("0c00", 100+n), userID, credID, cose)
 

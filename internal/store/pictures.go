@@ -123,8 +123,8 @@ func readPicture(r *row) Picture {
 
 // pictureUses counts what shows a picture, over p (the picture's row). A revoked agent shows none, since revoking
 // clears its picture_id.
-const pictureUses = `((SELECT count(*) FROM users pu WHERE pu.picture_id = p.id)
-         + (SELECT count(*) FROM agents pa WHERE pa.picture_id = p.id))`
+const pictureUses = `((SELECT count(*) FROM users pu WHERE pu.id = p.user_id AND pu.picture_id = p.id)
+         + (SELECT count(*) FROM agents pa WHERE pa.user_id = p.user_id AND pa.picture_id = p.id))`
 
 const pictureColumns = `p.id AS id, p.token AS token, p.created_at AS created_at, ` + pictureUses + ` AS in_use`
 
@@ -254,8 +254,8 @@ func readPictureStanding(r *row) pictureStanding {
 const deletePictureQuery = `
 DELETE FROM pictures
 WHERE id = ?1 AND user_id = ?2
-  AND NOT EXISTS (SELECT 1 FROM users pu WHERE pu.picture_id = pictures.id)
-  AND NOT EXISTS (SELECT 1 FROM agents pa WHERE pa.picture_id = pictures.id)
+  AND NOT EXISTS (SELECT 1 FROM users pu WHERE pu.id = pictures.user_id AND pu.picture_id = pictures.id)
+  AND NOT EXISTS (SELECT 1 FROM agents pa WHERE pa.user_id = pictures.user_id AND pa.picture_id = pictures.id)
 RETURNING id, token, created_at, 0 AS in_use`
 
 // DeletePicture removes one of the owner's pictures that nothing shows and returns it as it was, for the caller to

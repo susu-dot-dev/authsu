@@ -48,9 +48,9 @@ func levelWorld(t *testing.T) testDB {
 			Args:  []any{lvOtherOrg, apAdmin2, now.Unix()},
 		},
 		store.Statement{
-			Query: "INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) " +
-				"VALUES (?, ?, 'member', ?, ?, ?)",
-			Args: []any{lvOutsider, hashOf(97), apInvitation, now.Unix(), lvOtherOrg},
+			Query: "INSERT INTO users (id, user_handle, role, created_at, org_id) " +
+				"VALUES (?, ?, 'member', ?, ?)",
+			Args: []any{lvOutsider, hashOf(97), now.Unix(), lvOtherOrg},
 		},
 		store.Statement{
 			Query: "INSERT INTO org_admins (org_id, user_id, created_at) VALUES (?, ?, ?)",

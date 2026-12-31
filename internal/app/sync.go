@@ -24,6 +24,12 @@ const (
 
 	// CodeExpiredSandboxesDeleted is the log code of a scheduled pass that deleted expired sandboxes.
 	CodeExpiredSandboxesDeleted = "expired_sandboxes_deleted"
+
+	// CodeSecretCleanupFailed is the log code of an expired secret cleanup pass that failed.
+	CodeSecretCleanupFailed = "secret_cleanup_failed"
+
+	// CodeExpiredSecretsDeleted is the log code of a scheduled pass that deleted expired secrets.
+	CodeExpiredSecretsDeleted = "expired_secrets_deleted"
 )
 
 // Event is a structured non-error operational record that only package constructors can build, so callers cannot
@@ -44,10 +50,16 @@ func ExpiredSandboxesDeleted(count int) Event {
 	return Event{code: CodeExpiredSandboxesDeleted, count: count}
 }
 
+// ExpiredSecretsDeleted records how many expired secrets a scheduled pass removed.
+func ExpiredSecretsDeleted(count int) Event {
+	return Event{code: CodeExpiredSecretsDeleted, count: count}
+}
+
 const (
 	syncBatch           = 100
 	syncIOFailures      = 3
 	expiredSandboxBatch = 20
+	expiredSecretBatch  = 50
 )
 
 var (
@@ -57,6 +69,9 @@ var (
 
 	// ErrSandboxCleanupFailed is what the scheduled pass returns when expired sandboxes could not be deleted.
 	ErrSandboxCleanupFailed = errors.New("app: expired sandboxes could not be deleted")
+
+	// ErrSecretCleanupFailed is what the scheduled pass returns when expired secrets could not be deleted.
+	ErrSecretCleanupFailed = errors.New("app: expired secrets could not be deleted")
 )
 
 // pendingStore is the store's pending marks, which is all the sender reads and clears.
@@ -121,6 +136,10 @@ func sandboxCleanupFailure(err error) *apierr.Error {
 	return apierr.New(apierr.Internal, CodeSandboxCleanupFailed, "expired sandbox cleanup failed").WithCause(err)
 }
 
+func secretCleanupFailure(err error) *apierr.Error {
+	return apierr.New(apierr.Internal, CodeSecretCleanupFailed, "expired secret cleanup failed").WithCause(err)
+}
+
 // signerFor loads the OAuth signing key when a message is first signed, never for a pass with nothing to send.
 func signerFor(getenv func(string) string) syncout.SignerFor {
 	return func() (syncout.Signer, error) {
@@ -145,6 +164,14 @@ func scheduled(
 			errs = append(errs, fmt.Errorf("%w: %w", ErrSandboxCleanupFailed, err))
 		} else if deleted > 0 {
 			platform.Info(ExpiredSandboxesDeleted(deleted))
+		}
+
+		expiredSecrets, err := db.DeleteExpiredSecrets(ctx, now(), expiredSecretBatch)
+		if err != nil {
+			platform.Log(httpapi.Request{}, secretCleanupFailure(err))
+			errs = append(errs, fmt.Errorf("%w: %w", ErrSecretCleanupFailed, err))
+		} else if expiredSecrets > 0 {
+			platform.Info(ExpiredSecretsDeleted(expiredSecrets))
 		}
 
 		stats := dispatcher.Drain(ctx)

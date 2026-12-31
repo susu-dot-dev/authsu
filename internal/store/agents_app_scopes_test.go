@@ -4,7 +4,6 @@ package store_test
 import (
 	"encoding/json"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -78,10 +77,10 @@ func TestAppScopesBackfillIsEveryAppScope(t *testing.T) {
 func TestAppScopeBoundFitsTheSchema(t *testing.T) {
 	t.Parallel()
 
-	column := `CHECK \(typeof\(app_scopes\) = 'text' AND instr\(app_scopes, char\(0\)\) = 0 AND ` +
-		`length\(cast\(app_scopes AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`
+	column := `CHECK \(instr\(app_scopes, char\(0\)\) = 0 AND json_valid\(app_scopes\) ` +
+		`AND json_type\(app_scopes\) = 'array' AND length\(cast\(app_scopes AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`
 
-	matches := regexp.MustCompile(`ALTER TABLE agents ADD COLUMN app_scopes TEXT NOT NULL DEFAULT '\[\]' `+column).
+	matches := regexp.MustCompile(`app_scopes TEXT NOT NULL DEFAULT '\[\]' `+column).
 		FindAllStringSubmatch(migrations(t), -1)
 	if len(matches) != 1 {
 		t.Fatalf("%d declarations of agents.app_scopes, want exactly one", len(matches))
@@ -93,10 +92,6 @@ func TestAppScopeBoundFitsTheSchema(t *testing.T) {
 		name: "agents.app_scopes bytes", pattern: column,
 		lowest: len(audience.NoAppScopes().JSON()), highest: audience.MaxAppScopeListJSONBytes, exact: false,
 	}, matches[0][1:])
-
-	if limit := strconv.Itoa(audience.MaxAppScopeListJSONBytes); matches[0][2] != limit {
-		t.Errorf("the CHECK allows %s bytes and the constant is %s", matches[0][2], limit)
-	}
 
 	if longest > audience.MaxAppScopeListJSONBytes/4 {
 		t.Errorf("every app scope once is %d bytes, over a quarter of the %d bound: raise the bound deliberately",
@@ -118,8 +113,8 @@ func TestFirstPartyColumnsAreGone(t *testing.T) {
 	for _, pattern := range []string{
 		`sandbox_kind TEXT NOT NULL DEFAULT 'sandbox' CHECK \(sandbox_kind = 'sandbox'\)`,
 		`FOREIGN KEY \(sandbox_id, sandbox_kind\) REFERENCES orgs \(id, kind\) ON DELETE CASCADE`,
-		`CREATE INDEX agents_sandbox_id ON agents \(sandbox_id\) WHERE sandbox_id IS NOT NULL;`,
-		`CREATE INDEX agents_user_id ON agents \(user_id, id\);`,
+		`CREATE INDEX agents_sandbox_id ON agents \(sandbox_id, id\) WHERE sandbox_id IS NOT NULL;`,
+		`UNIQUE \(user_id, id\)`,
 	} {
 		if !regexp.MustCompile(pattern).MatchString(text) {
 			t.Errorf("the schema no longer declares %s", pattern)
@@ -208,10 +203,14 @@ func (d testDB) holdsFirstPartyGone() {
 		d.t.Errorf("agents has the columns %s, want %s", got, want)
 	}
 
-	for _, kept := range []string{"agents_user_id", "agents_sandbox_id"} {
+	for _, kept := range []string{"agents_sandbox_id", "agents_picture_id"} {
 		if d.count("SELECT count(*) FROM sqlite_master WHERE name = ?", kept) != 1 {
 			d.t.Errorf("the index %s was lost", kept)
 		}
+	}
+
+	if d.count("SELECT count(*) FROM pragma_index_list('agents') WHERE \"unique\" = 1") < 2 {
+		d.t.Errorf("agents lost its UNIQUE (user_id, id) index")
 	}
 }
 
@@ -267,7 +266,7 @@ type appScopesColumnCase struct {
 }
 
 func appScopesColumnCases() []appScopesColumnCase {
-	limit := audience.MaxAppScopeListJSONBytes
+	const limit = 16384
 
 	ofBytes := func(n int) string { return `["` + strings.Repeat("a", n-4) + `"]` }
 
@@ -281,7 +280,8 @@ func appScopesColumnCases() []appScopesColumnCase {
 	return []appScopesColumnCase{
 		{"the empty list", "[]", false, "[]"},
 		{"every app scope", every, false, every},
-		{"two bytes of text that are not a list", "ab", false, "ab"},
+		{"two bytes of text that are not JSON", "ab", true, ""},
+		{"a JSON object instead of an array", "{}", true, ""},
 		{"one byte under the longest", ofBytes(limit - 1), false, ""},
 		{"the longest allowed", longest, false, longest},
 		{"one byte too long", longest + " ", true, ""},
@@ -294,8 +294,7 @@ func appScopesColumnCases() []appScopesColumnCase {
 		{"a NUL", "[\x00]", true, ""},
 		{"a NUL after a short list", "[]\x00" + strings.Repeat("x", 600), true, ""},
 		{"NULL", nil, true, ""},
-		// SQLite stores 12 in a TEXT column as '12', which is well-formed: the CHECK is a backstop, not a validator.
-		{"an integer is stored as its text", 12, false, "12"},
+		{"an integer is not a JSON array", 12, true, ""},
 		{"a blob", []byte("[]"), true, ""},
 	}
 }

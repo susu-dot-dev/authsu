@@ -87,8 +87,8 @@ func pcWorld(t *testing.T) testDB {
 
 	d := openDB(t, "")
 	d.seedWorld()
-	d.must("INSERT INTO users (id, user_handle, role, invitation_id, name, created_at, org_id) "+
-		"VALUES (?, ?, 'member', ?, 'Other', 2, ?)", sqOther, []byte{9, 9}, sqInvitation, sqOrg)
+	d.must("INSERT INTO users (id, user_handle, role, name, created_at, org_id) "+
+		"VALUES (?, ?, 'member', 'Other', 2, ?)", sqOther, []byte{9, 9}, sqOrg)
 	d.must("INSERT INTO pictures (id, user_id, token, created_at) VALUES (?, ?, ?, 1)", libPicture(1), sqOwner, libTokenA)
 	d.must("INSERT INTO pictures (id, user_id, token, created_at) VALUES (?, ?, ?, 2)", libPicture(2), sqOwner, libTokenB)
 	d.acknowledgeAll()
@@ -229,7 +229,7 @@ func TestIrrelevantAndNoOpWritesMarkNothing(t *testing.T) {
 		{"user email", "UPDATE users SET email = 'x@example.com' WHERE id = ?", []any{sqOwner}},
 		{"user matched by nothing", "UPDATE users SET name = 'x' WHERE id = ?", []any{pcMissing}},
 		{"agent rewritten", "UPDATE agents SET name = name, picture = picture, revoked_at = revoked_at WHERE id = ?", []any{grantAgent}},
-		{"agent scopes", "UPDATE agents SET scopes = 'other' WHERE id = ?", []any{grantAgent}},
+		{"agent scopes", `UPDATE agents SET scopes = '["other"]' WHERE id = ?`, []any{grantAgent}},
 		{"agent app scopes", "UPDATE agents SET app_scopes = '[\"x\"]' WHERE id = ?", []any{grantAgent}},
 		{"agent matched by nothing", "UPDATE agents SET name = 'x' WHERE id = ?", []any{pcMissing}},
 		{"org rewritten", "UPDATE orgs SET name = name, kind = kind, expires_at = expires_at WHERE id = ?", []any{pcSandbox}},
@@ -636,7 +636,7 @@ func TestRecreatedMarkIsNeverClearedByAStaleSender(t *testing.T) {
 		t.Fatalf("the ack of a deletion = %v, %v", cleared, err)
 	}
 
-	d.must("INSERT INTO agents (id, user_id, name, scopes, created_at) VALUES (?, ?, 'bot', 's', 1)", grantAgent, sqOwner)
+	d.must(`INSERT INTO agents (id, user_id, name, scopes, created_at) VALUES (?, ?, 'bot', '["s"]', 1)`, grantAgent, sqOwner)
 
 	again, found, _ := s.ProfilePending(ctx, store.SubjectAgent, grantAgent)
 	if !found || again.Marker <= deleted.Marker {
@@ -1182,14 +1182,14 @@ func seedExpiredCascade(d testDB) {
 		pcSecret, sqOwner, pcAgent2)
 	d.must("INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, 'oauth_grant', ?, ?, 1)",
 		pcGrantID, hashOf(12), farFuture.Unix())
-	d.must("INSERT INTO oauth_grants_v4 (id, kind, user_id, held_by, agent_id, client_id, client_name, "+
+	d.must("INSERT INTO oauth_grants (id, kind, user_id, held_by, agent_id, client_id, client_name, "+
 		"redirect_uri, resource, scope, code_challenge, auth_time, granted_from) VALUES ("+
 		"?, 'oauth_grant', ?, 'agent', ?, 'https://c.example', 'Client', 'https://c.example/cb', "+
 		"'https://r.example', 'read', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, ?)",
 		pcGrantID, sqOwner, pcAgent2, hashOf(13))
 	d.must("INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, 'oauth_access', ?, ?, 1)",
 		pcAccessID, hashOf(14), farFuture.Unix())
-	d.must("INSERT INTO oauth_access_tokens_v4 (id, kind, scope, grant_id, resource, exchanged) "+
+	d.must("INSERT INTO oauth_access_tokens (id, kind, scope, grant_id, resource, exchanged) "+
 		"VALUES (?, 'oauth_access', 'read', ?, 'https://r.example', 0)", pcAccessID, pcGrantID)
 }
 
@@ -1205,9 +1205,9 @@ func checkExpiredCascadeGone(t *testing.T, d testDB, stepName string) {
 		{"SELECT count(*) FROM agent_labels WHERE agent_id = ?", pcAgent2},
 		{"SELECT count(*) FROM api_keys WHERE id = ?", pcSecret},
 		{"SELECT count(*) FROM secrets WHERE id = ?", pcSecret},
-		{"SELECT count(*) FROM oauth_grants_v4 WHERE id = ?", pcGrantID},
+		{"SELECT count(*) FROM oauth_grants WHERE id = ?", pcGrantID},
 		{"SELECT count(*) FROM secrets WHERE id = ?", pcGrantID},
-		{"SELECT count(*) FROM oauth_access_tokens_v4 WHERE id = ?", pcAccessID},
+		{"SELECT count(*) FROM oauth_access_tokens WHERE id = ?", pcAccessID},
 		{"SELECT count(*) FROM secrets WHERE id = ?", pcAccessID},
 	} {
 		if got := d.count(q.sql, q.arg); got != 0 {

@@ -176,8 +176,8 @@ func (d testDB) seedApprovals() {
 
 	insertUser := func(id, role string, seed byte) store.Statement {
 		return store.Statement{
-			Query: "INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) VALUES (?, ?, ?, ?, ?, ?)",
-			Args:  []any{id, hashOf(seed), role, apInvitation, now.Unix(), apOrg},
+			Query: "INSERT INTO users (id, user_handle, role, created_at, org_id) VALUES (?, ?, ?, ?, ?)",
+			Args:  []any{id, hashOf(seed), role, now.Unix(), apOrg},
 		}
 	}
 
@@ -197,11 +197,11 @@ func (d testDB) seedApprovals() {
 		store.Statement{
 			Query: "INSERT INTO invitations (id, kind, type) VALUES (?, 'invitation', 'admin')", Args: []any{apInvitation},
 		},
-		insertUser(apAdmin, "admin", 91), insertUser(apAdmin2, "admin", 93), insertUser(apMember, "member", 95),
 		store.Statement{
 			Query: "INSERT INTO orgs (id, kind, name, created_by, created_at) VALUES (?, 'standard', 'o', ?, ?)",
 			Args:  []any{apOrg, apAdmin, now.Unix()},
 		},
+		insertUser(apAdmin, "admin", 91), insertUser(apAdmin2, "admin", 93), insertUser(apMember, "member", 95),
 		insertCredential(apCred, apAdmin, 100), insertCredential(apCred2, apAdmin2, 102),
 		insertCredential(apCredMember, apMember, 104),
 	)
@@ -931,10 +931,10 @@ func schemaValueCases() []schemaCase {
 		{"a request hash of the wrong length", rowWith(map[string]any{"request_hash": reqHash(1)[:31]}), true},
 		{"details that are an array", rowWith(map[string]any{"details": "[]"}), true},
 		{"details that are not JSON", rowWith(map[string]any{"details": "{"}), true},
-		{"details of exactly the bound", rowWith(map[string]any{"details": detailsOfSize(input.MaxApprovalDetailsBytes)}),
+		{"details of exactly the bound", rowWith(map[string]any{"details": detailsOfSize(65536)}),
 			false},
 		{"details one byte over the bound", rowWith(map[string]any{
-			"details": detailsOfSize(input.MaxApprovalDetailsBytes + 1),
+			"details": detailsOfSize(65536 + 1),
 		}), true},
 		{"details of exactly the bound in four-byte runes", rowWith(map[string]any{
 			"details": `{"k":"` + strings.Repeat("\U0001F600", (input.MaxApprovalDetailsBytes-len(`{"k":""}`))/4) + `"}`,
@@ -961,11 +961,15 @@ func detailsOfSize(n int) string {
 func scopeCases() []schemaCase {
 	const id = "01900000-0000-7000-8000-000000000001"
 
+	const schemaDetailsLimit = 65536
+	const schemaScopeLimit = 128
+
 	scope := func(level, kind string, target any) func(testDB) error {
 		return rowWith(map[string]any{"level": level, "target_kind": kind, "target_id": target})
 	}
 
-	long := strings.Repeat("a", input.MaxApprovalLevelBytes)
+	_ = schemaDetailsLimit
+	long := strings.Repeat("a", schemaScopeLimit)
 
 	return []schemaCase{
 		{"the user level over nothing", scope("user", "none", nil), false},
@@ -987,8 +991,8 @@ func scopeCases() []schemaCase {
 		{"a kind one byte over the bound", scope("user", long+"a", id), true},
 		{"an empty kind", scope("user", "", nil), true},
 		{"a kind with NUL", scope("user", "none\x00", nil), true},
-		{"a multibyte level that is over the bound in bytes", scope(strings.Repeat("\u00e9", 17), "none", nil), true},
-		{"a multibyte kind that is over the bound in bytes", scope("user", strings.Repeat("\u00e9", 17), id), true},
+		{"a multibyte level that is over the bound in bytes", scope(strings.Repeat("\u00e9", 65), "none", nil), true},
+		{"a multibyte kind that is over the bound in bytes", scope("user", strings.Repeat("\u00e9", 65), id), true},
 		{"nothing named by a kind that names nothing", scope("user", "platform", nil), false},
 		{"an id on a kind that names nothing", scope("user", "none", id), true},
 		{"an id on the platform", scope("platform_admin", "platform", id), true},

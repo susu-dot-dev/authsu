@@ -1157,7 +1157,7 @@ func TestAgentLabelsSchemaBackstops(t *testing.T) {
 		{"a NULL agent", "INSERT INTO agent_labels (agent_id, label) VALUES (NULL, 'a')", nil},
 		{"a NULL label", "INSERT INTO agent_labels (agent_id, label) VALUES (?, NULL)", []any{idAgentA}},
 		{"an empty label", "INSERT INTO agent_labels (agent_id, label) VALUES (?, '')", []any{idAgentA}},
-		{"a 64-byte label", "INSERT INTO agent_labels (agent_id, label) VALUES (?, ?)", []any{idAgentA, strings.Repeat("a", 64)}},
+		{"a 513-byte label", "INSERT INTO agent_labels (agent_id, label) VALUES (?, ?)", []any{idAgentA, strings.Repeat("a", 513)}},
 		{"a NUL then megabytes", "INSERT INTO agent_labels (agent_id, label) VALUES (?, ?)", []any{idAgentA, "a\x00" + strings.Repeat("b", 4096)}},
 		{"a blob label", "INSERT INTO agent_labels (agent_id, label) VALUES (?, ?)", []any{idAgentA, []byte("blob")}},
 	}

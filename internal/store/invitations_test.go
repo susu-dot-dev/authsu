@@ -109,11 +109,13 @@ var (
 	invitationEndEvent    = anEvent(store.EventInvitationEnd)
 )
 
-// editedRows is the update's two results: the returned row, then its event, recorded only for a row that came back.
+// editedRows is the update's three results: the returned row, its event, and the fallback recovery read.
 func editedRows(rows ...[]any) outcome {
 	events := min(int64(len(rows)), 1)
 
-	return outcome{results: []store.Result{{Changes: 0, Rows: rows}, {Changes: events, Rows: nil}}, err: nil}
+	return outcome{results: []store.Result{
+		{Changes: 0, Rows: rows}, {Changes: events, Rows: nil}, {Changes: 0, Rows: nil},
+	}, err: nil}
 }
 
 func readLast(writes int) func(rows ...[]any) outcome {
@@ -531,11 +533,16 @@ func TestUpdateNumInvitesVerdictDefects(t *testing.T) {
 }
 
 const invitationSelect = "SELECT i.id AS id, i.type AS type, i.label AS label, i.num_invites AS num_invites, " +
-	"(SELECT count(*) FROM users u WHERE u.invitation_id = i.id) + (i.redeemed_at IS NOT NULL) AS uses, " +
-	"s.expires_at AS expires_at, s.revoked_at AS revoked_at, i.created_by AS created_by, " +
-	"s.created_at AS created_at, o.org_id AS org_id, o.role AS org_role, i.target_user_id AS target_user_id " +
+	"i.uses AS uses, s.expires_at AS expires_at, s.revoked_at AS revoked_at, i.created_by AS created_by, " +
+	"s.created_at AS created_at, o.org_id AS org_id, o.role AS org_role, NULL AS target_user_id " +
 	"FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind " +
 	"LEFT JOIN invitation_orgs o ON o.invitation_id = i.id"
+
+const recoverySelect = "SELECT r.id AS id, 'recovery' AS type, '' AS label, 1 AS num_invites, " +
+	"(r.redeemed_at IS NOT NULL) AS uses, s.expires_at AS expires_at, s.revoked_at AS revoked_at, " +
+	"r.created_by AS created_by, s.created_at AS created_at, NULL AS org_id, NULL AS org_role, " +
+	"r.target_user_id AS target_user_id " +
+	"FROM recovery_tokens r JOIN secrets s ON s.id = r.id AND s.kind = r.kind"
 
 func TestListInvitationsStatement(t *testing.T) {
 	t.Parallel()
@@ -546,7 +553,7 @@ func TestListInvitationsStatement(t *testing.T) {
 	checkErr(t, err, nil)
 
 	checkStatements(t, fake, wantStatement{
-		fragments: []string{invitationSelect + " ORDER BY s.created_at DESC, i.id DESC"},
+		fragments: []string{invitationSelect, "UNION ALL " + recoverySelect, "ORDER BY created_at DESC, id DESC"},
 		args:      nil,
 	})
 
@@ -568,7 +575,7 @@ func TestGetInvitationStatement(t *testing.T) {
 	}
 
 	checkStatements(t, fake, wantStatement{
-		fragments: []string{invitationSelect + " WHERE i.id = ?"},
+		fragments: []string{invitationSelect + " WHERE i.id = ?1", "UNION ALL " + recoverySelect + " WHERE r.id = ?1"},
 		args:      []any{invitationID},
 	})
 }
@@ -641,7 +648,7 @@ func TestCreateInvitationStatements(t *testing.T) {
 				wantEvent(invitationCreateEvent, now),
 				wantStatement{
 
-					fragments: []string{invitationSelect + " WHERE i.id = ?"},
+					fragments: []string{invitationSelect + " WHERE i.id = ?1", "UNION ALL " + recoverySelect + " WHERE r.id = ?1"},
 					args:      []any{invitationID},
 				},
 			)
@@ -726,7 +733,7 @@ func TestCreateInvitationWithAnOrgStatements(t *testing.T) {
 					args: []any{invitationID, namedOrgID, store.OrgKindStandard, role, now.Unix()},
 				},
 				wantStatement{
-					fragments: []string{invitationSelect + " WHERE i.id = ?"},
+					fragments: []string{invitationSelect + " WHERE i.id = ?1", "UNION ALL " + recoverySelect + " WHERE r.id = ?1"},
 					args:      []any{invitationID},
 				},
 			)
@@ -986,14 +993,11 @@ func TestUpdateNumInvitesStatement(t *testing.T) {
 				fragments: []string{
 					"UPDATE invitations SET num_invites = CASE " +
 						"WHEN " + notRevoked + " " +
-						"AND (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) <= ?2 " +
-						"AND target_user_id IS NULL THEN ?1 ELSE num_invites END WHERE id = ?3",
+						"AND uses <= ?2 " +
+						"THEN ?1 ELSE num_invites END WHERE id = ?3",
 					"RETURNING (" + notRevoked + " " +
-						"AND (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) <= ?2 " +
-						"AND target_user_id IS NULL) AS applied, " +
-						"id, type, label, num_invites, " +
-						"(SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) + " +
-						"(redeemed_at IS NOT NULL) AS uses, " +
+						"AND uses <= ?2) AS applied, " +
+						"id, type, label, num_invites, uses, " +
 						"(SELECT s.expires_at FROM secrets s WHERE s.id = invitations.id AND s.kind = invitations.kind) " +
 						"AS expires_at, " +
 						"(SELECT s.revoked_at FROM secrets s WHERE s.id = invitations.id AND s.kind = invitations.kind) " +
@@ -1002,23 +1006,26 @@ func TestUpdateNumInvitesStatement(t *testing.T) {
 						"AS created_at, " +
 						"(SELECT o.org_id FROM invitation_orgs o WHERE o.invitation_id = invitations.id) AS org_id, " +
 						"(SELECT o.role FROM invitation_orgs o WHERE o.invitation_id = invitations.id) AS org_role, " +
-						"target_user_id",
+						"NULL AS target_user_id",
 				},
 				args: []any{n, n, invitationID, now.Unix()},
 			}, wantStatement{
 				fragments: []string{
 					"INSERT INTO audit_events (id, at, type, user_id", "WHERE changes() > 0",
 					"EXISTS (SELECT 1 FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind " +
-						"WHERE i.id = ?16 AND i.num_invites = ?17 AND i.target_user_id IS NULL " +
+						"WHERE i.id = ?16 AND i.num_invites = ?17 " +
 						"AND (s.revoked_at IS NULL OR s.revoked_at > ?18))",
 				},
 				args: append(eventArgs(invitationEditEvent, firstEventID, now), invitationID, n, now.Unix()),
+			}, wantStatement{
+				fragments: []string{recoverySelect + " WHERE r.id = ?1"},
+				args:      []any{invitationID},
 			})
 		})
 	}
 }
 
-// The secret is matched by id and the invitation kind, so nothing else's secret is revoked.
+// The secret is matched by id and the invitation/recovery kinds, so nothing else's secret is revoked.
 func TestRevokeInvitationStatements(t *testing.T) {
 	t.Parallel()
 
@@ -1031,16 +1038,18 @@ func TestRevokeInvitationStatements(t *testing.T) {
 
 	checkBatch(t, fake,
 		wantStatement{
-			fragments: []string{"UPDATE secrets SET revoked_at = ?1 WHERE id = ?2 AND kind = ?3 AND revoked_at IS NULL"},
-			args:      []any{now.Unix(), invitationID, store.KindInvitation},
+			fragments: []string{"UPDATE secrets SET revoked_at = ?1 WHERE id = ?2 AND kind IN (?3, ?4) AND revoked_at IS NULL"},
+			args:      []any{now.Unix(), invitationID, store.KindInvitation, store.KindRecovery},
 		},
 		wantEventIfChanged(invitationEndEvent, now),
 		wantStatement{
-			fragments: []string{"UPDATE secrets SET revoked_at = min(COALESCE(revoked_at, ?1), ?1) WHERE id = ?2 AND kind = ?3"},
-			args:      []any{now.Unix(), invitationID, store.KindInvitation},
+			fragments: []string{
+				"UPDATE secrets SET revoked_at = min(COALESCE(revoked_at, ?1), ?1) WHERE id = ?2 AND kind IN (?3, ?4)",
+			},
+			args: []any{now.Unix(), invitationID, store.KindInvitation, store.KindRecovery},
 		},
 		wantStatement{
-			fragments: []string{invitationSelect + " WHERE i.id = ?"},
+			fragments: []string{invitationSelect + " WHERE i.id = ?1", "UNION ALL " + recoverySelect + " WHERE r.id = ?1"},
 			args:      []any{invitationID},
 		},
 	)
@@ -1125,7 +1134,7 @@ func TestInvitationFailures(t *testing.T) {
 
 			statements := 1
 			if test.name == "update" {
-				statements = 2
+				statements = 3
 			}
 
 			runFailures(t, statements, test.failed, test.rejected, invitationsDescription, test.run)

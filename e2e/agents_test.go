@@ -144,8 +144,8 @@ func agSeedMemberLogin(t *testing.T, id, role string) passkey {
 	credID := randomBytes(32)
 	cose := coseES256(t, key.X.FillBytes(make([]byte, 32)), key.Y.FillBytes(make([]byte, 32)))
 
-	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at) "+
-		"VALUES (?, ?, ?, (SELECT id FROM invitations LIMIT 1), 'seeded', strftime('%s','now'))",
+	seedAccount(t, "INSERT INTO users (id, user_handle, role, name, created_at) "+
+		"VALUES (?, ?, ?, 'seeded', strftime('%s','now'))",
 		id, handle, role)
 	seed(t, "INSERT INTO credentials (id, credential_id, user_id, public_key, flags, metadata, created_at) "+
 		"VALUES (?, ?, ?, ?, 5, '{}', strftime('%s','now'))", "c"+id[1:], credID, id, cose)

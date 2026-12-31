@@ -149,17 +149,17 @@ func register(t *testing.T, h *harness, pk *passkey, name string, write step) (i
 }
 
 // accountBatchLen is the number of statements of the account write, the audit event last.
-const accountBatchLen = 7
+const accountBatchLen = 8
 
 // sessionBatchLen is the number of statements of the login write, the audit event last.
 const sessionBatchLen = 4
 
 // The positions of the statements of the account batch that are not the user's or the passkey's.
 const (
-	accountUser     = 2
-	accountOrg      = 3
-	accountOrgAdmin = 4
-	accountPasskey  = 5
+	accountOrg      = 2
+	accountUser     = 3
+	accountOrgAdmin = 5
+	accountPasskey  = 6
 )
 
 // accepted is the answer of the account write when it took effect.
@@ -278,9 +278,9 @@ func TestRegistrationWritesWhatTheSchemaAndLoginExpect(t *testing.T) {
 			{"user name", `length\(cast\(name AS BLOB\)\) <= (\d+)`, user[userArgName], false},
 			{"user email", `length\(cast\(email AS BLOB\)\) <= (\d+)`, user[userArgEmail], false},
 			{"user picture", `length\(cast\(picture AS BLOB\)\) <= (\d+)`, user[userArgPicture], false},
-			{"metadata", `length\(metadata\) <= (\d+)`, credential[credArgMetadata], false},
-			{"role", `length\(role\) BETWEEN 1 AND (\d+)`, user[userArgRole], false},
-			{"invitation type", `length\(type\) BETWEEN 1 AND (\d+)`, user[userArgType], false},
+			{"metadata", `length\(cast\(metadata AS BLOB\)\) BETWEEN 2 AND (\d+)`, credential[credArgMetadata], false},
+			{"role", `length\(cast\(role AS BLOB\)\) BETWEEN 1 AND (\d+)`, user[userArgRole], false},
+			{"invitation type", `length\(cast\(type AS BLOB\)\) BETWEEN 1 AND (\d+)`, user[userArgType], false},
 		})
 	})
 }
@@ -293,19 +293,20 @@ func checkOrgBinds(t *testing.T, batch []store.Statement, user []any) {
 
 	org, admin := batch[accountOrg].Args, batch[accountOrgAdmin].Args
 
-	if len(org) != 6 || len(admin) != 3 {
-		t.Fatalf("the organization statements bind %d and %d arguments, want 6 and 3", len(org), len(admin))
+	if len(org) != 11 || len(admin) != 5 {
+		t.Fatalf("the organization statements bind %d and %d arguments, want 11 and 5", len(org), len(admin))
 	}
 
 	checkOrgInsert(t, org, user)
 
-	if user[userArgOrg] != org[0] || org[5] != org[0] {
-		t.Errorf("the user is written with organization %v and the insert is conditional on %v, want %v",
-			user[userArgOrg], org[5], org[0])
+	if user[userArgOrg] != org[0] {
+		t.Errorf("the user is written with organization %v, want %v", user[userArgOrg], org[0])
 	}
 
-	if admin[0] != user[userArgCreated] || admin[1] != user[userArgID] || admin[2] != store.OrgRoleAdmin {
-		t.Errorf("the administrator insert binds %v, want the creation time, the account and %s", admin, store.OrgRoleAdmin)
+	if admin[0] != user[userArgCreated] || admin[1] != user[userArgID] ||
+		admin[3] != store.KindInvitation || admin[4] != store.OrgRoleAdmin {
+		t.Errorf("the administrator insert binds %v, want the creation time, the account, %s and %s",
+			admin, store.KindInvitation, store.OrgRoleAdmin)
 	}
 }
 
@@ -321,12 +322,12 @@ func checkOrgInsert(t *testing.T, org, user []any) {
 	wantName := registeredName + "'s org"
 
 	if org[1] != store.OrgKindStandard || org[2] != wantName ||
-		org[3] != user[userArgCreated] || org[4] != user[userArgID] {
+		org[3] != user[userArgID] || org[4] != user[userArgCreated] {
 		t.Errorf("the organization binds %v, want %s named %q, created with the account %v at %v",
-			org[1:], store.OrgKindStandard, wantName, user[userArgID], user[userArgCreated])
+			org[1:5], store.OrgKindStandard, wantName, user[userArgID], user[userArgCreated])
 	}
 
-	const nameBound = `length\(cast\(name AS BLOB\)\) BETWEEN 1 AND (\d+)\), created_by TEXT NOT NULL REFERENCES users`
+	const nameBound = `length\(cast\(name AS BLOB\)\) BETWEEN 1 AND (\d+)\), created_by TEXT NOT NULL CHECK`
 
 	checkFits(t, []fit{
 		{"organization id", `CHECK \(length\(id\) = (\d+)`, org[0], true},
@@ -345,7 +346,7 @@ func checkFirstRunInserts(t *testing.T, batch []store.Statement) {
 		t.Fatalf("batch has %d statements, want %d", len(batch), accountBatchLen)
 	}
 
-	secretArgs, invitationArgs, user := batch[0].Args, batch[1].Args, batch[2].Args
+	secretArgs, invitationArgs, user := batch[0].Args, batch[1].Args, batch[accountUser].Args
 
 	if len(secretArgs) != 7 || len(invitationArgs) != 6 {
 		t.Fatalf("first-run inserts bind %d and %d arguments, want 7 and 6", len(secretArgs), len(invitationArgs))
@@ -358,7 +359,7 @@ func checkFirstRunInserts(t *testing.T, batch []store.Statement) {
 	checkFits(t, []fit{
 		{"first-run invitation id", `CHECK \(length\(id\) = (\d+)`, secretArgs[0], true},
 		{"first-run invitation label", `length\(cast\(label AS BLOB\)\) <= (\d+)`, invitationArgs[3], false},
-		{"first-run invitation type", `length\(type\) BETWEEN 1 AND (\d+)`, invitationArgs[2], false},
+		{"first-run invitation type", `length\(cast\(type AS BLOB\)\) BETWEEN 1 AND (\d+)`, invitationArgs[2], false},
 	})
 }
 
@@ -947,7 +948,7 @@ func TestRegisteredProfileIsServedAsJSON(t *testing.T) {
 			nameVal := account[0].Args[userArgName]
 			emailVal := account[0].Args[userArgEmail]
 			signedIn := newSession(t, adminID)
-			row := []any{memberID, roleMember, someID, nameVal, emailVal, "", nil, int64(1_700_000_000)}
+			row := []any{memberID, roleMember, nameVal, emailVal, "", nil, int64(1_700_000_000)}
 
 			h.expect(signedIn.activeSessionStep(roleAdmin), step{match: "FROM users", results: rows(row), err: nil})
 

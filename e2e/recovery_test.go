@@ -73,9 +73,9 @@ func TestRecoverAccount(t *testing.T) {
 	get(t, "/api/key", bystanderSession).expect(t, "another account's session", http.StatusOK, "")
 	expectCount(t, "credentials WHERE user_id = ?", "1", member.userID)
 	expectCount(t, "credentials WHERE user_id = ?", "1", bystander.userID)
-	expectCount(t, "invitations WHERE id = ? AND redeemed_at IS NOT NULL", "1", second.ID)
+	expectCount(t, "recovery_tokens WHERE id = ? AND redeemed_at IS NOT NULL", "1", second.ID)
 	expectCount(t,
-		"audit_events WHERE type = 'account.recover' AND user_id = ? AND credential_kind = 'invitation' AND secret_id = ?",
+		"audit_events WHERE type = 'account.recover' AND user_id = ? AND credential_kind = 'recovery' AND secret_id = ?",
 		"1", member.userID, second.ID)
 
 	lgExpectRefused(t, member.assertion().sign(t, beginLogin(t), nil).body(t, nil))

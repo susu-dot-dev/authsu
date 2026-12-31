@@ -6,13 +6,13 @@ import (
 	"testing"
 )
 
-// TestRecoveryInvitationChecks runs migration 0012's rules: the type and the target stand or fall together, and a
-// redemption is recorded only on an invitation that names an account.
-func TestRecoveryInvitationChecks(t *testing.T) {
+// TestRecoveryTokenChecks runs recovery_tokens' schema rules: kind is fixed to recovery, target_user_id must name an
+// existing user, and redeemed_at rejects non-integers under STRICT mode.
+func TestRecoveryTokenChecks(t *testing.T) {
 	t.Parallel()
 
 	const insertSecretRow = "INSERT INTO secrets (id, kind, hash, expires_at, created_at) " +
-		"VALUES ('01900000-0000-7000-8000-0000000c3001', 'invitation', ?, 9, 1)"
+		"VALUES ('01900000-0000-7000-8000-0000000c3001', 'recovery', ?, 9, 1)"
 
 	tests := []struct {
 		name    string
@@ -20,27 +20,18 @@ func TestRecoveryInvitationChecks(t *testing.T) {
 		values  string
 		refused string // what the error names, "" for accepted
 	}{
-		{name: "a recovery that names an account", columns: "type, target_user_id", values: "'recovery', '" + rcAda + "'"},
-		{name: "a member invitation that names none", columns: "type", values: "'member'"},
-		{name: "a recovery that names none", columns: "type", values: "'recovery'", refused: "CHECK"},
-		{name: "a member invitation that names an account", columns: "type, target_user_id",
-			values: "'member', '" + rcAda + "'", refused: "CHECK"},
-		{name: "a first-run invitation that names an account", columns: "type, target_user_id",
-			values: "'first_run', '" + rcAda + "'", refused: "CHECK"},
-		{name: "a recovery in another case", columns: "type, target_user_id",
-			values: "'Recovery', '" + rcAda + "'", refused: "CHECK"},
-		{name: "a recovery that names an account that does not exist", columns: "type, target_user_id",
-			values: "'recovery', '" + rcUnknown + "'", refused: "FOREIGN KEY"},
-		{name: "a redeemed recovery", columns: "type, target_user_id, redeemed_at",
-			values: "'recovery', '" + rcAda + "', 5"},
-		{name: "a redemption on a member invitation", columns: "type, redeemed_at", values: "'member', 5",
-			refused: "CHECK"},
-		{name: "a redemption on an invitation that names none, as a recovery", columns: "type, redeemed_at",
-			values: "'recovery', 5", refused: "CHECK"},
-		{name: "a redemption time that is text", columns: "type, target_user_id, redeemed_at",
-			values: "'recovery', '" + rcAda + "', 'soon'", refused: "CHECK"},
-		{name: "a redemption time that is a float", columns: "type, target_user_id, redeemed_at",
-			values: "'recovery', '" + rcAda + "', 5.5", refused: "CHECK"},
+		{name: "a recovery that names an account", columns: "target_user_id", values: "'" + rcAda + "'"},
+		{name: "a recovery that names none", columns: "target_user_id", values: "NULL", refused: "NOT NULL"},
+		{name: "a recovery that names an account that does not exist", columns: "target_user_id",
+			values: "'" + rcUnknown + "'", refused: "FOREIGN KEY"},
+		{name: "a redeemed recovery", columns: "target_user_id, redeemed_at",
+			values: "'" + rcAda + "', 5"},
+		{name: "a redemption time that is text", columns: "target_user_id, redeemed_at",
+			values: "'" + rcAda + "', 'soon'", refused: "cannot store TEXT"},
+		{name: "a redemption time that is a float", columns: "target_user_id, redeemed_at",
+			values: "'" + rcAda + "', 5.5", refused: "cannot store REAL"},
+		{name: "a wrong secret kind", columns: "kind, target_user_id",
+			values: "'invitation', '" + rcAda + "'", refused: "CHECK"},
 	}
 
 	for _, test := range tests {
@@ -50,8 +41,14 @@ func TestRecoveryInvitationChecks(t *testing.T) {
 			db := rcDB(t)
 			db.must(insertSecretRow, hashOf(70))
 
-			err := db.try("INSERT INTO invitations (id, kind, " + test.columns + ") VALUES " +
-				"('01900000-0000-7000-8000-0000000c3001', 'invitation', " + test.values + ")")
+			query := "INSERT INTO recovery_tokens (id, " + test.columns + ") VALUES " +
+				"('01900000-0000-7000-8000-0000000c3001', " + test.values + ")"
+			if !strings.Contains(test.columns, "kind") {
+				query = "INSERT INTO recovery_tokens (id, kind, " + test.columns + ") VALUES " +
+					"('01900000-0000-7000-8000-0000000c3001', 'recovery', " + test.values + ")"
+			}
+
+			err := db.try(query)
 
 			switch {
 			case test.refused == "" && err != nil:
@@ -63,31 +60,37 @@ func TestRecoveryInvitationChecks(t *testing.T) {
 	}
 }
 
-// An account a recovery names cannot be deleted from under it.
-func TestARecoveryKeepsItsAccount(t *testing.T) {
+// Deleting a user removes their recovery tokens and their secrets cleanly through BEFORE DELETE ON users.
+func TestDeletingAUserRemovesItsRecoveryTokens(t *testing.T) {
 	t.Parallel()
 
 	r := rcReady(t)
+	r.db.must("DELETE FROM users WHERE id = ?", rcAda)
 
-	err := r.db.try("DELETE FROM users WHERE id = ?", rcAda)
-	if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY") {
-		t.Fatalf("deleting a recovery's account = %v, want a foreign key refusal", err)
+	if got := r.db.count("SELECT count(*) FROM recovery_tokens WHERE target_user_id = ?", rcAda); got != 0 {
+		t.Errorf("recovery_tokens left = %d, want 0", got)
+	}
+
+	if got := r.db.count("SELECT count(*) FROM secrets WHERE id = ?", rcInv(1)); got != 0 {
+		t.Errorf("recovery secret left = %d, want 0", got)
 	}
 }
 
-// An account cannot be moved off a recovery or onto one by editing the columns that tie them.
+// A recovery token cannot be changed to another secret kind or detached from its target account.
 func TestARecoveryCannotBecomeARegistrationInvitation(t *testing.T) {
 	t.Parallel()
 
 	r := rcReady(t)
 
-	for _, update := range []string{
-		"UPDATE invitations SET type = 'member' WHERE id = ?",
-		"UPDATE invitations SET target_user_id = NULL WHERE id = ?",
+	for _, test := range []struct {
+		update, refused string
+	}{
+		{"UPDATE recovery_tokens SET kind = 'invitation' WHERE id = ?", "CHECK"},
+		{"UPDATE recovery_tokens SET target_user_id = NULL WHERE id = ?", "NOT NULL"},
 	} {
-		err := r.db.try(update, rcInv(1))
-		if err == nil || !strings.Contains(err.Error(), "CHECK") {
-			t.Errorf("%s = %v, want a CHECK refusal", update, err)
+		err := r.db.try(test.update, rcInv(1))
+		if err == nil || !strings.Contains(err.Error(), test.refused) {
+			t.Errorf("%s = %v, want a %s refusal", test.update, err, test.refused)
 		}
 	}
 }

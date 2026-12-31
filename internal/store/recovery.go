@@ -27,28 +27,29 @@ const descRecoveryUnavailable = "account recovery is temporarily unavailable"
 var ErrRecoveryTargetUnavailable = errors.New("the account cannot be recovered")
 
 // recoveryTargetFailure is the NOT NULL failure text that identifies a target that cannot be recovered.
-const recoveryTargetFailure = "NOT NULL constraint failed: invitations.type"
+const recoveryTargetFailure = "NOT NULL constraint failed: recovery_tokens.target_user_id"
 
 // recoveryCreatorFailure is the NOT NULL failure text that identifies a revoked or unknown creator.
-const recoveryCreatorFailure = "NOT NULL constraint failed: invitations.label"
+const recoveryCreatorFailure = "NOT NULL constraint failed: recovery_tokens.kind"
 
-// revokeOpenRecoveryQuery revokes the recovery invitations of an account that are neither redeemed nor already
+// revokeOpenRecoveryQuery revokes the recovery tokens of an account that are neither redeemed nor already
 // revoked, so a new one replaces them in the same batch.
 const revokeOpenRecoveryQuery = `
 UPDATE secrets
 SET revoked_at = ?1
 WHERE kind = ?2 AND revoked_at IS NULL
-  AND id IN (SELECT i.id FROM invitations i WHERE i.target_user_id = ?3 AND i.redeemed_at IS NULL)`
+  AND id IN (SELECT r.id FROM recovery_tokens r WHERE r.target_user_id = ?3 AND r.redeemed_at IS NULL)`
 
-// insertRecoveryQuery requires the target to be unrevoked and not a platform administrator, and the creator to be
-// unrevoked, at this write. A target that fails leaves the type NULL and a creator that fails leaves the label NULL;
-// either NOT NULL fails and rolls the batch back, secret and revocations included, and the column it names says which.
+// insertRecoveryQuery requires the creator to be unrevoked and the target to be unrevoked and not a platform
+// administrator at this write. A creator that fails leaves kind NULL and a target that fails leaves target_user_id
+// NULL; either NOT NULL fails and rolls the batch back, secret and revocations included, and the column it names
+// says which.
 const insertRecoveryQuery = `
-INSERT INTO invitations (id, kind, type, label, num_invites, created_by, target_user_id)
-VALUES (?1, ?2,
-        (SELECT ?3 FROM users t WHERE t.id = ?4 AND t.revoked_at IS NULL AND t.role <> ?5),
-        (SELECT '' FROM users c WHERE c.id = ?6 AND c.revoked_at IS NULL),
-        1, ?6, ?4)`
+INSERT INTO recovery_tokens (id, kind, target_user_id, created_by)
+VALUES (?1,
+        (SELECT ?2 FROM users c WHERE c.id = ?5 AND c.revoked_at IS NULL),
+        (SELECT t.id FROM users t WHERE t.id = ?3 AND t.revoked_at IS NULL AND t.role <> ?4),
+        ?5)`
 
 // NewRecovery is a recovery invitation to create; the token arrives as its hash.
 type NewRecovery struct {
@@ -79,12 +80,12 @@ func (s *Store) CreateRecoveryInvitation(ctx context.Context, recovery NewRecove
 	created := recovery.CreatedAt.Unix()
 
 	return outcome(result.Of(s.run(ctx, o,
-		Write(revokeOpenRecoveryQuery, created, KindInvitation, recovery.TargetUserID.String()),
-		insertSecret(recovery.ID, KindInvitation, recovery.TokenHash, recovery.ExpiresAt.Unix(), created),
-		Write(insertRecoveryQuery, recovery.ID, KindInvitation, InvitationRecovery, recovery.TargetUserID.String(),
+		Write(revokeOpenRecoveryQuery, created, KindRecovery, recovery.TargetUserID.String()),
+		insertSecret(recovery.ID, KindRecovery, recovery.TokenHash, recovery.ExpiresAt.Unix(), created),
+		Write(insertRecoveryQuery, recovery.ID, KindRecovery, recovery.TargetUserID.String(),
 			ProtectedRole, recovery.CreatedBy).
 			AlwaysAudited(recovery.Audit, recovery.CreatedAt),
-		Read(readInvitationQuery, recovery.ID),
+		Read(readRecoveryInvitationQuery, recovery.ID),
 	)).
 		MapErr(func(err error) error { return recoveryCreateRefused(o, err) }).
 		Then(func(results []Result) (Invitation, error) {
@@ -120,11 +121,11 @@ func recoveryCreateRefused(o op, err error) error {
 // own conditions and numbers its own values from ?6.
 const recoverable = `
 FROM secrets s
-JOIN invitations i ON i.id = s.id AND i.kind = s.kind
-JOIN users u ON u.id = i.target_user_id
+JOIN recovery_tokens r ON r.id = s.id AND r.kind = s.kind
+JOIN users u ON u.id = r.target_user_id
 WHERE s.hash = ?1 AND s.kind = ?2
   AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3
-  AND i.redeemed_at IS NULL
+  AND r.redeemed_at IS NULL
   AND u.revoked_at IS NULL AND u.role <> ?4
   AND u.email = ?5`
 
@@ -151,7 +152,7 @@ func (s *Store) FindRecoveryAccount(
 
 	return find(ctx, s, o,
 		Statement{Query: recoveryAccountQuery, Args: []any{
-			token.Hash(), KindInvitation, now.Unix(), ProtectedRole, email.String(),
+			token.Hash(), KindRecovery, now.Unix(), ProtectedRole, email.String(),
 		}},
 		func(r *row) RecoveryAccount {
 			// Fields are evaluated in order, which is the column order.
@@ -171,8 +172,8 @@ const deleteOtherCredentialsQuery = `DELETE FROM credentials WHERE user_id = ?1 
 // redeemRecoveryQuery marks the recovery used. It stands in the batch after the credential insert, which has
 // already failed the batch unless the same conditions held.
 const redeemRecoveryQuery = `
-UPDATE invitations SET redeemed_at = ?3
-WHERE id = (SELECT i.id` + recoverable + ` AND u.id = ?6) AND redeemed_at IS NULL`
+UPDATE recovery_tokens SET redeemed_at = ?3
+WHERE id = (SELECT r.id` + recoverable + ` AND u.id = ?6) AND redeemed_at IS NULL`
 
 // NewRecoveredPasskey is the passkey that replaces all others, as a recovery finishes.
 type NewRecoveredPasskey struct {
@@ -208,7 +209,7 @@ func (s *Store) RecoverAccount(ctx context.Context, key NewRecoveredPasskey) err
 	}
 
 	at := key.At.Unix()
-	conditions := []any{key.Token.Hash(), KindInvitation, at, ProtectedRole, key.Email.String()}
+	conditions := []any{key.Token.Hash(), KindRecovery, at, ProtectedRole, key.Email.String()}
 
 	_, err = s.run(ctx, o,
 		Write(insertRecoveredCredentialQuery, append(conditions,
@@ -216,7 +217,7 @@ func (s *Store) RecoverAccount(ctx context.Context, key NewRecoveredPasskey) err
 		Write(deleteOtherCredentialsQuery, key.UserID, key.CredentialRowID),
 		Write(redeemRecoveryQuery, append(conditions, key.UserID)...).
 			Audited(key.Audit, key.At).
-			withSecretHash(KindInvitation, key.Token.Hash()),
+			withSecretHash(KindRecovery, key.Token.Hash()),
 	)
 
 	return err

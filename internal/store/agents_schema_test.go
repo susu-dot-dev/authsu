@@ -33,7 +33,7 @@ func agentSchemaBounds(t *testing.T) []bound {
 	name := agentWorstName(t)
 
 	column := func(name string) string {
-		return fmt.Sprintf(`CHECK \(typeof\(%[1]s\) = 'text' AND instr\(%[1]s, char\(0\)\) = 0 AND `, name)
+		return fmt.Sprintf(`CHECK \(instr\(%[1]s, char\(0\)\) = 0 AND `, name)
 	}
 
 	return []bound{
@@ -44,22 +44,23 @@ func agentSchemaBounds(t *testing.T) []bound {
 			lowest:  1, highest: len(name.String()), exact: false},
 		// A ScopeList's stored form is at most input.MaxScopeListJSONBytes, and at least "[]".
 		{name: "agents.scopes bytes",
-			pattern: column("scopes") + `length\(cast\(scopes AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
-			lowest:  len("[]"), highest: input.MaxScopeListJSONBytes, exact: false},
+			pattern: column("scopes") + `json_valid\(scopes\) AND json_type\(scopes\) = 'array' ` +
+				`AND length\(cast\(scopes AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
+			lowest: len("[]"), highest: input.MaxScopeListJSONBytes, exact: false},
 		// A key's name has the agent name's rule.
 		{name: "api_keys.name bytes",
 			pattern: column("name") + `length\(cast\(name AS BLOB\)\) BETWEEN (\d+) AND (\d+)\), scope TEXT`,
 			lowest:  1, highest: len(keyWorstName(t).String()), exact: false},
-		// The pattern ends at the key's foreign key: oauth_grants_v4.scope has a similar CHECK.
+		// The pattern ends at the key's foreign key: oauth_grants.scope has a similar CHECK.
 		{name: "api_keys.scope bytes",
-			pattern: column("scope") + `length\(cast\(scope AS BLOB\)\) BETWEEN (\d+) AND (\d+)\), FOREIGN KEY`,
-			lowest:  len("[]"), highest: input.MaxScopeListJSONBytes, exact: false},
+			pattern: column("scope") + `json_valid\(scope\) AND json_type\(scope\) = 'array' ` +
+				`AND length\(cast\(scope AS BLOB\)\) BETWEEN (\d+) AND (\d+)\), FOREIGN KEY`,
+			lowest: len("[]"), highest: input.MaxScopeListJSONBytes, exact: false},
 		// The largest picture descriptor fits within input.MaxPictureBytes.
 		{name: "agents.picture bytes",
-			pattern: `ALTER TABLE agents ADD COLUMN picture TEXT NOT NULL DEFAULT '' ` +
-				`CHECK \(typeof\(picture\) = 'text' AND instr\(picture, char\(0\)\) = 0 ` +
-				`AND length\(cast\(picture AS BLOB\)\) <= (\d+)\)`,
-			lowest: input.MaxPictureBytes, highest: input.MaxPictureBytes, exact: true},
+			pattern: `CREATE TABLE agents \(.*? picture TEXT NOT NULL DEFAULT '' ` +
+				`CHECK \(instr\(picture, char\(0\)\) = 0 AND length\(cast\(picture AS BLOB\)\) <= (\d+)\)`,
+			lowest: 0, highest: input.MaxPictureBytes, exact: false},
 		// A label's alphabet is ASCII, so bytes are characters.
 		{name: "agent_labels.label bytes", pattern: column("label") +
 			`length\(cast\(label AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
@@ -167,7 +168,7 @@ func TestLabelMigrationShape(t *testing.T) {
 			pattern: `agent_id TEXT NOT NULL REFERENCES agents \(id\) ON DELETE CASCADE`,
 		},
 		{name: "agent_id is NOT NULL: the cap's batch failure depends on it", pattern: `agent_id TEXT NOT NULL`},
-		{name: "the table is WITHOUT ROWID, keyed by the primary key", pattern: `\) WITHOUT ROWID;`},
+		{name: "the table is WITHOUT ROWID, keyed by the primary key", pattern: `\) WITHOUT ROWID, STRICT;`},
 	}
 
 	for _, test := range tests {

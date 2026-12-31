@@ -27,7 +27,7 @@ const (
 const invitationsDescription = "invitations are temporarily unavailable"
 
 // MaxInvitationTypeLen is the longest type the invitations.type CHECK accepts.
-const MaxInvitationTypeLen = 64
+const MaxInvitationTypeLen = 128
 
 // Invitation is one invitation as an admin sees it. It never carries the token or its hash.
 type Invitation struct {
@@ -74,17 +74,26 @@ func readInvitation(r *row) Invitation {
 	return invitation
 }
 
-// listInvitationsQuery never selects the token or its hash. The id is a UUIDv7, so it
-// orders invitations created in the same second.
+// listInvitationsQuery never selects the token or its hash. It unions registration invitations with recovery tokens so
+// administrators see both in one newest-first list; id (UUIDv7) breaks same-second ties.
 const listInvitationsQuery = `
-SELECT i.id AS id, i.type AS type, i.label AS label, i.num_invites AS num_invites,
-       (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) + (i.redeemed_at IS NOT NULL) AS uses,
-       s.expires_at AS expires_at, s.revoked_at AS revoked_at, i.created_by AS created_by,
-       s.created_at AS created_at, o.org_id AS org_id, o.role AS org_role, i.target_user_id AS target_user_id
-FROM invitations i
-JOIN secrets s ON s.id = i.id AND s.kind = i.kind
-LEFT JOIN invitation_orgs o ON o.invitation_id = i.id
-ORDER BY s.created_at DESC, i.id DESC`
+SELECT id, type, label, num_invites, uses, expires_at, revoked_at, created_by, created_at, org_id, org_role,
+       target_user_id
+FROM (
+    SELECT i.id AS id, i.type AS type, i.label AS label, i.num_invites AS num_invites, i.uses AS uses,
+           s.expires_at AS expires_at, s.revoked_at AS revoked_at, i.created_by AS created_by,
+           s.created_at AS created_at, o.org_id AS org_id, o.role AS org_role, NULL AS target_user_id
+    FROM invitations i
+    JOIN secrets s ON s.id = i.id AND s.kind = i.kind
+    LEFT JOIN invitation_orgs o ON o.invitation_id = i.id
+    UNION ALL
+    SELECT r.id AS id, 'recovery' AS type, '' AS label, 1 AS num_invites, (r.redeemed_at IS NOT NULL) AS uses,
+           s.expires_at AS expires_at, s.revoked_at AS revoked_at, r.created_by AS created_by,
+           s.created_at AS created_at, NULL AS org_id, NULL AS org_role, r.target_user_id AS target_user_id
+    FROM recovery_tokens r
+    JOIN secrets s ON s.id = r.id AND s.kind = r.kind
+)
+ORDER BY created_at DESC, id DESC`
 
 // ListInvitations returns every invitation, revoked ones included, newest first. It is not paged.
 func (s *Store) ListInvitations(ctx context.Context) ([]Invitation, error) {
@@ -103,16 +112,32 @@ func (s *Store) GetInvitation(ctx context.Context, id input.ID) (Invitation, err
 }
 
 // readInvitationQuery is the last statement of a create and revoke batch, reading the
-// invitation as the batch left it. No single write can return all three tables.
+// invitation or recovery token as the batch left it.
 const readInvitationQuery = `
-SELECT i.id AS id, i.type AS type, i.label AS label, i.num_invites AS num_invites,
-       (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) + (i.redeemed_at IS NOT NULL) AS uses,
+SELECT i.id AS id, i.type AS type, i.label AS label, i.num_invites AS num_invites, i.uses AS uses,
        s.expires_at AS expires_at, s.revoked_at AS revoked_at, i.created_by AS created_by,
-       s.created_at AS created_at, o.org_id AS org_id, o.role AS org_role, i.target_user_id AS target_user_id
+       s.created_at AS created_at, o.org_id AS org_id, o.role AS org_role, NULL AS target_user_id
 FROM invitations i
 JOIN secrets s ON s.id = i.id AND s.kind = i.kind
 LEFT JOIN invitation_orgs o ON o.invitation_id = i.id
-WHERE i.id = ?`
+WHERE i.id = ?1
+UNION ALL
+SELECT r.id AS id, 'recovery' AS type, '' AS label, 1 AS num_invites, (r.redeemed_at IS NOT NULL) AS uses,
+       s.expires_at AS expires_at, s.revoked_at AS revoked_at, r.created_by AS created_by,
+       s.created_at AS created_at, NULL AS org_id, NULL AS org_role, r.target_user_id AS target_user_id
+FROM recovery_tokens r
+JOIN secrets s ON s.id = r.id AND s.kind = r.kind
+WHERE r.id = ?1`
+
+// readRecoveryInvitationQuery reads a single recovery token in the Invitation shape so UpdateNumInvites can report
+// that a recovery token is not editable without mixing recovery rows into invitations.
+const readRecoveryInvitationQuery = `
+SELECT r.id AS id, 'recovery' AS type, '' AS label, 1 AS num_invites, (r.redeemed_at IS NOT NULL) AS uses,
+       s.expires_at AS expires_at, s.revoked_at AS revoked_at, r.created_by AS created_by,
+       s.created_at AS created_at, NULL AS org_id, NULL AS org_role, r.target_user_id AS target_user_id
+FROM recovery_tokens r
+JOIN secrets s ON s.id = r.id AND s.kind = r.kind
+WHERE r.id = ?1`
 
 // insertInvitationOrgQuery requires the organization to exist and be standard at this
 // write: the subselect is NULL otherwise, org_id's NOT NULL fails, and the batch
@@ -243,8 +268,7 @@ SET num_invites = CASE
       WHEN EXISTS (SELECT 1 FROM secrets s
                    WHERE s.id = invitations.id AND s.kind = invitations.kind
                      AND (s.revoked_at IS NULL OR s.revoked_at > ?4))
-       AND (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) <= ?2
-       AND target_user_id IS NULL
+       AND uses <= ?2
       THEN ?1
       ELSE num_invites
     END
@@ -253,17 +277,15 @@ RETURNING
   (EXISTS (SELECT 1 FROM secrets s
            WHERE s.id = invitations.id AND s.kind = invitations.kind
              AND (s.revoked_at IS NULL OR s.revoked_at > ?4))
-   AND (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) <= ?2
-   AND target_user_id IS NULL) AS applied,
-  id, type, label, num_invites,
-  (SELECT count(*) FROM users u WHERE u.invitation_id = invitations.id) + (redeemed_at IS NOT NULL) AS uses,
+   AND uses <= ?2) AS applied,
+  id, type, label, num_invites, uses,
   (SELECT s.expires_at FROM secrets s WHERE s.id = invitations.id AND s.kind = invitations.kind) AS expires_at,
   (SELECT s.revoked_at FROM secrets s WHERE s.id = invitations.id AND s.kind = invitations.kind) AS revoked_at,
   created_by,
   (SELECT s.created_at FROM secrets s WHERE s.id = invitations.id AND s.kind = invitations.kind) AS created_at,
   (SELECT o.org_id FROM invitation_orgs o WHERE o.invitation_id = invitations.id) AS org_id,
   (SELECT o.role FROM invitation_orgs o WHERE o.invitation_id = invitations.id) AS org_role,
-  target_user_id`
+  NULL AS target_user_id`
 
 // UpdateNumInvites sets an invitation's cap and returns the invitation as left and
 // whether the change applied. It returns ErrNotFound for an unknown invitation.
@@ -280,12 +302,23 @@ func (s *Store) UpdateNumInvites(
 
 	// The update matches a refused change too, since that is how it reports why, so its change count cannot say
 	// whether it applied. The event also requires the invitation to now hold the asked cap and not be revoked.
+	// A trailing read on recovery_tokens reports a recovery id as uneditable rather than missing.
 	results, err := s.run(ctx, o,
 		Write(updateNumInvitesQuery, n.Int64(), n.Int64(), id.String(), now.Unix()).
 			AuditedIf(audit, now, numInvitesApplied, id.String(), n.Int64(), now.Unix()),
+		Read(readRecoveryInvitationQuery, id.String()),
 	)
 	if err != nil {
 		return Invitation{}, false, err
+	}
+
+	if len(results[0].Rows) == 0 {
+		recovery, recErr := one(results[len(results)-1].Rows, o, readInvitation)
+		if recErr != nil {
+			return Invitation{}, false, recErr
+		}
+
+		return recovery, false, nil
 	}
 
 	got, err := one(results[0].Rows, o, func(r *row) verdict {
@@ -302,7 +335,7 @@ func (s *Store) UpdateNumInvites(
 // holds the cap that was asked for. An update to the cap it already held is applied too. Its parameters are the
 // invitation's id, the cap and the instant.
 const numInvitesApplied = `EXISTS (SELECT 1 FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind
-              WHERE i.id = ?1 AND i.num_invites = ?2 AND i.target_user_id IS NULL
+              WHERE i.id = ?1 AND i.num_invites = ?2
                 AND (s.revoked_at IS NULL OR s.revoked_at > ?3))`
 
 // revokeInvitationSecretQuery keeps the earlier of the stored time and now, so a
@@ -311,14 +344,14 @@ const numInvitesApplied = `EXISTS (SELECT 1 FROM invitations i JOIN secrets s ON
 const revokeInvitationSecretQuery = `
 UPDATE secrets
 SET revoked_at = min(COALESCE(revoked_at, ?1), ?1)
-WHERE id = ?2 AND kind = ?3`
+WHERE id = ?2 AND kind IN (?3, ?4)`
 
 // firstRevokeInvitationSecretQuery revokes the invitation only if it is not revoked yet, so its
 // change count says whether this call is the one that revoked it.
 const firstRevokeInvitationSecretQuery = `
 UPDATE secrets
 SET revoked_at = ?1
-WHERE id = ?2 AND kind = ?3 AND revoked_at IS NULL`
+WHERE id = ?2 AND kind IN (?3, ?4) AND revoked_at IS NULL`
 
 // RevokeInvitation revokes an invitation as of now and returns it as left. It is
 // idempotent and returns ErrNotFound for an unknown invitation.
@@ -327,8 +360,9 @@ func (s *Store) RevokeInvitation(ctx context.Context, id input.ID, now time.Time
 		description: invitationsDescription}
 
 	results, err := s.run(ctx, o,
-		Write(firstRevokeInvitationSecretQuery, now.Unix(), id.String(), KindInvitation).Audited(audit, now),
-		Write(revokeInvitationSecretQuery, now.Unix(), id.String(), KindInvitation),
+		Write(firstRevokeInvitationSecretQuery, now.Unix(), id.String(), KindInvitation, KindRecovery).
+			Audited(audit, now),
+		Write(revokeInvitationSecretQuery, now.Unix(), id.String(), KindInvitation, KindRecovery),
 		Read(readInvitationQuery, id.String()),
 	)
 	if errors.Is(err, ErrConflict) {

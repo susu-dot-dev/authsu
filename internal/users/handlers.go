@@ -45,14 +45,12 @@ const (
 // User is one account as an admin sees it. It never carries the WebAuthn user
 // handle.
 type User struct {
-	ID   string `json:"id"`
-	Role string `json:"role"`
-	// InvitationID is the invitation the account was created from.
-	InvitationID string `json:"invitationId"`
-	Name         string `json:"name,omitempty"`
-	Email        string `json:"email,omitempty"`
-	Picture      string `json:"picture,omitempty"`
-	Status       Status `json:"status"`
+	ID      string `json:"id"`
+	Role    string `json:"role"`
+	Name    string `json:"name,omitempty"`
+	Email   string `json:"email,omitempty"`
+	Picture string `json:"picture,omitempty"`
+	Status  Status `json:"status"`
 	// RevokedAt is absent when the account is not revoked.
 	RevokedAt *int64 `json:"revokedAt,omitempty"`
 	// CreatedAt is in Unix seconds.
@@ -217,14 +215,13 @@ func present(apiOrigin string, stored store.User) User {
 	}
 
 	return User{
-		ID:           stored.ID,
-		Role:         stored.Role,
-		InvitationID: stored.InvitationID,
-		Name:         stored.Name,
-		Email:        stored.Email,
-		Picture:      media.FormatURL(apiOrigin, stored.Picture),
-		Status:       status,
-		RevokedAt:    stored.RevokedAt,
-		CreatedAt:    stored.CreatedAt,
+		ID:        stored.ID,
+		Role:      stored.Role,
+		Name:      stored.Name,
+		Email:     stored.Email,
+		Picture:   media.FormatURL(apiOrigin, stored.Picture),
+		Status:    status,
+		RevokedAt: stored.RevokedAt,
+		CreatedAt: stored.CreatedAt,
 	}
 }

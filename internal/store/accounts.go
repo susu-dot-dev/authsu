@@ -31,8 +31,7 @@ SELECT type FROM (
   WHERE s.hash = ?
     AND s.kind = ?
     AND ` + activeSecretPredicate + `
-    AND (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) < i.num_invites
-    AND i.target_user_id IS NULL
+    AND i.uses < i.num_invites
     AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))
   UNION ALL
   SELECT ? AS type
@@ -82,8 +81,7 @@ SELECT type, org_name, org_role FROM (
   WHERE s.hash = ?
     AND s.kind = ?
     AND ` + activeSecretPredicate + `
-    AND (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) < i.num_invites
-    AND i.target_user_id IS NULL
+    AND i.uses < i.num_invites
     AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))
   UNION ALL
   SELECT ? AS type, NULL AS org_name, NULL AS org_role
@@ -141,12 +139,28 @@ INSERT INTO invitations (id, kind, type, label, num_invites)
 SELECT ?, ?, ?, ?, 1
 WHERE EXISTS (SELECT 1 FROM secrets WHERE id = ? AND kind = ?)`
 
+// insertPersonalOrgQuery runs before insertUserQuery so the immediate foreign
+// key on users.(org_id, org_kind) is satisfied when the invitation names no
+// organization. If a later statement fails, the batch rolls this insert back.
+const insertPersonalOrgQuery = `
+INSERT INTO orgs (id, kind, name, created_by, created_at)
+SELECT ?, ?, ?, ?, ?
+FROM secrets s
+JOIN invitations i ON i.id = s.id AND i.kind = s.kind
+WHERE s.hash = ?
+  AND s.kind = ?
+  AND i.type = ?
+  AND ` + activeSecretPredicate + `
+  AND i.uses < i.num_invites
+  AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))
+  AND NOT EXISTS (SELECT 1 FROM invitation_orgs o WHERE o.invitation_id = i.id)`
+
 // insertUserQuery is the point of acceptance: the invitation's conditions, plus the
 // type the caller read, stay in the insert so concurrent redemptions cannot both pass.
 // See docs/registration_design.md.
 const insertUserQuery = `
-INSERT INTO users (id, user_handle, role, invitation_id, name, email, picture, created_at, org_id)
-SELECT ?, ?, ?, i.id, ?, ?, ?, ?,
+INSERT INTO users (id, user_handle, role, name, email, picture, created_at, org_id)
+SELECT ?, ?, ?, ?, ?, ?, ?,
        COALESCE((SELECT o.org_id FROM invitation_orgs o WHERE o.invitation_id = i.id), ?)
 FROM secrets s
 JOIN invitations i ON i.id = s.id AND i.kind = s.kind
@@ -154,28 +168,29 @@ WHERE s.hash = ?
   AND s.kind = ?
   AND i.type = ?
   AND ` + activeSecretPredicate + `
-  AND (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) < i.num_invites
-  AND i.target_user_id IS NULL
+  AND i.uses < i.num_invites
   AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))`
 
-// insertPersonalOrgQuery creates the organization only for the user just written
-// with this org_id, so a matchless user insert or a named organization writes none.
-const insertPersonalOrgQuery = `
-INSERT INTO orgs (id, kind, name, created_by, created_at)
-SELECT ?, ?, ?, u.id, ?
-FROM users u
-WHERE u.id = ? AND u.org_id = ?`
+// redeemInvitationQuery increments the invitation's uses counter once insertUserQuery
+// has written the account.
+const redeemInvitationQuery = `
+UPDATE invitations
+SET uses = uses + 1
+WHERE id = (SELECT s.id FROM secrets s WHERE s.hash = ? AND s.kind = ?)
+  AND uses < num_invites
+  AND EXISTS (SELECT 1 FROM users u WHERE u.id = ?)`
 
 // insertOrgAdminQuery makes the new user an administrator only if they created their
-// organization or their own invitation names it with the administrator role.
+// organization or the invitation used to register names it with the administrator role.
 const insertOrgAdminQuery = `
 INSERT INTO org_admins (org_id, user_id, created_at)
 SELECT u.org_id, u.id, ?
 FROM users u
 WHERE u.id = ?
   AND (EXISTS (SELECT 1 FROM orgs g WHERE g.id = u.org_id AND g.created_by = u.id)
-       OR EXISTS (SELECT 1 FROM invitation_orgs o
-                  WHERE o.invitation_id = u.invitation_id AND o.org_id = u.org_id AND o.role = ?))`
+       OR EXISTS (SELECT 1 FROM secrets s
+                  JOIN invitation_orgs o ON o.invitation_id = s.id
+                  WHERE s.hash = ? AND s.kind = ? AND o.org_id = u.org_id AND o.role = ?))`
 
 // insertCredentialQuery stores the passkey for the user just created. When the user
 // insert matched nothing the subselect is NULL, user_id's NOT NULL fails, and the
@@ -275,15 +290,21 @@ func (s *Store) CreateAccount(ctx context.Context, account NewAccount) error {
 			account.FirstRunID, KindInvitation, InvitationFirstRun, account.FirstRunLabel,
 			account.FirstRunID, KindInvitation,
 		}},
+		Statement{Query: insertPersonalOrgQuery, Args: []any{
+			account.OrgID, OrgKindStandard, account.OrgName.String(), account.UserID, created,
+			account.Token.Hash(), KindInvitation, account.InvitationType, created, created, InvitationFirstRun,
+		}},
 		Statement{Query: insertUserQuery, Args: []any{
 			account.UserID, account.UserHandle, account.Role, account.Name.String(), account.Email.String(),
 			account.Picture.Stored().Descriptor, created, account.OrgID,
 			account.Token.Hash(), KindInvitation, account.InvitationType, created, created, InvitationFirstRun,
 		}},
-		Statement{Query: insertPersonalOrgQuery, Args: []any{
-			account.OrgID, OrgKindStandard, account.OrgName.String(), created, account.UserID, account.OrgID,
+		Statement{Query: redeemInvitationQuery, Args: []any{
+			account.Token.Hash(), KindInvitation, account.UserID,
 		}},
-		Statement{Query: insertOrgAdminQuery, Args: []any{created, account.UserID, OrgRoleAdmin}},
+		Statement{Query: insertOrgAdminQuery, Args: []any{
+			created, account.UserID, account.Token.Hash(), KindInvitation, OrgRoleAdmin,
+		}},
 		// The credential insert fails the batch when no account was written, so it is the one the event follows.
 		Write(insertCredentialQuery, account.CredentialRowID, account.CredentialID, account.UserHandle,
 			account.PublicKey, int64(account.Flags), string(metadataJSON), created).

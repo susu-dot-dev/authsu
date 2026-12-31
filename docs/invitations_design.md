@@ -29,9 +29,9 @@ These are different threats with different defences. **Guessing**, by someone wi
 This is the decision that most shapes the rest of the system. Multi-use invitations need a notion of "uses remaining", and the obvious design is a table of redemptions. The question that breaks it is *when* a redemption is recorded.
 
 - **At the start of registration:** the code is spent before an account exists. A user who closes the tab or fails the biometric prompt burns a use for nothing and anyone holding a code can drain it by starting registration repeatedly.
-- **Only when the account is created, atomically with it:** the redemption then says nothing the account does not. It is a second copy of "this user came from this invitation".
+- **Only when the account is created, atomically with it:** incrementing the invitation's own use count and logging the invitation in the account's registration audit record in the same write keeps the cap exact without entangling accounts with invitations for life.
 
-**The account is the redemption.** An account records the invitation that created it, and "uses so far" is the number of accounts pointing at it. So an invitation is never partly consumed, nothing needs garbage collection, and "who came from this code?" is the same question as the cap check.
+**Redemption is recorded atomically with the account, and provenance lives in the audit log.** Because accounts hold no foreign key back to invitations, an invitation is never partly consumed, expired invitations can be swept alongside other secrets, and "who came from this code?" remains answerable from the audit log after the code is gone.
 
 This requires exactly one moment where the invitation is checked and the account created, indivisibly, with everything before it free of side effects. [registration_design.md](registration_design.md) is largely about keeping that true across a passkey ceremony.
 
@@ -45,20 +45,20 @@ An invitation can also name a standard organization and a role in it; otherwise 
 
 Only administrators manage invitations, and the role is read live ([users_design.md](users_design.md)).
 
-- **Revoke, never delete.** Accounts refer to the invitation and "who came from this code?" must stay answerable. Revocation is final, and a revoked invitation cannot be edited, since editing would suggest it could be revived.
+- **Revoke while active; remove only once expired.** Administrators revoke an invitation rather than deleting it, and a revoked invitation cannot be edited, since editing would suggest it could be revived. Once expired, scheduled cleanup removes it like any other secret while the audit log retains which code created each account.
 - **Every invitation expires.** There is no invitation that works forever by default; the horizon is long but bounded.
 - **Status is derived, not stored**: revoked, expired, exhausted or active, decided from the facts and the clock, so there is no status to fall out of step with what it summarises.
 - **The cap can never go below the accounts already created.** That is a condition of the write, because a registration can finish between a read and a write. A seat is an admission: revoking an account does not free its seat, and capacity is given back by raising the cap.
 
 ## Recovery: an invitation that names an account
 
-Someone who has lost every passkey cannot sign in, so cannot add another. An administrator can issue an invitation that attaches to an existing account instead of creating one. It is an invitation because it needs everything an invitation already has: a code that is a secret, shown once, with an expiry, revocation and an audit trail, handed over out of band.
+Someone who has lost every passkey cannot sign in, so cannot add another. An administrator can issue a recovery token that attaches to an existing account instead of creating one. It is its own secret kind, kept separate from registration invitations so a recovery code can never be redeemed as sign-up or carry organization membership, while still sharing the same secret lifecycle—shown once, expiring, revocable and audited—and appearing alongside invitations for administrators.
 
-What changes is redemption. No account is created, so "the account is the redemption" cannot count it; the use is recorded on the invitation itself, in the same write that replaces the passkeys, and it is always single use. An account has at most one open recovery, a new one replacing the last, so an administrator never has to wonder which code is live. Platform administrators cannot be recovered this way: whoever may create invitations would otherwise be able to take over the accounts that can create them.
+What changes is redemption. No account is created; the redemption time is recorded on the recovery token itself, in the same write that replaces the passkeys, and it is always single use. An account has at most one open recovery, a new one replacing the last, so an administrator never has to wonder which code is live. Platform administrators cannot be recovered this way: whoever may create invitations would otherwise be able to take over the accounts that can create them.
 
 ## Where invitations are stored
 
-Invitations, accounts and passkeys live in D1 rather than a Durable Object. The data is relational and globally shared: administrators list invitations, cap checks count accounts per invitation, and logins look up passkeys. The one place that needs strong consistency is the moment of acceptance, a "check and create" that must not race, and a single conditional write gives that. A global Durable Object would give it too, but would put every auth operation through one serialized instance for a guarantee needed at one point.
+Invitations, accounts and passkeys live in D1 rather than a Durable Object. The data is relational and globally shared: administrators list invitations, cap checks compare uses against the cap, and logins look up passkeys. The one place that needs strong consistency is the moment of acceptance, a "check and create" that must not race, and a single conditional write gives that. A global Durable Object would give it too, but would put every auth operation through one serialized instance for a guarantee needed at one point.
 
 ## What is deliberately not here
 

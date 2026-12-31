@@ -966,7 +966,8 @@ func TestInvitationSeatOfARevokedAccount(t *testing.T) {
 				got.expect(t, "revoke account "+strconv.Itoa(i), http.StatusOK, "")
 			}
 
-			expectCount(t, "users WHERE invitation_id = ? AND revoked_at IS NOT NULL", strconv.Itoa(len(tc.revoke)), created.ID)
+			expectCount(t, "audit_events e JOIN users u ON u.id = e.user_id WHERE e.type = 'account.register' AND e.secret_id = ? AND u.revoked_at IS NOT NULL",
+				strconv.Itoa(len(tc.revoke)), created.ID)
 
 			left := tc.cap - tc.registered
 
@@ -991,7 +992,7 @@ func TestInvitationSeatOfARevokedAccount(t *testing.T) {
 
 			beginRegistration(t, created.Code, "One more").expect(t, "the begin past the cap", http.StatusForbidden, invCodeInvalidReg)
 
-			expectCount(t, "users WHERE invitation_id = ?", strconv.Itoa(tc.cap), created.ID)
+			expectCount(t, "invitations WHERE id = ? AND uses = ?", "1", created.ID, tc.cap)
 
 			view := invOrgFind(t, platformToken, created.ID)
 			if view.Uses != int64(tc.cap) || view.Status != invStatusExhausted {
@@ -1008,7 +1009,7 @@ func TestInvitationSeatOfARevokedAccount(t *testing.T) {
 			finish(next+1).expect(t, "the seat the raised cap makes", http.StatusCreated, "")
 			beginRegistration(t, created.Code, "Over").expect(t, "past the raised cap", http.StatusForbidden, invCodeInvalidReg)
 
-			expectCount(t, "users WHERE invitation_id = ?", strconv.Itoa(tc.cap+1), created.ID)
+			expectCount(t, "invitations WHERE id = ? AND uses = ?", "1", created.ID, tc.cap+1)
 			invOrgExpectConsistent(t)
 		})
 	}

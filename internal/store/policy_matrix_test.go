@@ -123,15 +123,15 @@ func (w pmWorld) write(db testDB) {
 			revoked = now.Unix() - 10
 		}
 
-		db.must("INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			rvAccount(n), []byte(rvAccount(n)), role, rvInvitation, now.Unix(), rvOrg(account.org), revoked)
-
 		if !organizations[account.org] {
 			organizations[account.org] = true
 
 			db.must("INSERT INTO orgs (id, kind, name, created_by, created_at) VALUES (?, 'standard', 'o', ?, ?)",
 				rvOrg(account.org), rvAccount(n), now.Unix())
 		}
+
+		db.must("INSERT INTO users (id, user_handle, role, created_at, org_id, revoked_at) VALUES (?, ?, ?, ?, ?, ?)",
+			rvAccount(n), []byte(rvAccount(n)), role, now.Unix(), rvOrg(account.org), revoked)
 	}
 
 	for n := 1; n <= len(w.accounts); n++ {

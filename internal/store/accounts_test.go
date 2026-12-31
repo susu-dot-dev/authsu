@@ -88,7 +88,7 @@ func redeemFragments() []string {
 		"WHERE s.hash = ?",
 		"AND s.kind = ?",
 		"AND " + activeFragment,
-		"AND (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) < i.num_invites",
+		"AND i.uses < i.num_invites",
 		"AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))",
 		"UNION ALL SELECT ? AS type WHERE ? = ?",
 		"AND NOT EXISTS (SELECT 1 FROM invitations) AND NOT EXISTS (SELECT 1 FROM users)",
@@ -243,7 +243,7 @@ func offerFragments() []string {
 		"WHERE s.hash = ?",
 		"AND s.kind = ?",
 		"AND " + activeFragment,
-		"AND (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) < i.num_invites",
+		"AND i.uses < i.num_invites",
 		"AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))",
 		"UNION ALL SELECT ? AS type, NULL AS org_name, NULL AS org_role WHERE ? = ?",
 		"AND NOT EXISTS (SELECT 1 FROM invitations) AND NOT EXISTS (SELECT 1 FROM users)",
@@ -295,28 +295,41 @@ func metadataOf(transports string) string {
 func TestCreateAccountStatements(t *testing.T) {
 	t.Parallel()
 
+	orgFragments := []string{
+		"INSERT INTO orgs (id, kind, name, created_by, created_at) SELECT ?, ?, ?, ?, ? FROM secrets s",
+		"JOIN invitations i ON i.id = s.id AND i.kind = s.kind",
+		"WHERE s.hash = ?",
+		"AND s.kind = ?",
+		"AND i.type = ?",
+		"AND " + activeFragment,
+		"AND i.uses < i.num_invites",
+		"AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))",
+		"AND NOT EXISTS (SELECT 1 FROM invitation_orgs o WHERE o.invitation_id = i.id)",
+	}
 	userFragments := []string{
-		"INSERT INTO users (id, user_handle, role, invitation_id, name, email, picture, created_at, org_id)",
-		"SELECT ?, ?, ?, i.id, ?, ?, ?, ?, COALESCE((SELECT o.org_id FROM invitation_orgs o " +
+		"INSERT INTO users (id, user_handle, role, name, email, picture, created_at, org_id)",
+		"SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT o.org_id FROM invitation_orgs o " +
 			"WHERE o.invitation_id = i.id), ?) FROM secrets s",
 		"JOIN invitations i ON i.id = s.id AND i.kind = s.kind",
 		"WHERE s.hash = ?",
 		"AND s.kind = ?",
 		"AND i.type = ?",
 		"AND " + activeFragment,
-		"AND (SELECT count(*) FROM users u WHERE u.invitation_id = i.id) < i.num_invites",
+		"AND i.uses < i.num_invites",
 		"AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))",
 	}
-	orgFragments := []string{
-		"INSERT INTO orgs (id, kind, name, created_by, created_at) SELECT ?, ?, ?, u.id, ? FROM users u",
-		"WHERE u.id = ? AND u.org_id = ?",
+	redeemFragments := []string{
+		"UPDATE invitations SET uses = uses + 1",
+		"WHERE id = (SELECT s.id FROM secrets s WHERE s.hash = ? AND s.kind = ?)",
+		"AND uses < num_invites",
+		"AND EXISTS (SELECT 1 FROM users u WHERE u.id = ?)",
 	}
 	adminFragments := []string{
 		"INSERT INTO org_admins (org_id, user_id, created_at) SELECT u.org_id, u.id, ? FROM users u",
 		"WHERE u.id = ?",
 		"AND (EXISTS (SELECT 1 FROM orgs g WHERE g.id = u.org_id AND g.created_by = u.id)",
-		"OR EXISTS (SELECT 1 FROM invitation_orgs o WHERE o.invitation_id = u.invitation_id " +
-			"AND o.org_id = u.org_id AND o.role = ?))",
+		"OR EXISTS (SELECT 1 FROM secrets s JOIN invitation_orgs o ON o.invitation_id = s.id " +
+			"WHERE s.hash = ? AND s.kind = ? AND o.org_id = u.org_id AND o.role = ?))",
 	}
 	credentialFragments := []string{
 		"INSERT INTO credentials (id, credential_id, user_id, public_key, flags, metadata, created_at)",
@@ -399,7 +412,7 @@ func TestCreateAccountStatements(t *testing.T) {
 			t.Parallel()
 
 			account := newAccount(t, test.edit)
-			fake := newFake(applied(7))
+			fake := newFake(applied(8))
 
 			checkErr(t, fake.store().CreateAccount(context.Background(), account), nil)
 
@@ -425,6 +438,14 @@ func TestCreateAccountStatements(t *testing.T) {
 					},
 				},
 				wantStatement{
+					fragments: orgFragments,
+					args: []any{
+						"org-1", store.OrgKindStandard, orgName, "user-1", created,
+						account.Token.Hash(), store.KindInvitation, account.InvitationType, created, created,
+						store.InvitationFirstRun,
+					},
+				},
+				wantStatement{
 					fragments: userFragments,
 					args: []any{
 						"user-1", []byte{1, 2, 3}, "admin", accName, accEmail, test.picture, created, "org-1",
@@ -433,12 +454,12 @@ func TestCreateAccountStatements(t *testing.T) {
 					},
 				},
 				wantStatement{
-					fragments: orgFragments,
-					args:      []any{"org-1", store.OrgKindStandard, orgName, created, "user-1", "org-1"},
+					fragments: redeemFragments,
+					args:      []any{account.Token.Hash(), store.KindInvitation, "user-1"},
 				},
 				wantStatement{
 					fragments: adminFragments,
-					args:      []any{created, "user-1", store.OrgRoleAdmin},
+					args:      []any{created, "user-1", account.Token.Hash(), store.KindInvitation, store.OrgRoleAdmin},
 				},
 				wantStatement{
 					fragments: credentialFragments,
@@ -502,7 +523,7 @@ func TestCreateAccountEncodingFailure(t *testing.T) {
 func TestCreateAccountFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 7, store.CodeRegistrationAcceptFailed, store.CodeRegistrationAcceptRejected, registrationDescription,
+	runFailures(t, 8, store.CodeRegistrationAcceptFailed, store.CodeRegistrationAcceptRejected, registrationDescription,
 		func(s *store.Store) error { return passErr(s.CreateAccount(context.Background(), newAccount(t, nil))) })
 }
 

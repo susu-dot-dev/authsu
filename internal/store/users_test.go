@@ -39,7 +39,7 @@ func mustUserID(tb testing.TB, raw string) input.ID {
 }
 
 func userRowOf(id, role string, revokedAt any, createdAt int64) []any {
-	return row(id, role, "inv-1", "Ada", "ada@example.com", "sprite:courier", revokedAt, createdAt)
+	return row(id, role, "Ada", "ada@example.com", "sprite:courier", revokedAt, createdAt)
 }
 
 func activeUserRow() []any { return userRowOf(userID1, userAdminRole, nil, 1_700_000_000) }
@@ -58,17 +58,16 @@ func userDefects() []struct {
 		{name: "id is an integer", row: with(activeUserRow(), 0, int64(1))},
 		{name: "role is NULL", row: with(activeUserRow(), 1, nil)},
 		{name: "role is a blob", row: with(activeUserRow(), 1, []byte("admin"))},
-		{name: "invitation id is NULL", row: with(activeUserRow(), 2, nil)},
-		{name: "name is NULL", row: with(activeUserRow(), 3, nil)},
-		{name: "name is a blob", row: with(activeUserRow(), 3, []byte("Ada"))},
-		{name: "email is NULL", row: with(activeUserRow(), 4, nil)},
-		{name: "picture is NULL", row: with(activeUserRow(), 5, nil)},
-		{name: "revoked_at is a float", row: with(activeUserRow(), 6, 1.7e9)},
-		{name: "revoked_at is text", row: with(activeUserRow(), 6, "now")},
-		{name: "created_at is NULL", row: with(activeUserRow(), 7, nil)},
-		{name: "created_at is a float", row: with(activeUserRow(), 7, 1.7e9)},
-		{name: "created_at is text", row: with(activeUserRow(), 7, "yesterday")},
-		{name: "a column too few", row: activeUserRow()[:7]},
+		{name: "name is NULL", row: with(activeUserRow(), 2, nil)},
+		{name: "name is a blob", row: with(activeUserRow(), 2, []byte("Ada"))},
+		{name: "email is NULL", row: with(activeUserRow(), 3, nil)},
+		{name: "picture is NULL", row: with(activeUserRow(), 4, nil)},
+		{name: "revoked_at is a float", row: with(activeUserRow(), 5, 1.7e9)},
+		{name: "revoked_at is text", row: with(activeUserRow(), 5, "now")},
+		{name: "created_at is NULL", row: with(activeUserRow(), 6, nil)},
+		{name: "created_at is a float", row: with(activeUserRow(), 6, 1.7e9)},
+		{name: "created_at is text", row: with(activeUserRow(), 6, "yesterday")},
+		{name: "a column too few", row: activeUserRow()[:6]},
 		{name: "a column too many", row: append(activeUserRow(), "extra")},
 		{name: "an empty row", row: row()},
 	}
@@ -143,7 +142,7 @@ const shownUserPictureFragment = "COALESCE((SELECT 'upload:' || sp.token FROM pi
 const shownColleaguePictureFragment = "COALESCE((SELECT 'upload:' || sp.token FROM pictures sp " +
 	"WHERE sp.id = u.picture_id), u.picture)"
 
-const userColumns = "id, role, invitation_id, name, email, " + shownUserPictureFragment +
+const userColumns = "id, role, name, email, " + shownUserPictureFragment +
 	" AS picture, revoked_at, created_at"
 
 func listUsers(t *testing.T, s *store.Store, limit string) (store.UserPage, error) {
@@ -163,12 +162,12 @@ func TestListUsersDecoding(t *testing.T) {
 	revokedAt := int64(1_700_000_050)
 
 	active := store.User{
-		ID: userID1, Role: userAdminRole, InvitationID: "inv-1",
+		ID: userID1, Role: userAdminRole,
 		Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
 		RevokedAt: nil, CreatedAt: 1_700_000_000,
 	}
 	revoked := store.User{
-		ID: userID2, Role: "member", InvitationID: "inv-1",
+		ID: userID2, Role: "member",
 		Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
 		RevokedAt: &revokedAt, CreatedAt: 1_699_999_000,
 	}
@@ -308,11 +307,11 @@ func TestGetUserOutcomes(t *testing.T) {
 		defect   bool
 	}{
 		{name: "an active account", rows: [][]any{activeUserRow()},
-			want: store.User{ID: userID1, Role: userAdminRole, InvitationID: "inv-1",
+			want: store.User{ID: userID1, Role: userAdminRole,
 				Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
 				RevokedAt: nil, CreatedAt: 1_700_000_000}},
 		{name: "a revoked account is still found", rows: [][]any{revokedUserRow()},
-			want: store.User{ID: userID2, Role: "member", InvitationID: "inv-1",
+			want: store.User{ID: userID2, Role: "member",
 				Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
 				RevokedAt: &revokedAt, CreatedAt: 1_699_999_000}},
 		{name: "no such account", rows: nil, notFound: true},
@@ -455,7 +454,7 @@ func TestUserIdentityFailures(t *testing.T) {
 }
 
 func memberUser(revokedAt *int64) store.User {
-	return store.User{ID: userID2, Role: "member", InvitationID: "inv-1",
+	return store.User{ID: userID2, Role: "member",
 		Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
 		RevokedAt: revokedAt, CreatedAt: 1_699_999_000}
 }
@@ -507,7 +506,7 @@ func TestRevokeUserOutcomes(t *testing.T) {
 			want: memberUser(&justNow)},
 		{name: "this call revoked an administrator who is not the last",
 			out: revokeBatch(standingOf(userID2, nil, 1, 1, 1), userRowOf(userID2, userAdminRole, justNow, 1_700_000_000)),
-			want: store.User{ID: userID2, Role: userAdminRole, InvitationID: "inv-1",
+			want: store.User{ID: userID2, Role: userAdminRole,
 				Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
 				RevokedAt: &justNow, CreatedAt: 1_700_000_000}},
 		{name: "already revoked keeps the earlier time",
@@ -544,7 +543,7 @@ func TestRevokeUserOutcomes(t *testing.T) {
 			out: revokeBatch(standingOf(userID1, nil, 0, 1, 0)), err: store.ErrSelfRevoke},
 		{name: "a platform administrator revoking themself, another remaining",
 			out: revokeBatch(standingOf(userID1, nil, 1, 1, 1), userRowOf(userID1, userAdminRole, justNow, 1)),
-			want: store.User{ID: userID1, Role: userAdminRole, InvitationID: "inv-1",
+			want: store.User{ID: userID1, Role: userAdminRole,
 				Name: "Ada", Email: "ada@example.com", Picture: "sprite:courier",
 				RevokedAt: &justNow, CreatedAt: 1},
 		},
@@ -634,8 +633,8 @@ func TestRevokeUserStatements(t *testing.T) {
 
 						"UPDATE secrets SET revoked_at = ?5",
 						"WHERE id IN (SELECT id FROM sessions WHERE user_id = ?1 UNION ALL SELECT id FROM api_keys " +
-							"WHERE user_id = ?1 UNION ALL SELECT id FROM oauth_grants_v4 WHERE user_id = ?1 " +
-							"UNION ALL SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id " +
+							"WHERE user_id = ?1 UNION ALL SELECT id FROM oauth_grants WHERE user_id = ?1 " +
+							"UNION ALL SELECT t.id FROM oauth_access_tokens t JOIN oauth_grants g ON g.id = t.grant_id " +
 							"WHERE g.user_id = ?1)",
 						"AND (revoked_at IS NULL OR revoked_at > ?5)",
 						exists,
