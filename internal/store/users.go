@@ -33,8 +33,6 @@ type User struct {
 	ID   string
 	Role string
 
-	InvitationID string
-
 	Name    string
 	Email   string
 	Picture string
@@ -49,7 +47,7 @@ type User struct {
 func readUser(r *row) User {
 	// Fields are evaluated in order, which is the column order.
 	return User{
-		ID: r.text(), Role: r.text(), InvitationID: r.text(),
+		ID: r.text(), Role: r.text(),
 		Name: r.text(), Email: r.text(), Picture: r.text(),
 		RevokedAt: r.optInteger(), CreatedAt: r.integer(),
 	}
@@ -57,7 +55,7 @@ func readUser(r *row) User {
 
 // listUsersQuery never selects the user handle.
 const listUsersQuery = `
-SELECT id, role, invitation_id, name, email, ` + shownUserPicture + ` AS picture, revoked_at, created_at
+SELECT id, role, name, email, ` + shownUserPicture + ` AS picture, revoked_at, created_at
 FROM users
 WHERE id < ?1
 ORDER BY id DESC
@@ -85,7 +83,7 @@ func (s *Store) ListUsers(ctx context.Context, cursor input.Cursor, limit input.
 }
 
 const getUserQuery = `
-SELECT id, role, invitation_id, name, email, ` + shownUserPicture + ` AS picture, revoked_at, created_at
+SELECT id, role, name, email, ` + shownUserPicture + ` AS picture, revoked_at, created_at
 FROM users
 WHERE id = ?`
 
@@ -238,8 +236,7 @@ const revokeUserQuery = `
 UPDATE users AS tu
 SET revoked_at = COALESCE(tu.revoked_at, ?5)
 WHERE tu.id = ?1 AND ` + revokeAllowed + `
-RETURNING id, role, invitation_id, name, email, ` + shownUserPicture + ` AS picture, revoked_at,
-          created_at`
+RETURNING id, role, name, email, ` + shownUserPicture + ` AS picture, revoked_at, created_at`
 
 // revokeUserSecretsQuery revokes the account's sessions, keys (its agents' included),
 // grants and their access tokens. It must run before revokeUserQuery: afterwards a
@@ -251,9 +248,9 @@ WHERE id IN (SELECT id FROM sessions WHERE user_id = ?1
              UNION ALL
              SELECT id FROM api_keys WHERE user_id = ?1
              UNION ALL
-             SELECT id FROM oauth_grants_v4 WHERE user_id = ?1
+             SELECT id FROM oauth_grants WHERE user_id = ?1
              UNION ALL
-             SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id WHERE g.user_id = ?1)
+             SELECT t.id FROM oauth_access_tokens t JOIN oauth_grants g ON g.id = t.grant_id WHERE g.user_id = ?1)
   AND (revoked_at IS NULL OR revoked_at > ?5)
   AND EXISTS (SELECT 1 FROM users tu WHERE tu.id = ?1 AND ` + revokeAllowed + `)`
 

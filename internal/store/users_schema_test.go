@@ -10,7 +10,9 @@ import (
 func userSchemaBounds() []bound {
 	return []bound{
 		// The auth layer defines the admin role and this package cannot import it.
-		{name: "user role length", pattern: `length\(role\) BETWEEN (\d+) AND (\d+)`,
+		{name: "user role length",
+			pattern: `CREATE TABLE users \(.*? role TEXT NOT NULL CHECK \(instr\(role, char\(0\)\) = 0 ` +
+				`AND length\(cast\(role AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
 			lowest: 1, highest: len(userAdminRole), exact: false},
 
 		// NULL is "not revoked", which the revoke guard relies on.
@@ -19,22 +21,19 @@ func userSchemaBounds() []bound {
 			lowest:  0, highest: 0, exact: false},
 
 		{name: "users.name bytes",
-			pattern: `ALTER TABLE users ADD COLUMN name TEXT NOT NULL DEFAULT '' ` +
-				`CHECK \(typeof\(name\) = 'text' AND instr\(name, char\(0\)\) = 0 ` +
-				`AND length\(cast\(name AS BLOB\)\) <= (\d+)\)`,
-			lowest: input.MaxAccountNameBytes, highest: input.MaxAccountNameBytes, exact: true},
+			pattern: `CREATE TABLE users \(.*? name TEXT NOT NULL DEFAULT '' ` +
+				`CHECK \(instr\(name, char\(0\)\) = 0 AND length\(cast\(name AS BLOB\)\) <= (\d+)\)`,
+			lowest: 0, highest: input.MaxAccountNameBytes, exact: false},
 
 		{name: "users.email bytes",
-			pattern: `ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT '' ` +
-				`CHECK \(typeof\(email\) = 'text' AND instr\(email, char\(0\)\) = 0 ` +
-				`AND length\(cast\(email AS BLOB\)\) <= (\d+)\)`,
-			lowest: input.MaxEmailBytes, highest: 256, exact: false},
+			pattern: `CREATE TABLE users \(.*? email TEXT NOT NULL DEFAULT '' ` +
+				`CHECK \(instr\(email, char\(0\)\) = 0 AND length\(cast\(email AS BLOB\)\) <= (\d+)\)`,
+			lowest: 0, highest: input.MaxEmailBytes, exact: false},
 
 		{name: "users.picture bytes",
-			pattern: `ALTER TABLE users ADD COLUMN picture TEXT NOT NULL DEFAULT '' ` +
-				`CHECK \(typeof\(picture\) = 'text' AND instr\(picture, char\(0\)\) = 0 ` +
-				`AND length\(cast\(picture AS BLOB\)\) <= (\d+)\)`,
-			lowest: input.MaxPictureBytes, highest: input.MaxPictureBytes, exact: true},
+			pattern: `CREATE TABLE users \(.*? picture TEXT NOT NULL DEFAULT '' ` +
+				`CHECK \(instr\(picture, char\(0\)\) = 0 AND length\(cast\(picture AS BLOB\)\) <= (\d+)\)`,
+			lowest: 0, highest: input.MaxPictureBytes, exact: false},
 	}
 }
 

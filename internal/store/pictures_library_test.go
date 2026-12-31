@@ -36,8 +36,8 @@ func libWorld(t *testing.T) testDB {
 
 	d := openDB(t, "")
 	d.seedWorld()
-	d.must("INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) VALUES (?, ?, 'member', ?, 2, ?)",
-		sqOther, []byte{9, 9}, sqInvitation, sqOrg)
+	d.must("INSERT INTO users (id, user_handle, role, created_at, org_id) VALUES (?, ?, 'member', 2, ?)",
+		sqOther, []byte{9, 9}, sqOrg)
 	d.must("INSERT INTO pictures (id, user_id, token, created_at) VALUES (?, ?, ?, 1)", libPicture(1), sqOwner, libTokenA)
 	d.must("INSERT INTO pictures (id, user_id, token, created_at) VALUES (?, ?, ?, 2)", libPicture(2), sqOther, libTokenB)
 
@@ -674,7 +674,7 @@ func TestACreatedGrantAgentMustShowItsOwnersPicture(t *testing.T) {
 			}
 
 			agents := d.count("SELECT count(*) FROM agents WHERE id = ?", grant.AgentID)
-			grants := d.count("SELECT count(*) FROM oauth_grants_v4 WHERE id = ?", grant.ID)
+			grants := d.count("SELECT count(*) FROM oauth_grants WHERE id = ?", grant.ID)
 
 			if tc.wantErr != nil && (agents != 0 || grants != 0) {
 				t.Errorf("a refused consent left %d agents and %d grants", agents, grants)
@@ -969,8 +969,8 @@ func checkListStatement(t *testing.T) {
 			"FROM pictures p WHERE p.user_id = ?1 AND p.id < ?2 ORDER BY p.id DESC LIMIT ?3",
 			"AS in_use",
 			// What shows a picture is counted on the typed reference, an indexed lookup.
-			"(SELECT count(*) FROM users pu WHERE pu.picture_id = p.id)",
-			"(SELECT count(*) FROM agents pa WHERE pa.picture_id = p.id)",
+			"(SELECT count(*) FROM users pu WHERE pu.id = p.user_id AND pu.picture_id = p.id)",
+			"(SELECT count(*) FROM agents pa WHERE pa.user_id = p.user_id AND pa.picture_id = p.id)",
 		},
 		args: []any{pictureOwner, libPicture(5), int64(8)},
 	})
@@ -1040,8 +1040,8 @@ func checkDeleteStatements(t *testing.T, id input.ID) {
 		wantStatement{
 			fragments: []string{
 				"DELETE FROM pictures WHERE id = ?1 AND user_id = ?2",
-				"AND NOT EXISTS (SELECT 1 FROM users pu WHERE pu.picture_id = pictures.id)",
-				"AND NOT EXISTS (SELECT 1 FROM agents pa WHERE pa.picture_id = pictures.id)",
+				"AND NOT EXISTS (SELECT 1 FROM users pu WHERE pu.id = pictures.user_id AND pu.picture_id = pictures.id)",
+				"AND NOT EXISTS (SELECT 1 FROM agents pa WHERE pa.user_id = pictures.user_id AND pa.picture_id = pictures.id)",
 				"RETURNING id, token, created_at, 0 AS in_use",
 			},
 			args: []any{libPicture(1), pictureOwner},

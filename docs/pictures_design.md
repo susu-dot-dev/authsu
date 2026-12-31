@@ -20,7 +20,7 @@ An uploaded picture is a row, so it is held as a reference to that row in a colu
 
 An upload is a row owned by the account that made it, and a profile or an agent shows it by naming that row. Uploading and choosing are always two steps. An agent is created and changed many times, and tying an upload to one agent's picture made it impossible to choose an existing image, check an upload before submitting a form, or recover from a failure after the upload. A profile works the same way, so there is one path to upload and one to choose.
 
-A client names a picture by its id, never by the token its objects are stored under, so seeing a picture on someone's profile gives no handle to attach it. The write that sets a picture checks ownership itself, and another account's picture is refused the same as one that does not exist. A composite key proving ownership was weighed and rejected: it would have meant rebuilding tables many others refer to, for a check the write already makes.
+A client names a picture by its id, never by the token its objects are stored under, so seeing a picture on someone's profile gives no handle to attach it. Both the write that sets a picture and a composite ownership foreign key in the database enforce that the picture belongs to the same account, and another account's picture is refused the same as one that does not exist.
 
 Setting an agent's picture is the owner's change, with their approval like any other change to an agent. Uploading needs none, since an image nobody shows has no effect.
 

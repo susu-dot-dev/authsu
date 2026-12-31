@@ -190,8 +190,7 @@ func TestRegistrationStoresEveryColumn(t *testing.T) {
 		"length(user_handle)": "32",
 		"revoked_at IS NULL":  "1",
 		"typeof(created_at)":  "integer",
-		"abs(created_at - strftime('%s','now')) < 60":  "1",
-		"invitation_id = (SELECT id FROM invitations)": "1",
+		"abs(created_at - strftime('%s','now')) < 60": "1",
 	} {
 		if gotValue := user(column); gotValue != want {
 			t.Errorf("users.%s = %q, want %q", column, gotValue, want)
@@ -2286,8 +2285,8 @@ func TestRegistrationBatchConstraints(t *testing.T) {
 	user := scalar(t, "SELECT id FROM users")
 	otherUser := "00000000-0000-7000-8000-00000000e301"
 
-	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, created_at) "+
-		"VALUES (?, randomblob(32), 'e2e_none', (SELECT id FROM invitations), 0)", otherUser)
+	seedAccount(t, "INSERT INTO users (id, user_handle, role, created_at) "+
+		"VALUES (?, randomblob(32), 'e2e_none', 0)", otherUser)
 
 	existingID := scalar(t, "SELECT hex(credential_id) FROM credentials")
 	existingKey := scalar(t, "SELECT hex(public_key) FROM credentials")
@@ -2314,25 +2313,21 @@ func TestRegistrationBatchConstraints(t *testing.T) {
 			[]any{idN("0c00", 6), randomBytes(1024), otherUser, randomBytes(77)}, true},
 		{"a credential id of 1023 bytes", insertCredential,
 			[]any{idN("0c00", 7), randomBytes(1023), otherUser, randomBytes(77)}, false},
-		{"a public key of 1025 bytes", insertCredential,
-			[]any{idN("0c00", 8), randomBytes(32), otherUser, randomBytes(1025)}, true},
+		{"a public key of 16385 bytes", insertCredential,
+			[]any{idN("0c00", 8), randomBytes(32), otherUser, randomBytes(16385)}, true},
 		{"a credential id stored as TEXT", insertCredential,
 			[]any{idN("0c00", 9), "text-credential-id", otherUser, randomBytes(77)}, true},
-		{"a user handle shared with another account", "INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) " +
-			"VALUES (?, (SELECT user_handle FROM users LIMIT 1), 'e2e_none', (SELECT id FROM invitations), 0, (SELECT id FROM orgs LIMIT 1))",
+		{"a user handle shared with another account", "INSERT INTO users (id, user_handle, role, created_at, org_id) " +
+			"VALUES (?, (SELECT user_handle FROM users LIMIT 1), 'e2e_none', 0, (SELECT id FROM orgs LIMIT 1))",
 			[]any{idN("0c00", 10)}, true},
-		{"a user handle of 65 bytes", "INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) " +
-			"VALUES (?, randomblob(65), 'e2e_none', (SELECT id FROM invitations), 0, (SELECT id FROM orgs LIMIT 1))", []any{idN("0c00", 11)}, true},
-		{"a name of 129 bytes", "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at, org_id) " +
-			"VALUES (?, randomblob(32), 'e2e_none', (SELECT id FROM invitations), '" + strings.Repeat("a", 129) + "', 0, (SELECT id FROM orgs LIMIT 1))",
+		{"a user handle of 65 bytes", "INSERT INTO users (id, user_handle, role, created_at, org_id) " +
+			"VALUES (?, randomblob(65), 'e2e_none', 0, (SELECT id FROM orgs LIMIT 1))", []any{idN("0c00", 11)}, true},
+		{"a name of 2049 bytes", "INSERT INTO users (id, user_handle, role, name, created_at, org_id) " +
+			"VALUES (?, randomblob(32), 'e2e_none', '" + strings.Repeat("a", 2049) + "', 0, (SELECT id FROM orgs LIMIT 1))",
 			[]any{idN("0c00", 12)}, true},
-		{"a name of 128 bytes", "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at, org_id) " +
-			"VALUES (?, randomblob(32), 'e2e_none', (SELECT id FROM invitations), '" + strings.Repeat("a", 128) + "', 0, (SELECT id FROM orgs LIMIT 1))",
+		{"a name of 2048 bytes", "INSERT INTO users (id, user_handle, role, name, created_at, org_id) " +
+			"VALUES (?, randomblob(32), 'e2e_none', '" + strings.Repeat("a", 2048) + "', 0, (SELECT id FROM orgs LIMIT 1))",
 			[]any{idN("0c00", 13)}, false},
-		{"a user for no invitation", "INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) " +
-			"VALUES (?, randomblob(32), 'e2e_none', NULL, 0, (SELECT id FROM orgs LIMIT 1))", []any{idN("0c00", 14)}, true},
-		{"a user for an unknown invitation", "INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) " +
-			"VALUES (?, randomblob(32), 'e2e_none', '" + idMissing + "', 0, (SELECT id FROM orgs LIMIT 1))", []any{idN("0c00", 15)}, true},
 	}
 
 	for _, tt := range tests {

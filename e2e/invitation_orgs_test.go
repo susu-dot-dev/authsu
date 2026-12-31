@@ -543,7 +543,7 @@ func TestRegistrationNamesTheOrgAsChosen(t *testing.T) {
 	beginRegistrationForOrg(t, created.Code, "Cy", testEmail, " ").
 		expect(t, "begin with a blank name", http.StatusBadRequest, "invalid_org_name")
 
-	expectCount(t, "users WHERE invitation_id = ?", "2", created.ID)
+	expectCount(t, "invitations WHERE id = ? AND uses = 2", "1", created.ID)
 
 	org := idN(famInvOrg, 3)
 	seedOrg(t, org)
@@ -684,11 +684,11 @@ func TestRegistrationFailureRollsBackEverything(t *testing.T) {
 			expectCount(t, "orgs", orgs)
 			expectCount(t, "org_admins", admins)
 			expectCount(t, "credentials", credentials)
-			expectCount(t, "users WHERE invitation_id = ?", "0", created.ID)
+			expectCount(t, "invitations WHERE id = ? AND uses = 0", "1", created.ID)
 			invOrgExpectConsistent(t)
 
 			post(t, pathRegisterEnd, finish, "").expect(t, "register finish again", http.StatusCreated, "")
-			expectCount(t, "users WHERE invitation_id = ?", "1", created.ID)
+			expectCount(t, "invitations WHERE id = ? AND uses = 1", "1", created.ID)
 			invOrgExpectConsistent(t)
 		})
 	}
@@ -718,8 +718,9 @@ func TestRegistrationsRacingEachOther(t *testing.T) {
 			org := idN(famInvOrg, 1)
 			created := invOrgRaceRound(t, org, tt.role, allowed, round)
 
-			expectCount(t, "users WHERE invitation_id = ?", strconv.Itoa(allowed), created.ID)
-			expectCount(t, "users WHERE invitation_id = ? AND org_id = ?", strconv.Itoa(tt.joined), created.ID, org)
+			expectCount(t, "invitations WHERE id = ? AND uses = ?", "1", created.ID, allowed)
+			expectCount(t, "audit_events WHERE type = 'account.register' AND secret_id = ?", strconv.Itoa(allowed), created.ID)
+			expectCount(t, "users WHERE org_id = ?", strconv.Itoa(tt.joined), org)
 			expectCount(t, "org_admins WHERE org_id = ?", strconv.Itoa(tt.administrators), org)
 			expectCount(t, "orgs", strconv.Itoa(tt.n))
 			expectCount(t, "invitation_orgs", strconv.Itoa(min(len(tt.role), 1)))

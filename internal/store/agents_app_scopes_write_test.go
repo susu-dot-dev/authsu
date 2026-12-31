@@ -184,8 +184,8 @@ func TestAgentCreateAppScopesAreTheRowsNotTheCallers(t *testing.T) {
 
 			db := openDB(t, "")
 			db.seedWorld()
-			db.must("INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) "+
-				"VALUES (?, ?, 'member', ?, ?, ?)", sqOther, hashOf(77), sqInvitation, now.Unix(), sqOrg)
+			db.must("INSERT INTO users (id, user_handle, role, created_at, org_id) "+
+				"VALUES (?, ?, 'member', ?, ?)", sqOther, hashOf(77), now.Unix(), sqOrg)
 			db.setCreatorAppScopes(`["pages:read"]`)
 
 			test.setup(db)

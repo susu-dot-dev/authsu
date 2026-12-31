@@ -791,6 +791,7 @@ const (
 	tagAPIKey     = "key"
 
 	kindInvitation = "invitation"
+	kindRecovery   = "recovery"
 	kindSession    = "session"
 	kindAPIKey     = "api_key"
 
@@ -815,6 +816,8 @@ func kindTable(kind string) string {
 	switch kind {
 	case kindInvitation:
 		return tableInvitations
+	case kindRecovery:
+		return tableRecoveryTokens
 	case kindSession:
 		return tableSessions
 	case kindAPIKey:
@@ -923,14 +926,14 @@ func expectStoredNowhere(t *testing.T, tokens ...string) {
 func expectNoOrphanSecrets(t *testing.T) {
 	t.Helper()
 
-	kinds := []string{kindInvitation, kindSession, kindAPIKey, kindOAuthGrant, kindOAuthAccess}
+	kinds := []string{kindInvitation, kindRecovery, kindSession, kindAPIKey, kindOAuthGrant, kindOAuthAccess}
 
 	for _, kind := range kinds {
 		expectCount(t, "secrets WHERE kind = ? AND id NOT IN (SELECT id FROM "+kindTable(kind)+")", "0", kind)
 	}
 
-	expectCount(t, "secrets WHERE kind NOT IN (?, ?, ?, ?, ?)", "0",
-		kindInvitation, kindSession, kindAPIKey, kindOAuthGrant, kindOAuthAccess)
+	expectCount(t, "secrets WHERE kind NOT IN (?, ?, ?, ?, ?, ?)", "0",
+		kindInvitation, kindRecovery, kindSession, kindAPIKey, kindOAuthGrant, kindOAuthAccess)
 }
 
 func parseInt(t *testing.T, text string) int64 {
@@ -978,8 +981,8 @@ const (
 
 	// ownedSecrets covers everything a user holds, with the owner as user_id.
 	ownedSecrets = "secrets s JOIN (SELECT id, user_id FROM sessions UNION ALL SELECT id, user_id FROM api_keys " +
-		"UNION ALL SELECT id, user_id FROM oauth_grants_v4 " +
-		"UNION ALL SELECT t.id, g.user_id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id) o " +
+		"UNION ALL SELECT id, user_id FROM oauth_grants " +
+		"UNION ALL SELECT t.id, g.user_id FROM oauth_access_tokens t JOIN oauth_grants g ON g.id = t.grant_id) o " +
 		"ON o.id = s.id"
 )
 
@@ -1015,17 +1018,21 @@ func seedUsers(t *testing.T, invitation string, n int) {
 	t.Helper()
 
 	for i := range n {
-		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, created_at) "+
-			"VALUES (?, randomblob(16), 'e2e_none', ?, strftime('%s','now'))", idN("0b00", i+1), invitation)
+		seedAccount(t, "INSERT INTO users (id, user_handle, role, created_at) "+
+			"VALUES (?, randomblob(16), 'e2e_none', strftime('%s','now'))", idN("0b00", i+1))
+	}
+
+	if invitation != "" && n > 0 {
+		seed(t, "UPDATE invitations SET uses = uses + ? WHERE id = ?", n, invitation)
 	}
 }
 
-// seedUser inserts an account redeemed from any existing invitation, so its foreign key holds.
+// seedUser inserts an account with its own organization.
 func seedUser(t *testing.T, id, role string) {
 	t.Helper()
 
-	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at) "+
-		"VALUES (?, randomblob(16), ?, (SELECT id FROM invitations LIMIT 1), 'seeded', strftime('%s','now'))",
+	seedAccount(t, "INSERT INTO users (id, user_handle, role, name, created_at) "+
+		"VALUES (?, randomblob(16), ?, 'seeded', strftime('%s','now'))",
 		id, role)
 }
 
@@ -1033,13 +1040,13 @@ func seedUser(t *testing.T, id, role string) {
 func seedUserOwn(t *testing.T, id, role, org string) {
 	t.Helper()
 
-	seedAccountIn(t, org, "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at) "+
-		"VALUES (?, randomblob(16), ?, (SELECT id FROM invitations LIMIT 1), 'seeded', strftime('%s','now'))",
+	seedAccountIn(t, org, "INSERT INTO users (id, user_handle, role, name, created_at) "+
+		"VALUES (?, randomblob(16), ?, 'seeded', strftime('%s','now'))",
 		id, role)
 }
 
-const insertUserIn = "INSERT INTO users (id, user_handle, role, invitation_id, name, org_id, created_at) " +
-	"VALUES (?, randomblob(16), ?, (SELECT id FROM invitations LIMIT 1), 'seeded', ?, strftime('%s','now'))"
+const insertUserIn = "INSERT INTO users (id, user_handle, role, name, org_id, created_at) " +
+	"VALUES (?, randomblob(16), ?, 'seeded', ?, strftime('%s','now'))"
 
 func seedUserIn(t *testing.T, id, role, org string) {
 	t.Helper()
@@ -1052,9 +1059,9 @@ func seedUserWithOrg(t *testing.T, id, role, org, name string) {
 	t.Helper()
 
 	seedAll(t,
-		sqlStmt(insertUserIn, id, role, org),
 		sqlStmt("INSERT INTO orgs (id, kind, name, created_by, created_at) VALUES (?, 'standard', ?, ?, 1700000000)",
-			org, name, id))
+			org, name, id),
+		sqlStmt(insertUserIn, id, role, org))
 }
 
 // allAppScopes is every scope the App resource owns. Introspection reports only

@@ -168,9 +168,20 @@ func (d testDB) apply(path string) {
 		d.t.Fatalf("read %s: %v", path, err)
 	}
 
-	_, err = d.db.ExecContext(d.t.Context(), string(raw))
+	tx, err := d.db.BeginTx(d.t.Context(), nil)
 	if err != nil {
+		d.t.Fatalf("begin %s: %v", path, err)
+	}
+
+	_, err = tx.ExecContext(d.t.Context(), string(raw))
+	if err != nil {
+		_ = tx.Rollback()
 		d.t.Fatalf("apply %s: %v", path, err)
+	}
+
+	err = tx.Commit()
+	if err != nil {
+		d.t.Fatalf("commit %s: %v", path, err)
 	}
 }
 
@@ -454,14 +465,14 @@ const (
 	heldByAgent = "agent"
 	heldByUser  = "user"
 
-	insertGrantRow = "INSERT INTO oauth_grants_v4 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
+	insertGrantRow = "INSERT INTO oauth_grants (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
 		"redirect_uri, resource, scope, code_challenge, nonce, auth_time, granted_from) " +
 		"VALUES (?, 'oauth_grant', ?, ?, ?, ?, 'n', 'r', 'res', 's', ?, NULL, 1, ?)"
 
 	//nolint:gosec // SQL, not a credential
 	insertGrantSecret = "INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, 'oauth_grant', ?, ?, ?)"
 
-	countGrants = "SELECT count(*) FROM oauth_grants_v4"
+	countGrants = "SELECT count(*) FROM oauth_grants"
 )
 
 func ownedBy(grant store.GrantRequest) store.GrantRequest {
@@ -473,43 +484,54 @@ func ownedBy(grant store.GrantRequest) store.GrantRequest {
 func (d testDB) seedWorld() {
 	d.t.Helper()
 
-	d.seedAll(
+	legacy := d.count("SELECT count(*) FROM pragma_table_info('users') WHERE name = 'invitation_id'") > 0
+	statements := make([]store.Statement, 0, 8)
+	statements = append(statements,
 		store.Statement{
 			Query: "INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, 'invitation', ?, ?, ?)",
 			Args:  []any{sqInvitation, hashOf(40), farFuture.Unix(), now.Unix()},
 		},
-		store.Statement{
-			Query: "INSERT INTO invitations (id, kind, type) VALUES (?, 'invitation', 'member')",
-			Args:  []any{sqInvitation},
-		},
-		store.Statement{
-			Query: "INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) " +
-				"VALUES (?, ?, 'member', ?, ?, ?)",
-			Args: []any{sqOwner, hashOf(41), sqInvitation, now.Unix(), sqOrg},
-		},
-		store.Statement{
-			Query: "INSERT INTO orgs (id, kind, name, created_by, created_at) VALUES (?, 'standard', 'o', ?, ?)",
-			Args:  []any{sqOrg, sqOwner, now.Unix()},
-		},
+		store.Statement{Query: "INSERT INTO invitations (id, kind, type) VALUES (?, 'invitation', 'member')",
+			Args: []any{sqInvitation}},
+	)
+	statements = append(statements, seedWorldAccountStatements(legacy)...)
+	statements = append(statements,
 		store.Statement{
 			Query: "INSERT INTO credentials (id, credential_id, user_id, public_key, flags, metadata, created_at) " +
 				"VALUES (?, ?, ?, ?, 0, '{}', ?)",
 			Args: []any{sqCredential, hashOf(42), sqOwner, hashOf(43), now.Unix()},
 		},
+		store.Statement{Query: "INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, 'session', ?, ?, ?)",
+			Args: []any{grantSession, hashOf(44), farFuture.Unix(), now.Unix()}},
+		store.Statement{Query: "INSERT INTO sessions (id, kind, user_id, credential_id, granted_from) " +
+			"VALUES (?, 'session', ?, ?, ?)", Args: []any{grantSession, sqOwner, sqCredential, hashOf(45)}},
 		store.Statement{
-			Query: "INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, 'session', ?, ?, ?)",
-			Args:  []any{grantSession, hashOf(44), farFuture.Unix(), now.Unix()},
-		},
-		store.Statement{
-			Query: "INSERT INTO sessions (id, kind, user_id, credential_id, granted_from) " +
-				"VALUES (?, 'session', ?, ?, ?)",
-			Args: []any{grantSession, sqOwner, sqCredential, hashOf(45)},
-		},
-		store.Statement{
-			Query: "INSERT INTO agents (id, user_id, name, scopes, created_at) VALUES (?, ?, 'bot', 'mcp:read', ?)",
+			Query: `INSERT INTO agents (id, user_id, name, scopes, created_at) VALUES (?, ?, 'bot', '["mcp:read"]', ?)`,
 			Args:  []any{grantAgent, sqOwner, now.Unix()},
 		},
 	)
+
+	d.seedAll(statements...)
+}
+
+func seedWorldAccountStatements(legacy bool) []store.Statement {
+	org := store.Statement{
+		Query: "INSERT INTO orgs (id, kind, name, created_by, created_at) VALUES (?, 'standard', 'o', ?, ?)",
+		Args:  []any{sqOrg, sqOwner, now.Unix()},
+	}
+	if legacy {
+		return []store.Statement{
+			{Query: "INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) " +
+				"VALUES (?, ?, 'member', ?, ?, ?)", Args: []any{sqOwner, hashOf(41), sqInvitation, now.Unix(), sqOrg}},
+			org,
+		}
+	}
+
+	return []store.Statement{
+		org,
+		{Query: "INSERT INTO users (id, user_handle, role, created_at, org_id) VALUES (?, ?, 'member', ?, ?)",
+			Args: []any{sqOwner, hashOf(41), now.Unix(), sqOrg}},
+	}
 }
 
 func (d testDB) seedGrantSecret(id string, hash []byte) {
@@ -540,7 +562,7 @@ func TestGrantHeldByCheck(t *testing.T) {
 		{"a holder that is neither", "robot", grantAgent, oauthClient, "held_by IN"},
 		{"a holder in another case", "User", nil, oauthClient, "held_by IN"},
 		{"an empty holder", "", nil, oauthClient, "held_by IN"},
-		{"no holder", nil, grantAgent, oauthClient, "oauth_grants_v4.held_by"},
+		{"no holder", nil, grantAgent, oauthClient, "oauth_grants.held_by"},
 		{"an agent that does not exist", heldByAgent, sqOther, oauthClient, "FOREIGN KEY"},
 	}
 
@@ -595,7 +617,7 @@ func TestHeldByCheckIsTheMissingAgent(t *testing.T) {
 func TestSchemaHasNoTrustedList(t *testing.T) {
 	t.Parallel()
 
-	body := tableBody(t, migrations(t), "oauth_grants_v4")
+	body := tableBody(t, migrations(t), "oauth_grants")
 
 	for _, client := range audience.TrustedClients() {
 		if strings.Contains(body, client) {
@@ -893,7 +915,7 @@ func TestCreateGrantsOnTheRealSchema(t *testing.T) {
 
 		var agentID sql.NullString
 
-		err = db.db.QueryRowContext(t.Context(), "SELECT held_by, agent_id FROM oauth_grants_v4 WHERE id = ?", id).
+		err = db.db.QueryRowContext(t.Context(), "SELECT held_by, agent_id FROM oauth_grants WHERE id = ?", id).
 			Scan(&heldBy, &agentID)
 		if err != nil {
 			t.Fatalf("read %s: %v", id, err)
@@ -1297,8 +1319,8 @@ type exchangedCounts struct{ rows, secrets int }
 
 func (d testDB) exchanged() exchangedCounts {
 	return exchangedCounts{
-		rows: d.count("SELECT count(*) FROM oauth_access_tokens_v4 WHERE exchanged = 1"),
-		secrets: d.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens_v4 t ON t.id = s.id " +
+		rows: d.count("SELECT count(*) FROM oauth_access_tokens WHERE exchanged = 1"),
+		secrets: d.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens t ON t.id = s.id " +
 			"WHERE t.exchanged = 1"),
 	}
 }
@@ -1374,7 +1396,7 @@ func exchangeScenarios(t *testing.T) []exchangeScenario {
 		{"the App's MCP identifier alone is not the subject's", same, appMCP, nil, now, refused},
 		{"the App's origin alone is the subject's", same, appOrigin, nil, now, nil},
 		{"a token bound to the MCP identifier is a subject by either", same, app, func(_ *testing.T, w exchangeWorld) {
-			w.must("UPDATE oauth_access_tokens_v4 SET resource = ? WHERE exchanged = 0", oauthMCPResource)
+			w.must("UPDATE oauth_access_tokens SET resource = ? WHERE exchanged = 0", oauthMCPResource)
 		}, now, nil},
 		{"a token that does not exist", nobody, app, nil, now, refused},
 	}
@@ -1423,11 +1445,11 @@ func (d testDB) holdsWritten(before exchangedCounts, want int) {
 	}
 
 	if got := d.count("SELECT count(*) FROM secrets s WHERE s.kind = 'oauth_access' " +
-		"AND s.id NOT IN (SELECT id FROM oauth_access_tokens_v4)"); got != 0 {
-		d.t.Errorf("%d access token secrets have no row: a refusal must roll the secret back", got)
+		"AND s.id NOT IN (SELECT id FROM oauth_access_tokens)"); got != 0 {
+		d.t.Errorf("%d orphan oauth_access secrets", got)
 	}
 
-	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v4 WHERE exchanged = 0"); got != 2 {
+	if got := d.count("SELECT count(*) FROM oauth_access_tokens WHERE exchanged = 0"); got != 2 {
 		d.t.Errorf("%d primary tokens, want the 2 the grants began with", got)
 	}
 
@@ -1503,7 +1525,7 @@ func (d testDB) holdsResolution(t *testing.T, issued input.AccessToken, agent st
 		t.Errorf("resolved %+v, want the grant's user and agent and the exchange's scope", active)
 	}
 
-	if agent != "" && active.AgentScopes != "mcp:read" {
+	if agent != "" && active.AgentScopes != `["mcp:read"]` {
 		t.Errorf("agent scopes = %q, want the agent's row", active.AgentScopes)
 	}
 
@@ -1705,7 +1727,7 @@ func TestRevocationReachesExchangedTokens(t *testing.T) {
 func (d testDB) holdsExchangedSecretsRevoked() {
 	d.t.Helper()
 
-	if got := d.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens_v4 t ON t.id = s.id " +
+	if got := d.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens t ON t.id = s.id " +
 		"WHERE t.exchanged = 1 AND s.revoked_at IS NULL"); got != 0 {
 		d.t.Errorf("%d exchanged tokens' secrets were not revoked", got)
 	}
@@ -1781,7 +1803,7 @@ func TestRefreshLeavesExchangedTokensOnTheRealSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	before := world.count("SELECT count(*) FROM oauth_access_tokens_v4")
+	before := world.count("SELECT count(*) FROM oauth_access_tokens")
 	secretBefore := world.count("SELECT count(*) FROM secrets WHERE hash = ?", issued.Hash())
 	replaced := mustAccessToken(t, 70)
 
@@ -1812,7 +1834,7 @@ func TestRefreshLeavesExchangedTokensOnTheRealSchema(t *testing.T) {
 func (d testDB) holdsRowsAsTheyWere(before int, issued input.AccessToken, secretBefore int) {
 	d.t.Helper()
 
-	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v4"); got != before {
+	if got := d.count("SELECT count(*) FROM oauth_access_tokens"); got != before {
 		d.t.Errorf("%d access token rows, want the %d there were: a refresh adds and removes none", got, before)
 	}
 
@@ -1820,7 +1842,7 @@ func (d testDB) holdsRowsAsTheyWere(before int, issued input.AccessToken, secret
 		d.t.Error("the refresh changed the exchanged token's secret")
 	}
 
-	if got := d.count("SELECT count(*) FROM oauth_access_tokens_v4 WHERE grant_id = ? AND exchanged = 0",
+	if got := d.count("SELECT count(*) FROM oauth_access_tokens WHERE grant_id = ? AND exchanged = 0",
 		exAgentGrant); got != 1 {
 		d.t.Errorf("%d primary tokens for the grant, want 1", got)
 	}
@@ -1878,7 +1900,7 @@ func TestSupersessionReachesExchangedTokens(t *testing.T) {
 		t.Error("the supersession reached a grant of another client")
 	}
 
-	if got := world.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens_v4 t ON t.id = s.id " +
+	if got := world.count("SELECT count(*) FROM secrets s JOIN oauth_access_tokens t ON t.id = s.id " +
 		"WHERE t.grant_id = '" + exAgentGrant + "' AND s.revoked_at IS NULL"); got != 0 {
 		t.Errorf("%d tokens' secrets of the superseded grant are not revoked", got)
 	}
@@ -1979,9 +2001,9 @@ func TestDeletingAGrantDeletesItsExchangedTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	world.must("DELETE FROM oauth_grants_v4 WHERE id = ?", exAgentGrant)
+	world.must("DELETE FROM secrets WHERE id = ?", exAgentGrant)
 
-	if got := world.count("SELECT count(*) FROM oauth_access_tokens_v4 WHERE grant_id = ?", exAgentGrant); got != 0 {
+	if got := world.count("SELECT count(*) FROM oauth_access_tokens WHERE grant_id = ?", exAgentGrant); got != 0 {
 		t.Errorf("%d tokens of a deleted grant remain", got)
 	}
 
@@ -2038,7 +2060,7 @@ func TestResolveAPIAccessTokenByEitherAuthIdentifier(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			world.must("UPDATE oauth_access_tokens_v4 SET resource = ? WHERE exchanged = 1", tt.resource)
+			world.must("UPDATE oauth_access_tokens SET resource = ? WHERE exchanged = 1", tt.resource)
 
 			_, found, err := world.store().ResolveAPIAccessToken(t.Context(), issued, tt.asked(t), now)
 			if err != nil || found != tt.want {
@@ -2237,10 +2259,11 @@ func TestIntrospectedAgentAndItsListAreNullTogether(t *testing.T) {
 		wantList  string
 	}{
 		{name: "a grant the user holds", user: true, wantAgent: false, wantList: ""},
-		{name: "a grant an agent holds", wantAgent: true, wantList: "mcp:read"},
+		{name: "a grant an agent holds", wantAgent: true, wantList: `["mcp:read"]`},
 		{name: "an agent of an empty list", agentList: `[]`, wantAgent: true, wantList: `[]`},
-		{name: "an agent of a damaged list", agentList: `not json`, wantAgent: true, wantList: `not json`},
-		{name: "an agent of a null list text", agentList: `null`, wantAgent: true, wantList: `null`},
+		{name: "an agent of an array with unknown names",
+			agentList: `["unknown:scope"]`, wantAgent: true, wantList: `["unknown:scope"]`},
+		{name: "an agent of an array with non-string items", agentList: `[123]`, wantAgent: true, wantList: `[123]`},
 	}
 
 	for _, test := range tests {
@@ -2294,9 +2317,7 @@ func TestIntrospectedAppScopesAreTheAgentsRowNow(t *testing.T) {
 			want: []string{"pages:read", "pages:write", "pages:share", "pages:policy", "mcp:read", "mcp:write"}, agent: true},
 		{name: "some", list: `["mcp:write","pages:read"]`, want: []string{"pages:read", "mcp:write"}, agent: true},
 		{name: "none", list: `[]`, want: nil, agent: true},
-		{name: "damaged text", list: `not json`, want: nil, agent: true},
-		{name: "not an array", list: `{"pages:read":true}`, want: nil, agent: true},
-		{name: "a JSON null", list: `null`, want: nil, agent: true},
+		{name: "non-string items in the array", list: `[1,true,null]`, want: nil, agent: true},
 		{name: "names the app does not own", list: `["agent:read","nope","pages:read"]`,
 			want: []string{"pages:read"}, agent: true},
 		{name: "a repeated name", list: `["pages:read","pages:read"]`, want: []string{"pages:read"}, agent: true},

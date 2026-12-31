@@ -164,7 +164,7 @@ func userTools() []tool {
 		{
 			name: "list_users", title: "List users",
 			description: "List accounts, newest first, one page at a time, revoked ones included. Each has its " +
-				"role, the invitation it came from, its name, email and picture and whether it is active or revoked. When the " +
+				"role, name, email and picture and whether it is active or revoked. When the " +
 				"answer has a next member, pass it as cursor to read the following page.",
 			schema: json.RawMessage(`{"type":"object","properties":{` + limitProperty + `,` + cursorProperty +
 				`},"additionalProperties":false}`),
@@ -173,7 +173,7 @@ func userTools() []tool {
 		},
 		{
 			name: "get_user", title: "Get a user",
-			description: "Read one account: its role, the invitation it came from, its name, email and picture and " +
+			description: "Read one account: its role, name, email and picture and " +
 				"whether it is active or revoked. Pass the id \"me\" for the account of the credential making the call, " +
 				"which is how an administrator reads their own account.",
 			schema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string",` +

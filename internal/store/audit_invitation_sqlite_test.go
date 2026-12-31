@@ -98,7 +98,17 @@ func TestRecoverAccountRecordsInvitationAudit(t *testing.T) {
 	r.key.Audit = store.Audit{Type: store.EventAccountRecover}.ForUser(rcAda).Target(r.key.CredentialRowID)
 
 	checkErr(t, r.db.store().RecoverAccount(t.Context(), r.key), nil)
-	checkSingleInvitationEvent(t, r.db, store.EventAccountRecover, rcAda, rcInv(1), r.key.CredentialRowID, r.key.At.Unix())
+
+	got := r.db.events(store.EventAccountRecover)
+	if len(got) != 1 {
+		t.Fatalf("events = %+v, want 1 %s event", got, store.EventAccountRecover)
+	}
+
+	if got[0].user != rcAda || got[0].actor != "" || got[0].kind != store.KindRecovery ||
+		got[0].secretID != rcInv(1) || got[0].target != r.key.CredentialRowID || got[0].at != r.key.At.Unix() {
+		t.Errorf("%s event = %+v, want user=%s actor=NULL kind=%s secret_id=%s target=%s at=%d",
+			store.EventAccountRecover, got[0], rcAda, store.KindRecovery, rcInv(1), r.key.CredentialRowID, r.key.At.Unix())
+	}
 }
 
 func checkSingleInvitationEvent(t *testing.T, db testDB, typ, userID, secretID, targetID string, at int64) {

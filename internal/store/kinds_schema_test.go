@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/susu-dot-dev/authsu/internal/store"
@@ -13,62 +12,41 @@ import (
 // must remove only a secret of that kind. Like schema_test.go it reads the
 // migration's text; execution is checked by the e2e tests.
 
-// kindTables is every kind with the table holding its own row and the table whose
-// delete trigger removes its secret. D1 refuses triggers that nest too deep, so
-// an access token's secret is removed by its grant's trigger.
-func kindTables() []struct{ table, kind, trigger string } {
-	return []struct{ table, kind, trigger string }{
-		{table: tableInvitations, kind: store.KindInvitation, trigger: tableInvitations},
-		{table: "sessions", kind: store.KindSession, trigger: "sessions"},
-		{table: tableAPIKeys, kind: store.KindAPIKey, trigger: tableAPIKeys},
-		{table: tableOAuthGrants, kind: store.KindOAuthGrant, trigger: tableOAuthGrants},
-		{table: tableOAuthAccess, kind: store.KindOAuthAccess, trigger: tableOAuthGrants},
+// kindTables is every kind with the table holding its own row. Secret cleanup on owner deletes is handled by
+// BEFORE DELETE triggers on users, agents and credentials; oauth_grants keeps one AFTER DELETE trigger for
+// oauth_access_tokens so deleting a grant from secrets removes its access tokens' secrets too.
+func kindTables() []struct{ table, kind string } {
+	return []struct{ table, kind string }{
+		{table: tableInvitations, kind: store.KindInvitation},
+		{table: tableRecoveryTokens, kind: store.KindRecovery},
+		{table: "sessions", kind: store.KindSession},
+		{table: tableAPIKeys, kind: store.KindAPIKey},
+		{table: tableOAuthGrants, kind: store.KindOAuthGrant},
+		{table: tableOAuthAccess, kind: store.KindOAuthAccess},
 	}
 }
 
-// deleteTrigger is the text of the trigger on table that deletes the secrets of
-// the rows deleted with it, comments removed and whitespace collapsed.
-func deleteTrigger(table string) string {
-	head := `CREATE TRIGGER ` + table + `_delete_secret AFTER DELETE ON ` + table + ` BEGIN `
-	own := `DELETE FROM secrets WHERE id = OLD.id AND kind = '`
-
-	for _, test := range kindTables() {
-		if test.table != table {
-			continue
-		}
-
-		text := head + own + test.kind + `';`
-		if table == tableOAuthGrants {
-			text += ` DELETE FROM secrets WHERE kind = '` + store.KindOAuthAccess +
-				`' AND id IN (SELECT id FROM ` + tableOAuthAccess + ` WHERE grant_id = OLD.id);`
-		}
-
-		return text + ` END;`
-	}
-
-	panic("no kind for table " + table)
-}
-
-// tableOAuthGrants and tableOAuthAccess are the OAuth tables after migration
-// 0004_oauth_v2.sql; a table a later migration drops is not one (see
-// schemaAfterDrops).
 const (
-	tableInvitations = "invitations"
-	tableAPIKeys     = "api_keys"
-	tableOrgAdmins   = "org_admins"
-	tableOrgs        = "orgs"
-	tableUsers       = "users"
-	tableSecrets     = "secrets"
-	tableOAuthGrants = "oauth_grants_v4"
-	tableOAuthAccess = "oauth_access_tokens_v4"
+	tableInvitations    = "invitations"
+	tableRecoveryTokens = "recovery_tokens"
+	tableAPIKeys        = "api_keys"
+	tableAgents         = "agents"
+	tableApprovals      = "approvals"
+	tableCredentials    = "credentials"
+	tablePictures       = "pictures"
+	tableOrgAdmins      = "org_admins"
+	tableOrgs           = "orgs"
+	tableUsers          = "users"
+	tableSecrets        = "secrets"
+	tableOAuthGrants    = "oauth_grants"
+	tableOAuthAccess    = "oauth_access_tokens"
 )
-
-const maxDeleteTriggers = 4
 
 func tableBody(t *testing.T, text, table string) string {
 	t.Helper()
 
-	match := regexp.MustCompile(`CREATE TABLE ` + table + ` \((.*?) \);`).FindStringSubmatch(text)
+	match := regexp.MustCompile(`CREATE TABLE ` + table + ` \((.*?) \)(?: WITHOUT ROWID)?(?:, STRICT| STRICT)?;`).
+		FindStringSubmatch(text)
 	if match == nil {
 		t.Fatalf("no CREATE TABLE %s in the migrations", table)
 	}
@@ -77,8 +55,7 @@ func tableBody(t *testing.T, text, table string) string {
 }
 
 // TestKindsMatchTheMigration holds that each Go kind constant is the literal its
-// table fixes in DEFAULT and CHECK, the foreign key is on id and kind together,
-// and the delete trigger removes only a secret of that kind.
+// table fixes in DEFAULT and CHECK and that its foreign key is on id and kind together.
 func TestKindsMatchTheMigration(t *testing.T) {
 	t.Parallel()
 
@@ -99,15 +76,6 @@ func TestKindsMatchTheMigration(t *testing.T) {
 				MatchString(body) {
 				t.Errorf("%s is not bound to its secret by the id and the kind together:\n%s", test.table, body)
 			}
-
-			if !strings.Contains(text, deleteTrigger(test.trigger)) {
-				t.Errorf("no trigger %q in the migrations", deleteTrigger(test.trigger))
-			}
-
-			own := regexp.MustCompile(`CREATE TRIGGER ` + test.table + `_delete_secret`)
-			if test.table != test.trigger && own.MatchString(text) {
-				t.Errorf("%s has a trigger of its own, which is one more than D1 allows", test.table)
-			}
 		})
 	}
 }
@@ -124,10 +92,19 @@ func TestKindsAreTheOnlyOnes(t *testing.T) {
 		t.Errorf("%d tables are bound to a secret's kind, and %d are compared with a constant", len(bound), len(kindTables()))
 	}
 
-	triggers := regexp.MustCompile(`CREATE TRIGGER \w+_delete_secret AFTER DELETE ON`).FindAllString(text, -1)
-	if len(triggers) != maxDeleteTriggers {
-		t.Errorf("%d delete triggers, want %d: one for each kind but the access token, which has its grant's",
-			len(triggers), maxDeleteTriggers)
+	// Only oauth_grants keeps an AFTER DELETE trigger on a secret subtype; owner cleanup lives in BEFORE DELETE
+	// triggers on users, agents and credentials so DELETE FROM secrets never nears D1's trigger nesting limit.
+	afterSecretTriggers := regexp.MustCompile(`CREATE TRIGGER \w+ AFTER DELETE ON \w+ BEGIN DELETE FROM secrets`).
+		FindAllString(text, -1)
+	if len(afterSecretTriggers) != 1 {
+		t.Errorf("%d AFTER DELETE secret triggers, want 1 (oauth_grants_delete_access_secrets)", len(afterSecretTriggers))
+	}
+
+	for _, owner := range []string{tableCredentials, tableAgents, tableUsers} {
+		want := `CREATE TRIGGER ` + owner + `_before_delete_secrets BEFORE DELETE ON ` + owner
+		if !regexp.MustCompile(want).MatchString(text) {
+			t.Errorf("missing trigger %s", want)
+		}
 	}
 
 	seen := map[string]bool{}
@@ -148,7 +125,7 @@ func TestKindsAreTheOnlyOnes(t *testing.T) {
 
 // TestSecretSchemaShape holds the schema properties the store's SQL depends on
 // that no Go value can show: uniqueness, NOT NULL columns that fail a conditional
-// insert, and foreign keys that refuse deleting an invitation with accounts.
+// insert, and composite ownership foreign keys.
 func TestSecretSchemaShape(t *testing.T) {
 	t.Parallel()
 
@@ -159,23 +136,27 @@ func TestSecretSchemaShape(t *testing.T) {
 		pattern string
 	}{
 		{name: "a token's hash is unique", pattern: `CREATE TABLE secrets \(.*? hash BLOB NOT NULL UNIQUE CHECK`},
-		{name: "(id, kind) is a foreign key target", pattern: `CREATE TABLE secrets \(.*? UNIQUE \(id, kind\) \);`},
+		{name: "(id, kind) is a foreign key target", pattern: `CREATE TABLE secrets \(.*? UNIQUE \(id, kind\) \) STRICT;`},
 		{name: "every secret expires", pattern: `CREATE TABLE secrets \(.*? expires_at INTEGER NOT NULL,`},
 		{name: "revocation is a nullable time", pattern: `CREATE TABLE secrets \(.*? revoked_at INTEGER, created_at`},
 		{name: "a login challenge is used once", pattern: `granted_from BLOB NOT NULL UNIQUE CHECK`},
 		{name: "a session's account is NOT NULL: no account, no session",
 			pattern: `CREATE TABLE sessions \(.*? user_id TEXT NOT NULL REFERENCES users \(id\) ON DELETE CASCADE,`},
-		{name: "a session's passkey cascades",
-			pattern: `CREATE TABLE sessions \(.*? credential_id TEXT NOT NULL REFERENCES credentials \(id\) ON DELETE CASCADE,`},
+		{name: "a session's passkey belongs to its owner and cascades",
+			pattern: `CREATE TABLE sessions \(.*? FOREIGN KEY \(user_id, credential_id\) ` +
+				`REFERENCES credentials \(user_id, id\) ON DELETE CASCADE`},
 		{name: "a key's account is NOT NULL: no agent, no key",
 			pattern: `CREATE TABLE api_keys \(.*? user_id TEXT NOT NULL REFERENCES users \(id\) ON DELETE CASCADE,`},
-		{name: "a user's own key has no agent",
-			pattern: `CREATE TABLE api_keys \(.*? agent_id TEXT REFERENCES agents \(id\) ON DELETE CASCADE,`},
+		{name: "a key's agent belongs to its owner and cascades",
+			pattern: `CREATE TABLE api_keys \(.*? FOREIGN KEY \(user_id, agent_id\) ` +
+				`REFERENCES agents \(user_id, id\) ON DELETE CASCADE`},
 		{name: "a key's scope is required", pattern: `CREATE TABLE api_keys \(.*? scope TEXT NOT NULL CHECK`},
-		{name: "an invitation with accounts cannot be deleted",
-			pattern: `invitation_id TEXT NOT NULL REFERENCES invitations \(id\),`},
-		{name: "an invitation's creator may be gone",
-			pattern: `created_by TEXT REFERENCES users \(id\) ON DELETE SET NULL,`},
+		{name: "an invitation tracks its uses within its cap",
+			pattern: `CREATE TABLE invitations \(.*? uses INTEGER NOT NULL DEFAULT 0 ` +
+				`CHECK \(uses >= 0 AND uses <= num_invites\),`},
+		{name: "a recovery token belongs to its target user and cascades",
+			pattern: `CREATE TABLE recovery_tokens \(.*? target_user_id TEXT NOT NULL ` +
+				`REFERENCES users \(id\) ON DELETE CASCADE,`},
 	}
 
 	for _, test := range tests {

@@ -276,6 +276,9 @@ var mayDelete = map[string]string{
 	"deleteExpiredSandboxesQuery": "orgs",
 	"demoteMemberQuery":           "org_admins",
 
+	// Expired secrets are removed in bounded scheduled passes; subtype rows cascade from secrets.
+	"deleteExpiredSecretsQuery": "secrets",
+
 	// A pending profile mark is removed once its message was accepted by the queue; it is a to-do, not a record.
 	"ackProfileQuery": "profile_pending",
 
@@ -729,8 +732,20 @@ func operations(t *testing.T) map[string]func(*store.Store) {
 	maps.Copy(ops, pictureOperations(t))
 	maps.Copy(ops, recoveryOperations(t))
 	maps.Copy(ops, profilePendingOperations(t))
+	maps.Copy(ops, cleanupOperations())
 
 	return ops
+}
+
+func cleanupOperations() map[string]func(*store.Store) {
+	ctx := context.Background()
+	farthest := time.Unix(input.MaxSafeInteger, 0)
+
+	return map[string]func(*store.Store){
+		"DeleteExpiredSecrets": func(s *store.Store) {
+			_, _ = s.DeleteExpiredSecrets(ctx, farthest, 1<<30)
+		},
+	}
 }
 
 //nolint:funlen // one line per operation; splitting it would only scatter the table

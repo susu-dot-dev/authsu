@@ -117,18 +117,18 @@ func TestSchemaOrgs(t *testing.T) {
 		// Go owns the set of kinds, so an unknown kind is the code's to refuse.
 		{"a kind the schema has no rule for", standard(kind, "other"), false},
 		{"an empty kind", standard(kind, ""), true},
-		{"a kind of 64 characters", standard(kind, strings.Repeat("k", 64)), false},
-		{"a kind of 65 characters", standard(kind, strings.Repeat("k", 65)), true},
+		{"a kind of 128 bytes", standard(kind, strings.Repeat("k", 128)), false},
+		{"a kind of 129 bytes", standard(kind, strings.Repeat("k", 129)), true},
 		{"a kind that is a blob", standard(kind, []byte("standard")), true},
 		{"a kind in another case is not a standard organization", standard(kind, "STANDARD"), false},
-		{"a sandbox kind in another case has no expiry rule", sandbox(kind, "SANDBOX"), false},
+		{"a sandbox kind in another case cannot hold an expiry", sandbox(kind, "SANDBOX"), true},
 		{"no kind", standard(kind, nil), true},
 
-		{"a name of 1024 bytes", standard(name, strings.Repeat("a", 1024)), false},
-		{"a name of 1025 bytes", standard(name, strings.Repeat("a", 1025)), true},
-		{"a name of 256 four-byte characters", standard(name, strings.Repeat("😀", 256)), false},
-		{"a name of 257 four-byte characters", standard(name, strings.Repeat("😀", 257)), true},
-		{"a name of 513 two-byte characters", standard(name, strings.Repeat("é", 513)), true},
+		{"a name of 4096 bytes", standard(name, strings.Repeat("a", 4096)), false},
+		{"a name of 4097 bytes", standard(name, strings.Repeat("a", 4097)), true},
+		{"a name of 1024 four-byte characters", standard(name, strings.Repeat("😀", 1024)), false},
+		{"a name of 1025 four-byte characters", standard(name, strings.Repeat("😀", 1025)), true},
+		{"a name of 2049 two-byte characters", standard(name, strings.Repeat("é", 2049)), true},
 		{"a name of one byte", standard(name, "a"), false},
 		{"an empty name", standard(name, ""), true},
 		{"only a NUL as the name", standard(name, "\x00"), true},
@@ -141,7 +141,7 @@ func TestSchemaOrgs(t *testing.T) {
 		{"an id that is already used", standard(id, idN(famOrg, 2)), true},
 		{"an id that is a sandbox's too", sandbox(id, idN(famOrg, 2)), true},
 		{"no creator", standard(creator, nil), true},
-		{"a creator that is not an account", standard(creator, idMissing), true},
+		{"a creator id that is not a UUID", standard(creator, "not-a-uuid"), true},
 		{"no creation time", standard(created, nil), true},
 	}
 
@@ -153,23 +153,15 @@ func TestSchemaOrgs(t *testing.T) {
 		})
 	}
 
-	t.Run("an organization's creator cannot be deleted", func(t *testing.T) {
-		// created_by has no ON DELETE action: accounts are revoked, never deleted.
-		if !refused(t, "DELETE FROM users WHERE id = ?", idUserB) {
-			t.Error("deleting the creator of an organization was accepted")
-		}
-
-		err := inTx(t,
-			sqlStmt("DELETE FROM orgs WHERE created_by = ?", idUserB), sqlStmt("DELETE FROM users WHERE id = ?", idUserB))
-		if err != nil {
-			t.Errorf("deleting an account with the organizations it created was refused: %v", err)
-		}
+	t.Run("an organization survives deleting its creator (no circular FK)", func(t *testing.T) {
+		seed(t, "DELETE FROM users WHERE id = ?", idUserB)
+		expectCount(t, "orgs WHERE created_by = ?", "2", idUserB)
 	})
 }
 
 // TestSchemaUsersBelongOnlyToAStandardOrganization: users.org_id keys on the id and
 // the kind 'standard' together, so an account belongs to a standard organization and
-// nothing else. The key is deferred, so refusals are read from the transaction's violations.
+// nothing else.
 //
 //nolint:paralleltest // shares one database
 func TestSchemaUsersBelongOnlyToAStandardOrganization(t *testing.T) {
@@ -179,8 +171,8 @@ func TestSchemaUsersBelongOnlyToAStandardOrganization(t *testing.T) {
 
 	const join = "UPDATE users SET org_id = ? WHERE id = ?"
 
-	const born = "INSERT INTO users (id, user_handle, role, invitation_id, org_id, created_at) " +
-		"VALUES (?, randomblob(16), 'member', ?, ?, strftime('%s','now'))"
+	const born = "INSERT INTO users (id, user_handle, role, org_id, created_at) " +
+		"VALUES (?, randomblob(16), 'member', ?, strftime('%s','now'))"
 
 	tests := []struct {
 		name  string
@@ -198,15 +190,15 @@ func TestSchemaUsersBelongOnlyToAStandardOrganization(t *testing.T) {
 		{"an account cannot take a kind in another case", "UPDATE users SET org_kind = ? WHERE id = ?", []any{"STANDARD", idUserC}, true},
 		{"an account cannot have no kind", "UPDATE users SET org_kind = NULL WHERE id = ?", []any{idUserC}, true},
 		{"an account's kind may be restated", "UPDATE users SET org_kind = ? WHERE id = ?", []any{schemaKindStandard, idUserC}, false},
-		{"a new account may be born in a standard organization", born, []any{idN(famDeletion, 1), idInvitationA, idN(famOrg, 1)}, false},
-		{"a new account may not be born in a sandbox", born, []any{idN(famDeletion, 1), idInvitationA, idN(famSandbox, 1)}, true},
-		{"a new account may not be born in an organization that does not exist", born, []any{idN(famDeletion, 1), idInvitationA, idMissing}, true},
-		{"a new account may not be born with no organization", born, []any{idN(famDeletion, 1), idInvitationA, nil}, true},
+		{"a new account may be born in a standard organization", born, []any{idN(famDeletion, 1), idN(famOrg, 1)}, false},
+		{"a new account may not be born in a sandbox", born, []any{idN(famDeletion, 1), idN(famSandbox, 1)}, true},
+		{"a new account may not be born in an organization that does not exist", born, []any{idN(famDeletion, 1), idMissing}, true},
+		{"a new account may not be born with no organization", born, []any{idN(famDeletion, 1), nil}, true},
 		{
 			"a new account may not be born with no organization given",
-			"INSERT INTO users (id, user_handle, role, invitation_id, created_at) " +
-				"VALUES (?, randomblob(16), 'member', ?, strftime('%s','now'))",
-			[]any{idN(famDeletion, 1), idInvitationA}, true,
+			"INSERT INTO users (id, user_handle, role, created_at) " +
+				"VALUES (?, randomblob(16), 'member', strftime('%s','now'))",
+			[]any{idN(famDeletion, 1)}, true,
 		},
 	}
 
@@ -230,25 +222,25 @@ func TestSchemaUsersBelongOnlyToAStandardOrganization(t *testing.T) {
 
 	idNew, idOwn := idN(famDeletion, 2), idN(famOrg, 3)
 
-	t.Run("an account and its own organization are accepted in one transaction", func(t *testing.T) {
-		err := inTx(t, sqlStmt(born, idNew, idInvitationA, idOwn), sqlStmt(personal, idOwn, idNew))
+	t.Run("an organization and its account are accepted in one transaction", func(t *testing.T) {
+		err := inTx(t, sqlStmt(personal, idOwn, idNew), sqlStmt(born, idNew, idOwn))
 		if err != nil {
-			t.Errorf("the account and its organization were refused: %v", err)
+			t.Errorf("the organization and its account were refused: %v", err)
 		}
 
 		expectCount(t, "users WHERE id = ? AND org_id = ?", "1", idNew, idOwn)
 	})
 
-	t.Run("an organization cannot be written before its creator", func(t *testing.T) {
-		err := inTx(t, sqlStmt(personal, idN(famOrg, 4), idN(famDeletion, 3)),
-			sqlStmt(born, idN(famDeletion, 3), idInvitationA, idN(famOrg, 4)))
+	t.Run("an account cannot be written before its organization", func(t *testing.T) {
+		err := inTx(t, sqlStmt(born, idN(famDeletion, 3), idN(famOrg, 4)),
+			sqlStmt(personal, idN(famOrg, 4), idN(famDeletion, 3)))
 		if !isForeignKeyError(err) {
-			t.Errorf("an organization written before its creator returned %v, want a foreign-key constraint", err)
+			t.Errorf("an account written before its organization returned %v, want a foreign-key constraint", err)
 		}
 	})
 
-	t.Run("an account whose organization is never written is refused at the commit", func(t *testing.T) {
-		err := inTx(t, sqlStmt(born, idN(famDeletion, 4), idInvitationA, idN(famOrg, 5)))
+	t.Run("an account whose organization is never written is refused", func(t *testing.T) {
+		err := inTx(t, sqlStmt(born, idN(famDeletion, 4), idN(famOrg, 5)))
 		if !isForeignKeyError(err) {
 			t.Errorf("committing an account without its organization returned %v, want a foreign-key constraint", err)
 		}
@@ -428,8 +420,8 @@ func TestSchemaInvitationOrgs(t *testing.T) {
 		{"no kind", with(map[int]any{kind: nil}), true},
 		{"no organization", with(map[int]any{org: nil}), true},
 
-		{"a role of 64 characters", with(map[int]any{role: strings.Repeat("r", 64)}), false},
-		{"a role of 65 characters", with(map[int]any{role: strings.Repeat("r", 65)}), true},
+		{"a role of 128 bytes", with(map[int]any{role: strings.Repeat("r", 128)}), false},
+		{"a role of 129 bytes", with(map[int]any{role: strings.Repeat("r", 129)}), true},
 		{"an admin role", with(map[int]any{role: "admin"}), false},
 		{"a role the code does not know", with(map[int]any{role: "owner"}), false},
 		{"an empty role", with(map[int]any{role: ""}), true},
@@ -525,19 +517,7 @@ func TestSchemaOrgDeletion(t *testing.T) {
 		expectCount(t, "secrets WHERE id = ?", "1", idInvitationB)
 	})
 
-	t.Run("deleting an invitation deletes what it names and not the organization", func(t *testing.T) {
-		world(t)
-		names(t, idInvitationB)
-
-		seed(t, "DELETE FROM invitations WHERE id = ?", idInvitationB)
-
-		expectCount(t, "invitation_orgs", "0")
-		expectCount(t, "orgs WHERE id = ?", "1", idN(famOrg, 1))
-		expectCount(t, "secrets WHERE id = ?", "0", idInvitationB)
-		expectNoOrphanSecrets(t)
-	})
-
-	t.Run("deleting an invitation's secret deletes what it names too", func(t *testing.T) {
+	t.Run("deleting an invitation's secret deletes what it names and not the organization", func(t *testing.T) {
 		world(t)
 		names(t, idInvitationB)
 
@@ -547,17 +527,6 @@ func TestSchemaOrgDeletion(t *testing.T) {
 		expectCount(t, "invitation_orgs", "0")
 		expectCount(t, "orgs WHERE id = ?", "1", idN(famOrg, 1))
 		expectNoOrphanSecrets(t)
-	})
-
-	t.Run("an invitation that has accounts keeps what it names and cannot be deleted", func(t *testing.T) {
-		world(t)
-		names(t, idInvitationA)
-
-		if !refused(t, "DELETE FROM invitations WHERE id = ?", idInvitationA) {
-			t.Error("deleting an invitation with accounts was accepted")
-		}
-
-		expectCount(t, "invitation_orgs", "1")
 	})
 
 	t.Run("deleting a member account leaves the organization and its other administrators", func(t *testing.T) {
@@ -649,8 +618,8 @@ func TestSchemaDeletingASandbox(t *testing.T) {
 		for _, id := range gone {
 			expectCount(t, "secrets WHERE id = ?", "0", id)
 			expectCount(t, "agents WHERE id = ?", "0", id)
-			expectCount(t, "oauth_grants_v4 WHERE id = ?", "0", id)
-			expectCount(t, "oauth_access_tokens_v4 WHERE id = ?", "0", id)
+			expectCount(t, "oauth_grants WHERE id = ?", "0", id)
+			expectCount(t, "oauth_access_tokens WHERE id = ?", "0", id)
 			expectCount(t, "api_keys WHERE id = ?", "0", id)
 		}
 
@@ -664,8 +633,8 @@ func TestSchemaDeletingASandbox(t *testing.T) {
 
 		expectCount(t, "agents WHERE id IN (?, ?, ?)", "3", idN(famAgent, 3), idN(famAgent, 4), idN(famAgent, 5))
 		expectCount(t, "agent_labels WHERE agent_id IN (?, ?, ?)", "6", idN(famAgent, 3), idN(famAgent, 4), idN(famAgent, 5))
-		expectCount(t, "oauth_grants_v4", "3")
-		expectCount(t, "oauth_access_tokens_v4", "3")
+		expectCount(t, "oauth_grants", "3")
+		expectCount(t, "oauth_access_tokens", "3")
 		expectCount(t, "api_keys", "4")
 
 		expectCount(t, "users WHERE id = ?", "1", idUserB)

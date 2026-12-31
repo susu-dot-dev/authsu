@@ -41,16 +41,16 @@ func orgSchemaBounds(t *testing.T) []bound {
 
 	return []bound{
 		{name: "orgs.name bytes",
-			pattern: `CREATE TABLE orgs \(.*? name TEXT NOT NULL CHECK \(typeof\(name\) = 'text' ` +
-				`AND instr\(name, char\(0\)\) = 0 AND length\(cast\(name AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
+			pattern: `CREATE TABLE orgs \(.*? name TEXT NOT NULL CHECK \(instr\(name, char\(0\)\) = 0 ` +
+				`AND length\(cast\(name AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
 			lowest: 1, highest: len(orgWorstName(t).String()), exact: false},
 		{name: "orgs.kind length",
-			pattern: `CREATE TABLE orgs \(.*? kind TEXT NOT NULL CHECK \(typeof\(kind\) = 'text' ` +
-				`AND length\(kind\) BETWEEN (\d+) AND (\d+)\)`,
+			pattern: `CREATE TABLE orgs \(.*? kind TEXT NOT NULL CHECK \(instr\(kind, char\(0\)\) = 0 ` +
+				`AND length\(cast\(kind AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
 			lowest: lowestKind, highest: highestKind, exact: false},
 		{name: "invitation_orgs.role length",
-			pattern: `CREATE TABLE invitation_orgs \(.*? role TEXT NOT NULL CHECK \(typeof\(role\) = 'text' ` +
-				`AND length\(role\) BETWEEN (\d+) AND (\d+)\)`,
+			pattern: `CREATE TABLE invitation_orgs \(.*? role TEXT NOT NULL CHECK \(instr\(role, char\(0\)\) = 0 ` +
+				`AND length\(cast\(role AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
 			lowest: lowestRole, highest: highestRole, exact: false},
 	}
 }
@@ -112,10 +112,8 @@ func TestOrgKindsMatchTheMigration(t *testing.T) {
 		{"an invitation names only a standard organization",
 			`CREATE TABLE invitation_orgs \(.*? kind TEXT NOT NULL DEFAULT '` + store.OrgKindStandard +
 				`' CHECK \(kind = '` + store.OrgKindStandard + `'\)`},
-		{"a sandbox expires",
-			`CHECK \(kind <> '` + store.OrgKindSandbox + `' OR expires_at IS NOT NULL\)`},
-		{"a standard organization does not expire",
-			`CHECK \(kind <> '` + store.OrgKindStandard + `' OR expires_at IS NULL\)`},
+		{"a sandbox expires and a standard organization does not",
+			`CHECK \(\(kind = '` + store.OrgKindSandbox + `'\) = \(expires_at IS NOT NULL\)\)`},
 	}
 
 	for _, test := range tests {
@@ -145,38 +143,39 @@ func TestOrgSchemaShape(t *testing.T) {
 		name    string
 		pattern string
 	}{
-		{"an organization's kind and id are a foreign key target", `CREATE TABLE orgs \(.*? UNIQUE \(id, kind\) \);`},
-		{"an organization's creator is required and is never deleted",
-			`CREATE TABLE orgs \(.*? created_by TEXT NOT NULL REFERENCES users \(id\),`},
-		{"a user's membership is on the id and the kind, with no ON DELETE action",
-			`FOREIGN KEY \(org_id, org_kind\) REFERENCES orgs \(id, kind\) DEFERRABLE INITIALLY DEFERRED \);`},
+		{"an organization's kind and id are a foreign key target", `CREATE TABLE orgs \(.*? UNIQUE \(id, kind\),`},
+		{"an organization's creator is a validated provenance id with no circular FK",
+			`CREATE TABLE orgs \(.*? created_by TEXT NOT NULL CHECK`},
+		{"a user's membership is on the id and the kind, immediate with no ON DELETE action",
+			`FOREIGN KEY \(org_id, org_kind\) REFERENCES orgs \(id, kind\),`},
 		{"a user belongs to one", `org_id TEXT NOT NULL, org_kind TEXT NOT NULL`},
 		{"an agent's sandbox is on the id and the kind and cascades",
 			`FOREIGN KEY \(sandbox_id, sandbox_kind\) REFERENCES orgs \(id, kind\) ON DELETE CASCADE`},
 		{"an agent may belong to none", `sandbox_id TEXT, sandbox_kind TEXT NOT NULL`},
 		{"an administrator is one row per user and organization",
-			`CREATE TABLE org_admins \(.*? PRIMARY KEY \(org_id, user_id\) \) WITHOUT ROWID;`},
+			`CREATE TABLE org_admins \(.*? PRIMARY KEY \(org_id, user_id\) \) WITHOUT ROWID, STRICT;`},
 		{"an administrator row dies with its organization",
 			`CREATE TABLE org_admins \( org_id TEXT NOT NULL REFERENCES orgs \(id\) ON DELETE CASCADE,`},
 		{"an administrator row dies with its user",
 			`user_id TEXT NOT NULL REFERENCES users \(id\) ON DELETE CASCADE, created_at`},
 		// SQLite lets a bare TEXT PRIMARY KEY hold NULL, so NOT NULL is spelled out.
 		{"an invitation names at most one organization, which goes with the invitation",
-			`CREATE TABLE invitation_orgs \( invitation_id TEXT NOT NULL PRIMARY KEY ` +
+			`CREATE TABLE invitation_orgs \( invitation_id TEXT PRIMARY KEY NOT NULL ` +
 				`REFERENCES invitations \(id\) ON DELETE CASCADE,`},
 		{"the organization an invitation names is on the id and the kind, with no ON DELETE action",
-			`CREATE TABLE invitation_orgs \(.*? FOREIGN KEY \(org_id, kind\) REFERENCES orgs \(id, kind\) \);`},
+			`CREATE TABLE invitation_orgs \(.*? FOREIGN KEY \(org_id, kind\) REFERENCES orgs \(id, kind\) \) STRICT;`},
 		{"the organization an invitation names is required",
 			`CREATE TABLE invitation_orgs \(.*? org_id TEXT NOT NULL, kind TEXT`},
 
 		{"the members of an organization are indexed in the order they are listed",
 			`CREATE INDEX users_org_id ON users \(org_id, id\);`},
 		{"the agents of a sandbox are indexed",
-			`CREATE INDEX agents_sandbox_id ON agents \(sandbox_id\) WHERE sandbox_id IS NOT NULL;`},
+			`CREATE INDEX agents_sandbox_id ON agents \(sandbox_id, id\) WHERE sandbox_id IS NOT NULL;`},
 		{"the sandbox limit is indexed",
 			`CREATE INDEX orgs_created_by ON orgs \(created_by, kind, expires_at\);`},
 		{"expired sandboxes are indexed for scheduled cleanup",
-			`CREATE INDEX orgs_sandbox_expires_at ON orgs \(expires_at, id\) WHERE expires_at IS NOT NULL;`},
+			`CREATE INDEX orgs_sandbox_expires_at ON orgs \(expires_at, id\) ` +
+				`WHERE kind = 'sandbox' AND expires_at IS NOT NULL;`},
 		{"the administrators of a user are indexed", `CREATE INDEX org_admins_user_id ON org_admins \(user_id\);`},
 	}
 

@@ -318,7 +318,7 @@ func TestRevokeMember(t *testing.T) {
 		{name: "the last platform administrator", out: refused(1, 1, 1), err: store.ErrLastAdmin},
 		{name: "a refusal nobody explains", out: refused(0, 1, 1), defect: true},
 		{name: "a defective account row",
-			out: revokeBatch(standing(0, nil, 0, 1, 1), with(activeUserRow(), 7, "now")), defect: true},
+			out: revokeBatch(standing(0, nil, 0, 1, 1), with(activeUserRow(), 6, "now")), defect: true},
 	}, store.CodeMemberRevokeRejected, revoking(targetID))
 
 	t.Run("the operation is the one of its failures", func(t *testing.T) {

@@ -177,7 +177,7 @@ func TestAnAgentKeyReadsItsAgentsScopesLive(t *testing.T) {
 		{"narrowed to read only", `["agent:read"]`, http.StatusOK, http.StatusForbidden, "insufficient_scope"},
 		{"narrowed to create only", `["agent:create"]`, http.StatusForbidden, http.StatusCreated, ""},
 		{"narrowed to nothing", `[]`, http.StatusForbidden, http.StatusForbidden, "insufficient_scope"},
-		{"damaged list grants nothing", `not json`, http.StatusForbidden, http.StatusForbidden, "insufficient_scope"},
+		{"damaged list grants nothing", `[123]`, http.StatusForbidden, http.StatusForbidden, "insufficient_scope"},
 		{"widened beyond the key: the key still bounds it", `["agent:read","agent:create","agent:update"]`,
 			http.StatusOK, http.StatusCreated, ""},
 	}

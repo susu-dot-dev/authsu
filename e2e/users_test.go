@@ -31,15 +31,14 @@ const (
 
 // usrView is the JSON an account is served as.
 type usrView struct {
-	ID           string `json:"id"`
-	Role         string `json:"role"`
-	InvitationID string `json:"invitationId"`
-	Name         string `json:"name,omitempty"`
-	Email        string `json:"email,omitempty"`
-	Picture      string `json:"picture,omitempty"`
-	Status       string `json:"status"`
-	RevokedAt    *int64 `json:"revokedAt"`
-	CreatedAt    int64  `json:"createdAt"`
+	ID        string `json:"id"`
+	Role      string `json:"role"`
+	Name      string `json:"name,omitempty"`
+	Email     string `json:"email,omitempty"`
+	Picture   string `json:"picture,omitempty"`
+	Status    string `json:"status"`
+	RevokedAt *int64 `json:"revokedAt"`
+	CreatedAt int64  `json:"createdAt"`
 }
 
 func usrDecode(t *testing.T, body string, out any) {
@@ -186,8 +185,12 @@ func TestUserRoleSpellingsAreNotAdmin(t *testing.T) {
 	token := login(t, admin)
 
 	roles := []string{
-		"Admin", "ADMIN", "admin ", " admin", "admin\n", "admin\x00", "admin\u200b", "аdmin", // Cyrillic a
+		"Admin", "ADMIN", "admin ", " admin", "admin\n", "admin\u200b", "аdmin", // Cyrillic a
 		"administrator", "root", "e2e_member", "member", "user", "e2e_none", "adm", "admin:admin", "default:admin",
+	}
+
+	if !refused(t, "UPDATE users SET role = ? WHERE id = ?", "admin\x00", admin.userID) {
+		t.Error("users.role accepted a NUL byte")
 	}
 
 	for _, role := range roles {
@@ -220,8 +223,6 @@ func TestUserListShape(t *testing.T) {
 	admin := newAdmin(t)
 	token := login(t, admin)
 
-	invitation := scalar(t, "SELECT id FROM invitations")
-
 	handles := map[string][]byte{}
 
 	rows := []struct {
@@ -237,8 +238,8 @@ func TestUserListShape(t *testing.T) {
 		handle := randomBytes(16)
 		handles[r.id] = handle
 
-		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, name, revoked_at, created_at) "+
-			"VALUES (?, ?, 'e2e_none', ?, 'seeded', ?, ?)", r.id, handle, invitation, r.revoked, r.created)
+		seedAccount(t, "INSERT INTO users (id, user_handle, role, name, revoked_at, created_at) "+
+			"VALUES (?, ?, 'e2e_none', 'seeded', ?, ?)", r.id, handle, r.revoked, r.created)
 	}
 
 	got := get(t, pathUser+"?limit=100", token)
@@ -285,7 +286,7 @@ func TestUserListShape(t *testing.T) {
 
 		// A seeded account has a name and no email or picture, and an account omits what it lacks rather than serving it empty.
 		// The administrator registered through the real flow, so it has email and a default monogram picture.
-		want := []string{"createdAt", "id", "invitationId", "name", "role", "status"}
+		want := []string{"createdAt", "id", "name", "role", "status"}
 		if string(item["revokedAt"]) != "" {
 			want = append(want, "revokedAt")
 		}
@@ -340,7 +341,7 @@ func TestUserListShape(t *testing.T) {
 			t.Errorf("%s status = %s, want %s (revoked_at %v)", r.id, view.Status, wantStatus, r.revoked)
 		}
 
-		if view.InvitationID != invitation || view.Role != "e2e_none" || view.CreatedAt != r.created {
+		if view.Role != "e2e_none" || view.CreatedAt != r.created {
 			t.Errorf("%s = %+v", r.id, view)
 		}
 	}
@@ -360,7 +361,7 @@ func TestUserGet(t *testing.T) {
 	t.Run("active admin", func(t *testing.T) {
 		view := usrOne(t, token, admin.userID)
 		if view.Role != roleAdmin || view.Status != usrActive || view.RevokedAt != nil ||
-			view.Name != "Admin" || view.Email != testEmail || view.InvitationID == "" {
+			view.Name != "Admin" || view.Email != testEmail {
 			t.Errorf("view = %+v", view)
 		}
 	})
@@ -516,11 +517,9 @@ func TestUserListLarge(t *testing.T) {
 
 	const n = 300
 
-	invitation := scalar(t, "SELECT id FROM invitations")
-
 	for i := range n {
-		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at) "+
-			"VALUES (?, randomblob(16), 'e2e_none', ?, ?, ?)", idN("0c30", i+1), invitation,
+		seedAccount(t, "INSERT INTO users (id, user_handle, role, name, created_at) "+
+			"VALUES (?, randomblob(16), 'e2e_none', ?, ?)", idN("0c30", i+1),
 			strings.Repeat("<", 128), 1000+i)
 	}
 
@@ -569,13 +568,11 @@ func TestUserListPaging(t *testing.T) {
 	admin := newAdmin(t)
 	token := login(t, admin)
 
-	invitation := scalar(t, "SELECT id FROM invitations")
-
 	const n = 7
 
 	for i := range n {
-		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at) "+
-			"VALUES (?, randomblob(16), 'e2e_none', ?, '', ?)", idN("0c40", i+1), invitation, 1000)
+		seedAccount(t, "INSERT INTO users (id, user_handle, role, name, created_at) "+
+			"VALUES (?, randomblob(16), 'e2e_none', '', ?)", idN("0c40", i+1), 1000)
 	}
 
 	everyone := usrList(t, token)
@@ -637,8 +634,8 @@ func TestUserListPaging(t *testing.T) {
 	t.Run("an account made after the first page does not move the second", func(t *testing.T) {
 		first := usrListPage(t, token, "?limit=3")
 
-		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, name, created_at) "+
-			"VALUES (?, randomblob(16), 'e2e_none', ?, '', ?)", idN("ffff", 1), invitation, 1)
+		seedAccount(t, "INSERT INTO users (id, user_handle, role, name, created_at) "+
+			"VALUES (?, randomblob(16), 'e2e_none', '', ?)", idN("ffff", 1), 1)
 
 		second := usrListPage(t, token, "?limit=3&cursor="+first.Next)
 
@@ -993,9 +990,6 @@ func TestUserConcurrentRevokesOfOneMember(t *testing.T) {
 	token := login(t, newAdmin(t))
 
 	for round := range 4 {
-		seed(t, "DELETE FROM api_keys WHERE user_id = ?", idUserB)
-		seed(t, "DELETE FROM sessions WHERE user_id = ?", idUserB)
-		seed(t, "DELETE FROM agents WHERE user_id = ?", idUserB)
 		deleteAccount(t, idUserB)
 		seedUser(t, idUserB, roleMember)
 		usrSeedKeys(t, "0c80", idUserB)
@@ -1032,10 +1026,11 @@ func TestUserRevokeKeepsTheInvitationUseCount(t *testing.T) {
 	token := login(t, admin)
 
 	invSeedAt(t, idInvitationA, 2, 1000, nil, nil)
-	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, created_at) "+
-		"VALUES (?, randomblob(16), 'e2e_none', ?, 1000)", idUserB, idInvitationA)
-	seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, created_at) "+
-		"VALUES (?, randomblob(16), 'e2e_none', ?, 1000)", idUserC, idInvitationA)
+	seedAccount(t, "INSERT INTO users (id, user_handle, role, created_at) "+
+		"VALUES (?, randomblob(16), 'e2e_none', 1000)", idUserB)
+	seedAccount(t, "INSERT INTO users (id, user_handle, role, created_at) "+
+		"VALUES (?, randomblob(16), 'e2e_none', 1000)", idUserC)
+	seed(t, "UPDATE invitations SET uses = 2 WHERE id = ?", idInvitationA)
 
 	before := invFind(t, token, idInvitationA)
 	if before.Uses != 2 || before.Status != invStatusExhausted {

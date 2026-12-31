@@ -47,8 +47,6 @@ const (
 	otherID = "01890000-0000-7000-8000-0000000000cc"
 	// approvalID is the approval the routes find approved.
 	approvalID = "01890000-0000-7000-8000-0000000000ee"
-	// invitationID is the invitation every account came from.
-	invitationID = "01890000-0000-7000-8000-0000000000bb"
 
 	nameAda = "Ada"
 
@@ -503,13 +501,13 @@ func routeNamed(name string) route {
 
 func userRow(id string) store.User {
 	return store.User{
-		ID: id, Role: roleMember, InvitationID: invitationID, Name: nameAda,
+		ID: id, Role: roleMember, Name: nameAda,
 		RevokedAt: nil, CreatedAt: 1_700_000_000,
 	}
 }
 
 func userJSON(id, role, _, status string, revoked *int64, created string) string {
-	out := `{"id":"` + id + `","role":"` + role + `","invitationId":"` + invitationID +
+	out := `{"id":"` + id + `","role":"` + role +
 		`","name":"` + nameAda + `","status":"` + status + `"`
 
 	if revoked != nil {
@@ -650,7 +648,7 @@ func wantNoHandle(t *testing.T, body string) {
 func wantViewMembers(t *testing.T, view json.RawMessage) {
 	t.Helper()
 
-	allowed := []string{"id", "role", "invitationId", "name", "email", "picture", "status", "revokedAt", "createdAt"}
+	allowed := []string{"id", "role", "name", "email", "picture", "status", "revokedAt", "createdAt"}
 
 	var members map[string]json.RawMessage
 

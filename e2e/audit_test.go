@@ -92,7 +92,7 @@ func TestAuditLoginIsRecordedWithTheSession(t *testing.T) {
 	expectCleanClientFacts(t)
 
 	// Registration is its own event, in the new account's history, naming the invitation it spent.
-	invitationID := scalar(t, "SELECT invitation_id FROM users WHERE id = ?", admin.userID)
+	invitationID := scalar(t, "SELECT id FROM invitations WHERE type = 'first_run'")
 
 	reg := auditEvents(t, "account.register")
 	if len(reg) != 1 || !strings.HasPrefix(reg[0], admin.userID+"||invitation|"+admin.userID+"|") {

@@ -15,7 +15,7 @@ import (
 // The schema bounds of a credential, which the recovery insert shares with registration.
 const (
 	rcMaxCredentialID = 1023
-	rcMaxPublicKey    = 1024
+	rcMaxPublicKey    = 16384
 )
 
 // rcWorstTransports is the longest transport list webauthn allows, of the longest entries, made of characters JSON
@@ -86,7 +86,7 @@ func TestRecoverAccountAtTheSchemaBounds(t *testing.T) {
 
 			rcHoldsUntouched(t, r, before)
 
-			if r.db.count("SELECT count(*) FROM invitations WHERE id = ? AND redeemed_at IS NULL", rcInv(1)) != 1 {
+			if r.db.count("SELECT count(*) FROM recovery_tokens WHERE id = ? AND redeemed_at IS NULL", rcInv(1)) != 1 {
 				t.Error("a refused redeem used the recovery up")
 			}
 		})
@@ -147,7 +147,7 @@ func TestRecoverAccountIsOnceUnderARace(t *testing.T) {
 	}
 
 	if r.db.count("SELECT count(*) FROM credentials WHERE user_id = ?", rcAda) != 1 ||
-		r.db.count("SELECT count(*) FROM invitations WHERE id = ? AND redeemed_at IS NOT NULL", rcInv(1)) != 1 ||
+		r.db.count("SELECT count(*) FROM recovery_tokens WHERE id = ? AND redeemed_at IS NOT NULL", rcInv(1)) != 1 ||
 		len(r.db.events(store.EventAccountRecover)) != 1 {
 		t.Errorf("after the race: %s, want one passkey, one redemption and one event", rcState(r.db))
 	}
@@ -175,10 +175,10 @@ func TestCreatingRecoveriesLeavesOneOpenUnderARace(t *testing.T) {
 
 	wait.Wait()
 
-	open := db.count("SELECT count(*) FROM invitations i JOIN secrets s ON s.id = i.id AND s.kind = i.kind "+
-		"WHERE i.target_user_id = ? AND i.redeemed_at IS NULL AND s.revoked_at IS NULL", rcAda)
+	open := db.count("SELECT count(*) FROM recovery_tokens r JOIN secrets s ON s.id = r.id AND s.kind = r.kind "+
+		"WHERE r.target_user_id = ? AND r.redeemed_at IS NULL AND s.revoked_at IS NULL", rcAda)
 
-	if open != 1 || db.count("SELECT count(*) FROM invitations WHERE target_user_id = ?", rcAda) != racers {
+	if open != 1 || db.count("SELECT count(*) FROM recovery_tokens WHERE target_user_id = ?", rcAda) != racers {
 		t.Errorf("%d open recoveries, want 1 of %d created", open, racers)
 	}
 }

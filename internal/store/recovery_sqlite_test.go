@@ -55,9 +55,9 @@ func rcSeed(db testDB) {
 		name := "N " + id[len(id)-4:]
 
 		return store.Statement{
-			Query: "INSERT INTO users (id, user_handle, role, invitation_id, name, email, revoked_at, created_at, org_id) " +
-				"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			Args: []any{id, hashOf(seed), role, rcRegistered, name, email, revoked, now.Unix(), rcOrg},
+			Query: "INSERT INTO users (id, user_handle, role, name, email, revoked_at, created_at, org_id) " +
+				"VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+			Args: []any{id, hashOf(seed), role, name, email, revoked, now.Unix(), rcOrg},
 		}
 	}
 
@@ -66,9 +66,9 @@ func rcSeed(db testDB) {
 			Args: []any{rcRegistered, hashOf(1), farFuture.Unix(), now.Unix()}},
 		{Query: "INSERT INTO invitations (id, kind, type, num_invites) VALUES (?, 'invitation', 'member', 10)",
 			Args: []any{rcRegistered}},
-		user(rcCreator, "admin", "creator@example.test", nil, 2),
 		{Query: "INSERT INTO orgs (id, kind, name, created_by, created_at) VALUES (?, 'standard', 'o', ?, ?)",
 			Args: []any{rcOrg, rcCreator, now.Unix()}},
+		user(rcCreator, "admin", "creator@example.test", nil, 2),
 		user(rcAda, "member", rcAdaEmail, nil, 3),
 		user(rcBob, "member", "bob@example.test", nil, 4),
 		user(rcRoot, "admin", "root@example.test", nil, 5),
@@ -125,10 +125,12 @@ func rcNewRecovery(t *testing.T, n int, target string, seed byte) store.NewRecov
 func rcState(db testDB) string {
 	db.t.Helper()
 
-	return fmt.Sprintf("secrets=%d revoked=%d invitations=%d redeemed=%d credentials=%d sessions=%d users=%d events=%d",
+	return fmt.Sprintf("secrets=%d revoked=%d invitations=%d recoveries=%d redeemed=%d "+
+		"credentials=%d sessions=%d users=%d events=%d",
 		db.count("SELECT count(*) FROM secrets"), db.count("SELECT count(*) FROM secrets WHERE revoked_at IS NOT NULL"),
 		db.count("SELECT count(*) FROM invitations"),
-		db.count("SELECT count(*) FROM invitations WHERE redeemed_at IS NOT NULL"),
+		db.count("SELECT count(*) FROM recovery_tokens"),
+		db.count("SELECT count(*) FROM recovery_tokens WHERE redeemed_at IS NOT NULL"),
 		db.count("SELECT count(*) FROM credentials"), db.count("SELECT count(*) FROM sessions"),
 		db.count("SELECT count(*) FROM users"), db.count("SELECT count(*) FROM audit_events"))
 }
@@ -207,9 +209,10 @@ func TestCreateRecoveryRefusals(t *testing.T) {
 
 			if test.target == rcRoot || test.target == rcGone {
 				// The earlier recovery of an account that is no longer eligible is seeded directly.
-				db.must(insertInvitationSecret, rcInv(7), hashOf(77), farFuture.Unix(), now.Unix())
-				db.must("INSERT INTO invitations (id, kind, type, label, num_invites, created_by, target_user_id) "+
-					"VALUES (?, 'invitation', 'recovery', '', 1, ?, ?)", rcInv(7), rcCreator, test.target)
+				db.must("INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, 'recovery', ?, ?, ?)",
+					rcInv(7), hashOf(77), farFuture.Unix(), now.Unix())
+				db.must("INSERT INTO recovery_tokens (id, kind, target_user_id, created_by) "+
+					"VALUES (?, 'recovery', ?, ?)", rcInv(7), test.target, rcCreator)
 			}
 
 			request := rcNewRecovery(t, 2, test.target, 91)
@@ -279,7 +282,7 @@ func TestCreatingARecoveryReplacesTheOpenOne(t *testing.T) {
 	create(5, rcBob, 95)
 
 	// Ada redeems the first; a later recovery must not revoke what was redeemed.
-	db.must("UPDATE invitations SET redeemed_at = ? WHERE id = ?", now.Unix(), rcInv(1))
+	db.must("UPDATE recovery_tokens SET redeemed_at = ? WHERE id = ?", now.Unix(), rcInv(1))
 
 	create(2, rcAda, 91)
 
@@ -464,7 +467,7 @@ func rcHoldsRecovered(t *testing.T, r rcRecovery) {
 
 	rcHoldsOthersAlone(t, db)
 
-	if db.count("SELECT count(*) FROM invitations WHERE id = ? AND redeemed_at = ?", rcInv(1), r.key.At.Unix()) != 1 {
+	if db.count("SELECT count(*) FROM recovery_tokens WHERE id = ? AND redeemed_at = ?", rcInv(1), r.key.At.Unix()) != 1 {
 		t.Error("the recovery was not marked redeemed at the instant of the write")
 	}
 
@@ -511,7 +514,7 @@ func rcCodeRefusals() []rcChange {
 			r.db.must("UPDATE secrets SET revoked_at = ? WHERE id = ?", now.Unix(), rcInv(1))
 		}},
 		{"a redeemed code", func(r *rcRecovery) {
-			r.db.must("UPDATE invitations SET redeemed_at = ? WHERE id = ?", now.Unix(), rcInv(1))
+			r.db.must("UPDATE recovery_tokens SET redeemed_at = ? WHERE id = ?", now.Unix(), rcInv(1))
 		}},
 	}
 }

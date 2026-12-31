@@ -86,10 +86,10 @@ func TestTokenExchange(t *testing.T) {
 
 	expectToken(t, issued.AccessToken, tagOAuthAccess)
 
-	grant := scalar(t, "SELECT id FROM oauth_grants_v4 WHERE user_id = ?", holder.userID)
+	grant := scalar(t, "SELECT id FROM oauth_grants WHERE user_id = ?", holder.userID)
 	row := mustSecretOf(t, issued.AccessToken)
 	stored := scalar(t, "SELECT grant_id || '|' || resource || '|' || exchanged || '|' || scope "+
-		"FROM oauth_access_tokens_v4 WHERE id = ?", row.id)
+		"FROM oauth_access_tokens WHERE id = ?", row.id)
 
 	if stored != grant+"|"+oauthAuthResource+"|1|"+defaultScope {
 		t.Errorf("the token = %q, want the login grant's, for the auth resource, exchanged, with the exchange's scope", stored)
@@ -292,7 +292,7 @@ func agentHeldSubject(t *testing.T, holder oauthHolder) agentSubject {
 	choice := newAgentChoiceWith("exchange bot", []string{"org:read", "directory:read"})
 	issued := approve(t, client, holder.session, choice).mustExchange(t)
 
-	const lookup = "SELECT %s FROM oauth_grants_v4 WHERE user_id = ? AND client_id = ?"
+	const lookup = "SELECT %s FROM oauth_grants WHERE user_id = ? AND client_id = ?"
 
 	return agentSubject{
 		token: issued.AccessToken,
@@ -343,7 +343,7 @@ func TestTokenExchangeIsBoundedByTheAgent(t *testing.T) {
 	}
 
 	row := mustSecretOf(t, early)
-	if got := scalar(t, "SELECT scope FROM oauth_access_tokens_v4 WHERE id = ?", row.id); got != "org:read directory:read agent:read agent:update profile:read profile:update sandbox:revoke" {
+	if got := scalar(t, "SELECT scope FROM oauth_access_tokens WHERE id = ?", row.id); got != "org:read directory:read agent:read agent:update profile:read profile:update sandbox:revoke" {
 		t.Errorf("the earlier token's stored scope = %s, want it as issued", got)
 	}
 
@@ -361,7 +361,7 @@ func TestTokenExchangeEndsWithItsGrant(t *testing.T) {
 	client := newOAuthClient(t)
 	grantOf := approve(t, client, holder.session, newAgentChoiceWith("exchange bot", []string{"org:read", "directory:read"}))
 	tokens := grantOf.mustExchange(t)
-	grant := scalar(t, "SELECT id FROM oauth_grants_v4 WHERE user_id = ? AND client_id = ?", holder.userID, client.id)
+	grant := scalar(t, "SELECT id FROM oauth_grants WHERE user_id = ? AND client_id = ?", holder.userID, client.id)
 
 	first, second := mustExchange(t, tokens.AccessToken).AccessToken, mustExchange(t, tokens.AccessToken).AccessToken
 
@@ -392,5 +392,5 @@ func TestTokenExchangeEndsWithItsGrant(t *testing.T) {
 	}
 
 	expectInactive(t, "the exchanged token of a revoked grant", second)
-	expectCount(t, "oauth_access_tokens_v4 t JOIN secrets s ON s.id = t.id WHERE t.grant_id = ? AND s.revoked_at IS NULL", "0", grant)
+	expectCount(t, "oauth_access_tokens t JOIN secrets s ON s.id = t.id WHERE t.grant_id = ? AND s.revoked_at IS NULL", "0", grant)
 }

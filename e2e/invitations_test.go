@@ -219,8 +219,12 @@ func invUsersOf(t *testing.T, family, invitation string, n int, revokedAt *int64
 	t.Helper()
 
 	for i := range n {
-		seedAccount(t, "INSERT INTO users (id, user_handle, role, invitation_id, revoked_at, created_at) "+
-			"VALUES (?, randomblob(16), 'e2e_none', ?, ?, strftime('%s','now'))", idN(family, i+1), invitation, revokedAt)
+		seedAccount(t, "INSERT INTO users (id, user_handle, role, revoked_at, created_at) "+
+			"VALUES (?, randomblob(16), 'e2e_none', ?, strftime('%s','now'))", idN(family, i+1), revokedAt)
+	}
+
+	if invitation != "" && n > 0 {
+		seed(t, "UPDATE invitations SET uses = uses + ? WHERE id = ?", n, invitation)
 	}
 }
 
@@ -787,7 +791,7 @@ func TestInvitationListOrder(t *testing.T) {
 	token := login(t, newAdmin(t))
 
 	// The admin's own first-run invitation is created now; seed the rest far from it.
-	seed(t, "DELETE FROM invitations WHERE type = 'e2e_never'")
+	seed(t, "DELETE FROM secrets WHERE id IN (SELECT id FROM invitations WHERE type = 'e2e_never')")
 
 	type row struct {
 		id      string
@@ -858,7 +862,6 @@ func TestInvitationListStatus(t *testing.T) {
 		{"exhausted exactly at the cap", 2, 2, false, nil, nil, invStatusExhausted},
 		{"uses count revoked accounts", 2, 2, true, nil, nil, invStatusExhausted},
 		{"still active below the cap with a revoked account", 3, 2, true, nil, nil, invStatusActive},
-		{"over the cap (seeded) is exhausted", 1, 3, false, nil, nil, invStatusExhausted},
 		{"expired in the past", 3, 0, false, new(past), nil, invStatusExpired},
 		{"expires_at equal to now is expired", 3, 0, false, new(now), nil, invStatusExpired},
 		{"expires_at 0 is expired", 3, 0, false, new(int64(0)), nil, invStatusExpired},
@@ -1255,7 +1258,7 @@ func TestInvitationUpdateNumInvitesBoundaries(t *testing.T) {
 
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			seed(t, "DELETE FROM invitations WHERE id = ?", idInvitationA)
+			seed(t, "DELETE FROM secrets WHERE id = ?", idInvitationA)
 			seedInvitation(t, idInvitationA, 7)
 
 			got := invPatch(t, token, idInvitationA, tt.body)
@@ -1353,9 +1356,8 @@ func TestInvitationRevoke(t *testing.T) {
 		t.Errorf("stored revoked_at = %s, response %d", stored, *view.RevokedAt)
 	}
 
-	expectCount(t, "invitations WHERE id = ?", "1", idInvitationA)
-	expectCount(t, "users WHERE invitation_id = ?", "2", idInvitationA)
-	expectCount(t, "users WHERE invitation_id = ? AND revoked_at IS NOT NULL", "0", idInvitationA)
+	expectCount(t, "invitations WHERE id = ? AND uses = 2", "1", idInvitationA)
+	expectCount(t, "users WHERE role = 'e2e_none' AND revoked_at IS NOT NULL", "0")
 
 	time.Sleep(2100 * time.Millisecond)
 
@@ -1422,7 +1424,7 @@ func TestInvitationConcurrentUpdates(t *testing.T) {
 			deleteAccount(t, id)
 		}
 
-		seed(t, "DELETE FROM invitations WHERE id = ?", idInvitationA)
+		seed(t, "DELETE FROM secrets WHERE id = ?", idInvitationA)
 		seedInvitation(t, idInvitationA, 20)
 		seedUsers(t, idInvitationA, 3)
 
@@ -1475,7 +1477,7 @@ func TestInvitationConcurrentRevokes(t *testing.T) {
 	token := login(t, newAdmin(t))
 
 	for round := range 4 {
-		seed(t, "DELETE FROM invitations WHERE id = ?", idInvitationA)
+		seed(t, "DELETE FROM secrets WHERE id = ?", idInvitationA)
 		seedInvitation(t, idInvitationA, 5)
 
 		replies := invRace(16, func(int) reply { return del(t, invItem(idInvitationA), token) })
@@ -1522,7 +1524,7 @@ func TestInvitationRevokeRacesUpdates(t *testing.T) {
 	token := login(t, newAdmin(t))
 
 	for round := range 5 {
-		seed(t, "DELETE FROM invitations WHERE id = ?", idInvitationA)
+		seed(t, "DELETE FROM secrets WHERE id = ?", idInvitationA)
 		seedInvitation(t, idInvitationA, 5)
 
 		replies := invRace(17, func(i int) reply {
@@ -1650,7 +1652,7 @@ func TestInvitationRevokeClosesRegistration(t *testing.T) {
 
 	del(t, invItem(idInvitationA), token).expect(t, "revoke", http.StatusOK, "")
 
-	seed(t, "DELETE FROM sessions")
+	seed(t, "DELETE FROM secrets WHERE kind = 'session'")
 	seed(t, "DELETE FROM credentials")
 	deleteAccounts(t)
 

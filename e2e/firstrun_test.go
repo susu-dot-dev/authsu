@@ -143,8 +143,8 @@ func TestFirstRunRegistrationCreatesTheInvitation(t *testing.T) {
 		}
 	}
 
-	if got := scalar(t, "SELECT invitation_id = (SELECT id FROM invitations) FROM users"); got != "1" {
-		t.Error("the account does not refer to the first-run invitation")
+	if got := scalar(t, "SELECT secret_id = (SELECT id FROM invitations) FROM audit_events WHERE type = 'account.register'"); got != "1" {
+		t.Error("the registration audit event does not refer to the first-run invitation")
 	}
 
 	if got := scalar(t, "SELECT role FROM users"); got != roleAdmin {

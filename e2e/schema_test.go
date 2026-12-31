@@ -160,7 +160,7 @@ func TestSchemaSecretsAreBounded(t *testing.T) {
 		{"an id in upper case", good(func(a []any) { a[0] = strings.ToUpper(idN("0f30", 3)) }), true},
 		{"an id with a space", good(func(a []any) { a[0] = strings.Replace(idN("0f30", 3), "-", " ", 1) }), true},
 		{"an empty kind", good(func(a []any) { a[1] = "" }), true},
-		{"a kind of 65 characters", good(func(a []any) { a[1] = strings.Repeat("k", 65) }), true},
+		{"a kind of 129 bytes", good(func(a []any) { a[1] = strings.Repeat("k", 129) }), true},
 		{"a kind that is not text", good(func(a []any) { a[1] = []byte("x") }), true},
 		{"a hash of 31 bytes", good(func(a []any) { a[2] = tokenHash("x")[:31] }), true},
 		{"a hash of 33 bytes", good(func(a []any) { a[2] = append(tokenHash("x"), 0) }), true},
@@ -216,15 +216,17 @@ func TestSchemaSecretsAreBounded(t *testing.T) {
 			scope string
 			want  bool
 		}{
-			"an empty list":         {"[]", false},
-			"1024 bytes":            {strings.Repeat("a", 1024), false},
-			"1025 bytes":            {strings.Repeat("a", 1025), true},
-			"empty":                 {"", true},
-			"a NUL then more bytes": {"a\x00" + strings.Repeat("b", 2000), true},
-			"only a NUL":            {"\x00", true},
-			"256 four-byte letters": {strings.Repeat("😀", 256), false},
-			"257 four-byte letters": {strings.Repeat("😀", 257), true},
-			"513 two-byte letters":  {strings.Repeat("é", 513), true},
+			"an empty list":          {"[]", false},
+			"16384 bytes":            {`["` + strings.Repeat("a", 16380) + `"]`, false},
+			"16385 bytes":            {`["` + strings.Repeat("a", 16381) + `"]`, true},
+			"empty":                  {"", true},
+			"not JSON":               {"not-json", true},
+			"a JSON object":          {"{}", true},
+			"a NUL then more bytes":  {`["a` + "\x00" + strings.Repeat("b", 2000) + `"]`, true},
+			"only a NUL":             {"\x00", true},
+			"4095 four-byte letters": {`["` + strings.Repeat("😀", 4095) + `"]`, false},
+			"4096 four-byte letters": {`["` + strings.Repeat("😀", 4096) + `"]`, true},
+			"8191 two-byte letters":  {`["` + strings.Repeat("é", 8191) + `"]`, true},
 		} {
 			if got := refused(t, insertKey, idN("0f30", 5), idUserB, tt.scope); got != tt.want {
 				t.Errorf("%s: refused = %v, want %v", name, got, tt.want)
@@ -239,8 +241,8 @@ func TestSchemaSecretsAreBounded(t *testing.T) {
 func TestSchemaUserProfileIsBounded(t *testing.T) {
 	schemaWorld(t)
 
-	const insert = "INSERT INTO users (id, user_handle, role, invitation_id, name, email, picture, created_at, org_id) " +
-		"VALUES (?, randomblob(16), 'member', ?, ?, ?, ?, 1, (SELECT id FROM orgs LIMIT 1))"
+	const insert = "INSERT INTO users (id, user_handle, role, name, email, picture, created_at, org_id) " +
+		"VALUES (?, randomblob(16), 'member', ?, ?, ?, 1, (SELECT id FROM orgs LIMIT 1))"
 
 	tests := []struct {
 		name          string
@@ -249,9 +251,9 @@ func TestSchemaUserProfileIsBounded(t *testing.T) {
 		want          bool // refused
 	}{
 		{"the worst case the parsers allow", strings.Repeat("a", 128), strings.Repeat("e", 254), "sprite:" + strings.Repeat("s", 63), false},
-		{"name over 128 bytes", strings.Repeat("a", 129), "", "", true},
-		{"email over 256 bytes", "a", strings.Repeat("e", 257), "", true},
-		{"picture over 256 bytes", "a", "", strings.Repeat("p", 257), true},
+		{"name over 2048 bytes", strings.Repeat("a", 2049), "", "", true},
+		{"email over 1024 bytes", "a", strings.Repeat("e", 1025), "", true},
+		{"picture over 2048 bytes", "a", "", strings.Repeat("p", 2049), true},
 		{"nul in name", "a\x00b", "", "", true},
 		{"nul in picture", "a", "", "a\x00b", true},
 		{"blob name", []byte("a"), "", "", true},
@@ -260,7 +262,7 @@ func TestSchemaUserProfileIsBounded(t *testing.T) {
 
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := refused(t, insert, idN("0f70", i+1), idInvitationA, tt.uName, tt.uEmail, tt.uPicture)
+			got := refused(t, insert, idN("0f70", i+1), tt.uName, tt.uEmail, tt.uPicture)
 			if got != tt.want {
 				t.Errorf("refused = %v, want %v", got, tt.want)
 			}
@@ -333,21 +335,6 @@ func TestSchemaDeletionGoesBothWays(t *testing.T) {
 		}
 	})
 
-	t.Run("deleting a kind's row deletes its secret", func(t *testing.T) {
-		for table, pick := range map[string]func(set) string{
-			tableInvitations: func(s set) string { return s.invitation },
-			tableSessions:    func(s set) string { return s.session },
-			tableKeys:        func(s set) string { return s.key },
-		} {
-			ids := seedSet(t)
-			id := pick(ids)
-
-			seed(t, "DELETE FROM "+table+" WHERE id = ?", id)
-
-			gone(t, id)
-		}
-	})
-
 	t.Run("deleting a user deletes its sessions, keys and their secrets", func(t *testing.T) {
 		ids := seedSet(t)
 
@@ -388,39 +375,24 @@ func TestSchemaDeletionGoesBothWays(t *testing.T) {
 		expectNoOrphanSecrets(t)
 	})
 
-	t.Run("an invitation that has accounts cannot be deleted", func(t *testing.T) {
+	t.Run("deleting an invitation secret removes it while keeping existing accounts", func(t *testing.T) {
 		schemaWorld(t)
 
-		if !refused(t, "DELETE FROM invitations WHERE id = ?", idInvitationA) {
-			t.Error("deleting an invitation with an account was accepted")
-		}
+		seed(t, "DELETE FROM secrets WHERE id = ?", idInvitationA)
 
-		if !refused(t, "DELETE FROM secrets WHERE id = ?", idInvitationA) {
-			t.Error("deleting the secret of an invitation with an account was accepted")
-		}
-
-		intact(t, idInvitationA)
-		expectCount(t, "users WHERE invitation_id = ?", "1", idInvitationA)
+		gone(t, idInvitationA)
+		expectCount(t, "users WHERE id = ?", "1", idUserB)
+		expectNoOrphanSecrets(t)
 	})
 
-	t.Run("an invitation that has no accounts can be deleted, with its secret", func(t *testing.T) {
-		schemaWorld(t)
-		seedInvitation(t, idInvitationB, 1)
-
-		seed(t, "DELETE FROM invitations WHERE id = ?", idInvitationB)
-
-		gone(t, idInvitationB)
-		intact(t, idInvitationA)
-	})
-
-	t.Run("deleting the creator of an invitation keeps it, with no creator", func(t *testing.T) {
+	t.Run("deleting the creator of an invitation keeps it with its provenance id", func(t *testing.T) {
 		schemaWorld(t)
 		invInsert(t, idInvitationB, "made by B", 1, 1, nil, nil, new(idUserB))
 
 		deleteAccount(t, idUserB)
 
 		intact(t, idInvitationB)
-		expectCount(t, "invitations WHERE id = ? AND created_by IS NULL", "1", idInvitationB)
+		expectCount(t, "invitations WHERE id = ? AND created_by = ?", "1", idInvitationB, idUserB)
 	})
 }
 
@@ -432,7 +404,7 @@ func oauthSchemaWorld(t *testing.T) {
 	seedAgent(t, idAgentA, idUserB, "bot")
 }
 
-const insertOAuthGrant = "INSERT INTO oauth_grants_v4 (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
+const insertOAuthGrant = "INSERT INTO oauth_grants (id, kind, user_id, held_by, agent_id, client_id, client_name, " +
 	"redirect_uri, resource, scope, code_challenge, nonce, auth_time, granted_from) " +
 	"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
@@ -461,11 +433,11 @@ func seedOAuthAccess(t *testing.T, id, grant string) {
 	t.Helper()
 
 	seedSecret(t, id, kindOAuthAccess, newToken("at"))
-	seed(t, "INSERT INTO oauth_access_tokens_v4 (id, grant_id, scope, resource) VALUES (?, ?, ?, ?)",
+	seed(t, "INSERT INTO oauth_access_tokens (id, grant_id, scope, resource) VALUES (?, ?, ?, ?)",
 		id, grant, "mcp:read", "https://auth.susu.dev/mcp")
 }
 
-// TestSchemaOAuthGrants: the CHECKs of oauth_grants_v4, each at its bound and one past
+// TestSchemaOAuthGrants: the CHECKs of oauth_grants, each at its bound and one past
 // it. Free text is bounded in bytes and refuses NUL (length() on TEXT stops at one).
 //
 //nolint:paralleltest // shares one database
@@ -603,7 +575,7 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 	seedOAuthGrant(t, other)
 	seedOAuthAccess(t, idN("0f60", 3), grant)
 
-	const insert = "INSERT INTO oauth_access_tokens_v4 (id, kind, grant_id, scope, resource, exchanged) " +
+	const insert = "INSERT INTO oauth_access_tokens (id, kind, grant_id, scope, resource, exchanged) " +
 		"VALUES (?, ?, ?, ?, ?, ?)"
 
 	const resource = "https://app.susu.dev"
@@ -692,8 +664,8 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 	t.Run("deleting the access token's secret keeps the grant", func(t *testing.T) {
 		seed(t, "DELETE FROM secrets WHERE id = ?", idN("0f60", 3))
 
-		expectCount(t, "oauth_access_tokens_v4 WHERE id = ?", "0", idN("0f60", 3))
-		expectCount(t, "oauth_grants_v4 WHERE id = ?", "1", grant)
+		expectCount(t, "oauth_access_tokens WHERE id = ?", "0", idN("0f60", 3))
+		expectCount(t, "oauth_grants WHERE id = ?", "1", grant)
 		expectCount(t, "secrets WHERE id = ?", "1", grant)
 		expectNoOrphanSecrets(t)
 	})
@@ -702,7 +674,7 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 	t.Run("deleting the access token's row alone leaves an inert secret", func(t *testing.T) {
 		seedOAuthAccess(t, idN("0f60", 5), grant)
 
-		seed(t, "DELETE FROM oauth_access_tokens_v4 WHERE id = ?", idN("0f60", 5))
+		seed(t, "DELETE FROM oauth_access_tokens WHERE id = ?", idN("0f60", 5))
 
 		expectCount(t, "secrets WHERE id = ?", "1", idN("0f60", 5))
 		expectCount(t, "secrets WHERE id = ?", "1", grant)
@@ -711,26 +683,23 @@ func TestSchemaOAuthAccessTokens(t *testing.T) {
 		expectNoOrphanSecrets(t)
 	})
 
-	t.Run("deleting a grant deletes its access token and both secrets", func(t *testing.T) {
+	t.Run("deleting a grant's secret deletes the grant and its access token", func(t *testing.T) {
 		seedOAuthAccess(t, idN("0f60", 6), grant)
+		seedOAuthAccess(t, idN("0f60", 7), other)
 
-		seed(t, "DELETE FROM oauth_grants_v4 WHERE id = ?", grant)
+		seed(t, "DELETE FROM secrets WHERE id = ?", grant)
 
 		for _, id := range []string{grant, idN("0f60", 6)} {
 			expectCount(t, "secrets WHERE id = ?", "0", id)
 		}
 
-		expectCount(t, "oauth_access_tokens_v4 WHERE grant_id = ?", "0", grant)
+		expectCount(t, "oauth_access_tokens WHERE grant_id = ?", "0", grant)
 		expectCount(t, "secrets WHERE id = ?", "1", other)
 		expectNoOrphanSecrets(t)
-	})
-
-	t.Run("deleting a grant's secret deletes the grant and its access token", func(t *testing.T) {
-		seedOAuthAccess(t, idN("0f60", 7), other)
 
 		seed(t, "DELETE FROM secrets WHERE id = ?", other)
 
-		expectCount(t, "oauth_grants_v4 WHERE id = ?", "0", other)
+		expectCount(t, "oauth_grants WHERE id = ?", "0", other)
 		expectCount(t, "secrets WHERE id = ?", "0", idN("0f60", 7))
 		expectNoOrphanSecrets(t)
 	})
@@ -790,7 +759,7 @@ func TestSchemaOAuthDeletionCascades(t *testing.T) {
 			expectCount(t, "secrets WHERE id = ?", "0", id)
 		}
 
-		expectCount(t, "oauth_grants_v4 WHERE user_id = ?", "0", idUserB)
+		expectCount(t, "oauth_grants WHERE user_id = ?", "0", idUserB)
 
 		for _, id := range bystander {
 			expectCount(t, "secrets WHERE id = ?", "1", id)
@@ -813,25 +782,25 @@ func TestSchemaAccessTokensAreFoundByGrantWithoutAScan(t *testing.T) {
 		placeholders int
 	}{
 		{"the delete trigger of a grant finds its access tokens",
-			"SELECT id FROM oauth_access_tokens_v4 WHERE grant_id = ?", 1},
+			"SELECT id FROM oauth_access_tokens WHERE grant_id = ?", 1},
 		{"the key from a token to its grant finds its children",
-			"SELECT 1 FROM oauth_access_tokens_v4 WHERE grant_id = ? LIMIT 1", 1},
+			"SELECT 1 FROM oauth_access_tokens WHERE grant_id = ? LIMIT 1", 1},
 		{"an account's tokens, to revoke them",
-			"SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id WHERE g.user_id = ?", 1},
+			"SELECT t.id FROM oauth_access_tokens t JOIN oauth_grants g ON g.id = t.grant_id WHERE g.user_id = ?", 1},
 		{"an agent's tokens, to revoke them",
-			"SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id " +
+			"SELECT t.id FROM oauth_access_tokens t JOIN oauth_grants g ON g.id = t.grant_id " +
 				"WHERE g.agent_id = ? AND g.user_id = ?", 2},
 		{"a grant's tokens, to revoke them",
-			"SELECT t.id FROM oauth_access_tokens_v4 t JOIN oauth_grants_v4 g ON g.id = t.grant_id " +
+			"SELECT t.id FROM oauth_access_tokens t JOIN oauth_grants g ON g.id = t.grant_id " +
 				"WHERE g.id = ? AND g.user_id = ?", 2},
 		{"the older grants' tokens a code exchange supersedes",
-			"SELECT t.id FROM oauth_access_tokens_v4 t WHERE t.grant_id IN (SELECT id FROM oauth_grants_v4 WHERE user_id = ?)", 1},
+			"SELECT t.id FROM oauth_access_tokens t WHERE t.grant_id IN (SELECT id FROM oauth_grants WHERE user_id = ?)", 1},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			for _, line := range planOf(t, test.query, test.placeholders) {
-				if strings.HasPrefix(line, "SCAN oauth_access_tokens_v4") || strings.HasPrefix(line, "SCAN t") {
+				if strings.HasPrefix(line, "SCAN oauth_access_tokens") || strings.HasPrefix(line, "SCAN t") {
 					t.Errorf("the plan reads every access token: %s", line)
 				}
 			}

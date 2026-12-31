@@ -283,11 +283,10 @@ func TestSessionStopsWorkingWhenItsRowsAreNotUsable(t *testing.T) {
 		{"its account revoked in the future", "UPDATE users SET revoked_at = strftime('%s','now') + 3600 WHERE id = '{USER}'", false},
 		{"its account revoked at zero", "UPDATE users SET revoked_at = 0 WHERE id = '{USER}'", false},
 		{
-			// The account's key to its organization is deferred, so the organization goes first.
 			"its account deleted",
 			"DELETE FROM org_admins WHERE user_id = '{USER}'; " +
-				"DELETE FROM orgs WHERE created_by = '{USER}'; " +
-				"DELETE FROM users WHERE id = '{USER}'",
+				"DELETE FROM users WHERE id = '{USER}'; " +
+				"DELETE FROM orgs WHERE created_by = '{USER}'",
 			false,
 		},
 		{"unrelated secrets revoked", "UPDATE secrets SET revoked_at = strftime('%s','now') - 1 WHERE id <> '{ID}'", true},

@@ -28,18 +28,18 @@ func invitationBounds() []invitationBound {
 func numInvitesLowerBound() invitationBound {
 	return invitationBound{
 		name:    "num_invites has a lower limit below Go's smallest",
-		pattern: `num_invites INTEGER NOT NULL DEFAULT 1 CHECK \(num_invites > (\d+)\)`,
+		pattern: `num_invites INTEGER NOT NULL DEFAULT 1 CHECK \(num_invites >= (\d+)\)`,
 		check: func(t *testing.T, limits []int64) string {
 			t.Helper()
 
-			if smallest := invNum(t, 1).Int64(); smallest <= limits[0] {
-				return "Go sends " + strconv.FormatInt(smallest, 10) + "; the schema requires more than " +
+			if smallest := invNum(t, 1).Int64(); smallest < limits[0] {
+				return "Go sends " + strconv.FormatInt(smallest, 10) + "; the schema requires at least " +
 					strconv.FormatInt(limits[0], 10)
 			}
 
-			_, err := input.ParseNumInvites(limits[0])
+			_, err := input.ParseNumInvites(limits[0] - 1)
 			if err == nil {
-				return "Go accepts " + strconv.FormatInt(limits[0], 10) + ", which the schema refuses"
+				return "Go accepts " + strconv.FormatInt(limits[0]-1, 10) + ", which the schema refuses"
 			}
 
 			return ""
@@ -103,8 +103,8 @@ func expiresAtBound() invitationBound {
 func typeBound() invitationBound {
 	return invitationBound{
 		name: "the first-run and recovery types fit the type column",
-		pattern: `type TEXT NOT NULL CHECK \(typeof\(type\) = 'text' ` +
-			`AND length\(type\) BETWEEN (\d+) AND (\d+)\)`,
+		pattern: `CREATE TABLE invitations \(.*? type TEXT NOT NULL CHECK \(instr\(type, char\(0\)\) = 0 ` +
+			`AND length\(cast\(type AS BLOB\)\) BETWEEN (\d+) AND (\d+)\)`,
 		check: func(_ *testing.T, limits []int64) string {
 			if limits[1] != store.MaxInvitationTypeLen {
 				return "MaxInvitationTypeLen is " + strconv.Itoa(store.MaxInvitationTypeLen) +

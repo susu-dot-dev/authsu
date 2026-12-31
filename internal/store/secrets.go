@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/input"
@@ -10,6 +11,7 @@ import (
 // Secret kinds (secrets.kind), each fixed by its table's CHECK constraint.
 const (
 	KindInvitation = "invitation"
+	KindRecovery   = "recovery"
 	KindSession    = "session"
 	KindAPIKey     = "api_key"
 
@@ -25,6 +27,8 @@ const (
 	CodeLoginAcceptRejected   = "login_accept_rejected"
 	CodeSessionLogoutFailed   = "session_logout_failed"
 	CodeSessionLogoutRejected = "session_logout_rejected"
+	CodeSecretCleanupFailed   = "secret_cleanup_failed"
+	CodeSecretCleanupRejected = "secret_cleanup_rejected"
 )
 
 const sessionsDescription = "sessions are temporarily unavailable"
@@ -193,4 +197,40 @@ func (s *Store) RevokeSecret(ctx context.Context, userID, id string, now time.Ti
 	}
 
 	return changedOnce(o, results[0])
+}
+
+// deleteExpiredSecretsQuery removes up to limit secrets expired at now; foreign keys cascade to their subtype rows
+// and oauth_grants_delete_access_secrets clears access-token secrets for deleted grants.
+//
+//nolint:gosec // SQL naming the secrets table, not a credential
+const deleteExpiredSecretsQuery = `
+DELETE FROM secrets
+WHERE id IN (
+    SELECT id FROM secrets
+    WHERE expires_at <= ?1
+    ORDER BY expires_at, id
+    LIMIT ?2
+)
+RETURNING id`
+
+// DeleteExpiredSecrets deletes up to limit secrets expired at now and returns how many were removed.
+func (s *Store) DeleteExpiredSecrets(ctx context.Context, now time.Time, limit int) (int, error) {
+	o := op{failed: CodeSecretCleanupFailed, rejected: CodeSecretCleanupRejected, description: sessionsDescription}
+	bounded := min(int64(max(limit, 0)), input.MaxSafeInteger)
+
+	return outcome(s.runChecked(ctx, o,
+		Write(deleteExpiredSecretsQuery, now.Unix(), bounded),
+	).
+		Then(func(results []Result) (int, error) {
+			// Count RETURNING rows rather than Changes: D1's meta.changes includes cascade and trigger writes.
+			ids, err := all(results[0].Rows, o, func(r *row) string { return r.text() })
+			if err != nil {
+				return 0, err
+			}
+			if int64(len(ids)) > bounded {
+				return 0, o.defect(fmt.Errorf("%w: deleted %d rows, limit %d", errChanges, len(ids), bounded))
+			}
+
+			return len(ids), nil
+		}))
 }

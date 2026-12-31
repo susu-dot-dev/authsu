@@ -23,9 +23,10 @@ var (
 	recoveryCreateEvent  = anEvent(store.EventRecoveryCreate)
 	accountRecoverEvent  = anEvent(store.EventAccountRecover)
 	recoveryUniqueError  = "D1_ERROR: SQLITE_CONSTRAINT_UNIQUE: UNIQUE constraint failed: secrets.hash"
-	recoveryNotNullError = "D1_ERROR: NOT NULL constraint failed: invitations.type: SQLITE_CONSTRAINT_NOTNULL"
+	recoveryNotNullError = "D1_ERROR: NOT NULL constraint failed: recovery_tokens.target_user_id: " +
+		"SQLITE_CONSTRAINT_NOTNULL"
 	// recoveryCreatorError is the failure of a creator that is revoked or unknown.
-	recoveryCreatorError = "D1_ERROR: NOT NULL constraint failed: invitations.label: SQLITE_CONSTRAINT_NOTNULL"
+	recoveryCreatorError = "D1_ERROR: NOT NULL constraint failed: recovery_tokens.kind: SQLITE_CONSTRAINT_NOTNULL"
 )
 
 func newRecovery(t *testing.T) store.NewRecovery {
@@ -62,28 +63,32 @@ func TestCreateRecoveryInvitationStatements(t *testing.T) {
 		wantStatement{
 			fragments: []string{
 				"UPDATE secrets SET revoked_at = ?1 WHERE kind = ?2 AND revoked_at IS NULL " +
-					"AND id IN (SELECT i.id FROM invitations i WHERE i.target_user_id = ?3 AND i.redeemed_at IS NULL)",
+					"AND id IN (SELECT r.id FROM recovery_tokens r WHERE r.target_user_id = ?3 AND r.redeemed_at IS NULL)",
 			},
-			args: []any{now.Unix(), store.KindInvitation, recoveryTarget},
+			args: []any{now.Unix(), store.KindRecovery, recoveryTarget},
 		},
 		wantStatement{
 			fragments: []string{"INSERT INTO secrets (id, kind, hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)"},
-			args:      []any{invitationID, store.KindInvitation, invHash(), now.Unix() + 3600, now.Unix()},
+			args:      []any{invitationID, store.KindRecovery, invHash(), now.Unix() + 3600, now.Unix()},
 		},
 		wantStatement{
 			fragments: []string{
-				"INSERT INTO invitations (id, kind, type, label, num_invites, created_by, target_user_id)",
-				"VALUES (?1, ?2, (SELECT ?3 FROM users t WHERE t.id = ?4 AND t.revoked_at IS NULL AND t.role <> ?5), " +
-					"(SELECT '' FROM users c WHERE c.id = ?6 AND c.revoked_at IS NULL), 1, ?6, ?4)",
+				"INSERT INTO recovery_tokens (id, kind, target_user_id, created_by)",
+				"VALUES (?1, (SELECT ?2 FROM users c WHERE c.id = ?5 AND c.revoked_at IS NULL), " +
+					"(SELECT t.id FROM users t WHERE t.id = ?3 AND t.revoked_at IS NULL AND t.role <> ?4), ?5)",
 			},
-			args: []any{invitationID, store.KindInvitation, store.InvitationRecovery, recoveryTarget,
-				store.ProtectedRole, "admin-1"},
+			args: []any{invitationID, store.KindRecovery, recoveryTarget, store.ProtectedRole, "admin-1"},
 		},
 		wantStatement{
 			fragments: []string{"INSERT INTO audit_events (id, at, type, user_id"},
 			args:      eventArgs(recoveryCreateEvent, firstEventID, now),
 		},
-		wantStatement{fragments: []string{invitationSelect + " WHERE i.id = ?"}, args: []any{invitationID}},
+		wantStatement{
+			fragments: []string{
+				"FROM recovery_tokens r JOIN secrets s ON s.id = r.id AND s.kind = r.kind WHERE r.id = ?1",
+			},
+			args: []any{invitationID},
+		},
 	)
 
 	if strings.Contains(squash(fake.calls[0][3].Query), "changes()") {
@@ -135,7 +140,7 @@ func TestCreateRecoveryInvitationRefusals(t *testing.T) {
 				t.Errorf("error %v is a conflict; the feature must not see one", err)
 			}
 
-			if (test.unavailable || test.revoked) && !strings.Contains(err.Error(), "invitations.") {
+			if (test.unavailable || test.revoked) && !strings.Contains(err.Error(), "recovery_tokens.") {
 				t.Errorf("error %v lost the database's text", err)
 			}
 
@@ -226,13 +231,13 @@ func TestFindRecoveryAccount(t *testing.T) {
 				fragments: []string{
 					"SELECT u.id AS id, u.user_handle AS user_handle, " +
 						"u.name AS name " +
-						"FROM secrets s JOIN invitations i ON i.id = s.id AND i.kind = s.kind " +
-						"JOIN users u ON u.id = i.target_user_id " +
+						"FROM secrets s JOIN recovery_tokens r ON r.id = s.id AND r.kind = s.kind " +
+						"JOIN users u ON u.id = r.target_user_id " +
 						"WHERE s.hash = ?1 AND s.kind = ?2 AND (s.revoked_at IS NULL OR s.revoked_at > ?3) " +
-						"AND s.expires_at > ?3 AND i.redeemed_at IS NULL AND u.revoked_at IS NULL AND u.role <> ?4 " +
+						"AND s.expires_at > ?3 AND r.redeemed_at IS NULL AND u.revoked_at IS NULL AND u.role <> ?4 " +
 						"AND u.email = ?5",
 				},
-				args: []any{token.Hash(), store.KindInvitation, now.Unix(), store.ProtectedRole, recoveryEmail},
+				args: []any{token.Hash(), store.KindRecovery, now.Unix(), store.ProtectedRole, recoveryEmail},
 			})
 		})
 	}
@@ -302,16 +307,16 @@ func TestRecoverAccountStatements(t *testing.T) {
 
 	checkErr(t, fake.store().RecoverAccount(context.Background(), key), nil)
 
-	conditions := []any{key.Token.Hash(), store.KindInvitation, now.Unix(), store.ProtectedRole, recoveryEmail}
+	conditions := []any{key.Token.Hash(), store.KindRecovery, now.Unix(), store.ProtectedRole, recoveryEmail}
 
 	checkBatch(t, fake,
 		wantStatement{
 			fragments: []string{
 				"INSERT INTO credentials (id, credential_id, user_id, public_key, flags, metadata, created_at) " +
-					"VALUES (?6, ?7, (SELECT u.id FROM secrets s JOIN invitations i ON i.id = s.id AND i.kind = s.kind " +
-					"JOIN users u ON u.id = i.target_user_id WHERE s.hash = ?1 AND s.kind = ?2 " +
+					"VALUES (?6, ?7, (SELECT u.id FROM secrets s JOIN recovery_tokens r ON r.id = s.id AND r.kind = s.kind " +
+					"JOIN users u ON u.id = r.target_user_id WHERE s.hash = ?1 AND s.kind = ?2 " +
 					"AND (s.revoked_at IS NULL OR s.revoked_at > ?3) AND s.expires_at > ?3 " +
-					"AND i.redeemed_at IS NULL AND u.revoked_at IS NULL AND u.role <> ?4 " +
+					"AND r.redeemed_at IS NULL AND u.revoked_at IS NULL AND u.role <> ?4 " +
 					"AND u.email = ?5 AND u.id = ?8), ?9, ?10, ?11, ?3)",
 			},
 			args: append(slicesClone(conditions), "recovered-row", []byte{6}, recoveryTarget, []byte{7}, int64(5),
@@ -323,14 +328,14 @@ func TestRecoverAccountStatements(t *testing.T) {
 		},
 		wantStatement{
 			fragments: []string{
-				"UPDATE invitations SET redeemed_at = ?3 WHERE id = (SELECT i.id FROM secrets s",
+				"UPDATE recovery_tokens SET redeemed_at = ?3 WHERE id = (SELECT r.id FROM secrets s",
 				"AND u.id = ?6) AND redeemed_at IS NULL",
 			},
 			args: append(slicesClone(conditions), recoveryTarget),
 		},
 		wantStatement{
 			fragments: []string{"INSERT INTO audit_events (id, at, type, user_id", secretSubselect, "WHERE changes() > 0"},
-			args:      eventSecretArgs(accountRecoverEvent, firstEventID, now, store.KindInvitation, key.Token.Hash()),
+			args:      eventSecretArgs(accountRecoverEvent, firstEventID, now, store.KindRecovery, key.Token.Hash()),
 		},
 	)
 }

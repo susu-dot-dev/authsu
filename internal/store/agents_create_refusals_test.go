@@ -27,8 +27,8 @@ func crWorld(t *testing.T, held string) testDB {
 	db.seedWorld()
 	db.setCreatorAppScopes(held)
 
-	db.must("INSERT INTO users (id, user_handle, role, invitation_id, created_at, org_id) "+
-		"VALUES (?, ?, 'member', ?, ?, ?)", sqOther, hashOf(77), sqInvitation, now.Unix(), sqOrg)
+	db.must("INSERT INTO users (id, user_handle, role, created_at, org_id) "+
+		"VALUES (?, ?, 'member', ?, ?)", sqOther, hashOf(77), now.Unix(), sqOrg)
 
 	sandbox := func(id, creator string, expires time.Time, admin string) {
 		db.must("INSERT INTO orgs (id, kind, name, created_by, expires_at, created_at) VALUES (?, 'sandbox', 's', ?, ?, ?)",

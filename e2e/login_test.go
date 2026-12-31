@@ -1504,11 +1504,10 @@ func TestLoginRacingAStateChange(t *testing.T) {
 		{"passkey deleted in the gap", "DELETE FROM credentials WHERE id = NEW.id;"},
 		{"account revoked in the gap", "UPDATE users SET revoked_at = strftime('%s','now') WHERE id = NEW.user_id;"},
 		{
-			// The account's key to its organization is deferred, so the organization goes first.
 			"account deleted in the gap",
 			"DELETE FROM org_admins WHERE user_id = NEW.user_id; " +
-				"DELETE FROM orgs WHERE created_by = NEW.user_id; " +
-				"DELETE FROM users WHERE id = NEW.user_id;",
+				"DELETE FROM users WHERE id = NEW.user_id; " +
+				"DELETE FROM orgs WHERE created_by = NEW.user_id;",
 		},
 	}
 

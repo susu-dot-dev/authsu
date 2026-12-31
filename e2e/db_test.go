@@ -416,8 +416,8 @@ func deleteAccount(t *testing.T, id string) {
 	seedAll(t,
 		sqlStmt("DELETE FROM invitation_orgs WHERE org_id IN (SELECT id FROM orgs WHERE created_by = ?)", id),
 		sqlStmt("DELETE FROM org_admins WHERE org_id IN (SELECT id FROM orgs WHERE created_by = ?)", id),
-		sqlStmt("DELETE FROM orgs WHERE created_by = ?", id),
-		sqlStmt("DELETE FROM users WHERE id = ?", id))
+		sqlStmt("DELETE FROM users WHERE id = ?", id),
+		sqlStmt("DELETE FROM orgs WHERE created_by = ?", id))
 }
 
 // seedAccount inserts an account (query is an INSERT INTO users, args starting
@@ -452,16 +452,16 @@ func seedAccountIn(t *testing.T, org, query string, args ...any) {
 	awaitDelivery(t)
 
 	err := inSeedTx(t, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), query, args...)
-		if err != nil {
-			return fmt.Errorf("seed %q: %w", query, err)
-		}
-
-		_, err = tx.ExecContext(t.Context(),
+		_, err := tx.ExecContext(t.Context(),
 			"INSERT INTO orgs (id, kind, name, created_by, created_at) "+
 				"VALUES (?, 'standard', 'seeded', ?, strftime('%s','now'))", org, args[1])
 		if err != nil {
 			return fmt.Errorf("seed the organization of %v: %w", args[1], err)
+		}
+
+		_, err = tx.ExecContext(t.Context(), query, args...)
+		if err != nil {
+			return fmt.Errorf("seed %q: %w", query, err)
 		}
 
 		return nil
@@ -651,19 +651,20 @@ func refused(t *testing.T, query string, args ...any) bool {
 }
 
 const (
-	tableAgents      = "agents"
-	tableLabels      = "agent_labels"
-	tableCredentials = "credentials"
-	tableKeys        = "api_keys"
-	tableSessions    = "sessions"
-	tableSecrets     = "secrets"
-	tableAudit       = "audit_events"
-	tableApprovals   = "approvals"
-	tableUsers       = "users"
-	tableInvitations = "invitations"
+	tableAgents         = "agents"
+	tableLabels         = "agent_labels"
+	tableCredentials    = "credentials"
+	tableKeys           = "api_keys"
+	tableSessions       = "sessions"
+	tableSecrets        = "secrets"
+	tableAudit          = "audit_events"
+	tableApprovals      = "approvals"
+	tableUsers          = "users"
+	tableInvitations    = "invitations"
+	tableRecoveryTokens = "recovery_tokens"
 
-	tableOAuthGrants = "oauth_grants_v4"
-	tableOAuthAccess = "oauth_access_tokens_v4"
+	tableOAuthGrants = "oauth_grants"
+	tableOAuthAccess = "oauth_access_tokens"
 
 	tableOrgs      = "orgs"
 	tableOrgAdmins = "org_admins"
@@ -675,14 +676,13 @@ const (
 	tableProfilePending = "profile_pending"
 )
 
-// tables lists every table a test may leave rows in, in an order where no
-// foreign key blocks a delete (users before invitations: no ON DELETE action;
-// users and agents before pictures: picture_id has none either).
+// tables lists every table a test may leave rows in, in strict leaf-to-root order
+// where no foreign key blocks a delete (users before orgs and pictures).
 func tables() []string {
 	return []string{
 		tableApprovals, tableOAuthAccess, tableOAuthGrants, tableKeys, tableLabels, tableAgents, tableSessions,
-		tableCredentials, tableInvOrgs, tableOrgAdmins, tableOrgs, tableUsers, tablePictures, tableInvitations,
-		tableSecrets, tableAudit,
+		tableCredentials, tableRecoveryTokens, tableInvOrgs, tableOrgAdmins, tableUsers, tablePictures, tableOrgs,
+		tableInvitations, tableSecrets, tableAudit,
 		// After every table whose deletes the triggers record.
 		tableProfilePending,
 	}
@@ -693,10 +693,7 @@ func tables() []string {
 func reset(t *testing.T) {
 	t.Helper()
 
-	// Recovery invitations name accounts and no account came from them, so they go before the accounts.
-	statements := make([]statement, 0, len(tables())+1)
-	statements = append(statements, sqlStmt("DELETE FROM invitations WHERE target_user_id IS NOT NULL"))
-
+	statements := make([]statement, 0, len(tables()))
 	for _, table := range tables() {
 		statements = append(statements, sqlStmt("DELETE FROM "+table))
 	}
@@ -706,13 +703,13 @@ func reset(t *testing.T) {
 }
 
 // deleteAccounts deletes every account and organization; their credentials and
-// sessions must already be gone. Recovery invitations name accounts, so they go first.
+// sessions must already be gone.
 func deleteAccounts(t *testing.T) {
 	t.Helper()
 
-	seedAll(t, sqlStmt("DELETE FROM invitations WHERE target_user_id IS NOT NULL"),
-		sqlStmt("DELETE FROM invitation_orgs"), sqlStmt("DELETE FROM org_admins"), sqlStmt("DELETE FROM orgs"),
-		sqlStmt("DELETE FROM users"))
+	seedAll(t, sqlStmt("DELETE FROM recovery_tokens"),
+		sqlStmt("DELETE FROM invitation_orgs"), sqlStmt("DELETE FROM org_admins"), sqlStmt("DELETE FROM users"),
+		sqlStmt("DELETE FROM orgs"))
 }
 
 func firstRow(t *testing.T, query string, args ...any) ([]string, bool) {
