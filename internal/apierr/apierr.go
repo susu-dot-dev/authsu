@@ -20,6 +20,9 @@ type Kind uint8
 // Kinds. The zero value, Internal, is the safe default for the unclassified.
 const (
 	Internal Kind = iota
+	// Misconfigured is a 500 caused by deployment configuration whose fixed
+	// code and description are shown to clients.
+	Misconfigured
 	BadRequest
 	Unauthorized
 	Forbidden
@@ -36,6 +39,7 @@ const (
 func (k Kind) Status() int {
 	statuses := [...]int{
 		Internal:             http.StatusInternalServerError,
+		Misconfigured:        http.StatusInternalServerError,
 		BadRequest:           http.StatusBadRequest,
 		Unauthorized:         http.StatusUnauthorized,
 		Forbidden:            http.StatusForbidden,

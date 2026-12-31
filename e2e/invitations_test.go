@@ -1603,7 +1603,7 @@ func invFirstRunFinishes(t *testing.T, code string, n int) [][]byte {
 func TestInvitationFirstRunSingleUse(t *testing.T) {
 	for round := range 4 {
 		reset(t)
-		get(t, pathFirstRun, "").expect(t, "first run", http.StatusOK, "")
+		post(t, pathFirstRun, nil, "").expect(t, "first run", http.StatusCreated, "")
 
 		bodies := invFirstRunFinishes(t, firstRunSecret, 4)
 

@@ -3,13 +3,19 @@ package firstrun_test
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/apierr"
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
 	"github.com/susu-dot-dev/authsu/internal/firstrun"
+	"github.com/susu-dot-dev/authsu/internal/input"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
 
@@ -25,8 +31,8 @@ func TestRouteDeclaration(t *testing.T) {
 
 	route := routes[0]
 
-	if route.Method != http.MethodGet || route.Path != "/api/first-run" {
-		t.Errorf("route = %s %s, want GET /api/first-run", route.Method, route.Path)
+	if route.Method != http.MethodPost || route.Path != "/api/first-run" {
+		t.Errorf("route = %s %s, want POST /api/first-run", route.Method, route.Path)
 	}
 
 	if route.Credential != auth.None {
@@ -44,13 +50,19 @@ func TestRoutesRequireEveryDependency(t *testing.T) {
 	t.Parallel()
 
 	complete := newRig(t)
-	deps := firstrun.Deps{Store: complete.store}
+	deps := firstrun.Deps{
+		Store: complete.store,
+		Now:   func() time.Time { return complete.now },
+		NewID: func() string { return firstRunID },
+	}
 
 	tests := []struct {
 		name   string
 		mutate func(*firstrun.Deps)
 	}{
 		{name: "no store", mutate: func(d *firstrun.Deps) { d.Store = nil }},
+		{name: "no clock", mutate: func(d *firstrun.Deps) { d.Now = nil }},
+		{name: "no id generator", mutate: func(d *firstrun.Deps) { d.NewID = nil }},
 	}
 
 	for _, tt := range tests {
@@ -71,74 +83,112 @@ func TestRoutesRequireEveryDependency(t *testing.T) {
 	}
 }
 
-// TestStatus covers every database state against every secret state, including
-// whether the secret was consulted.
+// TestBootstrap covers every database state against every secret state, including promotion,
+// concurrent skips, and whether FIRST_RUN_SECRET was consulted.
 //
-//nolint:funlen // the case table is the test; splitting it would only scatter the cases
-func TestStatus(t *testing.T) {
+//nolint:funlen,cyclop // the case table is the test; splitting it would only scatter the cases
+func TestBootstrap(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name   string
-		state  store.FirstRunState
-		secret string
-
-		wantStatus int
-		wantBody   string
-		// wantSecretRead is whether FIRST_RUN_SECRET may be read at all.
-		wantSecretRead bool
+		name        string
+		states      []stateAnswer
+		creates     []createAnswer
+		secret      string
+		wantStatus  int
+		wantBody    string
+		wantReads   int
+		wantCreates int
+		wantSecret  bool
+		wantCode    string
 	}{
-		// Setup is over: the secret is not consulted.
+		// Setup is over: 409 and the secret is not consulted.
 		{
-			name: "users, no invitation, secret set", state: usersOnly(), secret: validSecret,
-			wantStatus: http.StatusOK, wantBody: bodyAccepted,
+			name: "users, no invitation, secret set", states: []stateAnswer{reading(usersOnly())}, secret: validSecret,
+			wantStatus: http.StatusConflict, wantBody: bodyAcceptedError, wantReads: 1, wantCode: firstrun.CodeAccepted,
 		},
 		{
-			name: "users and first-run invitation, secret set", state: usersAndInvitation(), secret: validSecret,
-			wantStatus: http.StatusOK, wantBody: bodyAccepted,
+			name:   "users and first-run invitation, secret set",
+			states: []stateAnswer{reading(usersAndInvitation())}, secret: validSecret,
+			wantStatus: http.StatusConflict, wantBody: bodyAcceptedError, wantReads: 1, wantCode: firstrun.CodeAccepted,
 		},
 		{
-			name: "users and another invitation, secret set", state: usersAndOtherInvitation(), secret: validSecret,
-			wantStatus: http.StatusOK, wantBody: bodyAccepted,
+			name:   "users and another invitation, secret set",
+			states: []stateAnswer{reading(usersAndOtherInvitation())}, secret: validSecret,
+			wantStatus: http.StatusConflict, wantBody: bodyAcceptedError, wantReads: 1, wantCode: firstrun.CodeAccepted,
 		},
 		{
-			name: "users, secret not set", state: usersOnly(), secret: "",
-			wantStatus: http.StatusOK, wantBody: bodyAccepted,
+			name: "users, secret not set", states: []stateAnswer{reading(usersOnly())}, secret: "",
+			wantStatus: http.StatusConflict, wantBody: bodyAcceptedError, wantReads: 1, wantCode: firstrun.CodeAccepted,
 		},
-		// An invitation is waiting: the secret is not consulted.
+		// An invitation is already waiting: 200 and the secret is not consulted.
 		{
-			name: "first-run invitation exists, secret set", state: invited(), secret: validSecret,
-			wantStatus: http.StatusOK, wantBody: bodyPending,
-		},
-		{
-			name: "first-run invitation exists, secret since changed to garbage", state: invited(), secret: "x",
-			wantStatus: http.StatusOK, wantBody: bodyPending,
+			name: "first-run invitation exists, secret set", states: []stateAnswer{reading(invited())}, secret: validSecret,
+			wantStatus: http.StatusOK, wantBody: bodyPending, wantReads: 1,
 		},
 		{
-			name: "first-run invitation exists, secret since removed", state: invited(), secret: "",
-			wantStatus: http.StatusOK, wantBody: bodyPending,
-		},
-		// Nothing exists, so the status depends on the secret.
-		{
-			name: "empty, no secret", state: empty(), secret: "",
-			wantStatus: http.StatusOK, wantBody: bodyMissing, wantSecretRead: true,
+			name:   "first-run invitation exists, secret since changed to garbage",
+			states: []stateAnswer{reading(invited())}, secret: "x",
+			wantStatus: http.StatusOK, wantBody: bodyPending, wantReads: 1,
 		},
 		{
-			name: "empty, invalid secret", state: empty(), secret: "x",
-			wantStatus: http.StatusOK, wantBody: bodyMissing, wantSecretRead: true,
+			name: "first-run invitation exists, secret since removed", states: []stateAnswer{reading(invited())}, secret: "",
+			wantStatus: http.StatusOK, wantBody: bodyPending, wantReads: 1,
+		},
+		// Blocked database: 409 and the secret is not consulted.
+		{
+			name:   "another invitation and no account, secret set",
+			states: []stateAnswer{reading(otherInvited())}, secret: validSecret,
+			wantStatus: http.StatusConflict, wantBody: bodyBlocked, wantReads: 1, wantCode: firstrun.CodeBlocked,
 		},
 		{
-			name: "empty, valid secret", state: empty(), secret: validSecret,
-			wantStatus: http.StatusOK, wantBody: bodyPending, wantSecretRead: true,
+			name: "another invitation and no account, no secret", states: []stateAnswer{reading(otherInvited())}, secret: "",
+			wantStatus: http.StatusConflict, wantBody: bodyBlocked, wantReads: 1, wantCode: firstrun.CodeBlocked,
 		},
-		// A blocked database is told apart from "missing secret", which would send the owner to set it again forever.
+		// Empty database: depends on the secret.
 		{
-			name: "another invitation and no account, secret set", state: otherInvited(), secret: validSecret,
-			wantStatus: http.StatusConflict, wantBody: bodyBlocked,
+			name: "empty, no secret", states: []stateAnswer{reading(empty())}, secret: "",
+			wantStatus: http.StatusInternalServerError, wantBody: bodyMissingError, wantReads: 1,
+			wantSecret: true, wantCode: firstrun.CodeMissingSecret,
 		},
 		{
-			name: "another invitation and no account, no secret", state: otherInvited(), secret: "",
-			wantStatus: http.StatusConflict, wantBody: bodyBlocked,
+			name: "empty, invalid secret", states: []stateAnswer{reading(empty())}, secret: "x",
+			wantStatus: http.StatusInternalServerError, wantBody: bodyMissingError, wantReads: 1,
+			wantSecret: true, wantCode: firstrun.CodeMissingSecret,
+		},
+		{
+			name:   "empty, valid secret promotes invitation",
+			states: []stateAnswer{reading(empty())}, creates: []createAnswer{{created: true}}, secret: validSecret,
+			wantStatus: http.StatusCreated, wantBody: bodyPending, wantReads: 1, wantCreates: 1, wantSecret: true,
+		},
+		// Concurrent race: insert skipped, re-read decides response.
+		{
+			name:    "skipped then first-run invitation present",
+			states:  []stateAnswer{reading(empty()), reading(invited())},
+			creates: []createAnswer{{created: false}}, secret: validSecret,
+			wantStatus: http.StatusOK, wantBody: bodyPending, wantReads: 2, wantCreates: 1, wantSecret: true,
+		},
+		{
+			name:    "skipped then account already exists",
+			states:  []stateAnswer{reading(empty()), reading(usersOnly())},
+			creates: []createAnswer{{created: false}}, secret: validSecret,
+			wantStatus: http.StatusConflict, wantBody: bodyAcceptedError, wantReads: 2, wantCreates: 1,
+			wantSecret: true, wantCode: firstrun.CodeAccepted,
+		},
+		{
+			name:    "skipped then other invitation exists",
+			states:  []stateAnswer{reading(empty()), reading(otherInvited())},
+			creates: []createAnswer{{created: false}}, secret: validSecret,
+			wantStatus: http.StatusConflict, wantBody: bodyBlocked, wantReads: 2, wantCreates: 1,
+			wantSecret: true, wantCode: firstrun.CodeBlocked,
+		},
+		{
+			name:    "skipped then database empty again",
+			states:  []stateAnswer{reading(empty()), reading(empty())},
+			creates: []createAnswer{{created: false}}, secret: validSecret,
+			wantStatus: http.StatusServiceUnavailable,
+			wantBody:   bodyUnavailable,
+			wantReads:  2, wantCreates: 1, wantSecret: true, wantCode: store.CodeFirstRunCheckFailed,
 		},
 	}
 
@@ -146,24 +196,36 @@ func TestStatus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			rig := newRig(t, reading(tt.state))
+			rig := newRig(t, tt.states...).withCreate(tt.creates...)
 			rig.env[config.SecretFirstRun] = tt.secret
 
-			rec := rig.serve(request{method: http.MethodGet, cookies: nil, body: "", contentType: ""})
+			rec := rig.serve(request{method: http.MethodPost})
 
 			if rec.Code != tt.wantStatus || rec.Body.String() != tt.wantBody {
 				t.Errorf("response = %d %q, want %d %q", rec.Code, rec.Body.String(), tt.wantStatus, tt.wantBody)
 			}
 
-			if rig.store.calls != 1 {
-				t.Errorf("FirstRunState called %d times, want once", rig.store.calls)
+			if rig.store.calls != tt.wantReads {
+				t.Errorf("FirstRunState called %d times, want %d", rig.store.calls, tt.wantReads)
 			}
 
-			if got := rig.reads[config.SecretFirstRun]; (got != 0) != tt.wantSecretRead {
-				t.Errorf("FIRST_RUN_SECRET read %d times, want a read: %t", got, tt.wantSecretRead)
+			if rig.store.createCalls != tt.wantCreates {
+				t.Errorf("CreateFirstRunInvitation called %d times, want %d", rig.store.createCalls, tt.wantCreates)
 			}
 
-			wantBlockedLogged(t, rig, tt.wantStatus == http.StatusConflict)
+			if got := rig.reads[config.SecretFirstRun]; (got != 0) != tt.wantSecret {
+				t.Errorf("FIRST_RUN_SECRET read %d times, want a read: %t", got, tt.wantSecret)
+			}
+
+			if tt.wantCreates == 1 {
+				got := rig.store.created[0]
+				if got.ID != firstRunID || got.Token.String() != tt.secret || got.Label != firstrun.Label ||
+					!got.CreatedAt.Equal(rig.now) || !got.ExpiresAt.Equal(rig.now.Add(input.ExpiryHorizon)) {
+					t.Errorf("created invitation = %+v", got)
+				}
+			}
+
+			wantLoggedCode(t, rig, tt.wantCode)
 			wantSecretStays(t, rec.Header(), rec.Body.String(), tt.secret)
 
 			if rig.creds.calls != 0 {
@@ -173,10 +235,10 @@ func TestStatus(t *testing.T) {
 	}
 }
 
-func wantBlockedLogged(t *testing.T, rig *rig, blocked bool) {
+func wantLoggedCode(t *testing.T, rig *rig, code string) {
 	t.Helper()
 
-	if !blocked {
+	if code == "" {
 		if len(rig.logged) != 0 {
 			t.Errorf("logged = %v, want nothing", rig.logged)
 		}
@@ -184,38 +246,64 @@ func wantBlockedLogged(t *testing.T, rig *rig, blocked bool) {
 		return
 	}
 
-	if len(rig.logged) != 1 || rig.logged[0].Code != firstrun.CodeBlocked {
-		t.Errorf("logged = %v, want one %q", rig.logged, firstrun.CodeBlocked)
+	if len(rig.logged) != 1 || rig.logged[0].Code != code {
+		t.Errorf("logged = %v, want one %q", rig.logged, code)
 	}
 }
 
-// TestStoreFailures: a failed read passes through as the store classified it, never as a status.
+// TestStoreFailures: a failed read or write passes through as the store classified it, never as a status.
+//
+//nolint:funlen // the case table is the test; splitting it would only scatter the cases
 func TestStoreFailures(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name       string
-		err        error
+		states     []stateAnswer
+		creates    []createAnswer
 		wantStatus int
 		wantBody   string
 		wantCode   string
 	}{
 		{
-			name: "the read fails", err: unavailable(store.CodeFirstRunCheckFailed),
+			name: "the read fails", states: []stateAnswer{{err: unavailable(store.CodeFirstRunCheckFailed)}},
 			wantStatus: http.StatusServiceUnavailable,
-			wantBody:   errorBody(store.CodeFirstRunCheckFailed, unavailableText), wantCode: store.CodeFirstRunCheckFailed,
+			wantBody:   bodyUnavailable, wantCode: store.CodeFirstRunCheckFailed,
 		},
 		{
-			name:       "the read is malformed",
-			err:        apierr.Wrap(errDB, apierr.Internal, store.CodeFirstRunCheckRejected, "internal error"),
+			name: "the read is malformed",
+			states: []stateAnswer{
+				{err: apierr.Wrap(errDB, apierr.Internal, store.CodeFirstRunCheckRejected, "internal error")},
+			},
 			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal, wantCode: store.CodeFirstRunCheckRejected,
 		},
 		{
-			// The failure quotes its arguments; only the fixed message is sent.
-			name:       "the failure quotes the secret in its cause",
-			err:        apierr.Wrap(errLeaky, apierr.Unavailable, store.CodeFirstRunCheckFailed, unavailableText),
+			name: "the failure quotes the secret in its cause",
+			states: []stateAnswer{
+				{err: apierr.Wrap(errLeaky, apierr.Unavailable, store.CodeFirstRunCheckFailed, unavailableText)},
+			},
 			wantStatus: http.StatusServiceUnavailable,
-			wantBody:   errorBody(store.CodeFirstRunCheckFailed, unavailableText), wantCode: store.CodeFirstRunCheckFailed,
+			wantBody:   bodyUnavailable, wantCode: store.CodeFirstRunCheckFailed,
+		},
+		{
+			name:       "the create fails",
+			states:     []stateAnswer{reading(empty())},
+			creates:    []createAnswer{{err: unavailable(store.CodeFirstRunCheckFailed)}},
+			wantStatus: http.StatusServiceUnavailable,
+			wantBody:   bodyUnavailable, wantCode: store.CodeFirstRunCheckFailed,
+		},
+		{
+			name:       "the create hits a secret hash conflict",
+			states:     []stateAnswer{reading(empty())},
+			creates:    []createAnswer{{err: store.ErrConflict}},
+			wantStatus: http.StatusConflict, wantBody: bodyBlocked, wantCode: firstrun.CodeBlocked,
+		},
+		{
+			name:       "the re-read after skip fails",
+			states:     []stateAnswer{reading(empty()), {err: unavailable(store.CodeFirstRunCheckFailed)}},
+			creates:    []createAnswer{{created: false}},
+			wantStatus: http.StatusServiceUnavailable,
+			wantBody:   bodyUnavailable, wantCode: store.CodeFirstRunCheckFailed,
 		},
 	}
 
@@ -223,19 +311,16 @@ func TestStoreFailures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			rig := newRig(t, stateAnswer{state: empty(), err: tt.err})
+			rig := newRig(t, tt.states...).withCreate(tt.creates...)
 			rig.env[config.SecretFirstRun] = validSecret
 
-			rec := rig.serve(request{method: http.MethodGet, cookies: nil, body: "", contentType: ""})
+			rec := rig.serve(request{method: http.MethodPost})
 
 			if rec.Code != tt.wantStatus || rec.Body.String() != tt.wantBody {
 				t.Errorf("response = %d %q, want %d %q", rec.Code, rec.Body.String(), tt.wantStatus, tt.wantBody)
 			}
 
-			if len(rig.logged) != 1 || rig.logged[0].Code != tt.wantCode {
-				t.Errorf("logged = %v, want one %q", rig.logged, tt.wantCode)
-			}
-
+			wantLoggedCode(t, rig, tt.wantCode)
 			wantSecretStays(t, rec.Header(), rec.Body.String(), validSecret)
 		})
 	}
@@ -265,7 +350,7 @@ func wantSecretStays(t *testing.T, headers http.Header, body, secret string) {
 	}
 }
 
-// TestSecretMustBeAnInvitationToken: only a complete token is a usable secret; anything else is "missing secret".
+// TestSecretMustBeAnInvitationToken: only a complete token is a usable secret; anything else is missing_secret.
 func TestSecretMustBeAnInvitationToken(t *testing.T) {
 	t.Parallel()
 
@@ -306,30 +391,27 @@ func TestSecretMustBeAnInvitationToken(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			rig := newRig(t, reading(empty()))
+			rig := newRig(t, reading(empty())).withCreate(createAnswer{created: true})
 			rig.env[config.SecretFirstRun] = tt.secret
 
-			rec := rig.serve(request{method: http.MethodGet, cookies: nil, body: "", contentType: ""})
+			rec := rig.serve(request{method: http.MethodPost})
 
-			wantBody := bodyMissing
+			wantStatus, wantBody, wantCode := http.StatusInternalServerError, bodyMissingError, firstrun.CodeMissingSecret
 			if tt.valid {
-				wantBody = bodyPending
+				wantStatus, wantBody, wantCode = http.StatusCreated, bodyPending, ""
 			}
 
-			if rec.Code != http.StatusOK || rec.Body.String() != wantBody {
-				t.Errorf("response = %d %q, want 200 %q", rec.Code, rec.Body.String(), wantBody)
+			if rec.Code != wantStatus || rec.Body.String() != wantBody {
+				t.Errorf("response = %d %q, want %d %q", rec.Code, rec.Body.String(), wantStatus, wantBody)
 			}
 
-			if len(rig.logged) != 0 {
-				t.Errorf("logged = %v, want nothing: a bad secret is a status, not a failure", rig.logged)
-			}
-
+			wantLoggedCode(t, rig, wantCode)
 			wantSecretStays(t, rec.Header(), rec.Body.String(), tt.secret)
 		})
 	}
 }
 
-// TestNeedsNoCredentialAndNoConfiguration: a deployment reads this route before it is fully configured.
+// TestNeedsNoCredentialAndNoConfiguration: a deployment calls this route before it is fully configured.
 func TestNeedsNoCredentialAndNoConfiguration(t *testing.T) {
 	t.Parallel()
 
@@ -337,18 +419,18 @@ func TestNeedsNoCredentialAndNoConfiguration(t *testing.T) {
 		name string
 		req  request
 	}{
-		{name: "no cookie", req: request{method: http.MethodGet, cookies: nil, body: "", contentType: ""}},
+		{name: "no cookie", req: request{method: http.MethodPost}},
 		{
 			name: "a session cookie that is not valid",
 			req: request{
-				method: http.MethodGet, body: "", contentType: "",
+				method:  http.MethodPost,
 				cookies: []*http.Cookie{requestCookie(auth.CookieName, "not a token")},
 			},
 		},
 		{
 			name: "two session cookies",
 			req: request{
-				method: http.MethodGet, body: "", contentType: "",
+				method:  http.MethodPost,
 				cookies: []*http.Cookie{requestCookie(auth.CookieName, "a"), requestCookie(auth.CookieName, "b")},
 			},
 		},
@@ -362,8 +444,8 @@ func TestNeedsNoCredentialAndNoConfiguration(t *testing.T) {
 
 			rec := rig.serve(tt.req)
 
-			if rec.Code != http.StatusOK || rec.Body.String() != bodyMissing {
-				t.Errorf("response = %d %q, want 200 %q", rec.Code, rec.Body.String(), bodyMissing)
+			if rec.Code != http.StatusInternalServerError || rec.Body.String() != bodyMissingError {
+				t.Errorf("response = %d %q, want 500 %q", rec.Code, rec.Body.String(), bodyMissingError)
 			}
 
 			if rig.creds.calls != 0 {
@@ -386,9 +468,9 @@ func TestHTTPContract(t *testing.T) {
 		wantStatus int
 		wantAllow  string
 	}{
-		{name: "POST", method: http.MethodPost, wantStatus: http.StatusMethodNotAllowed, wantAllow: http.MethodGet},
-		{name: "PUT", method: http.MethodPut, wantStatus: http.StatusMethodNotAllowed, wantAllow: http.MethodGet},
-		{name: "DELETE", method: http.MethodDelete, wantStatus: http.StatusMethodNotAllowed, wantAllow: http.MethodGet},
+		{name: "GET", method: http.MethodGet, wantStatus: http.StatusMethodNotAllowed, wantAllow: http.MethodPost},
+		{name: "PUT", method: http.MethodPut, wantStatus: http.StatusMethodNotAllowed, wantAllow: http.MethodPost},
+		{name: "DELETE", method: http.MethodDelete, wantStatus: http.StatusMethodNotAllowed, wantAllow: http.MethodPost},
 	}
 
 	for _, tt := range tests {
@@ -398,16 +480,66 @@ func TestHTTPContract(t *testing.T) {
 			rig := newRig(t)
 			rig.env[config.SecretFirstRun] = validSecret
 
-			rec := rig.serve(request{method: tt.method, cookies: nil, body: "", contentType: jsonType})
+			rec := rig.serve(request{method: tt.method, contentType: jsonType})
 
 			if rec.Code != tt.wantStatus || rec.Header().Get("Allow") != tt.wantAllow {
 				t.Errorf("response = %d Allow %q, want %d Allow %q",
 					rec.Code, rec.Header().Get("Allow"), tt.wantStatus, tt.wantAllow)
 			}
 
-			if rig.store.calls != 0 || len(rig.reads) != 0 {
-				t.Errorf("a refused request did work: store calls %d, env %v", rig.store.calls, rig.reads)
-			}
+			wantNoWork(t, rig)
 		})
+	}
+	t.Run("POST without Content-Type is refused", func(t *testing.T) {
+		t.Parallel()
+
+		rig := newRig(t)
+		rig.env[config.SecretFirstRun] = validSecret
+
+		rec := rig.serve(request{method: http.MethodPost, contentType: "-"})
+		if rec.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("response = %d %q, want 415", rec.Code, rec.Body.String())
+		}
+
+		wantNoWork(t, rig)
+	})
+}
+
+func wantNoWork(t *testing.T, rig *rig) {
+	t.Helper()
+
+	if rig.store.calls != 0 || rig.store.createCalls != 0 || len(rig.reads) != 0 {
+		t.Errorf("a refused request did work: state calls %d, create calls %d, env %v",
+			rig.store.calls, rig.store.createCalls, rig.reads)
+	}
+}
+
+// TestFirstRunLabelIsOneTheSchemaAndTheParserAccept: the label is written straight to the column, so it must fit the
+// CHECK and be one the parser accepts.
+func TestFirstRunLabelIsOneTheSchemaAndTheParserAccept(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile(filepath.Join("..", "..", "migrations", "0018_schema_overhaul.sql"))
+	if err != nil {
+		t.Fatalf("read migration: %v", err)
+	}
+
+	match := regexp.MustCompile(`length\(cast\(label AS BLOB\)\) <= (\d+)`).FindSubmatch(data)
+	if match == nil {
+		t.Fatal("label CHECK not found in migration")
+	}
+
+	limit, err := strconv.Atoi(string(match[1]))
+	if err != nil {
+		t.Fatalf("parse label limit: %v", err)
+	}
+
+	if size := len(firstrun.Label); size == 0 || size > limit {
+		t.Errorf("the label is %d bytes; the schema allows up to %d", size, limit)
+	}
+
+	parsed, err := input.ParseInvitationLabel(firstrun.Label)
+	if err != nil || parsed.String() != firstrun.Label {
+		t.Errorf("the parser does not accept the first-run label as it is: %v", err)
 	}
 }

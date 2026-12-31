@@ -322,12 +322,12 @@ func TestARecoveryIsNotARegistrationInvitation(t *testing.T) {
 	token := mustInvitationToken(t, 90)
 	before := rcState(db)
 
-	kind, ok, err := db.store().RedeemableInvitationType(ctx, token, nil, now)
+	kind, ok, err := db.store().RedeemableInvitationType(ctx, token, now)
 	if err != nil || ok || kind != "" {
 		t.Errorf("RedeemableInvitationType = %q, %v, %v; want nothing", kind, ok, err)
 	}
 
-	offer, ok, err := db.store().InvitationOffer(ctx, token, nil, now)
+	offer, ok, err := db.store().InvitationOffer(ctx, token, now)
 	if err != nil || ok || offer != (store.InvitationOffer{}) {
 		t.Errorf("InvitationOffer = %+v, %v, %v; want nothing", offer, ok, err)
 	}

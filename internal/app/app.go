@@ -107,7 +107,7 @@ func New(platform Platform) Handlers {
 
 	routes := slices.Concat(
 		[]auth.Route{healthRoute()},
-		firstrun.Routes(firstrun.Deps{Store: db}),
+		firstrun.Routes(firstrun.Deps{Store: db, Now: time.Now, NewID: newID}),
 		registration.Routes(registration.Deps{Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, Notify: notify}),
 		login.Routes(login.Deps{
 			Store: db, Now: time.Now, Entropy: rand.Reader, NewID: newID, IssueSession: auth.IssueSession,

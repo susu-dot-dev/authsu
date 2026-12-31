@@ -186,21 +186,16 @@ func (h *handlers) createAccount(
 	userID := h.newID()
 
 	account := store.NewAccount{
-		UserID:         userID,
-		UserHandle:     ok.handle,
-		Role:           ok.role,
-		OrgName:        cmd.orgName.OrNameOf(cmd.name),
-		Name:           cmd.name,
-		Email:          cmd.email,
-		Picture:        input.DefaultPictureOf(cmd.name),
-		Token:          cmd.token,
-		InvitationType: ok.invitationType,
-		// FirstRun* create the first-run invitation when the write finds the database empty.
-		FirstRun:          input.FirstRunSecret(call.Getenv),
-		CredentialRowID:   h.newID(),
-		FirstRunID:        h.newID(),
-		FirstRunLabel:     FirstRunLabel,
-		FirstRunExpiresAt: now.Add(input.ExpiryHorizon),
+		UserID:          userID,
+		UserHandle:      ok.handle,
+		Role:            ok.role,
+		OrgName:         cmd.orgName.OrNameOf(cmd.name),
+		Name:            cmd.name,
+		Email:           cmd.email,
+		Picture:         input.DefaultPictureOf(cmd.name),
+		Token:           cmd.token,
+		InvitationType:  ok.invitationType,
+		CredentialRowID: h.newID(),
 		// OrgID is used only when the invitation names no organization.
 		OrgID:        h.newID(),
 		CredentialID: ok.credential.ID,

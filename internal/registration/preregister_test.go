@@ -66,23 +66,6 @@ func TestPreRegisterTellsWhatTheInvitationOffers(t *testing.T) {
 	}
 }
 
-// TestPreRegisterOffersTheFirstRunSecretToTheStore: the first administrator's invitation is not stored yet, so the
-// secret is handed to the store as begin does.
-func TestPreRegisterOffersTheFirstRunSecretToTheStore(t *testing.T) {
-	t.Parallel()
-
-	r := newRig(t).with(map[string]string{config.SecretFirstRun: otherCode})
-
-	rec := r.post(registration.PathPreRegister, preRegisterJSON(testCode))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("pre-register = %d %s, want 200", rec.Code, rec.Body)
-	}
-
-	if want := wantRedeemWith(testCode, otherCode, r.now); len(r.store.offered) != 1 || r.store.offered[0] != want {
-		t.Errorf("offer lookups = %v, want %v", r.store.offered, want)
-	}
-}
-
 type preRegisterFailure struct {
 	name     string
 	body     string

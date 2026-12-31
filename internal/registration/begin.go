@@ -146,8 +146,7 @@ func (h *handlers) checkInvitation(call *auth.Call, token input.InvitationToken,
 }
 
 func (h *handlers) redeemableType(call *auth.Call, token input.InvitationToken, now time.Time) (string, error) {
-	return redeemable(h.store.RedeemableInvitationType(
-		call.Request.Context, token, input.FirstRunSecret(call.Getenv), now))
+	return redeemable(h.store.RedeemableInvitationType(call.Request.Context, token, now))
 }
 
 // redeemable gives begin, finish and pre-register one answer to a token that

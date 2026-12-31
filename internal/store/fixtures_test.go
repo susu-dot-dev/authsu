@@ -129,6 +129,8 @@ func returning(rows ...[]any) outcome {
 
 func applied(n int) outcome { return outcome{results: make([]store.Result, n), err: nil} }
 
+func resultsOf(results ...store.Result) outcome { return outcome{results: results, err: nil} }
+
 func failing(err error) outcome { return outcome{results: nil, err: err} }
 
 // tokenOf is a valid token of the tag whose body is the seed byte repeated.

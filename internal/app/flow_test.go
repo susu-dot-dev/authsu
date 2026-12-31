@@ -10,11 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/input"
-	"github.com/susu-dot-dev/authsu/internal/registration"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -81,11 +79,11 @@ const (
 	pathUserInfo       = "/oauth/userinfo"
 	pathLogout         = "/api/logout"
 
-	readInvitation = "SELECT type FROM ("
-	readOffer      = "SELECT type, org_name, org_role FROM ("
+	readInvitation = "SELECT i.type AS type\nFROM secrets s"
+	readOffer      = "SELECT i.type AS type, g.name AS org_name, o.role AS org_role"
 	readCredential = "FROM credentials c"
 	// writeAccount is the first statement of the account batch, which a step matches.
-	writeAccount   = "INSERT INTO secrets (id, kind, hash, expires_at, created_at)"
+	writeAccount   = "INSERT INTO orgs (id, kind, name, created_by, created_at)"
 	writeSession   = "UPDATE credentials SET flags"
 	registeredName = "Alice"
 	// registeredEmail is the address every registration in these tests gives.
@@ -149,17 +147,17 @@ func register(t *testing.T, h *harness, pk *passkey, name string, write step) (i
 }
 
 // accountBatchLen is the number of statements of the account write, the audit event last.
-const accountBatchLen = 8
+const accountBatchLen = 6
 
 // sessionBatchLen is the number of statements of the login write, the audit event last.
 const sessionBatchLen = 4
 
 // The positions of the statements of the account batch that are not the user's or the passkey's.
 const (
-	accountOrg      = 2
-	accountUser     = 3
-	accountOrgAdmin = 5
-	accountPasskey  = 6
+	accountOrg      = 0
+	accountUser     = 1
+	accountOrgAdmin = 3
+	accountPasskey  = 4
 )
 
 // accepted is the answer of the account write when it took effect.
@@ -233,12 +231,6 @@ func TestRegistrationWritesWhatTheSchemaAndLoginExpect(t *testing.T) {
 		t.Fatalf("register finish = %d %s, batch of %d statements", status, body, len(batch))
 	}
 
-	t.Run("the first-run invitation's inserts", func(t *testing.T) {
-		t.Parallel()
-
-		checkFirstRunInserts(t, h.lastCall())
-	})
-
 	user, credential := batch[0].Args, batch[1].Args
 
 	t.Run("the values the ceremony fixed", func(t *testing.T) {
@@ -293,8 +285,8 @@ func checkOrgBinds(t *testing.T, batch []store.Statement, user []any) {
 
 	org, admin := batch[accountOrg].Args, batch[accountOrgAdmin].Args
 
-	if len(org) != 11 || len(admin) != 5 {
-		t.Fatalf("the organization statements bind %d and %d arguments, want 11 and 5", len(org), len(admin))
+	if len(org) != 10 || len(admin) != 5 {
+		t.Fatalf("the organization statements bind %d and %d arguments, want 10 and 5", len(org), len(admin))
 	}
 
 	checkOrgInsert(t, org, user)
@@ -333,90 +325,6 @@ func checkOrgInsert(t *testing.T, org, user []any) {
 		{"organization id", `CHECK \(length\(id\) = (\d+)`, org[0], true},
 		{"organization name", nameBound, org[2], false},
 	})
-}
-
-// checkFirstRunInserts checks the two statements that open an account batch,
-// which create the first-run invitation when the registering token is the
-// configured first-run secret on an empty database. They are sent with every
-// registration and decide for themselves, so what is held here is what they carry.
-func checkFirstRunInserts(t *testing.T, batch []store.Statement) {
-	t.Helper()
-
-	if len(batch) != accountBatchLen {
-		t.Fatalf("batch has %d statements, want %d", len(batch), accountBatchLen)
-	}
-
-	secretArgs, invitationArgs, user := batch[0].Args, batch[1].Args, batch[accountUser].Args
-
-	if len(secretArgs) != 7 || len(invitationArgs) != 6 {
-		t.Fatalf("first-run inserts bind %d and %d arguments, want 7 and 6", len(secretArgs), len(invitationArgs))
-	}
-
-	checkFirstRunIDs(t, secretArgs, invitationArgs, user)
-	checkFirstRunHashes(t, secretArgs)
-	checkFirstRunValues(t, secretArgs, invitationArgs)
-
-	checkFits(t, []fit{
-		{"first-run invitation id", `CHECK \(length\(id\) = (\d+)`, secretArgs[0], true},
-		{"first-run invitation label", `length\(cast\(label AS BLOB\)\) <= (\d+)`, invitationArgs[3], false},
-		{"first-run invitation type", `length\(cast\(type AS BLOB\)\) BETWEEN 1 AND (\d+)`, invitationArgs[2], false},
-	})
-}
-
-// checkFirstRunIDs checks that the secret and its row share one canonical UUIDv7 that is not the user's.
-func checkFirstRunIDs(t *testing.T, secretArgs, invitationArgs, user []any) {
-	t.Helper()
-
-	ids := []any{secretArgs[0], invitationArgs[0], invitationArgs[4]}
-	if !uuidV7.MatchString(asText(ids[0])) || !slices.Equal(ids, []any{ids[0], ids[0], ids[0]}) {
-		t.Errorf("ids = %v, want one canonical UUIDv7 throughout", ids)
-	}
-
-	if ids[0] == user[userArgID] {
-		t.Errorf("the first-run invitation shares the user's id %v", ids[0])
-	}
-}
-
-// checkFirstRunHashes checks that the secret row is the presented token's hash and no configured hash was sent.
-func checkFirstRunHashes(t *testing.T, secretArgs []any) {
-	t.Helper()
-
-	presented := secret.Hash(someCode)
-	if !slices.Equal(asBlob(secretArgs[2]), presented[:]) || !slices.Equal(asBlob(secretArgs[5]), presented[:]) {
-		t.Errorf("secret hashes = %x and %x, want the presented token's hash %x", secretArgs[2], secretArgs[5], presented)
-	}
-
-	if secretArgs[6] != nil {
-		t.Errorf("configured first-run hash = %v, want NULL: none is configured", secretArgs[6])
-	}
-}
-
-// checkFirstRunValues checks the kinds, the type, the label and the expiry.
-func checkFirstRunValues(t *testing.T, secretArgs, invitationArgs []any) {
-	t.Helper()
-
-	for name, got := range map[string]any{
-		"secret kind": secretArgs[1], "invitation kind": invitationArgs[1], "referenced kind": invitationArgs[5],
-	} {
-		if got != store.KindInvitation {
-			t.Errorf("%s = %v, want %s", name, got, store.KindInvitation)
-		}
-	}
-
-	if invitationArgs[2] != store.InvitationFirstRun {
-		t.Errorf("type = %v, want %s", invitationArgs[2], store.InvitationFirstRun)
-	}
-
-	if label := asText(invitationArgs[3]); label != registration.FirstRunLabel {
-		t.Errorf("label = %q, want %q", label, registration.FirstRunLabel)
-	}
-
-	created, _ := secretArgs[secretArgCreated].(int64)
-	expires, _ := secretArgs[secretArgExpires].(int64)
-
-	if horizon := int64(input.ExpiryHorizon / time.Second); expires != created+horizon {
-		t.Errorf("expires %d, created %d, want an expiry %ds after the creation time", expires, created, horizon)
-	}
 }
 
 // asText is an argument that must be text, as a string.

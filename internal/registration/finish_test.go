@@ -37,10 +37,8 @@ const (
 
 	userID1 = "00000000-0000-7000-8000-000000000001"
 	rowID2  = "00000000-0000-7000-8000-000000000002"
-	// firstRunID3 is the first-run invitation id; orgID4 the organization id.
-	firstRunID3 = "00000000-0000-7000-8000-000000000003"
 	// The organization id is asked for last.
-	orgID4 = "00000000-0000-7000-8000-000000000004"
+	orgID3 = "00000000-0000-7000-8000-000000000003"
 )
 
 const (
@@ -558,7 +556,7 @@ func successes() []success {
 func checkWrittenAccount(t *testing.T, r *rig) {
 	t.Helper()
 
-	r.wantTold(syncout.User(userID1), syncout.Org(orgID4))
+	r.wantTold(syncout.User(userID1), syncout.Org(orgID3))
 
 	if want := secret.Hash(testCode); len(r.store.created) != 1 ||
 		!bytes.Equal(r.store.created[0].Token.Hash(), want[:]) {
@@ -610,7 +608,7 @@ func TestFinishSucceeds(t *testing.T) {
 				UserID:     userID1,
 				UserHandle: unb64(t, options.PublicKey.User.ID),
 				Role:       roleAdmin,
-				OrgID:      orgID4,
+				OrgID:      orgID3,
 				OrgName:    mustOrgName(t, testName+"'s org"),
 				Name:       mustName(t, testName), Email: mustEmail(t, testEmail),
 				Picture:         input.DefaultPictureOf(mustName(t, testName)),
@@ -623,12 +621,7 @@ func TestFinishSucceeds(t *testing.T) {
 				AAGUID:          tc.aaguid,
 				Transports:      tc.transports,
 				CreatedAt:       r.now,
-				// No first-run secret here, but the write is always offered its invitation id.
-				FirstRun:          nil,
-				FirstRunID:        firstRunID3,
-				FirstRunLabel:     registration.FirstRunLabel,
-				FirstRunExpiresAt: r.now.Add(input.ExpiryHorizon),
-				Audit:             registrationEvent(),
+				Audit:           registrationEvent(),
 			}
 
 			if len(r.store.created) != 1 || !sameAccount(r.store.created[0], wantAccount) {
@@ -766,11 +759,11 @@ func TestFinishNamesTheAccountsOrganizationAfterIt(t *testing.T) {
 
 			got := r.store.created[0]
 			wantPicture := input.DefaultPictureOf(mustName(t, name))
-			if got.OrgID != orgID4 || got.OrgName.String() != name+"'s org" ||
+			if got.OrgID != orgID3 || got.OrgName.String() != name+"'s org" ||
 				got.Name.String() != name || got.Picture != wantPicture {
 				t.Errorf("organization %q named %q with picture %q for %q, want %q named %q with picture %q",
 					got.OrgID, got.OrgName.String(), got.Picture.String(), got.Name.String(),
-					orgID4, name+"'s org", wantPicture.String())
+					orgID3, name+"'s org", wantPicture.String())
 			}
 		})
 	}

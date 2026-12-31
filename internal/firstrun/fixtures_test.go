@@ -22,9 +22,10 @@ import (
 var _ firstrun.Store = (*store.Store)(nil)
 
 var (
-	errDB        = errors.New("SELECT EXISTS: database is on fire")
-	errNotScript = errors.New("FirstRunState was called more often than the test scripted")
-	errCredsRead = errors.New("the credential store was read")
+	errDB           = errors.New("SELECT EXISTS: database is on fire")
+	errNotScript    = errors.New("FirstRunState was called more often than the test scripted")
+	errCreateScript = errors.New("CreateFirstRunInvitation was called more often than the test scripted")
+	errCredsRead    = errors.New("the credential store was read")
 	// errLeaky is a store failure that quotes the secret, as a careless driver does.
 	errLeaky = errors.New("SELECT EXISTS ... " + validSecret)
 )
@@ -34,6 +35,7 @@ const (
 	// validSecret is a complete invitation token, a valid FIRST_RUN_SECRET.
 	validSecret = "susu_inv_" + validBody
 	jsonType    = "application/json"
+	firstRunID  = "00000000-0000-7000-8000-00000000f001"
 
 	unavailableText = "first-run status is temporarily unavailable"
 )
@@ -64,17 +66,14 @@ func requestCookie(name, value string) *http.Cookie {
 }
 
 const (
-	bodyMissing  = `{"status":"missing_secret"}` + "\n"
-	bodyPending  = `{"status":"invitation_pending"}` + "\n"
-	bodyAccepted = `{"status":"invitation_accepted"}` + "\n"
-	bodyInternal = `{"error":{"code":"internal","message":"internal error"}}` + "\n"
-	bodyBlocked  = `{"error":{"code":"first_run_blocked","message":` +
+	bodyPending       = `{"status":"invitation_pending"}` + "\n"
+	bodyInternal      = `{"error":{"code":"internal","message":"internal error"}}` + "\n"
+	bodyAcceptedError = `{"error":{"code":"invitation_accepted","message":"first-run setup has already completed"}}` + "\n"
+	bodyMissingError  = `{"error":{"code":"missing_secret","message":"FIRST_RUN_SECRET is missing or invalid"}}` + "\n"
+	bodyBlocked       = `{"error":{"code":"first_run_blocked","message":` +
 		`"first-run setup cannot finish with this database: wipe it and redeploy"}}` + "\n"
+	bodyUnavailable = `{"error":{"code":"first_run_check_failed","message":"` + unavailableText + `"}}` + "\n"
 )
-
-func errorBody(code, message string) string {
-	return `{"error":{"code":"` + code + `","message":"` + message + `"}}` + "\n"
-}
 
 func unavailable(code string) error {
 	return apierr.Wrap(errDB, apierr.Unavailable, code, unavailableText)
@@ -85,10 +84,18 @@ type stateAnswer struct {
 	err   error
 }
 
+type createAnswer struct {
+	created bool
+	err     error
+}
+
 type fakeStore struct {
-	t      *testing.T
-	states []stateAnswer
-	calls  int
+	t           *testing.T
+	states      []stateAnswer
+	creates     []createAnswer
+	calls       int
+	createCalls int
+	created     []store.NewFirstRunInvitation
 }
 
 func (f *fakeStore) FirstRunState(context.Context) (store.FirstRunState, error) {
@@ -104,6 +111,22 @@ func (f *fakeStore) FirstRunState(context.Context) (store.FirstRunState, error) 
 	f.states = f.states[1:]
 
 	return answer.state, answer.err
+}
+
+func (f *fakeStore) CreateFirstRunInvitation(_ context.Context, inv store.NewFirstRunInvitation) (bool, error) {
+	f.createCalls++
+	f.created = append(f.created, inv)
+
+	if len(f.creates) == 0 {
+		f.t.Error(errCreateScript)
+
+		return false, errCreateScript
+	}
+
+	answer := f.creates[0]
+	f.creates = f.creates[1:]
+
+	return answer.created, answer.err
 }
 
 type deadCredentials struct{ calls int }
@@ -156,7 +179,7 @@ func newRig(t *testing.T, states ...stateAnswer) *rig {
 
 	return &rig{
 		t:     t,
-		store: &fakeStore{t: t, states: states, calls: 0},
+		store: &fakeStore{t: t, states: states},
 		creds: &deadCredentials{calls: 0},
 		env:   map[string]string{},
 		now:   time.Date(2026, time.November, 17, 9, 15, 30, 123456789, time.UTC),
@@ -164,8 +187,18 @@ func newRig(t *testing.T, states ...stateAnswer) *rig {
 	}
 }
 
+func (r *rig) withCreate(answers ...createAnswer) *rig {
+	r.store.creates = answers
+
+	return r
+}
+
 func (r *rig) routes() []auth.Route {
-	return firstrun.Routes(firstrun.Deps{Store: r.store})
+	return firstrun.Routes(firstrun.Deps{
+		Store: r.store,
+		Now:   func() time.Time { return r.now },
+		NewID: func() string { return firstRunID },
+	})
 }
 
 func (r *rig) handler() http.Handler {
@@ -184,10 +217,9 @@ func (r *rig) handler() http.Handler {
 }
 
 type request struct {
-	method  string
-	cookies []*http.Cookie
-	body    string
-	// contentType defaults to none, as a GET sends.
+	method      string
+	cookies     []*http.Cookie
+	body        string
 	contentType string
 }
 
@@ -196,13 +228,20 @@ func (r *rig) serve(req request) *httptest.ResponseRecorder {
 
 	method := req.method
 	if method == "" {
-		method = http.MethodGet
+		method = http.MethodPost
 	}
 
 	httpReq := httptest.NewRequestWithContext(r.t.Context(), method, firstrun.Path, strings.NewReader(req.body))
 
-	if req.contentType != "" {
-		httpReq.Header.Set("Content-Type", req.contentType)
+	contentType := req.contentType
+	if contentType == "" && method == http.MethodPost {
+		contentType = jsonType
+	} else if contentType == "-" {
+		contentType = ""
+	}
+
+	if contentType != "" {
+		httpReq.Header.Set("Content-Type", contentType)
 	}
 
 	for _, cookie := range req.cookies {

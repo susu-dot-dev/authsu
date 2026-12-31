@@ -53,8 +53,7 @@ func (h *handlers) preRegister(call *auth.Call) result.Result[httpapi.Response] 
 func (h *handlers) lookupOffer(
 	call *auth.Call, token input.InvitationToken, now time.Time,
 ) (store.InvitationOffer, error) {
-	return redeemable(h.store.InvitationOffer(
-		call.Request.Context, token, input.FirstRunSecret(call.Getenv), now))
+	return redeemable(h.store.InvitationOffer(call.Request.Context, token, now))
 }
 
 func presentOffer(offer store.InvitationOffer) PreRegisterResponse {
