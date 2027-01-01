@@ -68,7 +68,7 @@ func lgExpectRefused(t *testing.T, body []byte) {
 func lgRequireRefusal(t *testing.T, got reply) {
 	t.Helper()
 
-	if got.status != http.StatusUnauthorized || got.body != invalidLoginBody {
+	if got.status != http.StatusUnauthorized || !bodyMatches(got.body, invalidLoginBody) {
 		t.Errorf("finish = %d %q, want 401 %q", got.status, got.body, invalidLoginBody)
 	}
 

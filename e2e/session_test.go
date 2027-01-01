@@ -58,7 +58,7 @@ func sesExpectLogoutNotSignedIn(t *testing.T, what string, got reply) {
 func sesExpectRefusal(t *testing.T, what string, got reply, body, challenge string) {
 	t.Helper()
 
-	if got.status != http.StatusUnauthorized || got.body != body {
+	if got.status != http.StatusUnauthorized || !bodyMatches(got.body, body) {
 		t.Errorf("%s = %d %q, want 401 %q", what, got.status, got.body, body)
 	}
 
@@ -95,7 +95,7 @@ func TestSessionRead(t *testing.T) {
 	expected := `{"sub":"` + pk.userID + `","oid":"` + org + `","roles":["org:admin","platform:admin"],"name":"` + profileMember(t, pk, "name") + `","picture":"` +
 		target.apiOrigin + `/picture/monogram?text=AD\u0026theme=vermilion` + `","email":"` +
 		profileMember(t, pk, "email") + `","email_verified":false}` + "\n"
-	if got.status != http.StatusOK || got.body != expected {
+	if got.status != http.StatusOK || !bodyMatches(got.body, expected) {
 		t.Errorf("GET /oauth/userinfo = %d %q, want 200 %q", got.status, got.body, expected)
 	}
 

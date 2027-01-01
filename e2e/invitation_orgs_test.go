@@ -586,7 +586,7 @@ func TestPreRegisterTellsWhatTheInvitationOffers(t *testing.T) {
 	got := ask(named.Code)
 	got.expect(t, "pre-register naming an organization", http.StatusOK, "")
 
-	if want := fmt.Sprintf(`{"org":{"name":%q,"role":"admin"}}`, orgName) + "\n"; got.body != want {
+	if want := fmt.Sprintf(`{"org":{"name":%q,"role":"admin"}}`, orgName) + "\n"; !bodyMatches(got.body, want) {
 		t.Errorf("pre-register naming an organization = %q, want %q", got.body, want)
 	}
 
@@ -597,7 +597,7 @@ func TestPreRegisterTellsWhatTheInvitationOffers(t *testing.T) {
 	got = ask(none.Code)
 	got.expect(t, "pre-register naming none", http.StatusOK, "")
 
-	if got.body != `{"org":null}`+"\n" {
+	if !bodyMatches(got.body, `{"org":null}`+"\n") {
 		t.Errorf("pre-register naming none = %q, want null", got.body)
 	}
 

@@ -499,7 +499,7 @@ func TestBndInventoryRoutesAreRoutedAsDeclared(t *testing.T) {
 			case bndAnySession, bndAdminOnly:
 				got.expect(t, route.name+" without a session", http.StatusUnauthorized, codeUnauthenticated)
 
-				if got.body != bndErrUnauth {
+				if !bodyMatches(got.body, bndErrUnauth) {
 					t.Errorf("%s 401 body = %q, want the one opaque body %q", route.name, got.body, bndErrUnauth)
 				}
 			}
@@ -529,7 +529,7 @@ func TestBndInventoryRoutesAreRoutedAsDeclared(t *testing.T) {
 						method, pattern, got.status, got.header.Get("Allow"), got.body, allow)
 				}
 
-				if method != http.MethodHead && got.body != bndErrMethod {
+				if method != http.MethodHead && !bodyMatches(got.body, bndErrMethod) {
 					t.Errorf("%s %s body = %q, want %q", method, pattern, got.body, bndErrMethod)
 				}
 
@@ -639,7 +639,7 @@ func TestBndUnknownPathsAreNotFound(t *testing.T) {
 				t.Run(tt.name+"/"+method+"/"+credential.name, func(t *testing.T) {
 					got := send(t, request{method: method, path: tt.path, token: credential.token, body: []byte(`{}`)})
 
-					if got.status != http.StatusNotFound || got.body != bndErrNotFound {
+					if got.status != http.StatusNotFound || !bodyMatches(got.body, bndErrNotFound) {
 						t.Errorf("%s %s = %d %q, want 404 %q", method, tt.path, got.status, got.body, bndErrNotFound)
 					}
 
@@ -765,7 +765,7 @@ func TestBndPathCleaningBehaviour(t *testing.T) {
 			// Cleaning must never bypass authentication.
 			if tt.wantStatus == http.StatusOK {
 				anon := bndRaw(t, tt.method+" "+tt.raw+" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-				if anon.status != http.StatusUnauthorized || anon.body != bndErrUnauth {
+				if anon.status != http.StatusUnauthorized || !bodyMatches(anon.body, bndErrUnauth) {
 					t.Errorf("anonymous %s = %d %q, want the opaque 401", tt.raw, anon.status, anon.body)
 				}
 			}
@@ -906,7 +906,7 @@ func TestBndContentTypeOnEveryUnsafeRoute(t *testing.T) {
 						return
 					}
 
-					if got.status != http.StatusUnsupportedMediaType || got.body != bndErrUnsupported {
+					if got.status != http.StatusUnsupportedMediaType || !bodyMatches(got.body, bndErrUnsupported) {
 						t.Errorf("Content-Type %q = %d %q, want 415 %q", ct.values, got.status, got.body, bndErrUnsupported)
 					}
 
@@ -1072,7 +1072,7 @@ func TestBndBodyLimitOnEveryRoute(t *testing.T) {
 					t,
 					request{method: route.method, path: path, token: credential.token, body: bndBodyOfLen(route.maxBody + 1)},
 				)
-				if got.status != http.StatusRequestEntityTooLarge || got.body != bndErrTooLarge {
+				if got.status != http.StatusRequestEntityTooLarge || !bodyMatches(got.body, bndErrTooLarge) {
 					t.Errorf("cap+1 (%d bytes) = %d %q, want 413 %q", route.maxBody+1, got.status, got.body, bndErrTooLarge)
 				}
 
@@ -1367,7 +1367,7 @@ func TestBndValidButMissingIDIsNoOracle(t *testing.T) {
 			live.expect(t, route.name+" existing id", http.StatusUnauthorized, codeUnauthenticated)
 			missing.expect(t, route.name+" missing id", http.StatusUnauthorized, codeUnauthenticated)
 
-			if live.body != missing.body || live.body != bndErrUnauth {
+			if live.body != missing.body || !bodyMatches(live.body, bndErrUnauth) {
 				t.Errorf("anonymous answers differ: existing %q vs missing %q", live.body, missing.body)
 			}
 		})
@@ -1388,7 +1388,9 @@ func TestBndValidButMissingIDIsNoOracle(t *testing.T) {
 					request{method: route.method, path: route.path(idMissing), token: world.memberToken, body: bndBodyOf(route)},
 				)
 
-				if live.status != http.StatusForbidden || live.body != missing.body || live.body != bndErrForbiddenBody {
+				if live.status != http.StatusForbidden ||
+					live.body != missing.body ||
+					!bodyMatches(live.body, bndErrForbiddenBody) {
 					t.Errorf(
 						"member answers: existing %d %q vs missing %d %q, want identical 403",
 						live.status,
@@ -1747,7 +1749,7 @@ func TestBndAuthenticationMatrix(t *testing.T) {
 
 				got := bndAuthRequest(t, route, c)
 
-				if got.status != http.StatusUnauthorized || got.body != bndErrUnauth {
+				if got.status != http.StatusUnauthorized || !bodyMatches(got.body, bndErrUnauth) {
 					t.Fatalf("%s with %s = %d %q, want the opaque 401 %q", route.name, c.name, got.status, got.body, bndErrUnauth)
 				}
 
@@ -1865,7 +1867,7 @@ func TestBndStoredSessionStateMatrix(t *testing.T) {
 					request{method: route.method, path: route.path(idMissing), token: world.adminToken, body: bndBodyOf(route)},
 				)
 
-				if got.status != http.StatusUnauthorized || got.body != bndErrUnauth {
+				if got.status != http.StatusUnauthorized || !bodyMatches(got.body, bndErrUnauth) {
 					t.Errorf("%s after %q = %d %q, want the opaque 401", route.name, stateBreak.name, got.status, got.body)
 				}
 			}
@@ -1912,7 +1914,7 @@ func TestBndActiveCredentialsAreAcceptedOnlyInTheirCarrier(t *testing.T) {
 
 			accepted.expect(t, "GET /api/agent in its own carrier", http.StatusOK, "")
 
-			if refused.status != http.StatusUnauthorized || refused.body != bndErrUnauth {
+			if refused.status != http.StatusUnauthorized || !bodyMatches(refused.body, bndErrUnauth) {
 				t.Errorf("GET /api/agent in the other carrier = %d %q, want the opaque 401", refused.status, refused.body)
 			}
 
@@ -2178,7 +2180,7 @@ func TestBndCredentialConfusion(t *testing.T) {
 
 		t.Run(route.name+"/api key as cookie", func(t *testing.T) {
 			got := send(t, request{method: route.method, path: route.path(idMissing), token: apiKey, body: bndBodyOf(route)})
-			if got.status != http.StatusUnauthorized || got.body != bndErrUnauth {
+			if got.status != http.StatusUnauthorized || !bodyMatches(got.body, bndErrUnauth) {
 				t.Errorf("%s with an API key = %d %q, want the opaque 401", route.name, got.status, got.body)
 			}
 		})
@@ -2205,7 +2207,7 @@ func TestBndCredentialConfusion(t *testing.T) {
 				method: route.method, path: route.path(idMissing), body: bndBodyOf(route),
 				headers: map[string]string{"Authorization": "Bearer " + world.adminToken},
 			})
-			if got.status != http.StatusUnauthorized || got.body != bndErrUnauth {
+			if got.status != http.StatusUnauthorized || !bodyMatches(got.body, bndErrUnauth) {
 				t.Errorf("%s with a session bearer = %d %q, want the opaque 401", route.name, got.status, got.body)
 			}
 		})
@@ -2248,7 +2250,7 @@ func TestBndLogoutBoundary(t *testing.T) {
 	expectCount(t, "sessions WHERE id = ?", "1", idOfToken(t, world.adminToken))
 
 	again := post(t, pathLogout, nil, world.adminToken)
-	if again.status != http.StatusUnauthorized || again.body != bndErrUnauth {
+	if again.status != http.StatusUnauthorized || !bodyMatches(again.body, bndErrUnauth) {
 		t.Errorf("second logout = %d %q, want the opaque 401", again.status, again.body)
 	}
 
@@ -2408,7 +2410,7 @@ func TestBndHealthz(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := send(t, tt.request)
-			if got.status != http.StatusOK || got.body != want {
+			if got.status != http.StatusOK || !bodyMatches(got.body, want) {
 				t.Errorf("healthz = %d %q, want 200 %q", got.status, got.body, want)
 			}
 

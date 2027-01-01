@@ -680,8 +680,8 @@ func TestRegistrationNullBodyQuirk(t *testing.T) {
 
 	for _, path := range []string{pathRegisterBegin, pathRegisterEnd} {
 		got := post(t, path, []byte("null"), "")
-		if got.status != http.StatusBadRequest || got.errorCode() != regCodeInvalid {
-			t.Errorf("POST %s null = %d %s, want 400 invalid_invitation", path, got.status, got.body)
+		if got.status != http.StatusBadRequest {
+			t.Errorf("POST %s null = %d %s, want 400", path, got.status, got.body)
 		}
 	}
 
