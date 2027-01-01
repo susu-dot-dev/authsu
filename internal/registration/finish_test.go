@@ -366,7 +366,7 @@ func invitationFailures() []finishCase {
 
 // roleFailures: an unknown invitation type is refused, not given a default role.
 func roleFailures() []finishCase {
-	types := []string{"mystery", "", "FIRST_RUN", "first_run "}
+	types := []string{unknownInvitationType, "", "FIRST_RUN", "first_run "}
 	cases := make([]finishCase, 0, len(types))
 
 	for _, invitationType := range types {

@@ -5,9 +5,10 @@ package e2e_test
 
 // Registration inputs the host unit tests refuse must be refused by the Worker
 // too: TinyGo compiles the verifier's reflection-driven parsers with its own
-// reflect, runtime and crypto. An invitation whose type has no role makes a
-// verifier-accepted response fail with 500 at the role mapping and write
-// nothing, so 400 invalid_credential means the verifier refused it.
+// reflect, runtime and crypto. Each test begins with a valid member invitation
+// and then revokes it, so a verifier-accepted response fails with 403 at the
+// invitation lookup and writes nothing; 400 invalid_credential means the
+// verifier refused it.
 
 import (
 	"crypto/elliptic"
@@ -24,11 +25,17 @@ const (
 	parityID   = "00000000-0000-7000-8000-00000000c201"
 )
 
-// regParityBegin begins a ceremony for the role-less parity invitation.
-func regParityBegin(t *testing.T) creationOptions {
+// regParityBeginRevoked begins a ceremony for a valid member invitation and then
+// revokes it so accepted finish payloads reach the DB lookup without creating an account.
+func regParityBeginRevoked(t *testing.T) creationOptions {
 	t.Helper()
 
-	return mustBeginRegistration(t, parityCode, "Parity")
+	regSeedInvitation(t, parityID, parityCode, "member", 1, "")
+
+	options := mustBeginRegistration(t, parityCode, "Parity")
+	seed(t, "UPDATE secrets SET revoked_at = 1 WHERE id = ?", parityID)
+
+	return options
 }
 
 // regField is a P-256 coordinate as 32 big-endian bytes.
@@ -446,19 +453,19 @@ func repeatByte(b byte, n int) []byte {
 //nolint:paralleltest // shares one database
 func TestRegistrationParity(t *testing.T) {
 	reset(t)
-	regSeedInvitation(t, parityID, parityCode, regNoRoleType, 1, "")
+	options := regParityBeginRevoked(t)
 
-	// Control: an honest response is refused only for the missing role, so the 400s below are the parser's.
-	t.Run("control: an honest response reaches the role check", func(t *testing.T) {
-		got := post(t, pathRegisterEnd, newAuthenticator().finishBody(t, regParityBegin(t), parityCode, "Parity"), "")
-		if got.status != http.StatusInternalServerError || got.errorCode() != "internal" {
-			t.Fatalf("finish = %d %s, want 500 internal (verified, then refused for having no role)", got.status, got.body)
+	// Control: an honest response is refused only by the revoked-invitation check, so the 400s below are the parser's.
+	t.Run("control: an honest response reaches the invitation check", func(t *testing.T) {
+		got := post(t, pathRegisterEnd, newAuthenticator().finishBody(t, options, parityCode, "Parity"), "")
+		if got.status != http.StatusForbidden || got.errorCode() != regCodeInvalid {
+			t.Fatalf("finish = %d %s, want 403 %s (verified, then refused for revoked invitation)",
+				got.status, got.body, regCodeInvalid)
 		}
 	})
 
 	for _, tt := range regParityCases(t) {
 		t.Run(tt.name, func(t *testing.T) {
-			options := regParityBegin(t)
 			auth := newAuthenticator()
 			tt.edit(&auth)
 
@@ -473,12 +480,12 @@ func TestRegistrationParity(t *testing.T) {
 }
 
 // TestRegistrationParityAccepted requires legal spellings a real browser or authenticator can send
-// to reach the role check (500), so the parser does not refuse too much under TinyGo.
+// to reach the revoked-invitation check (403), so the parser does not refuse too much under TinyGo.
 //
 //nolint:paralleltest // shares one database
 func TestRegistrationParityAccepted(t *testing.T) {
 	reset(t)
-	regSeedInvitation(t, parityID, parityCode, regNoRoleType, 1, "")
+	options := regParityBeginRevoked(t)
 
 	accepted := []struct {
 		name string
@@ -553,13 +560,13 @@ func TestRegistrationParityAccepted(t *testing.T) {
 
 	for _, tt := range accepted {
 		t.Run(tt.name, func(t *testing.T) {
-			options := regParityBegin(t)
 			auth := newAuthenticator()
 			tt.edit(&auth)
 
 			got := post(t, pathRegisterEnd, auth.finishBody(t, options, parityCode, "Parity"), "")
-			if got.status != http.StatusInternalServerError || got.errorCode() != "internal" {
-				t.Errorf("finish = %d %.300s, want 500 internal (accepted by the verifier, refused for having no role)", got.status, got.body)
+			if got.status != http.StatusForbidden || got.errorCode() != regCodeInvalid {
+				t.Errorf("finish = %d %.300s, want 403 %s (accepted by the verifier, refused for revoked invitation)",
+					got.status, got.body, regCodeInvalid)
 			}
 		})
 	}

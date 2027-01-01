@@ -413,7 +413,7 @@ func TestRegistrationBeginRefusesInvitations(t *testing.T) {
 			"exhausted invitation (its cap of accounts exist)",
 			func(t *testing.T) {
 				t.Helper()
-				regSeedInvitation(t, idA, regSpareCode, regNoRoleType, 1, "")
+				regSeedInvitation(t, idA, regSpareCode, "member", 1, "")
 				seedUsers(t, idA, 1)
 			},
 			regSpareCode,
@@ -493,7 +493,7 @@ func TestRegistrationBeginHonoursInvitationTimes(t *testing.T) {
 	for _, state := range regTimeStates() {
 		t.Run(state.name, func(t *testing.T) {
 			reset(t)
-			regSeedInvitation(t, idInvitationA, regSpareCode, regNoRoleType, 1, "")
+			regSeedInvitation(t, idInvitationA, regSpareCode, "member", 1, "")
 			regApplyTimeState(t, state.sql, idInvitationA)
 
 			got := beginRegistration(t, regSpareCode, "Alice")
@@ -1394,8 +1394,8 @@ func TestRegistrationCrossCeremonyChallenge(t *testing.T) {
 	t.Run("registration challenge used for login", func(t *testing.T) {
 		pk := newAdmin(t)
 
-		// The first-run code is spent; begin only reads, so a role-less invitation serves.
-		regSeedInvitation(t, regFirstRunID, regNoRoleCode, regNoRoleType, 1, "")
+		// The first-run code is spent; seed a member invitation so begin issues a challenge.
+		regSeedInvitation(t, regFirstRunID, regNoRoleCode, "member", 1, "")
 
 		forged := mustBeginRegistration(t, regNoRoleCode, "Eve")
 
@@ -2396,8 +2396,8 @@ func TestRegistrationOtherInvitationsAreInert(t *testing.T) {
 		regOpenFirstRun(t)
 		registerWith(t, "Admin")
 
-		regSeedInvitation(t, idInvitationA, regSpareCode, regNoRoleType, 5, "revoked")
-		regSeedInvitation(t, idInvitationB, regNoRoleCode, regNoRoleType, 5, "expired")
+		regSeedInvitation(t, idInvitationA, regSpareCode, "member", 5, "revoked")
+		regSeedInvitation(t, idInvitationB, regNoRoleCode, "member", 5, "expired")
 
 		for _, code := range []string{regSpareCode, regNoRoleCode} {
 			beginRegistration(t, code, "Alice").expect(t, "begin with "+code, http.StatusForbidden, regCodeInvalid)
@@ -2419,11 +2419,29 @@ func TestRegistrationOtherInvitationsAreInert(t *testing.T) {
 		beginRegistration(t, firstRunSecret, "Alice").
 			expect(t, "begin with the unpromoted secret", http.StatusForbidden, regCodeInvalid)
 
-		// Begin only reads, so the role-less bystander is accepted there; it must not let the first admin in.
+		beginRegistration(t, regSpareCode, "Alice").
+			expect(t, "begin with a role-less invitation", http.StatusInternalServerError, "internal")
+
+		post(t, pathPreRegister, mustJSON(t, map[string]string{memberInvitationCode: regSpareCode}), "").
+			expect(t, "pre-register with a role-less invitation", http.StatusInternalServerError, "internal")
+
 		expectCount(t, "users", "0")
 		expectCount(t, "credentials", "0")
 		expectCount(t, "invitations", "1")
 		expectCount(t, "secrets", "1")
+	})
+
+	t.Run("an unknown invitation type set after begin is rejected at finish", func(t *testing.T) {
+		reset(t)
+		regSeedInvitation(t, idInvitationA, regSpareCode, "member", 1, "")
+
+		body := regPrepareBody(t, regSpareCode, "Alice")
+		seed(t, "UPDATE invitations SET type = ? WHERE id = ?", regNoRoleType, idInvitationA)
+
+		post(t, pathRegisterEnd, body, "").
+			expect(t, "finish with a role-less invitation", http.StatusInternalServerError, "internal")
+
+		regExpectNothingWritten(t, "role-less finish")
 	})
 }
 

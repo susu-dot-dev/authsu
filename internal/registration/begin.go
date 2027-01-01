@@ -2,6 +2,8 @@ package registration
 
 import (
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -139,14 +141,38 @@ func (h *handlers) begin(call *auth.Call) result.Result[httpapi.Response] {
 		Map(func(options creationOptions) httpapi.Response { return httpapi.JSON(http.StatusOK, options) })
 }
 
+var errUnknownRole = errors.New("invitation type has no role")
+
 func (h *handlers) checkInvitation(call *auth.Call, token input.InvitationToken, now time.Time) error {
-	_, err := h.redeemableType(call, token, now)
+	_, _, err := h.redeemableRole(call, token, now)
 
 	return err
 }
 
-func (h *handlers) redeemableType(call *auth.Call, token input.InvitationToken, now time.Time) (string, error) {
-	return redeemable(h.store.RedeemableInvitationType(call.Request.Context, token, now))
+func (h *handlers) redeemableRole(
+	call *auth.Call, token input.InvitationToken, now time.Time,
+) (string, string, error) {
+	invitationType, err := redeemable(h.store.RedeemableInvitationType(call.Request.Context, token, now))
+	if err != nil {
+		return "", "", err
+	}
+
+	role, err := roleForInvitation(invitationType)
+	if err != nil {
+		return "", "", err
+	}
+
+	return invitationType, role, nil
+}
+
+func roleForInvitation(invitationType string) (string, error) {
+	role, known := auth.RoleForInvitation(invitationType)
+	if !known {
+		return "", apierr.Wrap(fmt.Errorf("%w: %q", errUnknownRole, invitationType),
+			apierr.Internal, CodeRegistrationFailed, "internal error")
+	}
+
+	return role, nil
 }
 
 // redeemable gives begin, finish and pre-register one answer to a token that
