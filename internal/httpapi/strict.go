@@ -32,6 +32,11 @@ func checkStrict(dec *json.Decoder, t reflect.Type) error {
 		return err //nolint:wrapcheck // decodeError classifies the decoder's errors
 	}
 
+	root := indirect(t)
+	if token == nil && root != nil && (root.Kind() == reflect.Struct || root.Kind() == reflect.Map) {
+		return &json.UnmarshalTypeError{Value: "null", Type: root}
+	}
+
 	return truncated(checkToken(dec, token, t, noLimit))
 }
 

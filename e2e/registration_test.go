@@ -625,7 +625,7 @@ func TestRegistrationBeginParsesInputs(t *testing.T) {
 
 		// ---- request envelope ----
 		{"empty body", ``, 400, "empty_body"},
-		{"null body", `null`, 200, ""}, // null decodes to the zero value: see the quirk test below
+		{"null body", `null`, 400, "invalid_field_type"},
 		{"array body", `[]`, 400, "invalid_field_type"},
 		{"string body", `"x"`, 400, "invalid_field_type"},
 		{"number body", `1`, 400, "invalid_field_type"},
@@ -657,10 +657,6 @@ func TestRegistrationBeginParsesInputs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.name == "null body" {
-				t.Skip("covered by TestRegistrationNullBodyQuirk")
-			}
-
 			got := post(t, pathRegisterBegin, []byte(tt.body), "")
 			if got.status != tt.wantStatus || (tt.wantCode != "" && got.errorCode() != tt.wantCode) {
 				t.Errorf("begin(%s) = %d %s, want %d %s", tt.body, got.status, got.body, tt.wantStatus, tt.wantCode)
@@ -672,16 +668,16 @@ func TestRegistrationBeginParsesInputs(t *testing.T) {
 	expectCount(t, "credentials", "0")
 }
 
-// TestRegistrationNullBodyQuirk pins that a JSON null body decodes to the zero value and is refused, never accepted.
+// TestRegistrationNullBodyRejected verifies that a JSON null body is rejected with invalid_field_type.
 //
 //nolint:paralleltest // shares one database
-func TestRegistrationNullBodyQuirk(t *testing.T) {
+func TestRegistrationNullBodyRejected(t *testing.T) {
 	regOpenFirstRun(t)
 
 	for _, path := range []string{pathRegisterBegin, pathRegisterEnd} {
 		got := post(t, path, []byte("null"), "")
-		if got.status != http.StatusBadRequest {
-			t.Errorf("POST %s null = %d %s, want 400", path, got.status, got.body)
+		if got.status != http.StatusBadRequest || got.errorCode() != "invalid_field_type" {
+			t.Errorf("POST %s null = %d %s, want 400 invalid_field_type", path, got.status, got.body)
 		}
 	}
 
@@ -1830,7 +1826,7 @@ func TestRegistrationRequestEnvelope(t *testing.T) {
 		wantCode   string
 	}{
 		{"empty body", func(*testing.T, []byte) []byte { return []byte{} }, 400, "empty_body"},
-		{"null body", func(*testing.T, []byte) []byte { return []byte("null") }, 400, regCodeInvalid},
+		{"null body", func(*testing.T, []byte) []byte { return []byte("null") }, 400, "invalid_field_type"},
 		{"array body", func(*testing.T, []byte) []byte { return []byte("[]") }, 400, "invalid_field_type"},
 		{"string body", func(*testing.T, []byte) []byte { return []byte(`"x"`) }, 400, "invalid_field_type"},
 		{"number body", func(*testing.T, []byte) []byte { return []byte("1") }, 400, "invalid_field_type"},

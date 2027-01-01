@@ -135,7 +135,7 @@ func invalidShapes() []invalidCase {
 		{notJSON, garbage, codeInvalidJSON},
 		{"trailing data", validCreate + validCreate, codeTrailingData},
 		{"an array", "[]", codeInvalidFieldType},
-		{"a null body", "null", invitations.CodeInvalidType},
+		{"a null body", "null", codeInvalidFieldType},
 		{"label with invalid UTF-8", "{\"type\":\"member\",\"numInvites\":1,\"label\":\"a\xffb\"}", "invalid_text"},
 	}
 }
