@@ -92,7 +92,6 @@ const descConflict = "registration could not be completed: " +
 var (
 	errCredentialType        = errors.New("credential type is not public-key")
 	errUnsolicitedExtensions = errors.New("client extension results for extensions that were not requested")
-	errUnknownRole           = errors.New("invitation type has no role")
 )
 
 // finish answers POST /api/register/finish. Whatever can be refused without the
@@ -165,15 +164,9 @@ func invalidCredential(cause error) error {
 // authorize reads the invitation and its role. The read is advisory:
 // createAccount's write re-checks every condition.
 func (h *handlers) authorize(call *auth.Call, cmd finishCommand, ok verified, now time.Time) (authorized, error) {
-	invitationType, err := h.redeemableType(call, cmd.token, now)
+	invitationType, role, err := h.redeemableRole(call, cmd.token, now)
 	if err != nil {
 		return authorized{}, err
-	}
-
-	role, known := auth.RoleForInvitation(invitationType)
-	if !known {
-		return authorized{}, apierr.Wrap(fmt.Errorf("%w: %q", errUnknownRole, invitationType),
-			apierr.Internal, CodeRegistrationFailed, "internal error")
 	}
 
 	return authorized{verified: ok, invitationType: invitationType, role: role}, nil

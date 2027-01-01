@@ -60,7 +60,8 @@ const (
 
 	jsonType = "application/json"
 
-	firstRun = "first_run"
+	firstRun              = "first_run"
+	unknownInvitationType = "mystery"
 
 	cacheNoStore = "no-store"
 	zeroAAGUID   = "00000000-0000-0000-0000-000000000000"

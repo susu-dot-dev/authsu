@@ -119,8 +119,12 @@ func preRegisterFailures() []preRegisterFailure {
 		cases = append(cases, failure)
 	}
 
-	return append(cases,
-		preRegisterFailure{
+	return append(cases, preRegisterDBFailures()...)
+}
+
+func preRegisterDBFailures() []preRegisterFailure {
+	return []preRegisterFailure{
+		{
 			name: "invitation is not redeemable", body: preRegisterJSON(unknownCode), setup: nil,
 			status: http.StatusForbidden, response: errorBody(codeInvalidInvitation, msgNotRedeemable),
 			logged: codeInvalidInvitation, reads: 1,
@@ -129,12 +133,18 @@ func preRegisterFailures() []preRegisterFailure {
 			http.StatusServiceUnavailable, errorBody(store.CodeInvitationCheckFailed, msgUnavailable)),
 		databaseFailure("invitation lookup is a defect", apierr.Internal, store.CodeInvitationCheckRejected,
 			http.StatusInternalServerError, bodyInternal),
-		preRegisterFailure{
+		{
 			name: "invitation lookup fails without being classified", body: preRegisterJSON(testCode),
 			setup:  func(r *rig) { r.store.redeemErr = errDB },
 			status: http.StatusInternalServerError, response: bodyInternal, logged: codeInternal, reads: 1,
 		},
-	)
+		{
+			name: "invitation type grants no role", body: preRegisterJSON(testCode),
+			setup:  func(r *rig) { r.store.invitations[testCode] = unknownInvitationType },
+			status: http.StatusInternalServerError, response: bodyInternal,
+			logged: registration.CodeRegistrationFailed, reads: 1,
+		},
+	}
 }
 
 func databaseFailure(name string, kind apierr.Kind, code string, status int, response string) preRegisterFailure {
