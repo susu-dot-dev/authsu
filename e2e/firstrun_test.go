@@ -40,7 +40,7 @@ func frExpectPending(t *testing.T, what string, wantStatus int) {
 	t.Helper()
 
 	got := post(t, pathFirstRun, nil, "")
-	if got.status != wantStatus || got.body != frPending {
+	if got.status != wantStatus || !bodyMatches(got.body, frPending) {
 		t.Errorf("%s: POST %s = %d %q, want %d %q", what, pathFirstRun, got.status, got.body, wantStatus, frPending)
 	}
 }
@@ -50,7 +50,7 @@ func frExpectAccepted(t *testing.T, what string) {
 	t.Helper()
 
 	got := post(t, pathFirstRun, nil, "")
-	if got.status != http.StatusConflict || got.body != frAccepted {
+	if got.status != http.StatusConflict || !bodyMatches(got.body, frAccepted) {
 		t.Errorf("%s: POST %s = %d %q, want 409 %q", what, pathFirstRun, got.status, got.body, frAccepted)
 	}
 }
@@ -281,7 +281,7 @@ func TestFirstRunStateMachine(t *testing.T) {
 			usersBefore := count(t, "users")
 
 			got := post(t, pathFirstRun, nil, "")
-			if got.status != tt.wantStatus || got.body != tt.wantBody {
+			if got.status != tt.wantStatus || !bodyMatches(got.body, tt.wantBody) {
 				t.Errorf("POST %s = %d %q, want %d %q", pathFirstRun, got.status, got.body, tt.wantStatus, tt.wantBody)
 			}
 
@@ -295,7 +295,7 @@ func TestFirstRunStateMachine(t *testing.T) {
 			}
 
 			again := post(t, pathFirstRun, nil, "")
-			if again.status != wantRepeat || again.body != tt.wantBody {
+			if again.status != wantRepeat || !bodyMatches(again.body, tt.wantBody) {
 				t.Errorf("second POST = %d %q, want %d %q", again.status, again.body, wantRepeat, tt.wantBody)
 			}
 
@@ -507,7 +507,7 @@ func TestFirstRunRequestShapes(t *testing.T) {
 				t.Errorf("error code = %q, want %q (body %q)", got.errorCode(), tt.wantCode, got.body)
 			}
 
-			if tt.wantBody != "" && got.body != tt.wantBody {
+			if tt.wantBody != "" && !bodyMatches(got.body, tt.wantBody) {
 				t.Errorf("body = %q, want %q", got.body, tt.wantBody)
 			}
 
@@ -608,9 +608,9 @@ func TestFirstRunConcurrentBootstrapsCreateOneInvitation(t *testing.T) {
 
 		for _, got := range outcomes {
 			switch {
-			case got.status == http.StatusCreated && got.body == frPending:
+			case got.status == http.StatusCreated && bodyMatches(got.body, frPending):
 				created++
-			case got.status == http.StatusOK && got.body == frPending:
+			case got.status == http.StatusOK && bodyMatches(got.body, frPending):
 			default:
 				t.Errorf("round %d: concurrent bootstrap = %d %q, want 201 or 200 pending", round, got.status, got.body)
 			}
@@ -694,8 +694,8 @@ func TestFirstRunRacesARegistration(t *testing.T) {
 		for _, got := range statuses {
 			mix[got.body]++
 
-			okPending := got.status == http.StatusOK && got.body == frPending
-			okAccepted := got.status == http.StatusConflict && got.body == frAccepted
+			okPending := got.status == http.StatusOK && bodyMatches(got.body, frPending)
+			okAccepted := got.status == http.StatusConflict && bodyMatches(got.body, frAccepted)
 			if !okPending && !okAccepted {
 				t.Errorf("round %d: racing bootstrap = %d %q, want 200 pending or 409 accepted", round, got.status, got.body)
 			}

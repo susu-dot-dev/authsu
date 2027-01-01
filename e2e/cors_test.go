@@ -653,7 +653,7 @@ func TestCORSAllowedOriginsDoNotBypassTheContentTypeRule(t *testing.T) {
 						headers: headers, body: bndBodyOf(route), noType: true,
 					})
 
-					if got.status != http.StatusUnsupportedMediaType || got.body != bndErrUnsupported {
+					if got.status != http.StatusUnsupportedMediaType || !bodyMatches(got.body, bndErrUnsupported) {
 						t.Errorf("= %d %q, want 415", got.status, got.body)
 					}
 

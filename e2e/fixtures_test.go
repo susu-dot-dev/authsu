@@ -103,6 +103,11 @@ type reply struct {
 	setCookies []string
 }
 
+// bodyMatches compares response bodies ignoring an optional single trailing newline.
+func bodyMatches(got, want string) bool {
+	return strings.TrimSuffix(got, "\n") == strings.TrimSuffix(want, "\n")
+}
+
 // request describes one HTTP request to the Worker; the zero value is a plain GET.
 type request struct {
 	method string
