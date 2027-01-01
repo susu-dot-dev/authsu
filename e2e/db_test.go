@@ -342,7 +342,9 @@ func awaitCleared(t *testing.T, kind, id string) {
 func runSchedule(t *testing.T) {
 	t.Helper()
 
-	const path = "/cdn-cgi/local/scheduled"
+	// Pass the configured cron expression so workers that dispatch on
+	// controller.cron match production instead of receiving "".
+	const path = "/cdn-cgi/local/scheduled?cron=*/10%20*%20*%20*%20*"
 
 	ctx, cancel := context.WithTimeout(t.Context(), deliveryTimeout)
 	defer cancel()
