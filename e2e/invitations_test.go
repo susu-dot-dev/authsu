@@ -638,7 +638,7 @@ func TestInvitationCreateBodyDefects(t *testing.T) {
 		{"array", `[]`, "invalid_field_type"},
 		{"string", `"first_run"`, "invalid_field_type"},
 		{"number", `1`, "invalid_field_type"},
-		{"null", `null`, ""},
+		{"null", `null`, "invalid_field_type"},
 		{"unknown member", `{"type":"first_run","numInvites":1,"role":"admin"}`, codeUnknownField},
 		{"member case differs", `{"Type":"first_run","numInvites":1}`, codeUnknownField},
 		{"duplicate type", `{"type":"first_run","type":"admin","numInvites":1}`, "duplicate_field"},
@@ -651,15 +651,11 @@ func TestInvitationCreateBodyDefects(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := post(t, pathInvitation, []byte(tt.body), token)
 
-			// null decodes to the zero body and reaches the type check.
-			switch {
-			case tt.name == "null":
-				got.expect(t, "POST null", http.StatusBadRequest, invCodeInvalidType)
-			case tt.code == "":
+			if tt.code == "" {
 				if got.status != http.StatusBadRequest {
 					t.Errorf("POST %s = %d %s, want 400", tt.name, got.status, got.body)
 				}
-			default:
+			} else {
 				got.expect(t, "POST "+tt.name, http.StatusBadRequest, tt.code)
 			}
 
@@ -1250,7 +1246,7 @@ func TestInvitationUpdateNumInvitesBoundaries(t *testing.T) {
 		{"array body", `[{"numInvites":5}]`, 400, "invalid_field_type", ""},
 		{"number body", `5`, 400, "invalid_field_type", ""},
 		{"string body", `"numInvites"`, 400, "invalid_field_type", ""},
-		{"null body", `null`, 400, invCodeMissingNum, ""},
+		{"null body", `null`, 400, "invalid_field_type", ""},
 		{"BOM", "\ufeff" + `{"numInvites":5}`, 400, "invalid_json", ""},
 		{"whitespace around is fine", " \n{ \"numInvites\" : 6 }\t\n", 200, "", "6"},
 		{"lone surrogate in key", `{"numInvites":5,"\ud800":1}`, 400, "invalid_text", ""},

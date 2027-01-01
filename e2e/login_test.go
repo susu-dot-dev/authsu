@@ -754,7 +754,6 @@ func TestLoginRefusalsAreIndistinguishable(t *testing.T) {
 	}
 
 	check("empty envelope", post(t, pathLoginEnd, []byte(`{"id":"","rawId":"","type":"public-key","response":{}}`), ""))
-	check("null body", post(t, pathLoginEnd, []byte(`null`), ""))
 
 	seed(t, "UPDATE users SET revoked_at = strftime('%s','now') WHERE id = ?", pk.userID)
 	check("revoked account", post(t, pathLoginEnd, pk.assertion().sign(t, beginLogin(t), nil).body(t, nil), ""))
@@ -1090,7 +1089,7 @@ func lgBodyShapeCases(idMember string) []lgBodyCase {
 	return []lgBodyCase{
 		{"empty body", lgLiteral(""), bad, "empty_body"},
 		{"whitespace only", lgLiteral("   \n"), bad, "empty_body"},
-		{"null", lgLiteral("null"), refused, codeInvalidLogin},
+		{"null", lgLiteral("null"), bad, badType},
 		{"array", lgLiteral("[]"), bad, badType},
 		{"number", lgLiteral("1"), bad, badType},
 		{"string", lgLiteral(`"x"`), bad, badType},

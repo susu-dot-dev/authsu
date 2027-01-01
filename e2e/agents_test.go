@@ -561,7 +561,7 @@ func agNameCases() []agNameCase {
 	shapes := []agNameCase{
 		agBadRaw("empty object", `{}`, agCodeBadName),
 		agBadRaw("name null", `{"name":null}`, agCodeBadName),
-		agBadRaw("body null", `null`, agCodeBadName),
+		agBadRaw("body null", `null`, "invalid_field_type"),
 		agBadRaw("NUL by JSON escape", `{"name":"a\u0000b"}`, agCodeBadName),
 		agBadRaw("NUL escape then 2000 bytes", `{"name":"a\u0000`+agRepeat("b", 2000)+`"}`, agCodeBadName),
 		agBadRaw("empty body", `-`, "empty_body"),
@@ -1564,7 +1564,7 @@ func TestAgentRename(t *testing.T) {
 	}{
 		{"empty object", `{}`, agCodeNoName},
 		{"name null", `{"name":null}`, agCodeNoName},
-		{"body null", `null`, agCodeNoName},
+		{"body null", `null`, "invalid_field_type"},
 		{"empty string", `{"name":""}`, agCodeBadName},
 		{"scopes are not a member of a rename", `{"name":"x","scopes":["agent:read"]}`, "unknown_field"},
 		{"array", `[]`, "invalid_field_type"},

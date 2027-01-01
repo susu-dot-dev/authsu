@@ -562,6 +562,9 @@ func (t tool) request(raw json.RawMessage) (string, []byte, error) {
 	case userArgument:
 		return t.forUser(raw)
 	case noArguments:
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			raw = noArgumentsBody()
+		}
 	}
 
 	_, err := httpapi.DecodeBody[struct{}](raw).Get()

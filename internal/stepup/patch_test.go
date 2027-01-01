@@ -37,7 +37,7 @@ func bodyCases() []struct {
 		{"only whitespace", ` `, http.StatusBadRequest, "empty_body"},
 		{"not JSON", `{`, http.StatusBadRequest, badJSON},
 		{"JSON that is not an object", `[]`, http.StatusBadRequest, fieldType},
-		{"null", `null`, http.StatusBadRequest, CodeMissingApprovedForTest},
+		{"null", `null`, http.StatusBadRequest, fieldType},
 		{"an empty object", `{}`, http.StatusBadRequest, CodeMissingApprovedForTest},
 		{"approved of null", `{"approved":null}`, http.StatusBadRequest, CodeMissingApprovedForTest},
 		{"approved of a string", `{"approved":"true"}`, http.StatusBadRequest, fieldType},

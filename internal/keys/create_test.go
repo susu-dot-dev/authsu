@@ -672,7 +672,7 @@ func TestCreateRefusesBodiesThatAreNotARequest(t *testing.T) {
 		{name: "a number for the name", body: `{"name":1}`, code: codeFieldType},
 		{name: "no name", body: `{}`, code: codeInvalidName},
 		{name: "a null name", body: `{"name":null}`, code: codeInvalidName},
-		{name: "a null body", body: `null`, code: codeInvalidName},
+		{name: "a null body", body: `null`, code: codeFieldType},
 		{name: "a member in another case", body: `{"Name":"a"}`, code: codeUnknown},
 		{name: "an unknown member", body: `{"name":"a","extra":1}`, code: codeUnknown},
 		{name: "a repeated name", body: `{"name":"a","name":"b"}`, code: "duplicate_field"},

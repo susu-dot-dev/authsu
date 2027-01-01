@@ -466,6 +466,7 @@ func TestDecodeIsStrict(t *testing.T) {
 		"invalid UTF-8 in a value":     "{\"inner\":{\"code\":\"ab\xffc\"}}",
 		"invalid UTF-8 in a name":      "{\"inner\":{\"code\xff\":\"abc\"}}",
 		"lone surrogate in a value":    `{"inner":{"code":"ab\ud800c"}}`,
+		"top-level null":               `null`,
 	}
 
 	for name, body := range tests {

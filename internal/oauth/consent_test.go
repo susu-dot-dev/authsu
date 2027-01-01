@@ -584,7 +584,7 @@ func shapeCases(t *testing.T, text string) map[string]bodyCase {
 		"empty body":    {body: ``, wantCode: "empty_body"},
 		"not JSON":      {body: `approve`, wantCode: "invalid_json"},
 		"an array":      {body: `[]`, wantCode: "invalid_field_type"},
-		"null":          invalid(`null`),
+		"null":          {body: `null`, wantCode: "invalid_field_type"},
 		"trailing data": {body: bodies(map[string]any{"approve": false}) + ` {}`, wantCode: "trailing_data"},
 		"an unknown member": {
 			body: bodies(map[string]any{"approve": false, "extra": 1}), wantCode: "unknown_field",
