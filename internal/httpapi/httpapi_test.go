@@ -575,6 +575,7 @@ func TestDecodeNegativeZero(t *testing.T) {
 		Uint  uint64                  `json:"uint"`
 		Float float64                 `json:"float"`
 		Raw   json.RawMessage         `json:"raw"`
+		Any   any                     `json:"any"`
 	}
 
 	for name, raw := range map[string]string{
@@ -601,6 +602,7 @@ func TestDecodeNegativeZero(t *testing.T) {
 		"zero":  `{"int":0,"uint":0}`,
 		"float": `{"float":-0}`,
 		"raw":   `{"raw":-0}`,
+		"any":   `{"any":{"nested":-0}}`,
 	} {
 		t.Run("accepts "+name, func(t *testing.T) {
 			t.Parallel()
