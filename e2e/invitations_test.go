@@ -1197,7 +1197,7 @@ func TestInvitationUpdateNumInvitesBoundaries(t *testing.T) {
 		{"10000", `{"numInvites":10000}`, 200, "", "10000"},
 		{"0", `{"numInvites":0}`, 400, invCodeInvalidNum, ""},
 		{"-1", `{"numInvites":-1}`, 400, invCodeInvalidNum, ""},
-		{"-0", `{"numInvites":-0}`, 400, invCodeInvalidNum, ""},
+		{"-0", `{"numInvites":-0}`, 400, "invalid_field_type", ""},
 		{"10001", `{"numInvites":10001}`, 400, invCodeInvalidNum, ""},
 		{"2^53-1", `{"numInvites":9007199254740991}`, 400, invCodeInvalidNum, ""},
 		{"2^53", `{"numInvites":9007199254740992}`, 400, invCodeInvalidNum, ""},
