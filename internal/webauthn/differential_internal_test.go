@@ -132,6 +132,15 @@ func TestVerifyRejectsAmbiguousAttestation(t *testing.T) {
 			mutate:  object(map[any]any{memberFmt: noneFormat, memberAttStmt: []any{}, memberAuthData: authData}),
 			wantErr: ErrAttestation,
 		},
+		"attStmt as CBOR null": {
+			mutate:  object(map[any]any{memberFmt: noneFormat, memberAttStmt: nil, memberAuthData: authData}),
+			wantErr: ErrAttestation,
+		},
+		"clientDataJSON with invalid UTF-8 in unknown member": {
+			mutate: withRawClient(clientDataWith(
+				typeMember, challengeMember(), originMember, `"x":"`+"\xff"+`"`)),
+			wantErr: ErrClientData,
+		},
 		"an integer member": {
 			mutate:  object(map[any]any{memberFmt: noneFormat, memberAttStmt: map[string]any{}, memberAuthData: authData, 1: 1}),
 			wantErr: ErrAttestation,
@@ -501,9 +510,8 @@ func TestVerifyAcceptsByDesign(t *testing.T) {
 		// tokenBinding is reserved and not verified.
 		"tokenBinding with an unknown status": withRawClient(clientDataWith(
 			typeMember, challengeMember(), originMember, `"tokenBinding":{"status":"bogus"}`)),
-		// A missing or null attStmt is the empty statement.
+		// A missing attStmt is the empty statement.
 		"attStmt missing": object(map[string]any{memberFmt: noneFormat, memberAuthData: authData}),
-		"attStmt null":    object(map[string]any{memberFmt: noneFormat, memberAttStmt: nil, memberAuthData: authData}),
 	}
 
 	for name, mutate := range tests {

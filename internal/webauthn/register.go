@@ -143,13 +143,14 @@ func decodeBase64URL(encoded string) ([]byte, error) {
 }
 
 type attestationObject struct {
-	Fmt      string         `cbor:"fmt"`
-	AttStmt  map[string]any `cbor:"attStmt"`
-	AuthData []byte         `cbor:"authData"`
+	Fmt      string          `cbor:"fmt"`
+	AttStmt  cbor.RawMessage `cbor:"attStmt"`
+	AuthData []byte          `cbor:"authData"`
 }
 
 // parseAttestationObject returns authData after requiring canonical CBOR and
-// format "none" with an empty statement (a missing attStmt counts as empty).
+// format "none" with an empty statement map (a missing attStmt counts as empty,
+// while CBOR null is rejected).
 func parseAttestationObject(dec decoder, raw []byte) ([]byte, error) {
 	err := dec.requireCanonical(raw)
 	if err != nil {
@@ -167,7 +168,10 @@ func parseAttestationObject(dec decoder, raw []byte) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %w: %q", ErrAttestation, errNotNoneFormat, object.Fmt)
 	}
 
-	if len(object.AttStmt) != 0 {
+	// requireCanonical guarantees an empty CBOR map is exactly 0xa0.
+	// Using RawMessage ensures CBOR null (0xf6) is rejected instead of
+	// decoding to a nil map.
+	if len(object.AttStmt) > 0 && !bytes.Equal(object.AttStmt, []byte{0xa0}) {
 		return nil, fmt.Errorf("%w: %w", ErrAttestation, errStatement)
 	}
 

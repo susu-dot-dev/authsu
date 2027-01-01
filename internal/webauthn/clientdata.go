@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 )
 
 // MaxClientDataJSON caps clientDataJSON before it is parsed.
@@ -27,6 +28,7 @@ var (
 	errMissing      = errors.New("missing member")
 	errNotBool      = errors.New("not a boolean")
 	errCaseVariant  = errors.New("member name differs from a checked member only in case")
+	errInvalidUTF8  = errors.New("not valid UTF-8")
 )
 
 // ParseClientData verifies clientDataJSON for a registration at rp and returns
@@ -47,6 +49,11 @@ func parseClientData(raw []byte, rp RelyingParty, want string) ([]byte, [sha256.
 
 	if len(raw) == 0 || len(raw) > MaxClientDataJSON {
 		return nil, zero, fmt.Errorf("%w: size %d", ErrClientData, len(raw))
+	}
+
+	// Never silently replace invalid UTF-8 bytes; reject malformed encoding outright.
+	if !utf8.Valid(raw) {
+		return nil, zero, fmt.Errorf("%w: %w", ErrClientData, errInvalidUTF8)
 	}
 
 	members, err := strictObject(raw)
