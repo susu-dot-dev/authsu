@@ -565,6 +565,58 @@ func TestDecodeChecksEveryValue(t *testing.T) {
 	}
 }
 
+func TestDecodeNegativeZero(t *testing.T) {
+	t.Parallel()
+
+	type body struct {
+		Int   int64                   `json:"int"`
+		Ptr   *int64                  `json:"ptr"`
+		Opt   httpapi.Nullable[int64] `json:"opt"`
+		Uint  uint64                  `json:"uint"`
+		Float float64                 `json:"float"`
+		Raw   json.RawMessage         `json:"raw"`
+		Any   any                     `json:"any"`
+	}
+
+	for name, raw := range map[string]string{
+		"int64":    `{"int":-0}`,
+		"ptr":      `{"ptr":-0}`,
+		"nullable": `{"opt":-0}`,
+		"uint64":   `{"uint":-0}`,
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := httpapi.Decode[body](httpapi.Request{
+				Context: t.Context(), Body: []byte(raw),
+			}).Get()
+
+			failure := apierr.As(err)
+			if failure.Kind != apierr.BadRequest || failure.Code != invalidType {
+				t.Errorf("Decode(%s) error = (%d, %q), want (BadRequest, %q)", raw, failure.Kind, failure.Code, invalidType)
+			}
+		})
+	}
+
+	for name, raw := range map[string]string{
+		"zero":  `{"int":0,"uint":0}`,
+		"float": `{"float":-0}`,
+		"raw":   `{"raw":-0}`,
+		"any":   `{"any":{"nested":-0}}`,
+	} {
+		t.Run("accepts "+name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := httpapi.Decode[body](httpapi.Request{
+				Context: t.Context(), Body: []byte(raw),
+			}).Get()
+			if err != nil {
+				t.Errorf("Decode(%s) error = %v, want success", raw, err)
+			}
+		})
+	}
+}
+
 func TestServeReadsRequestCookies(t *testing.T) {
 	t.Parallel()
 

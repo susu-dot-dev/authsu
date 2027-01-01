@@ -495,20 +495,20 @@ func TestSyncScheduleIsBounded(t *testing.T) {
 	reset(t)
 	syncClear(t)
 
-	seedRaw(t, "WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i < 101) "+
+	seedRaw(t, "WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i < 401) "+
 		"INSERT INTO profile_pending (subject_kind, subject_id) "+
 		"SELECT 'agent', printf('00000000-0000-7000-8000-%012x', i) FROM n")
 
 	runSchedule(t)
 	remaining := parseInt(t, count(t, "profile_pending"))
 	if remaining != 1 {
-		t.Fatalf("one schedule left %d of 101 markers, want 1 (at most 100 sent)", remaining)
+		t.Fatalf("one schedule left %d of 401 markers, want 1 (at most 400 sent)", remaining)
 	}
 
 	for remaining > 0 {
 		runSchedule(t)
 		next := parseInt(t, count(t, "profile_pending"))
-		if want := max(remaining-100, 0); next != want {
+		if want := max(remaining-400, 0); next != want {
 			t.Fatalf("a schedule left %d of %d markers, want %d", next, remaining, want)
 		}
 
