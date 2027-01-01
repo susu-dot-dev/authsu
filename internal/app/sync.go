@@ -56,7 +56,10 @@ func ExpiredSecretsDeleted(count int) Event {
 }
 
 const (
-	syncBatch           = 100
+	// Each marker takes two subrequests (queue send + conditional D1 ack) plus one
+	// initial pending query; 400 stays under the Workers Paid 1,000-subrequest limit
+	// (1 + 2 * 400 = 801).
+	syncBatch           = 400
 	syncIOFailures      = 3
 	expiredSandboxBatch = 20
 	expiredSecretBatch  = 50

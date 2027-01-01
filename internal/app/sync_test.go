@@ -98,8 +98,8 @@ func TestScheduledUsesBoundedRead(t *testing.T) {
 	if got := h.exec.calls[1][0].Args[1]; got != int64(50) {
 		t.Errorf("secret cleanup limit = %v, want 50", got)
 	}
-	if got := h.exec.calls[2][0].Args[1]; got != int64(100) {
-		t.Errorf("pending limit = %v, want 100", got)
+	if got := h.exec.calls[2][0].Args[1]; got != int64(400) {
+		t.Errorf("pending limit = %v, want 400", got)
 	}
 	if len(h.info) != 0 {
 		t.Errorf("info = %v, want nothing logged when zero sandboxes deleted", h.info)
@@ -536,7 +536,7 @@ func TestSandboxDeletionSchedulesBoundedCascade(t *testing.T) {
 	}{
 		{oneQuery, []any{"org", someID}},
 		{clearQuery, []any{"org", someID, int64(6)}},
-		{pendingQuery, []any{int64(0), int64(100)}},
+		{pendingQuery, []any{int64(0), int64(400)}},
 		{clearQuery, []any{"agent", agentRowID, int64(7)}},
 	}
 	for i, want := range wantOrder {

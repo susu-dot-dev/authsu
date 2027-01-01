@@ -69,6 +69,14 @@ func checkToken(dec *json.Decoder, token json.Token, t reflect.Type, limit int) 
 	switch value := token.(type) {
 	case string:
 		return checkText(value)
+	case json.Number:
+		// Match serde_json: reject `-0` for integer targets so both runtimes
+		// agree on invalid_field_type while preserving `-0.0` for floats and raw JSON.
+		if value == "-0" && isIntegerKind(t) {
+			return &json.UnmarshalTypeError{Value: "number -0", Type: t}
+		}
+
+		return nil
 	case json.Delim:
 		var err error
 
@@ -142,6 +150,20 @@ func checkObject(dec *json.Decoder, t reflect.Type) error {
 	}
 
 	return nil
+}
+
+func isIntegerKind(t reflect.Type) bool {
+	if t == nil {
+		return false
+	}
+
+	switch t.Kind() { //nolint:exhaustive // only integer kinds refuse negative zero
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return true
+	default:
+		return false
+	}
 }
 
 func checkText(s string) error {
