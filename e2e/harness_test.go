@@ -16,22 +16,39 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
 
 const (
-	readyTimeout  = 3 * time.Minute
-	readyInterval = 500 * time.Millisecond
-	dialTimeout   = time.Second
-	stateDirEnv   = "E2E_STATE"
-	defaultState  = ".wrangler/e2e-state"
+	readyTimeout        = 3 * time.Minute
+	readyInterval       = 500 * time.Millisecond
+	dialTimeout         = time.Second
+	stopGrace           = 3 * time.Second
+	shardStopGrace      = 8 * time.Second
+	supervisorExitSlack = 3 * time.Second
+	pollGroupInterval   = 50 * time.Millisecond
+	stateDirEnv         = "E2E_STATE"
+	defaultState        = ".wrangler/e2e-state"
+
+	// supervisorEnv makes TestMain act as a pipe-watched process-group
+	// supervisor so children (wrangler, workerd, esbuild, shards) are stopped
+	// even if the parent dies from SIGINT, SIGTERM, SIGABRT, or SIGKILL.
+	supervisorEnv      = "E2E_SUPERVISE"
+	supervisorMarker   = "1"
+	supervisorGraceEnv = "E2E_SUPERVISE_GRACE"
+	parentPipeFD       = 3
 
 	// shardsEnv is how many Workers a local run uses; 1 turns sharding off.
 	// shardIndexEnv and shardTotalEnv select one slice (index from 0) of the
@@ -77,7 +94,10 @@ const (
 	signingKeyBits = 2048
 )
 
-var errNotReady = errors.New("worker not ready")
+var (
+	errNotReady     = errors.New("worker not ready")
+	errWorkerExited = errors.New("worker exited before becoming ready")
+)
 
 // signingKey is this run's OAUTH_SIGNING_KEY; tests only assert no response
 // carries it.
@@ -103,8 +123,12 @@ func TestMain(m *testing.M) {
 }
 
 func run(m *testing.M) int {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	if os.Getenv(supervisorEnv) == supervisorMarker {
+		return supervise()
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	root, err := filepath.Abs("..")
 	if err != nil {
@@ -208,25 +232,17 @@ func serve(ctx context.Context, root, state string, m *testing.M) int {
 		return fail("pick inspector port: %v", err)
 	}
 
-	cmd := command(ctx, root, "npx", "wrangler", "dev", "--config", wranglerConfig, "--local",
-		"--port", port, "--inspector-port", inspector,
-		"--persist-to", state, "--env-file", envFile, "--test-scheduled", "--show-interactive-dev-session=false")
-
 	var logs bytes.Buffer
 
-	cmd.Stdout, cmd.Stderr = &logs, &logs
-	// Own process group, so one signal stops wrangler and workerd.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-
-	err = cmd.Start()
+	proc, err := startSupervised(ctx, root, os.Environ(), &logs, &logs, stopGrace,
+		"npx", "wrangler", "dev", "--config", wranglerConfig, "--local",
+		"--port", port, "--inspector-port", inspector,
+		"--persist-to", state, "--env-file", envFile, "--test-scheduled", "--show-interactive-dev-session=false")
 	if err != nil {
 		return fail("start wrangler: %v", err)
 	}
 
-	defer func() {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-		_ = cmd.Wait()
-	}()
+	defer func() { _ = proc.stop() }()
 
 	// Tests dial 127.0.0.1 because wrangler binds IPv4 and "localhost" may
 	// resolve to ::1; the origins are only strings, so they keep "localhost".
@@ -234,24 +250,276 @@ func serve(ctx context.Context, root, state string, m *testing.M) int {
 		baseURL: "http://127.0.0.1:" + port, origin: uiOrigin, apiOrigin: apiOrigin, root: root, state: state,
 	}
 
-	err = waitReady(ctx, target.baseURL+"/healthz")
+	err = waitReady(ctx, target.baseURL+"/healthz", proc.done)
 	if err != nil {
 		return fail("%v\n--- wrangler output ---\n%s", err, logs.String())
 	}
 
-	code := m.Run()
-	if code != 0 {
-		_, _ = fmt.Fprintf(os.Stderr, "--- wrangler output ---\n%s\n", logs.String())
-	}
+	testsDone := make(chan int, 1)
+	go func() {
+		testsDone <- m.Run()
+	}()
 
-	return code
+	select {
+	case code := <-testsDone:
+		if code != 0 {
+			_, _ = fmt.Fprintf(os.Stderr, "--- wrangler output ---\n%s\n", logs.String())
+		}
+
+		return code
+	case <-ctx.Done():
+		return 1
+	}
 }
 
 func command(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	}
+	cmd.WaitDelay = stopGrace
 
 	return cmd
+}
+
+type supervised struct {
+	pipe      *os.File
+	done      chan error
+	closeOnce sync.Once
+	waitOnce  sync.Once
+	err       error
+}
+
+// startSupervised runs name in a child process watched by a re-executed
+// supervisor that holds a pipe to this process. Closing the pipe (normally, on
+// cancellation, or by the kernel on SIGABRT/SIGKILL) terminates the child's
+// entire process group with SIGTERM and escalates to SIGKILL after grace.
+func startSupervised(
+	ctx context.Context,
+	dir string,
+	env []string,
+	stdout, stderr io.Writer,
+	grace time.Duration,
+	name string,
+	args ...string,
+) (*supervised, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("find test binary: %w", err)
+	}
+
+	pipeR, pipeW, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("create supervisor pipe: %w", err)
+	}
+
+	cmdArgs := append([]string{name}, args...)
+	cmd := exec.CommandContext(ctx, exe, cmdArgs...)
+	cmd.Dir = dir
+	cmd.Env = append(clearEnv(env, supervisorEnv, supervisorGraceEnv),
+		supervisorEnv+"="+supervisorMarker,
+		supervisorGraceEnv+"="+grace.String(),
+	)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.ExtraFiles = []*os.File{pipeR}
+	// Own process group so terminal SIGINT hits TestMain first, letting the
+	// supervisor tear down the child group cleanly.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return pipeW.Close()
+	}
+	cmd.WaitDelay = grace + supervisorExitSlack
+
+	err = cmd.Start()
+	_ = pipeR.Close()
+
+	if err != nil {
+		_ = pipeW.Close()
+
+		return nil, fmt.Errorf("start supervisor: %w", err)
+	}
+
+	proc := &supervised{
+		pipe: pipeW,
+		done: make(chan error, 1),
+	}
+
+	go func() {
+		proc.done <- cmd.Wait()
+	}()
+
+	return proc, nil
+}
+
+func (p *supervised) stop() error {
+	p.closeOnce.Do(func() {
+		_ = p.pipe.Close()
+	})
+
+	return p.wait()
+}
+
+func (p *supervised) wait() error {
+	p.waitOnce.Do(func() {
+		p.err = <-p.done
+	})
+
+	return p.err
+}
+
+func supervisorGrace() time.Duration {
+	if raw := os.Getenv(supervisorGraceEnv); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+
+	return stopGrace
+}
+
+func supervise() int {
+	if len(os.Args) < 2 {
+		return fail("supervisor missing command")
+	}
+
+	grace := supervisorGrace()
+
+	parentPipe := os.NewFile(parentPipeFD, "parent-pipe")
+	if parentPipe == nil {
+		return fail("supervisor missing parent pipe")
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+
+	child := exec.CommandContext(context.Background(), os.Args[1], os.Args[2:]...)
+	child.Env = clearEnv(os.Environ(), supervisorEnv, supervisorGraceEnv)
+	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	err := child.Start()
+	if err != nil {
+		_ = parentPipe.Close()
+
+		return fail("supervisor start %s: %v", os.Args[1], err)
+	}
+
+	childDone := make(chan error, 1)
+	childExited := make(chan struct{})
+
+	go func() {
+		childDone <- child.Wait()
+		close(childExited)
+	}()
+
+	parentGone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, parentPipe)
+		_ = parentPipe.Close()
+		close(parentGone)
+	}()
+
+	select {
+	case err = <-childDone:
+		waitGroupGone(child.Process.Pid, stopGrace)
+
+		return exitCode(err)
+	case <-parentGone:
+		stopProcessGroup(child, childExited, grace)
+
+		return 0
+	case <-sigCh:
+		stopProcessGroup(child, childExited, grace)
+
+		return 1
+	}
+}
+
+func stopProcessGroup(cmd *exec.Cmd, done <-chan struct{}, grace time.Duration) {
+	if cmd.Process == nil {
+		return
+	}
+
+	pgid := cmd.Process.Pid
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	select {
+	case <-done:
+		waitGroupUntil(pgid, timer.C)
+	case <-timer.C:
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		<-done
+	}
+}
+
+func waitGroupGone(pgid int, grace time.Duration) {
+	err := syscall.Kill(-pgid, 0)
+	if err != nil {
+		return
+	}
+
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	waitGroupUntil(pgid, timer.C)
+}
+
+func waitGroupUntil(pgid int, deadline <-chan time.Time) {
+	ticker := time.NewTicker(pollGroupInterval)
+	defer ticker.Stop()
+
+	for {
+		err := syscall.Kill(-pgid, 0)
+		if err != nil {
+			return
+		}
+
+		select {
+		case <-deadline:
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func clearEnv(env []string, keys ...string) []string {
+	filtered := make([]string, 0, len(env))
+
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if !slices.Contains(keys, name) {
+			filtered = append(filtered, entry)
+		}
+	}
+
+	return filtered
+}
+
+func exitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return exitErr.ExitCode()
+	}
+
+	return 1
 }
 
 func freePort(ctx context.Context) (string, error) {
@@ -269,10 +537,18 @@ func freePort(ctx context.Context) (string, error) {
 	return port, nil
 }
 
-func waitReady(ctx context.Context, url string) error {
+func waitReady(ctx context.Context, url string, exited <-chan error) error {
 	deadline := time.Now().Add(readyTimeout)
 
 	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait ready cancelled: %w", ctx.Err())
+		case err := <-exited:
+			return fmt.Errorf("%w: %w", errWorkerExited, err)
+		default:
+		}
+
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return fmt.Errorf("build readiness request: %w", err)
@@ -285,7 +561,18 @@ func waitReady(ctx context.Context, url string) error {
 			return nil
 		}
 
-		time.Sleep(readyInterval)
+		timer := time.NewTimer(readyInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return fmt.Errorf("wait ready cancelled: %w", ctx.Err())
+		case err := <-exited:
+			timer.Stop()
+
+			return fmt.Errorf("%w: %w", errWorkerExited, err)
+		case <-timer.C:
+		}
 	}
 
 	return fmt.Errorf("%w after %s", errNotReady, readyTimeout)

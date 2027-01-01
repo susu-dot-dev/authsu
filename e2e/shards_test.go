@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -218,20 +217,22 @@ func passThrough() []string {
 // one piece at the end so slices never interleave.
 func runShard(ctx context.Context, exe string, shard, count int, state string, out *sync.Mutex) bool {
 	args := append(passThrough(), "-test.v=true")
-	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Env = append(os.Environ(),
+	env := append(os.Environ(),
 		shardIndexEnv+"="+strconv.Itoa(shard),
 		shardTotalEnv+"="+strconv.Itoa(count),
 		stateDirEnv+"="+state)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	progress := &shardProgress{}
-	cmd.Stdout, cmd.Stderr = progress, progress
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go progress.report(shard, out, stop, done)
 
-	err := cmd.Run()
+	proc, err := startSupervised(ctx, "", env, progress, progress, shardStopGrace, exe, args...)
+	if err == nil {
+		err = proc.wait()
+		_ = proc.stop()
+	}
+
 	close(stop)
 	<-done
 
