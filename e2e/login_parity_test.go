@@ -489,7 +489,7 @@ func TestLoginClientDataMembers(t *testing.T) {
 		{"truncated", func(c string) string { return `{"type":"webauthn.get","challenge":"` + c + `",` + ours }, false},
 		{"invalid UTF-8 in an unknown member", func(c string) string {
 			return `{"type":"webauthn.get","challenge":"` + c + `",` + ours + `,"x":"` + "\xff" + `"}`
-		}, true}, // an unknown member is ignored by the strict reader (it is not decoded)
+		}, false}, // invalid UTF-8 is rejected instead of silently replaced
 		{"UTF-8 BOM before the document", func(c string) string {
 			return "\xef\xbb\xbf" + `{"type":"webauthn.get","challenge":"` + c + `",` + ours + `}`
 		}, false},
