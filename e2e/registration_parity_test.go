@@ -319,6 +319,10 @@ func regParityCases(t *testing.T) []struct {
 			return regCBORMap(regText("fmt"), regText("none"), regText("attStmt"), []byte{0xf9, 0x3c, 0x00},
 				regText("authData"), regBytes(authData))
 		})},
+		{"attestation object with null attStmt", object(func(authData []byte) []byte {
+			return regCBORMap(regText("fmt"), regText("none"), regText("attStmt"), []byte{0xf6},
+				regText("authData"), regBytes(authData))
+		})},
 
 		// ---- clientDataJSON ----
 		{"origin repeated, evil first", clientData(func(c string) []byte {
@@ -420,6 +424,9 @@ func regParityCases(t *testing.T) []struct {
 		{"clientDataJSON with a NaN member", clientData(func(c string) []byte {
 			return []byte(`{"type":"webauthn.create","challenge":"` + c + `","origin":"` + target.origin + `","x":NaN}`)
 		})},
+		{"clientDataJSON with invalid UTF-8 inside an unknown member", clientData(func(c string) []byte {
+			return []byte(`{"type":"webauthn.create","challenge":"` + c + `","origin":"` + target.origin + `","x":"` + "\xff" + `"}`)
+		})},
 	}
 
 	return cases
@@ -483,11 +490,6 @@ func TestRegistrationParityAccepted(t *testing.T) {
 				return regCBORMap(regText("fmt"), regText("none"), regText("authData"), regBytes(authData))
 			}
 		}},
-		{"attStmt null is read as empty", func(a *authenticator) {
-			a.object = func(authData []byte) []byte {
-				return regCBORMap(regText("fmt"), regText("none"), regText("attStmt"), []byte{0xf6}, regText("authData"), regBytes(authData))
-			}
-		}},
 		{"clientDataJSON with the members in another order", func(a *authenticator) {
 			a.clientData = func(c string) []byte {
 				return []byte(`{"origin":"` + target.origin + `","crossOrigin":false,"challenge":"` + c + `","type":"webauthn.create"}`)
@@ -520,11 +522,6 @@ func TestRegistrationParityAccepted(t *testing.T) {
 				escaped := strings.ReplaceAll(target.origin, "/", `\/`)
 
 				return []byte(`{"type":"webauthn\u002ecreate","challenge":"` + c + `","origin":"` + escaped + `"}`)
-			}
-		}},
-		{"clientDataJSON with invalid UTF-8 inside an unknown member (ignored, as the spec lets clients add members)", func(a *authenticator) {
-			a.clientData = func(c string) []byte {
-				return []byte(`{"type":"webauthn.create","challenge":"` + c + `","origin":"` + target.origin + `","x":"` + "\xff" + `"}`)
 			}
 		}},
 		{"clientDataJSON with a member named like a field after a dot", func(a *authenticator) {
