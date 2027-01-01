@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1804,17 +1805,8 @@ func TestRegistrationTransports(t *testing.T) {
 			}
 
 			stored := scalar(t, "SELECT json_extract(metadata, '$.transports') FROM credentials")
-			if tt.wantStored != "" && stored != tt.wantStored {
-				var gotList, wantList []string
-				errGot := json.Unmarshal([]byte(stored), &gotList)
-				errWant := json.Unmarshal([]byte(tt.wantStored), &wantList)
-				equal := errGot == nil && errWant == nil && len(gotList) == len(wantList)
-				for i := 0; equal && i < len(gotList); i++ {
-					equal = gotList[i] == wantList[i]
-				}
-				if !equal {
-					t.Errorf("stored transports = %s, want %s", stored, tt.wantStored)
-				}
+			if tt.wantStored != "" && !jsonStringSlicesEqual(stored, tt.wantStored) {
+				t.Errorf("stored transports = %s, want %s", stored, tt.wantStored)
 			}
 
 			// The metadata stays an array of strings whatever was sent.
@@ -1823,6 +1815,19 @@ func TestRegistrationTransports(t *testing.T) {
 			}
 		})
 	}
+}
+
+func jsonStringSlicesEqual(a, b string) bool {
+	if a == b {
+		return true
+	}
+
+	var gotList, wantList []string
+	if json.Unmarshal([]byte(a), &gotList) != nil || json.Unmarshal([]byte(b), &wantList) != nil {
+		return false
+	}
+
+	return slices.Equal(gotList, wantList)
 }
 
 // TestRegistrationRequestEnvelope sends malformed finish requests; none may write anything.
