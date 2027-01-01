@@ -541,6 +541,8 @@ func (h *handlers) approveCommand(call *auth.Call) func(input.ID) string {
 
 // request is the path and body of the request to the tool's route for the
 // given arguments, or the refusal of arguments the tool does not take.
+//
+//nolint:cyclop // flat dispatch over argument shapes plus the no-argument null check
 func (t tool) request(raw json.RawMessage) (string, []byte, error) {
 	if raw == nil {
 		raw = noArgumentsBody()
