@@ -204,6 +204,14 @@ func serveErrorCases() map[string]serveErrorCase {
 				WithData("secret").WithCause(errCause)),
 			want: want{status: http.StatusInternalServerError, nLogged: 1, body: internalBody},
 		},
+		"misconfigured error keeps fixed code and description": {
+			handler: failWith(apierr.New(apierr.Misconfigured, "missing_secret", "FIRST_RUN_SECRET is missing or invalid").
+				WithCause(errCause)),
+			want: want{
+				status: http.StatusInternalServerError, nLogged: 1,
+				body: `{"error":{"code":"missing_secret","message":"FIRST_RUN_SECRET is missing or invalid"}}` + "\n",
+			},
+		},
 		"unencodable success body becomes internal error": {
 			handler: respond(httpapi.JSON(http.StatusOK, make(chan int))),
 			want:    want{status: http.StatusInternalServerError, nLogged: 1, body: internalBody},

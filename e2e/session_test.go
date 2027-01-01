@@ -842,9 +842,9 @@ func TestSessionCookieHeader(t *testing.T) {
 	})
 
 	t.Run("the cookie on routes that need no session", func(t *testing.T) {
-		sesGetOpen := send(t, request{path: pathFirstRun, headers: map[string]string{"Cookie": mine + "; " + mine}})
-		if sesGetOpen.status >= 500 {
-			t.Errorf("first-run with two cookies = %d %s", sesGetOpen.status, sesGetOpen.body)
+		sesPostOpen := send(t, request{method: http.MethodPost, path: pathFirstRun, headers: map[string]string{"Cookie": mine + "; " + mine}})
+		if sesPostOpen.status >= 500 {
+			t.Errorf("first-run with two cookies = %d %s", sesPostOpen.status, sesPostOpen.body)
 		}
 	})
 }

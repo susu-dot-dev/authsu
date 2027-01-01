@@ -19,6 +19,7 @@ func TestKindStatus(t *testing.T) {
 
 	tests := map[apierr.Kind]int{
 		apierr.Internal:             http.StatusInternalServerError,
+		apierr.Misconfigured:        http.StatusInternalServerError,
 		apierr.BadRequest:           http.StatusBadRequest,
 		apierr.Unauthorized:         http.StatusUnauthorized,
 		apierr.Forbidden:            http.StatusForbidden,

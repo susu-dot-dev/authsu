@@ -748,7 +748,7 @@ func cleanupOperations() map[string]func(*store.Store) {
 	}
 }
 
-//nolint:funlen // one line per operation; splitting it would only scatter the table
+//nolint:funlen,maintidx // one line per operation; splitting it would only scatter the table
 func coreOperations(t *testing.T) map[string]func(*store.Store) {
 	t.Helper()
 
@@ -778,10 +778,10 @@ func coreOperations(t *testing.T) map[string]func(*store.Store) {
 			_, _ = s.RevokeSecret(ctx, "user", "id", farthest, anEvent(store.EventSessionRevoke))
 		},
 		"RedeemableInvitationType": func(s *store.Store) {
-			_, _, _ = s.RedeemableInvitationType(ctx, mustInvitationToken(t, 3), nil, farthest)
+			_, _, _ = s.RedeemableInvitationType(ctx, mustInvitationToken(t, 3), farthest)
 		},
 		"InvitationOffer": func(s *store.Store) {
-			_, _, _ = s.InvitationOffer(ctx, mustInvitationToken(t, 3), nil, farthest)
+			_, _, _ = s.InvitationOffer(ctx, mustInvitationToken(t, 3), farthest)
 		},
 		"PasskeyEnrollment": func(s *store.Store) { _, _, _ = s.PasskeyEnrollment(ctx, "user", "session", farthest) },
 		"AddAccountPasskey": func(s *store.Store) {
@@ -791,9 +791,14 @@ func coreOperations(t *testing.T) map[string]func(*store.Store) {
 		},
 		"CreateAccount": func(s *store.Store) {
 			_ = s.CreateAccount(ctx, newAccount(t, func(a *store.NewAccount) {
-				a.Flags, a.CreatedAt, a.FirstRunExpiresAt = 0xff, farthest, farthest
+				a.Flags, a.CreatedAt = 0xff, farthest
 				a.Audit = anEvent(store.EventAccountRegister)
 			}))
+		},
+		"CreateFirstRunInvitation": func(s *store.Store) {
+			_, _ = s.CreateFirstRunInvitation(ctx, store.NewFirstRunInvitation{
+				ID: "id", Token: mustInvitationToken(t, 3), Label: "label", CreatedAt: farthest, ExpiresAt: farthest,
+			})
 		},
 		"CredentialByID":  func(s *store.Store) { _, _, _ = s.CredentialByID(ctx, []byte{1}) },
 		"FirstRunState":   func(s *store.Store) { _, _ = s.FirstRunState(ctx) },

@@ -59,14 +59,14 @@ func regSeedInvitation(t *testing.T, id, code, kind string, numInvites int, extr
 	seed(t, "INSERT INTO invitations (id, type, label, num_invites) VALUES (?, ?, 'e2e', ?)", id, kind, numInvites)
 }
 
-// regOpenFirstRun is a fresh deployment, where the first-run invitation is created by the registration itself.
+// regOpenFirstRun resets and runs POST /api/first-run to create the first-run invitation.
 func regOpenFirstRun(t *testing.T) {
 	t.Helper()
 
 	reset(t)
-	frExpectStatus(t, "open first run", frPending)
-	expectCount(t, "invitations", "0")
-	expectCount(t, "secrets", "0")
+	frExpectPending(t, "open first run", http.StatusCreated)
+	expectCount(t, "invitations", "1")
+	expectCount(t, "secrets", "1")
 }
 
 // regDecode parses a response body into v.
@@ -235,7 +235,7 @@ func TestRegistrationStoresEveryColumn(t *testing.T) {
 	}
 
 	// The first-run state is consumed.
-	frExpectStatus(t, "after registration", frAccepted)
+	frExpectAccepted(t, "after registration")
 }
 
 // TestRegistrationThenLogin proves the stored key, handle and flags are what login needs, and that
@@ -419,11 +419,11 @@ func TestRegistrationBeginRefusesInvitations(t *testing.T) {
 			regSpareCode,
 		},
 		{
-			"first_run invitation once an account exists",
+			"exhausted first_run invitation",
 			func(t *testing.T) {
 				t.Helper()
 				frSeedFirstRunInvitation(t, idA, "", nil)
-				seedUser(t, idUserB, roleAdmin)
+				seedUsers(t, idA, 1)
 			},
 			firstRunSecret,
 		},
@@ -1143,10 +1143,11 @@ func regRun(t *testing.T, rows []regRefusal) {
 				t.Errorf("finish = %d %s, want %d %s", got.status, got.body, tt.wantStatus, tt.wantCode)
 			}
 
-			// The first-run invitation is created only by the write that creates the account.
+			// A refused finish leaves the account unwritten and the bootstrapped invitation unspent.
 			regExpectNothingWritten(t, tt.name)
-			expectCount(t, "invitations", "0")
-			expectCount(t, "secrets", "0")
+			expectCount(t, "invitations", "1")
+			expectCount(t, "invitations WHERE uses = 0", "1")
+			expectCount(t, "secrets", "1")
 		})
 	}
 }
@@ -2378,7 +2379,7 @@ func TestRegistrationSecondAccountViaFirstRun(t *testing.T) {
 
 	expectCount(t, "users", "1")
 	expectCount(t, "credentials", "1")
-	frExpectStatus(t, "status", frAccepted)
+	frExpectAccepted(t, "status")
 
 	if token := login(t, admin); token == "" {
 		t.Error("the admin cannot log in")
@@ -2406,12 +2407,17 @@ func TestRegistrationOtherInvitationsAreInert(t *testing.T) {
 	})
 
 	t.Run("before it: an invitation of another type blocks first run", func(t *testing.T) {
-		regOpenFirstRun(t)
+		reset(t)
 		regSeedInvitation(t, idInvitationA, regSpareCode, regNoRoleType, 5, "")
 
-		// The configured secret is no longer redeemable: the first-run invitation can no longer be created.
+		// First-run refuses to create its invitation when another invitation already exists.
+		got := post(t, pathFirstRun, nil, "")
+		if got.status != http.StatusConflict || got.body != frBlocked {
+			t.Errorf("POST %s = %d %q, want 409 %q", pathFirstRun, got.status, got.body, frBlocked)
+		}
+
 		beginRegistration(t, firstRunSecret, "Alice").
-			expect(t, "begin with the secret", http.StatusForbidden, regCodeInvalid)
+			expect(t, "begin with the unpromoted secret", http.StatusForbidden, regCodeInvalid)
 
 		// Begin only reads, so the role-less bystander is accepted there; it must not let the first admin in.
 		expectCount(t, "users", "0")
@@ -2421,11 +2427,12 @@ func TestRegistrationOtherInvitationsAreInert(t *testing.T) {
 	})
 }
 
-// TestRegistrationFirstRunIgnoresTheCap seeds a first_run invitation allowing two accounts, which
-// only a hand-edited database can hold: the write still requires that no account exists.
+// TestRegistrationFirstRunFollowsTheCap seeds a first_run invitation allowing two accounts, which
+// only a hand-edited database can hold: registration treats first_run like any other invitation,
+// so two accounts succeed and the third is refused.
 //
 //nolint:paralleltest // shares one database
-func TestRegistrationFirstRunIgnoresTheCap(t *testing.T) {
+func TestRegistrationFirstRunFollowsTheCap(t *testing.T) {
 	reset(t)
 	regSeedInvitation(t, regFirstRunID, regSpareCode, "first_run", 2, "")
 
@@ -2433,7 +2440,7 @@ func TestRegistrationFirstRunIgnoresTheCap(t *testing.T) {
 	bodyB := regPrepareBody(t, regSpareCode, "Second")
 	bodyC := regPrepareBody(t, regSpareCode, "Third")
 
-	replies := regRace(t, [][]byte{bodyA, bodyB})
+	replies := regRace(t, [][]byte{bodyA, bodyB, bodyC})
 
 	winners := 0
 
@@ -2447,16 +2454,17 @@ func TestRegistrationFirstRunIgnoresTheCap(t *testing.T) {
 		}
 	}
 
-	if winners != 1 {
-		t.Errorf("%d winners with a two-account first_run invitation, want 1", winners)
+	if winners != 2 {
+		t.Errorf("%d winners with a two-account first_run invitation, want 2", winners)
 	}
 
-	expectCount(t, "users", "1")
-	expectCount(t, "credentials", "1")
+	expectCount(t, "users", "2")
+	expectCount(t, "credentials", "2")
+	expectCount(t, "users WHERE role = ?", "2", roleAdmin)
 
-	// A later attempt is refused although the cap is not reached.
-	post(t, pathRegisterEnd, bodyC, "").expect(t, "third registration", http.StatusForbidden, regCodeInvalid)
-	expectCount(t, "users", "1")
+	// A later attempt is refused once the cap is reached.
+	beginRegistration(t, regSpareCode, "Fourth").expect(t, "fourth registration", http.StatusForbidden, regCodeInvalid)
+	expectCount(t, "users", "2")
 }
 
 // regPrepareBody begins and builds a finish body for code and name.

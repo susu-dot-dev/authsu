@@ -218,7 +218,7 @@ func worstNewAccount(t *testing.T) (string, string, string) {
 		transports[i] = strings.Repeat(`"`, 32)
 	}
 
-	fake := newFake(applied(8))
+	fake := newFake(applied(6))
 
 	err := fake.store().CreateAccount(context.Background(), store.NewAccount{
 		UserID: "u", UserHandle: []byte{1}, Role: "admin", OrgID: "o",
@@ -226,7 +226,6 @@ func worstNewAccount(t *testing.T) (string, string, string) {
 		Name:    worstAccountName(t), Email: worstEmail(t),
 		Token: mustInvitationToken(t, 1), InvitationType: "member", CredentialRowID: "c", CredentialID: []byte{1},
 		PublicKey: []byte{1}, Flags: 0, AAGUID: strings.Repeat("0", 36), Transports: transports, CreatedAt: now,
-		FirstRunID: "f", FirstRunLabel: "l", FirstRunExpiresAt: now,
 		Audit: anEvent(store.EventAccountRegister),
 	})
 	if err != nil {
@@ -235,9 +234,9 @@ func worstNewAccount(t *testing.T) (string, string, string) {
 
 	statements := fake.calls[0]
 
-	name, _ := statements[3].Args[3].(string)
-	email, _ := statements[3].Args[4].(string)
-	metadata, _ := statements[6].Args[5].(string)
+	name, _ := statements[1].Args[3].(string)
+	email, _ := statements[1].Args[4].(string)
+	metadata, _ := statements[4].Args[5].(string)
 
 	return name, email, metadata
 }

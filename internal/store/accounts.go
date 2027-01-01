@@ -21,31 +21,20 @@ const (
 const descRegistrationUnavailable = "registration is temporarily unavailable"
 
 // invitationQuery is an advisory read; CreateAccount's write re-checks everything.
-// The first-run invitation need not be stored yet (see insertFirstRunSecretQuery),
-// and a NULL configured hash never matches. See docs/first_run_design.md.
 const invitationQuery = `
-SELECT type FROM (
-  SELECT i.type AS type
-  FROM secrets s
-  JOIN invitations i ON i.id = s.id AND i.kind = s.kind
-  WHERE s.hash = ?
-    AND s.kind = ?
-    AND ` + activeSecretPredicate + `
-    AND i.uses < i.num_invites
-    AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))
-  UNION ALL
-  SELECT ? AS type
-  WHERE ? = ?
-    AND NOT EXISTS (SELECT 1 FROM invitations)
-    AND NOT EXISTS (SELECT 1 FROM users)
-)`
+SELECT i.type AS type
+FROM secrets s
+JOIN invitations i ON i.id = s.id AND i.kind = s.kind
+WHERE s.hash = ?
+  AND s.kind = ?
+  AND ` + activeSecretPredicate + `
+  AND i.uses < i.num_invites`
 
 // RedeemableInvitationType returns the type of the invitation the token names
 // when it is redeemable at now, and false otherwise (unknown, spent, revoked and
-// expired are indistinguishable). firstRun is the configured first-run token, or
-// nil. It is advisory: CreateAccount re-checks in its write.
+// expired are indistinguishable). It is advisory: CreateAccount re-checks in its write.
 func (s *Store) RedeemableInvitationType(
-	ctx context.Context, token input.InvitationToken, firstRun *input.InvitationToken, now time.Time,
+	ctx context.Context, token input.InvitationToken, now time.Time,
 ) (string, bool, error) {
 	o := op{failed: CodeInvitationCheckFailed, rejected: CodeInvitationCheckRejected,
 		description: descRegistrationUnavailable}
@@ -54,41 +43,23 @@ func (s *Store) RedeemableInvitationType(
 
 	return find(ctx, s, o,
 		Statement{Query: invitationQuery, Args: []any{
-			token.Hash(), KindInvitation, unix, unix, InvitationFirstRun,
-			InvitationFirstRun, token.Hash(), configuredHash(firstRun),
+			token.Hash(), KindInvitation, unix, unix,
 		}},
 		func(r *row) string { return r.text() })
-}
-
-// configuredHash is nil (SQL NULL, which equals nothing) when no first-run token is configured.
-func configuredHash(firstRun *input.InvitationToken) any {
-	if firstRun == nil {
-		return nil
-	}
-
-	return firstRun.Hash()
 }
 
 // preRegisterQuery is invitationQuery plus the organization and role the invitation
 // names; the redeemable conditions must stay identical to it.
 const preRegisterQuery = `
-SELECT type, org_name, org_role FROM (
-  SELECT i.type AS type, g.name AS org_name, o.role AS org_role
-  FROM secrets s
-  JOIN invitations i ON i.id = s.id AND i.kind = s.kind
-  LEFT JOIN invitation_orgs o ON o.invitation_id = i.id
-  LEFT JOIN orgs g ON g.id = o.org_id AND g.kind = o.kind
-  WHERE s.hash = ?
-    AND s.kind = ?
-    AND ` + activeSecretPredicate + `
-    AND i.uses < i.num_invites
-    AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))
-  UNION ALL
-  SELECT ? AS type, NULL AS org_name, NULL AS org_role
-  WHERE ? = ?
-    AND NOT EXISTS (SELECT 1 FROM invitations)
-    AND NOT EXISTS (SELECT 1 FROM users)
-)`
+SELECT i.type AS type, g.name AS org_name, o.role AS org_role
+FROM secrets s
+JOIN invitations i ON i.id = s.id AND i.kind = s.kind
+LEFT JOIN invitation_orgs o ON o.invitation_id = i.id
+LEFT JOIN orgs g ON g.id = o.org_id AND g.kind = o.kind
+WHERE s.hash = ?
+  AND s.kind = ?
+  AND ` + activeSecretPredicate + `
+  AND i.uses < i.num_invites`
 
 // InvitationOffer is what a redeemable invitation offers the person who registers with it.
 type InvitationOffer struct {
@@ -101,7 +72,7 @@ type InvitationOffer struct {
 
 // InvitationOffer is RedeemableInvitationType returning the whole offer. It is advisory.
 func (s *Store) InvitationOffer(
-	ctx context.Context, token input.InvitationToken, firstRun *input.InvitationToken, now time.Time,
+	ctx context.Context, token input.InvitationToken, now time.Time,
 ) (InvitationOffer, bool, error) {
 	o := op{failed: CodeInvitationCheckFailed, rejected: CodeInvitationCheckRejected,
 		description: descRegistrationUnavailable}
@@ -110,34 +81,13 @@ func (s *Store) InvitationOffer(
 
 	return find(ctx, s, o,
 		Statement{Query: preRegisterQuery, Args: []any{
-			token.Hash(), KindInvitation, unix, unix, InvitationFirstRun,
-			InvitationFirstRun, token.Hash(), configuredHash(firstRun),
+			token.Hash(), KindInvitation, unix, unix,
 		}},
 		func(r *row) InvitationOffer {
 			// Fields are evaluated in order, which is the column order.
 			return InvitationOffer{Type: r.text(), OrgName: r.optText(), OrgRole: r.optText()}
 		})
 }
-
-// insertFirstRunSecretQuery creates the first-run invitation's secret only for the
-// configured token on an empty database. The conditions stay in the insert so two
-// racing first registrations cannot both pass. See docs/first_run_design.md.
-//
-//nolint:gosec // SQL naming the secrets table, not a credential
-const insertFirstRunSecretQuery = `
-INSERT INTO secrets (id, kind, hash, expires_at, created_at)
-SELECT ?, ?, ?, ?, ?
-WHERE ? = ?
-  AND NOT EXISTS (SELECT 1 FROM invitations)
-  AND NOT EXISTS (SELECT 1 FROM users)`
-
-// insertFirstRunInvitationQuery writes the invitation row only if the previous
-// statement wrote this call's secret (the id is fresh per call), so the two stand
-// or fall together.
-const insertFirstRunInvitationQuery = `
-INSERT INTO invitations (id, kind, type, label, num_invites)
-SELECT ?, ?, ?, ?, 1
-WHERE EXISTS (SELECT 1 FROM secrets WHERE id = ? AND kind = ?)`
 
 // insertPersonalOrgQuery runs before insertUserQuery so the immediate foreign
 // key on users.(org_id, org_kind) is satisfied when the invitation names no
@@ -152,7 +102,6 @@ WHERE s.hash = ?
   AND i.type = ?
   AND ` + activeSecretPredicate + `
   AND i.uses < i.num_invites
-  AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))
   AND NOT EXISTS (SELECT 1 FROM invitation_orgs o WHERE o.invitation_id = i.id)`
 
 // insertUserQuery is the point of acceptance: the invitation's conditions, plus the
@@ -168,8 +117,7 @@ WHERE s.hash = ?
   AND s.kind = ?
   AND i.type = ?
   AND ` + activeSecretPredicate + `
-  AND i.uses < i.num_invites
-  AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))`
+  AND i.uses < i.num_invites`
 
 // redeemInvitationQuery increments the invitation's uses counter once insertUserQuery
 // has written the account.
@@ -243,14 +191,6 @@ type NewAccount struct {
 	Token          input.InvitationToken
 	InvitationType string
 
-	// FirstRun is the configured first-run token, or nil. When Token equals it
-	// on an empty database, the write creates the first-run invitation from the
-	// FirstRun fields.
-	FirstRun          *input.InvitationToken
-	FirstRunID        string
-	FirstRunLabel     string
-	FirstRunExpiresAt time.Time
-
 	// The authenticator's report; AAGUID is in canonical text form.
 	CredentialRowID string
 	CredentialID    []byte
@@ -267,8 +207,7 @@ type NewAccount struct {
 }
 
 // CreateAccount creates the account, its organization and its passkey in one
-// batch, creating the first-run invitation first when the token is the configured
-// one. It returns ErrConflict when the invitation cannot be redeemed or the
+// batch. It returns ErrConflict when the invitation cannot be redeemed or the
 // registration was already submitted. See docs/registration_design.md.
 func (s *Store) CreateAccount(ctx context.Context, account NewAccount) error {
 	o := op{failed: CodeRegistrationAcceptFailed, rejected: CodeRegistrationAcceptRejected,
@@ -282,22 +221,14 @@ func (s *Store) CreateAccount(ctx context.Context, account NewAccount) error {
 	created := account.CreatedAt.Unix()
 
 	_, err = s.run(ctx, o,
-		Statement{Query: insertFirstRunSecretQuery, Args: []any{
-			account.FirstRunID, KindInvitation, account.Token.Hash(), account.FirstRunExpiresAt.Unix(), created,
-			account.Token.Hash(), configuredHash(account.FirstRun),
-		}},
-		Statement{Query: insertFirstRunInvitationQuery, Args: []any{
-			account.FirstRunID, KindInvitation, InvitationFirstRun, account.FirstRunLabel,
-			account.FirstRunID, KindInvitation,
-		}},
 		Statement{Query: insertPersonalOrgQuery, Args: []any{
 			account.OrgID, OrgKindStandard, account.OrgName.String(), account.UserID, created,
-			account.Token.Hash(), KindInvitation, account.InvitationType, created, created, InvitationFirstRun,
+			account.Token.Hash(), KindInvitation, account.InvitationType, created, created,
 		}},
 		Statement{Query: insertUserQuery, Args: []any{
 			account.UserID, account.UserHandle, account.Role, account.Name.String(), account.Email.String(),
 			account.Picture.Stored().Descriptor, created, account.OrgID,
-			account.Token.Hash(), KindInvitation, account.InvitationType, created, created, InvitationFirstRun,
+			account.Token.Hash(), KindInvitation, account.InvitationType, created, created,
 		}},
 		Statement{Query: redeemInvitationQuery, Args: []any{
 			account.Token.Hash(), KindInvitation, account.UserID,

@@ -622,9 +622,10 @@ func newAdmin(t *testing.T) passkey {
 
 	reset(t)
 
-	got := get(t, pathFirstRun, "")
-	if got.status != http.StatusOK || !strings.Contains(got.body, "invitation_pending") {
-		t.Fatalf("first run = %d %s, want pending", got.status, got.body)
+	got := post(t, pathFirstRun, nil, "")
+	okStatus := got.status == http.StatusCreated || got.status == http.StatusOK
+	if !okStatus || !strings.Contains(got.body, "invitation_pending") {
+		t.Fatalf("first run = %d %s, want 201/200 pending", got.status, got.body)
 	}
 
 	return registerWith(t, "Admin")

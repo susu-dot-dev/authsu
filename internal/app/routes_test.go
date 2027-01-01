@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/susu-dot-dev/authsu/internal/config"
+	"github.com/susu-dot-dev/authsu/internal/firstrun"
 	"github.com/susu-dot-dev/authsu/internal/httpapi"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -171,9 +172,11 @@ func coreInventory() []inventoryRoute {
 			wantStatus: http.StatusOK, wantBody: `{"status":"ok"}` + "\n",
 		},
 		{
-			method: http.MethodGet, path: "/api/first-run",
+			method: http.MethodPost, path: "/api/first-run",
 			script:     []step{{match: "has_users", results: rows([]any{int64(1), int64(1), int64(1)}), err: nil}},
-			wantStatus: http.StatusOK, wantBody: `{"status":"invitation_accepted"}` + "\n", wantCalls: 1,
+			wantStatus: http.StatusConflict,
+			wantBody:   `{"error":{"code":"invitation_accepted","message":"first-run setup has already completed"}}` + "\n",
+			wantCalls:  1,
 		},
 		{
 			method: http.MethodPost, path: "/api/pre-register", body: emptyObject,
@@ -545,7 +548,7 @@ func TestBodyLimits(t *testing.T) {
 
 	tests := map[string]limitCase{
 		"health": {http.MethodGet, "/healthz", defaultCap, http.StatusOK, nil},
-		"first run": {http.MethodGet, "/api/first-run", defaultCap, http.StatusOK,
+		"first run": {http.MethodPost, "/api/first-run", defaultCap, http.StatusConflict,
 			[]step{{match: "has_users", results: rows([]any{int64(1), int64(1), int64(1)}), err: nil}}},
 		"pre-register":      {http.MethodPost, "/api/pre-register", 1 << 10, http.StatusBadRequest, nil},
 		"register begin":    {http.MethodPost, "/api/register/begin", 16 << 10, http.StatusBadRequest, nil},
@@ -726,28 +729,30 @@ func TestNoneRoutes(t *testing.T) {
 		wantLogged []string // every failure the app logged, client errors too
 	}{
 		"first run: an account exists": {
-			env: fullEnv(), method: http.MethodGet, path: "/api/first-run",
+			env: fullEnv(), method: http.MethodPost, path: "/api/first-run",
 			script:     []step{{match: firstRunQuery, results: state(int64(1), int64(0), int64(0)), err: nil}},
-			wantStatus: http.StatusOK, wantBody: `{"status":"invitation_accepted"}`,
+			wantStatus: http.StatusConflict, wantBody: `"invitation_accepted"`,
+			wantLogged: []string{firstrun.CodeAccepted},
 		},
 		"first run: invitation waiting": {
-			env: fullEnv(), method: http.MethodGet, path: "/api/first-run",
+			env: fullEnv(), method: http.MethodPost, path: "/api/first-run",
 			script:     []step{{match: firstRunQuery, results: state(int64(0), int64(1), int64(1)), err: nil}},
 			wantStatus: http.StatusOK, wantBody: `{"status":"invitation_pending"}`,
 		},
 		"first run: nothing, no secret": {
-			env: fullEnv(), method: http.MethodGet, path: "/api/first-run",
+			env: fullEnv(), method: http.MethodPost, path: "/api/first-run",
 			script:     []step{{match: firstRunQuery, results: state(int64(0), int64(0), int64(0)), err: nil}},
-			wantStatus: http.StatusOK, wantBody: `{"status":"missing_secret"}`,
+			wantStatus: http.StatusInternalServerError, wantBody: `"missing_secret"`,
+			wantLogged: []string{firstrun.CodeMissingSecret},
 		},
 		"first run: database down": {
-			env: fullEnv(), method: http.MethodGet, path: "/api/first-run",
+			env: fullEnv(), method: http.MethodPost, path: "/api/first-run",
 			script:     []step{{match: firstRunQuery, results: nil, err: errDB}},
 			wantStatus: http.StatusServiceUnavailable, wantBody: `"first-run status is temporarily unavailable"`,
 			wantLogged: []string{store.CodeFirstRunCheckFailed},
 		},
 		"first run: boolean as float": {
-			env: fullEnv(), method: http.MethodGet, path: "/api/first-run",
+			env: fullEnv(), method: http.MethodPost, path: "/api/first-run",
 			script:     []step{{match: firstRunQuery, results: state(float64(1), int64(0), int64(0)), err: nil}},
 			wantStatus: http.StatusInternalServerError, wantBody: bodyInternal,
 			wantLogged: []string{store.CodeFirstRunCheckRejected},

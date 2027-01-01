@@ -414,7 +414,7 @@ func TestCORSOnRealResponsesOfEveryKind(t *testing.T) {
 	}{
 		{"200 healthz", request{path: "/healthz"}, 200},
 		{"200 agent list", request{path: pathAgent, token: world.adminToken}, 200},
-		{"200 first-run", request{path: pathFirstRun}, 200},
+		{"409 first-run", request{method: http.MethodPost, path: pathFirstRun}, 409},
 		{"401 invalid id, signed out", request{path: "/api/agent/x"}, 401},
 		{
 			"400 invalid body",

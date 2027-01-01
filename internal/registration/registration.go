@@ -1,8 +1,7 @@
 // Package registration implements passkey registration: turning an invitation
 // token into an account and its first passkey (begin and finish), advisory
 // pre-registration, adding a passkey to a signed-in account, and recovering an
-// account with a recovery code. See
-// docs/registration_design.md and docs/first_run_design.md.
+// account with a recovery code. See docs/registration_design.md.
 package registration
 
 import (
@@ -30,9 +29,6 @@ const (
 	// in the creation options.
 	ChallengeTTL = 5 * time.Minute
 
-	// FirstRunLabel is the label of the first-run invitation in invitation lists.
-	FirstRunLabel = "First run: initial administrator"
-
 	// MaxBeginBody caps the begin request body.
 	MaxBeginBody = 16 << 10
 
@@ -50,9 +46,7 @@ type Store interface {
 
 	// RedeemableInvitationType returns the type of the invitation the token names
 	// when it is redeemable at now. It is advisory: CreateAccount decides.
-	RedeemableInvitationType(
-		ctx context.Context, token input.InvitationToken, firstRun *input.InvitationToken, now time.Time,
-	) (string, bool, error)
+	RedeemableInvitationType(ctx context.Context, token input.InvitationToken, now time.Time) (string, bool, error)
 
 	// CreateAccount creates the account and its first passkey. It reports
 	// store.ErrConflict when the registration cannot stand.
@@ -70,9 +64,7 @@ type Store interface {
 
 	// InvitationOffer returns what a redeemable invitation offers (its
 	// organization and role). It is advisory: CreateAccount decides.
-	InvitationOffer(
-		ctx context.Context, token input.InvitationToken, firstRun *input.InvitationToken, now time.Time,
-	) (store.InvitationOffer, bool, error)
+	InvitationOffer(ctx context.Context, token input.InvitationToken, now time.Time) (store.InvitationOffer, bool, error)
 }
 
 // Deps are the collaborators of the routes. All are required.

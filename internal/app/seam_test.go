@@ -13,6 +13,7 @@ import (
 
 	"github.com/susu-dot-dev/authsu/internal/auth"
 	"github.com/susu-dot-dev/authsu/internal/config"
+	"github.com/susu-dot-dev/authsu/internal/firstrun"
 	"github.com/susu-dot-dev/authsu/internal/secret"
 	"github.com/susu-dot-dev/authsu/internal/store"
 )
@@ -722,10 +723,11 @@ func TestBearerHandling(t *testing.T) {
 //nolint:gosec // a throwaway token that only the tests know
 const firstRunToken = "susu_inv_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA"
 
-// TestFirstRunStatusWritesNothing: with the secret configured and an empty
-// database, the status check is one SELECT. The first-run invitation is created
-// only by the registration that redeems the secret.
-func TestFirstRunStatusWritesNothing(t *testing.T) {
+// TestFirstRunPromotesSecret: with the secret configured and an empty database,
+// POST /api/first-run reads the state and atomically inserts the first-run invitation.
+//
+//nolint:cyclop // checks every bound value of the promotion batch in one place
+func TestFirstRunPromotesSecret(t *testing.T) {
 	t.Parallel()
 
 	env := fullEnv()
@@ -733,17 +735,32 @@ func TestFirstRunStatusWritesNothing(t *testing.T) {
 
 	h := newHarness(t, env,
 		step{match: "has_users", results: rows([]any{int64(0), int64(0), int64(0)}), err: nil},
+		step{match: "INSERT INTO secrets", results: []store.Result{{Changes: 1}, {Changes: 1}}, err: nil},
 	)
 
-	rec := h.do(request{method: http.MethodGet, path: pathFirstRun})
+	rec := h.do(request{method: http.MethodPost, path: pathFirstRun})
 
-	if want := `{"status":"invitation_pending"}` + "\n"; rec.Code != http.StatusOK || rec.Body.String() != want {
-		t.Fatalf("= %d %s, want 200 %s", rec.Code, rec.Body, want)
+	if want := `{"status":"invitation_pending"}` + "\n"; rec.Code != http.StatusCreated || rec.Body.String() != want {
+		t.Fatalf("= %d %s, want 201 %s", rec.Code, rec.Body, want)
 	}
 
 	calls := h.exec.calls
-	if len(calls) != 1 || len(calls[0]) != 1 || !strings.HasPrefix(strings.TrimSpace(calls[0][0].Query), "SELECT") {
-		t.Errorf("Exec calls = %v, want one call of one SELECT", calls)
+	if len(calls) != 2 || len(calls[0]) != 1 || len(calls[1]) != 2 {
+		t.Fatalf("Exec calls = %v, want one SELECT then one 2-statement insert batch", calls)
+	}
+
+	secretArgs, invArgs := calls[1][0].Args, calls[1][1].Args
+	if secretArgs[0] != invArgs[0] || !uuidV7.MatchString(asText(secretArgs[0])) {
+		t.Errorf("ids = %v and %v, want one canonical UUIDv7", secretArgs[0], invArgs[0])
+	}
+
+	wantHash := secret.Hash(firstRunToken)
+	if !slices.Equal(asBlob(secretArgs[2]), wantHash[:]) || secretArgs[1] != store.KindInvitation {
+		t.Errorf("secret args = %v, want kind=%s and token hash", secretArgs, store.KindInvitation)
+	}
+
+	if invArgs[2] != store.InvitationFirstRun || invArgs[3] != firstrun.Label {
+		t.Errorf("invitation args = %v, want type=%s label=%q", invArgs, store.InvitationFirstRun, firstrun.Label)
 	}
 
 	if strings.Contains(rec.Body.String(), firstRunToken) {
@@ -752,7 +769,7 @@ func TestFirstRunStatusWritesNothing(t *testing.T) {
 }
 
 // TestFirstRunSecretMustBeAnInvitationToken: anything else is as good as no
-// secret, so the status check reports it missing.
+// secret, so bootstrap reports missing_secret without writing.
 func TestFirstRunSecretMustBeAnInvitationToken(t *testing.T) {
 	t.Parallel()
 
@@ -774,10 +791,11 @@ func TestFirstRunSecretMustBeAnInvitationToken(t *testing.T) {
 
 			h := newHarness(t, env, step{match: "has_users", results: rows([]any{int64(0), int64(0), int64(0)}), err: nil})
 
-			rec := h.do(request{method: http.MethodGet, path: pathFirstRun})
+			rec := h.do(request{method: http.MethodPost, path: pathFirstRun})
 
-			if want := `{"status":"missing_secret"}` + "\n"; rec.Code != http.StatusOK || rec.Body.String() != want {
-				t.Errorf("= %d %s, want 200 %s", rec.Code, rec.Body, want)
+			want := `{"error":{"code":"missing_secret","message":"FIRST_RUN_SECRET is missing or invalid"}}` + "\n"
+			if rec.Code != http.StatusInternalServerError || rec.Body.String() != want {
+				t.Errorf("= %d %s, want 500 %s", rec.Code, rec.Body, want)
 			}
 
 			if got := h.exec.callCount(); got != 1 {

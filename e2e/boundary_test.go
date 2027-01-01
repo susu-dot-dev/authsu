@@ -69,7 +69,7 @@ func bndPublicRoutes() []bndRoute {
 
 	return []bndRoute{
 		bndRouteOf("healthz", http.MethodGet, "/healthz", bndPublic, bndDefaultMB, "", ""),
-		bndRouteOf("first-run", http.MethodGet, "/api/first-run", bndPublic, bndDefaultMB, "", ""),
+		bndRouteOf("first-run", http.MethodPost, "/api/first-run", bndPublic, bndDefaultMB, "", ""),
 		bndRouteOf("pre-register", http.MethodPost, "/api/pre-register", bndPublic, bndKiB, `{"invitationCode":"x"}`, ""),
 		bndRouteOf("register begin", http.MethodPost, "/api/register/begin", bndPublic, 16*bndKiB, regBegin, "users"),
 		bndRouteOf("register finish", http.MethodPost, "/api/register/finish", bndPublic, 32*bndKiB, `{}`, "users"),

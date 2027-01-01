@@ -47,13 +47,18 @@ func TestCreateAccountRecordsInvitationAudit(t *testing.T) {
 			account := newAccount(t, func(a *store.NewAccount) {
 				a.UserID, a.OrgID, a.CredentialRowID = userID, orgID, credRowID
 				a.Role, a.Token, a.InvitationType = "member", token, test.invType
-				a.FirstRunID = invID
 				a.Audit = store.Audit{Type: store.EventAccountRegister}.ForUser(userID).Target(userID)
 				if test.firstRun {
 					a.Role = "admin"
-					a.FirstRun = &token
+					created, err := db.store().CreateFirstRunInvitation(t.Context(), store.NewFirstRunInvitation{
+						ID: invID, Token: token, Label: "First run: initial administrator",
+						CreatedAt: now, ExpiresAt: farFuture,
+					})
+					checkErr(t, err, nil)
+					if !created {
+						t.Fatal("expected first-run invitation to be created")
+					}
 				} else {
-					a.FirstRunID = "01900000-0000-7000-8000-0000000a10ff"
 					db.must(insertInvitationSecret, invID, token.Hash(), farFuture.Unix(), now.Unix())
 					db.must("INSERT INTO invitations (id, kind, type, num_invites) VALUES (?, 'invitation', 'member', 1)", invID)
 				}

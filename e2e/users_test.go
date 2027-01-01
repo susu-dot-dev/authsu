@@ -467,7 +467,7 @@ func TestUserProfileServedAsObject(t *testing.T) {
 	for name, value := range names {
 		t.Run(name, func(t *testing.T) {
 			reset(t)
-			get(t, pathFirstRun, "").expect(t, "first run", http.StatusOK, "")
+			post(t, pathFirstRun, nil, "").expect(t, "first run", http.StatusCreated, "")
 
 			pk := registerWith(t, value)
 			token := login(t, pk)

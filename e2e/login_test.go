@@ -840,9 +840,9 @@ func TestLoginFinishChallengeTampering(t *testing.T) {
 //
 //nolint:paralleltest // shares one database
 func TestLoginFinishChallengeOfAnotherCeremony(t *testing.T) {
-	// The first-run invitation is redeemable only while no account exists, so take the challenge first.
+	// The first-run invitation is single use, so take the challenge before registering.
 	reset(t)
-	get(t, pathFirstRun, "").expect(t, "first run", http.StatusOK, "")
+	post(t, pathFirstRun, nil, "").expect(t, "first run", http.StatusCreated, "")
 
 	registration := mustBeginRegistration(t, firstRunSecret, "Admin")
 	pk := registerWith(t, "Admin")

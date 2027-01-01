@@ -37,7 +37,7 @@ func TestRedeemableInvitationType(t *testing.T) {
 
 			fake := newFake(returning(test.rows...))
 
-			got, found, err := fake.store().RedeemableInvitationType(context.Background(), mustInvitationToken(t, 1), nil, now)
+			got, found, err := fake.store().RedeemableInvitationType(context.Background(), mustInvitationToken(t, 1), now)
 
 			checkErr(t, err, nil)
 
@@ -69,7 +69,7 @@ func TestRedeemableInvitationTypeDefects(t *testing.T) {
 
 			fake := newFake(returning(test.rows...))
 
-			got, found, err := fake.store().RedeemableInvitationType(context.Background(), mustInvitationToken(t, 1), nil, now)
+			got, found, err := fake.store().RedeemableInvitationType(context.Background(), mustInvitationToken(t, 1), now)
 
 			checkErr(t, err, defectOf(store.CodeInvitationCheckRejected))
 
@@ -82,26 +82,20 @@ func TestRedeemableInvitationTypeDefects(t *testing.T) {
 
 func redeemFragments() []string {
 	return []string{
-		"SELECT type FROM (",
 		"SELECT i.type AS type FROM secrets s",
 		"JOIN invitations i ON i.id = s.id AND i.kind = s.kind",
 		"WHERE s.hash = ?",
 		"AND s.kind = ?",
 		"AND " + activeFragment,
 		"AND i.uses < i.num_invites",
-		"AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))",
-		"UNION ALL SELECT ? AS type WHERE ? = ?",
-		"AND NOT EXISTS (SELECT 1 FROM invitations) AND NOT EXISTS (SELECT 1 FROM users)",
 	}
 }
 
-// TestRedeemableInvitationTypeStatement: with no first-run secret the configured hash is
-// NULL, which equals nothing, so only a stored invitation is found.
 func TestRedeemableInvitationTypeStatement(t *testing.T) {
 	t.Parallel()
 
-	lookup := func(s *store.Store, token input.InvitationToken, first *input.InvitationToken) error {
-		return lastErr2(s.RedeemableInvitationType(context.Background(), token, first, now))
+	lookup := func(s *store.Store, token input.InvitationToken) error {
+		return lastErr2(s.RedeemableInvitationType(context.Background(), token, now))
 	}
 
 	runLookupStatement(t, redeemFragments(), lookup)
@@ -110,47 +104,27 @@ func TestRedeemableInvitationTypeStatement(t *testing.T) {
 func TestInvitationOfferStatement(t *testing.T) {
 	t.Parallel()
 
-	lookup := func(s *store.Store, token input.InvitationToken, first *input.InvitationToken) error {
-		return lastErr2(s.InvitationOffer(context.Background(), token, first, now))
+	lookup := func(s *store.Store, token input.InvitationToken) error {
+		return lastErr2(s.InvitationOffer(context.Background(), token, now))
 	}
 
 	runLookupStatement(t, offerFragments(), lookup)
 }
 
-type lookupFunc func(*store.Store, input.InvitationToken, *input.InvitationToken) error
+type lookupFunc func(*store.Store, input.InvitationToken) error
 
 func runLookupStatement(t *testing.T, fragments []string, lookup lookupFunc) {
 	t.Helper()
 
 	token := mustInvitationToken(t, 1)
-	configured := mustInvitationToken(t, 2)
+	fake := newFake(returning())
 
-	tests := []struct {
-		name     string
-		firstRun *input.InvitationToken
-		want     any
-	}{
-		{name: "no first-run secret is configured", firstRun: nil, want: nil},
-		{name: "a first-run secret is configured", firstRun: &configured, want: configured.Hash()},
-	}
+	checkErr(t, lookup(fake.store(), token), nil)
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			fake := newFake(returning())
-
-			checkErr(t, lookup(fake.store(), token, test.firstRun), nil)
-
-			checkStatements(t, fake, wantStatement{
-				fragments: fragments,
-				args: []any{
-					token.Hash(), store.KindInvitation, now.Unix(), now.Unix(), store.InvitationFirstRun,
-					store.InvitationFirstRun, token.Hash(), test.want,
-				},
-			})
-		})
-	}
+	checkStatements(t, fake, wantStatement{
+		fragments: fragments,
+		args:      []any{token.Hash(), store.KindInvitation, now.Unix(), now.Unix()},
+	})
 }
 
 func TestRedeemableInvitationTypeFailures(t *testing.T) {
@@ -158,7 +132,7 @@ func TestRedeemableInvitationTypeFailures(t *testing.T) {
 
 	runFailures(t, 1, store.CodeInvitationCheckFailed, store.CodeInvitationCheckRejected, registrationDescription,
 		func(s *store.Store) error {
-			return lastErr2(s.RedeemableInvitationType(context.Background(), mustInvitationToken(t, 1), nil, now))
+			return lastErr2(s.RedeemableInvitationType(context.Background(), mustInvitationToken(t, 1), now))
 		})
 }
 
@@ -188,7 +162,7 @@ func TestInvitationOffer(t *testing.T) {
 
 			fake := newFake(returning(test.rows...))
 
-			got, found, err := fake.store().InvitationOffer(context.Background(), mustInvitationToken(t, 1), nil, now)
+			got, found, err := fake.store().InvitationOffer(context.Background(), mustInvitationToken(t, 1), now)
 
 			checkErr(t, err, nil)
 
@@ -222,7 +196,7 @@ func TestInvitationOfferDefects(t *testing.T) {
 
 			fake := newFake(returning(test.rows...))
 
-			got, found, err := fake.store().InvitationOffer(context.Background(), mustInvitationToken(t, 1), nil, now)
+			got, found, err := fake.store().InvitationOffer(context.Background(), mustInvitationToken(t, 1), now)
 
 			checkErr(t, err, defectOf(store.CodeInvitationCheckRejected))
 
@@ -235,7 +209,6 @@ func TestInvitationOfferDefects(t *testing.T) {
 
 func offerFragments() []string {
 	return []string{
-		"SELECT type, org_name, org_role FROM (",
 		"SELECT i.type AS type, g.name AS org_name, o.role AS org_role FROM secrets s",
 		"JOIN invitations i ON i.id = s.id AND i.kind = s.kind",
 		"LEFT JOIN invitation_orgs o ON o.invitation_id = i.id",
@@ -244,9 +217,6 @@ func offerFragments() []string {
 		"AND s.kind = ?",
 		"AND " + activeFragment,
 		"AND i.uses < i.num_invites",
-		"AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))",
-		"UNION ALL SELECT ? AS type, NULL AS org_name, NULL AS org_role WHERE ? = ?",
-		"AND NOT EXISTS (SELECT 1 FROM invitations) AND NOT EXISTS (SELECT 1 FROM users)",
 	}
 }
 
@@ -255,7 +225,7 @@ func TestInvitationOfferFailures(t *testing.T) {
 
 	runFailures(t, 1, store.CodeInvitationCheckFailed, store.CodeInvitationCheckRejected, registrationDescription,
 		func(s *store.Store) error {
-			return lastErr2(s.InvitationOffer(context.Background(), mustInvitationToken(t, 1), nil, now))
+			return lastErr2(s.InvitationOffer(context.Background(), mustInvitationToken(t, 1), now))
 		})
 }
 
@@ -273,7 +243,6 @@ func newAccount(t *testing.T, edit func(*store.NewAccount)) store.NewAccount {
 		Token: mustInvitationToken(t, 1), InvitationType: "member",
 		CredentialRowID: "cred-row-1", CredentialID: []byte{4, 5}, PublicKey: []byte{6, 7, 8}, Flags: 0x45,
 		AAGUID: aaguid, Transports: []string{"usb"}, CreatedAt: now,
-		FirstRunID: "first-run-1", FirstRunLabel: "First run", FirstRunExpiresAt: farFuture,
 		Audit: accountRegisterEvent,
 	}
 
@@ -303,7 +272,6 @@ func TestCreateAccountStatements(t *testing.T) {
 		"AND i.type = ?",
 		"AND " + activeFragment,
 		"AND i.uses < i.num_invites",
-		"AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))",
 		"AND NOT EXISTS (SELECT 1 FROM invitation_orgs o WHERE o.invitation_id = i.id)",
 	}
 	userFragments := []string{
@@ -316,7 +284,6 @@ func TestCreateAccountStatements(t *testing.T) {
 		"AND i.type = ?",
 		"AND " + activeFragment,
 		"AND i.uses < i.num_invites",
-		"AND (i.type <> ? OR NOT EXISTS (SELECT 1 FROM users))",
 	}
 	redeemFragments := []string{
 		"UPDATE invitations SET uses = uses + 1",
@@ -335,18 +302,6 @@ func TestCreateAccountStatements(t *testing.T) {
 		"INSERT INTO credentials (id, credential_id, user_id, public_key, flags, metadata, created_at)",
 		"(SELECT id FROM users WHERE user_handle = ?)",
 	}
-	firstRunSecretFragments := []string{
-		"INSERT INTO secrets (id, kind, hash, expires_at, created_at) SELECT ?, ?, ?, ?, ?",
-		"WHERE ? = ?",
-		"AND NOT EXISTS (SELECT 1 FROM invitations)",
-		"AND NOT EXISTS (SELECT 1 FROM users)",
-	}
-	firstRunInvitationFragments := []string{
-		"INSERT INTO invitations (id, kind, type, label, num_invites) SELECT ?, ?, ?, ?, 1",
-		"WHERE EXISTS (SELECT 1 FROM secrets WHERE id = ? AND kind = ?)",
-	}
-
-	configured := mustInvitationToken(t, 1)
 
 	tests := []struct {
 		name     string
@@ -357,8 +312,6 @@ func TestCreateAccountStatements(t *testing.T) {
 		metadata string
 
 		orgName string
-
-		configuredHash any
 	}{
 		{name: "a member with one transport", metadata: metadataOf(`["usb"]`)},
 		{name: "with a default monogram picture",
@@ -374,10 +327,6 @@ func TestCreateAccountStatements(t *testing.T) {
 				a.Picture = pic
 			},
 			metadata: metadataOf(`["usb"]`)},
-		{name: "the presented token is the configured first-run secret",
-			edit:           func(a *store.NewAccount) { a.FirstRun = &configured },
-			metadata:       metadataOf(`["usb"]`),
-			configuredHash: configured.Hash()},
 		{name: "no transports reported is an empty array",
 			edit:     func(a *store.NewAccount) { a.Transports = nil },
 			metadata: metadataOf(`[]`)},
@@ -402,7 +351,7 @@ func TestCreateAccountStatements(t *testing.T) {
 		{name: "the organization is written with the name it was given, not the account's",
 			edit:     func(a *store.NewAccount) { a.OrgName = mustOrgName(t, "Acme Corp") },
 			metadata: metadataOf(`["usb"]`), orgName: "Acme Corp"},
-		{name: "the first-run type is bound apart from the redeemed type",
+		{name: "a first-run invitation is redeemed like any other",
 			edit:     func(a *store.NewAccount) { a.InvitationType = store.InvitationFirstRun },
 			metadata: metadataOf(`["usb"]`)},
 	}
@@ -412,7 +361,7 @@ func TestCreateAccountStatements(t *testing.T) {
 			t.Parallel()
 
 			account := newAccount(t, test.edit)
-			fake := newFake(applied(8))
+			fake := newFake(applied(6))
 
 			checkErr(t, fake.store().CreateAccount(context.Background(), account), nil)
 
@@ -424,25 +373,10 @@ func TestCreateAccountStatements(t *testing.T) {
 
 			checkBatch(t, fake,
 				wantStatement{
-					fragments: firstRunSecretFragments,
-					args: []any{
-						"first-run-1", store.KindInvitation, account.Token.Hash(), farFuture.Unix(), created,
-						account.Token.Hash(), test.configuredHash,
-					},
-				},
-				wantStatement{
-					fragments: firstRunInvitationFragments,
-					args: []any{
-						"first-run-1", store.KindInvitation, store.InvitationFirstRun, "First run",
-						"first-run-1", store.KindInvitation,
-					},
-				},
-				wantStatement{
 					fragments: orgFragments,
 					args: []any{
 						"org-1", store.OrgKindStandard, orgName, "user-1", created,
 						account.Token.Hash(), store.KindInvitation, account.InvitationType, created, created,
-						store.InvitationFirstRun,
 					},
 				},
 				wantStatement{
@@ -450,7 +384,6 @@ func TestCreateAccountStatements(t *testing.T) {
 					args: []any{
 						"user-1", []byte{1, 2, 3}, "admin", accName, accEmail, test.picture, created, "org-1",
 						account.Token.Hash(), store.KindInvitation, account.InvitationType, created, created,
-						store.InvitationFirstRun,
 					},
 				},
 				wantStatement{
@@ -523,7 +456,7 @@ func TestCreateAccountEncodingFailure(t *testing.T) {
 func TestCreateAccountFailures(t *testing.T) {
 	t.Parallel()
 
-	runFailures(t, 8, store.CodeRegistrationAcceptFailed, store.CodeRegistrationAcceptRejected, registrationDescription,
+	runFailures(t, 6, store.CodeRegistrationAcceptFailed, store.CodeRegistrationAcceptRejected, registrationDescription,
 		func(s *store.Store) error { return passErr(s.CreateAccount(context.Background(), newAccount(t, nil))) })
 }
 
